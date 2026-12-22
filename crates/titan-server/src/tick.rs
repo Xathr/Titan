@@ -46,6 +46,8 @@ pub async fn run(shared: Arc<Shared>) {
             } else {
                 shared.players.wait_for_players().await;
             }
+            // What `/forceload` holds is wanted at once.
+            shared.dimensions().iter().for_each(crate::script::keep_forced);
             ticker.reset();
             last_tick = None;
         }
@@ -158,6 +160,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
         lap.mark("redstone");
+        shared.keep.load(shared);
         shared.vehicles.tick(shared);
         lap.mark("vehicles");
         shared.splashes.tick(shared);
@@ -172,11 +175,11 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("projectiles and blocks");
         crate::nature::tick(shared);
         lap.mark("random ticks");
-        crate::gravity::tick(shared, ticks);
+        crate::gravity::tick(shared);
         lap.mark("falling blocks");
         crate::leaves::tick(shared, ticks);
         lap.mark("leaves");
-        crate::explosion::tick(shared, ticks);
+        crate::explosion::tick(shared);
         lap.mark("explosions");
         crate::arrows::tick(shared);
         shared.shots.tick(shared);

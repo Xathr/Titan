@@ -222,7 +222,7 @@ fn related(src: &Source, how: &str) -> Res<Vec<Being>> {
         // Who hit it within the last five seconds.
         "attacker" if me.who == Who::Prop => me.touched.0.and_then(|p| super::select::again(src, p)).into_iter().collect(),
         "attacker" => src.shared.script.attacker_of(me.id, src.shared.world_ticks()).and_then(id).into_iter().collect(),
-        "origin" => me.owner.filter(|_| me.who == Who::Item).and_then(|o| super::select::again(src, o)).into_iter().collect(),
+        "origin" => me.owner.filter(|_| me.who == Who::Thing).and_then(|o| super::select::again(src, o)).into_iter().collect(),
         "leasher" => me.home(src).mobs.leasher(&me.home(src), me.id).and_then(id).into_iter().collect(),
         other => return Err(format!("! {other}? Use attacker, controller, leasher, origin, owner, passengers, target or vehicle")),
     })

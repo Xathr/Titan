@@ -269,7 +269,7 @@ fn rotation(src: &Source, r: &mut Reader<'_>) -> Res<(f32, f32)> {
 }
 
 /// An angle from -180 to 180.
-fn wrap(a: f32) -> f32 {
+pub fn wrap(a: f32) -> f32 {
     (a + 180.0).rem_euclid(360.0) - 180.0
 }
 

@@ -94,6 +94,7 @@ mod storage;
 mod stats;
 mod status;
 mod terrain;
+mod things;
 mod throwables;
 mod tick;
 mod upgrade;

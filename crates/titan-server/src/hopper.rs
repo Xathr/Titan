@@ -101,6 +101,8 @@ pub fn tick(shared: &Shared) {
         let facing = def.get(state, "facing").unwrap_or("down");
         let d = offset(facing);
         let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
+        // (Or a chest minecart or boat there.)
+        let target = shared.vehicles.store_at(target).unwrap_or(target);
         if own.iter().any(|s| item_of(s).is_some()) {
             if let Some(mut theirs) = entities.chest(target) {
                 if move_where(&mut own, &mut theirs, |one| crate::blockuse::takes(shared, target, one)) {

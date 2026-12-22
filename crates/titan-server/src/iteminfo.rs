@@ -74,6 +74,16 @@ pub fn max_stack(item: i32) -> u32 {
     info().stack.get(&item).copied().unwrap_or(64)
 }
 
+/// Whether an item lying about comes through fire and lava.
+pub fn fireproof(name: &str) -> bool {
+    name.starts_with("netherite_") || name == "ancient_debris"
+}
+
+/// Whether an item lying about comes through explosions.
+pub fn blastproof(name: &str) -> bool {
+    name == "nether_star"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

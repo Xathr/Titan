@@ -12,14 +12,15 @@ use crate::state::Shared;
 pub enum Who {
     Player,
     Creature,
-    Item,
+    /// A dropped item, orb, projectile, lit TNT, falling block, minecart or boat.
+    Thing,
     /// A `marker`: a spot with a name and data, which nobody sees.
     Marker,
     /// A frame, painting, armor stand, display or interaction.
     Prop,
 }
 
-/// A player, creature, dropped item or marker, as it was when it was found.
+/// A player, creature, loose thing or marker, as it was when it was found.
 #[derive(Clone, Debug)]
 pub struct Being {
     pub who: Who,
@@ -87,7 +88,7 @@ impl Being {
 }
 
 /// `iron_golem` as "Iron Golem".
-fn title(kind: &str) -> String {
+pub fn title(kind: &str) -> String {
     kind.split('_').map(|w| w[..1].to_ascii_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
 }
 
@@ -134,6 +135,10 @@ fn prop(p: crate::props::Seen, dim: u8) -> Being {
     Being { name: p.name.unwrap_or_else(|| title(p.kind)), rot: (super::wrap(p.rot.0), p.rot.1), eye: p.eye, size: p.size, tags: p.tags, riders: p.riders, mount: p.mount, touched: p.touched, ..Being::bare(Who::Prop, p.id, p.uuid, p.kind, p.pos, dim) }
 }
 
+fn thing(t: crate::things::Seen, dim: u8) -> Being {
+    Being { name: t.name.unwrap_or_else(|| title(t.kind)), rot: (super::wrap(t.rot.0), t.rot.1), eye: t.size.1 * 0.85, size: t.size, tags: t.tags, owner: t.owner, riders: t.riders, ..Being::bare(Who::Thing, t.id, t.uuid, t.kind, t.pos, dim) }
+}
+
 /// Everything but the players in a dimension, or all of one entity type.
 fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
     let dim = shared.dim;
@@ -142,7 +147,7 @@ fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
         return out;
     }
     out.extend(shared.mobs.seen().into_iter().map(|m| creature(m, dim)));
-    out.extend(shared.drops.seen().into_iter().map(|(id, uuid, pos, owner)| Being { owner, ..Being::bare(Who::Item, id, uuid, "item", pos, dim) }));
+    out.extend(crate::things::seen(shared).into_iter().map(|t| thing(t, dim)));
     out.extend(shared.script.markers(dim).into_iter().map(|m| Being { tags: m.tags(), rot: m.rot, size: (0.0, 0.0), name: m.name(), ..Being::bare(Who::Marker, m.id, m.uuid, "marker", m.pos, dim) }));
     out
 }
@@ -153,7 +158,8 @@ fn afresh(src: &Source, b: &Being) -> Option<Being> {
         Who::Player => everyone(&src.shared).into_iter().find(|p| p.uuid == b.uuid),
         Who::Creature => b.home(src).mobs.seen_one(b.id).map(|m| creature(m, b.dim)).or_else(|| again(src, b.uuid)),
         Who::Prop => b.home(src).props.seen_one(b.id).map(|p| prop(p, b.dim)).or_else(|| again(src, b.uuid)),
-        _ => again(src, b.uuid),
+        Who::Thing => crate::things::seen_one(&b.home(src), b.id).map(|t| thing(t, b.dim)).or_else(|| again(src, b.uuid)),
+        Who::Marker => again(src, b.uuid),
     }
 }
 

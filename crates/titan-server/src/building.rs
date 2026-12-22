@@ -419,13 +419,12 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         }
         return;
     }
-    // A boat used at water goes on its surface (the client does not point at water itself).
+    // A boat goes where they look: on the water, or on a block.
     if let Some(boat) = (!packet.off_hand).then(|| slot.held_item().and_then(crate::drops::item_name)).flatten().filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
         let (x, y, z) = slot.position();
-        let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
-        if let Some(ray) = found
-            && shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)
-            && shared.vehicles.place_on_water(shared, boat, ray.hit, packet.yaw)
+        let stack = held_stack(slot);
+        if let Some(at) = aimed_at(shared, (x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH)
+            && shared.vehicles.launch(shared, boat, Some(&stack), at, packet.yaw)
         {
             shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
             if slot.spends() {
@@ -640,13 +639,52 @@ fn statistic_of(name: &str) -> Option<&'static str> {
     })
 }
 
-/// A minecart used on a rail, or a boat on a block: it is put there, and
-/// survival uses it up.
+/// What a player holds in the main hand, as raw bytes.
+fn held_stack(slot: &PlayerSlot<'_>) -> Vec<u8> {
+    slot.inventory().map_or_else(|| vec![0], |inv| inv[36 + usize::from(slot.selected_hotbar())].clone())
+}
+
+/// The spot on a block or on water a player looks at, if any is within reach.
+fn aimed_at(shared: &Shared, eye: (f64, f64, f64), yaw: f32, pitch: f32, reach: f64) -> Option<(f64, f64, f64)> {
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    let way = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+    let at = |t: f64| (eye.0 + way.0 * t, eye.1 + way.1 * t, eye.2 + way.2 * t);
+    let blocks = shared.world.blocks();
+    let inside = |p: (f64, f64, f64)| {
+        let cell = (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+        let within = (p.0 - f64::from(cell.0), p.1 - f64::from(cell.1), p.2 - f64::from(cell.2));
+        shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|state| {
+            let wet = blocks.fluid_of(state).is_some_and(|(_, level)| {
+                let above = shared.world.block_at(cell.0, cell.1 + 1, cell.2).is_some_and(|s| blocks.fluid_of(s).is_some());
+                within.1 <= if above { 1.0 } else if level == 0 || level >= 8 { 8.0 / 9.0 } else { f64::from(8 - level) / 9.0 }
+            });
+            wet || crate::physics::boxes_of(state).iter().any(|b| {
+                let side = |v: f64, i: usize| v * 64.0 >= f64::from(b[i]) && v * 64.0 <= f64::from(b[i + 3]);
+                side(within.0, 0) && side(within.1, 1) && side(within.2, 2)
+            })
+        })
+    };
+    let steps = (reach / 0.05) as i32;
+    let hit = (0..=steps).map(|i| f64::from(i) * 0.05).find(|t| inside(at(*t)))?;
+    // To a hair of where it goes in, on this side.
+    let (mut out, mut into) = ((hit - 0.05).max(0.0), hit);
+    for _ in 0..20 {
+        let half = (out + into) / 2.0;
+        if inside(at(half)) { into = half } else { out = half }
+    }
+    let mut spot = at(out);
+    // (On top of a block or water it stands right on it.)
+    let top = at(into).1;
+    if way.1 < 0.0 && (top * 64.0 - (top * 64.0).round()).abs() < 1.0e-3 {
+        spot.1 = (top * 64.0).round() / 64.0;
+    }
+    Some(spot)
+}
+
+/// A minecart used on a rail: it is put there, and survival uses it up.
 fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
-    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| *n == "minecart" || n.ends_with("_boat") || n.ends_with("_raft")) else { return false };
-    let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
-    let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
-    if !slot.reaches(click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| n.ends_with("minecart")) else { return false };
+    if !slot.reaches(click.pos) || !shared.vehicles.place(shared, held, Some(&held_stack(slot)), click.pos) {
         return false;
     }
     if slot.spends() {

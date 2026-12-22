@@ -334,14 +334,9 @@ where
     if slot.xp() > 0 {
         encode_typed(&mut out, &experience(slot.xp()))?;
     }
-    shared.drops.join_packets(&mut out)?;
-    shared.mobs.join_packets(&shared.players, &mut out)?;
-    shared.throws.join_packets(&mut out);
-    crate::arrows::join_packets(&shared, &mut out);
-    shared.orbs.join_packets(&mut out);
-    shared.vehicles.join_packets(&mut out)?;
+    shared.mobs.join_packets(&mut out)?;
+    crate::things::join_packets(&shared, &mut out);
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
-    shared.shots.join_packets(&mut out);
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;
     }
@@ -1166,11 +1161,15 @@ where
                                 crate::mobs::Used::Shears if slot.spends() && hand == 0 => building::wear_held_tool(&shared, slot, |_| 1),
                                 _ => {}
                             }
-                        } else if let Some((store, kind)) = (hand == 0 && slot.game_mode() != 3).then(|| shared.vehicles.storage(entity)).flatten() {
-                            // A chest or hopper minecart is opened.
-                            container::open_cart(&shared, slot, &hotbar, store, kind);
-                        } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
-                            // In it now (or it was taken).
+                        } else if let Some((store, kind, title)) = (hand == 0 && slot.game_mode() != 3).then(|| shared.vehicles.opens(entity, slot.is_sneaking())).flatten() {
+                            // A chest or hopper minecart, or a chest boat, is opened.
+                            container::open_cart(&shared, slot, &hotbar, store, kind, &title);
+                        } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), slot.position(), slot.held_item().and_then(crate::drops::item_name), entity)).flatten() {
+                            // In it now (or it was taken); or its furnace has the coal.
+                            if used && slot.spends() {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("name_tag") && crate::enchant::name(&crate::menu::Stack::from_raw(&held)).is_some_and(|name| shared.mobs.name(&shared, entity, name)) {
                             // Named: the tag is used up.
                             if slot.spends() {
@@ -1280,7 +1279,7 @@ where
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
-                            shared.vehicles.press(slot.uuid(), input.flags & PlayerInput::FORWARD != 0, slot.rotation().0);
+                            shared.vehicles.press(slot.uuid(), input.flags);
                         }
                     }
                     // An operator chose the difficulty, or locked it, on the game's options screen.
@@ -2049,13 +2048,8 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     for e in vitals.effects.list() {
         out.extend(crate::effects::show(slot.entity_id(), e));
     }
-    shared.drops.join_packets(&mut out)?;
-    shared.mobs.join_packets(&shared.players, &mut out)?;
-    shared.throws.join_packets(&mut out);
-    crate::arrows::join_packets(shared, &mut out);
-    shared.orbs.join_packets(&mut out);
-    shared.vehicles.join_packets(&mut out)?;
-    shared.shots.join_packets(&mut out);
+    shared.mobs.join_packets(&mut out)?;
+    crate::things::join_packets(shared, &mut out);
     creature_attributes(shared, &mut out);
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;

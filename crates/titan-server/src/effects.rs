@@ -8,6 +8,10 @@
 //! drinking one, being hit by a splash, eating a golden apple and the like
 //! give effects, and milk takes them all away.
 
+use titan_protocol::packets::play::DataEntry;
+
+use crate::nbt::Tag;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 use titan_protocol::WriteExt;
 
 /// Every effect, by its id in the `minecraft:mob_effect` registry.
@@ -433,13 +437,77 @@ pub fn of_food(item: &str) -> &'static [(u8, i32, u8, u32)] {
 
 /// A thrown splash (or lingering) potion in flight.
 struct Thrown {
-    id: i32,
-    pos: (f64, f64, f64),
-    vel: (f64, f64, f64),
+    core: Core,
     stack: Vec<u8>,
-    thrower: i32,
+    thrower: (i32, Option<uuid::Uuid>),
     lingering: bool,
     age: u32,
+}
+
+crate::things::has_core!(Thrown);
+
+impl Thing for Thrown {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.lingering { "lingering_potion" } else { "splash_potion" }
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.25, 0.25)
+    }
+
+    fn owner(&self) -> (i32, Option<uuid::Uuid>) {
+        self.thrower
+    }
+
+    fn detail(&self) -> i32 {
+        self.thrower.0
+    }
+
+    fn write(&self, _: &crate::state::Shared, who: &Names, f: &mut Fields) {
+        things::item_field(f, "Item", &self.stack);
+        f.extend(self.thrower.1.or_else(|| who.uuid(self.thrower.0)).map(|u| ("Owner".to_owned(), crate::script::uuid_tag(u))));
+    }
+
+    fn read(&mut self, _: &crate::state::Shared, who: &Names, t: &Tag) {
+        self.stack = things::item(t, "Item").unwrap_or_else(|| crate::drops::stack_of(crate::drops::item_named(Thing::kind(self)).unwrap_or(0), 1));
+        self.thrower = who.owner(t, "Owner");
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.push(DataEntry::Raw(8, things::serial::STACK, self.stack.clone()));
+        0
+    }
+}
+
+impl Keeper for Splashes {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &crate::state::Shared, id: i32) -> bool {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &crate::state::Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        let lingering = kind == "lingering_potion";
+        if !lingering && kind != "splash_potion" {
+            return false;
+        }
+        let mut t = Thrown { core, stack: vec![0], thrower: (0, None), lingering, age: 0 };
+        if set(&mut t) {
+            self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+        }
+        true
+    }
 }
 
 /// The potions in flight in a dimension.
@@ -455,15 +523,13 @@ impl Splashes {
         let speed = 0.5;
         let vel = (-yaw.sin() * pitch.cos() * speed, -pitch.sin() * speed, yaw.cos() * pitch.cos() * speed);
         let lingering = potion_of(&stack).and_then(|(item, _)| crate::drops::item_name(item)) == Some("lingering_potion");
-        let id = shared.next_entity_id();
-        let pos = (eyes.0, eyes.1 - 0.1, eyes.2);
-        let uuid = uuid::Uuid::new_v4();
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid, kind: if lingering { 111 } else { 110 }, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: vel, yaw: 0.0, pitch: 0.0 }));
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: stack.clone() }));
+        let thrower = (thrower, shared.players.uuid_of_entity(thrower));
+        let mut thrown = Thrown { core: Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), vel), stack, thrower, lingering, age: 0 };
+        things::born(shared, &mut thrown);
         if let Some(sound) = crate::sounds::id(if lingering { "entity.lingering_potion.throw" } else { "entity.splash_potion.throw" }) {
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: eyes, volume: 0.5, pitch: 0.4 }), eyes.0.floor() as i32, eyes.2.floor() as i32);
         }
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Thrown { id, pos, vel, stack, thrower, lingering, age: 0 });
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
 
     /// One tick: potions fly and fall, and break on what they hit.
@@ -475,6 +541,9 @@ impl Splashes {
         let blocks = shared.world.blocks();
         let mut broken = Vec::new();
         for (i, t) in list.iter_mut().enumerate() {
+            if !t.awake(shared) {
+                continue;
+            }
             t.age += 1;
             let next = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2);
             let cell = (next.0.floor() as i32, next.1.floor() as i32, next.2.floor() as i32);
@@ -482,12 +551,12 @@ impl Splashes {
             let near = |p: &(f64, f64, f64)| (p.0 - next.0).powi(2) + (p.1 + 0.9 - next.1).powi(2) + (p.2 - next.2).powi(2) < 1.0;
             let hits_player = t.age > 2 && shared.players.positions().iter().any(near);
             let hits_creature = shared.mobs.positions().iter().any(near);
-            if solid || hits_player || hits_creature || t.age > 200 {
+            if solid || hits_player || hits_creature || t.lost() {
                 broken.push(i);
                 continue;
             }
             t.pos = next;
-            t.vel = (t.vel.0 * 0.99, t.vel.1 * 0.99 - 0.05, t.vel.2 * 0.99);
+            t.vel = (t.vel.0 * 0.99, t.vel.1 * 0.99 - if t.floats() { 0.0 } else { 0.05 }, t.vel.2 * 0.99);
         }
         let gone: Vec<Thrown> = broken.into_iter().rev().map(|i| list.swap_remove(i)).collect();
         drop(list);

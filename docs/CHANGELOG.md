@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Boats and minecarts, all of them, by the game's rules.** Boats float, sink, drift with the current and slide on ice whether or not somebody is in them, take creatures aboard, carry chests, and can be led and tied up. Minecarts follow slopes, bends and powered rails as they should and push each other; the furnace, TNT, hopper and command block ones do their job. Dispensers put both down, and both keep their names and open with the title they were given.
+- **Detector rails.** They did nothing before. Now they give power while a minecart is on them, and a comparator reads what is in it.
+- **Everything that moves is a real entity.** `/summon`, `/data`, `/tag`, `/ride`, `/tp`, `/kill` and `@e` now reach dropped items, experience orbs, lit TNT, falling blocks, arrows, tridents, thrown things, fireballs, fireworks, boats and minecarts. All of them are saved with the world as they are.
+- **Falling blocks and drops move as the game moves them.** Sand really falls and lands on what is there, concrete powder hardens on touching water, anvils and stalactites hurt by how far they fell, and items drift with water and bubble columns.
+- **Force-loaded land stays awake.** Animals and named creatures in chunks held by `/forceload` go on living with nobody near, and the chunks are there as soon as somebody joins.
 - **Leads.** Put one on an animal and it walks with you; click a fence to tie it there, or sneak and click another animal to tie it to that. Leads pull, lift and break by the game's rules, are cut by shears, and are saved with the world in the game's own form. A wandering trader's llamas come on leads, and `/execute on leasher` works.
 - **Water and lava flow by the game's rules.** Water runs towards the nearest way down, stands in slabs, stairs, fences and everything else that can hold it, goes round shapes that block it, and washes away torches, flowers and redstone, which drop. Buckets fill and empty those blocks, breaking one leaves its water behind, and creatures and players in them are wet. Lava makes obsidian, cobblestone, stone and basalt where it should.
 - **Sponges and bubble columns.** Sponges soak up water, and soul sand and magma under water start and stop their bubbles.

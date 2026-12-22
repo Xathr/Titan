@@ -196,7 +196,7 @@ async fn save_world(shared: &Arc<Shared>) {
     let players = shared.clone();
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     for dim in shared.dimensions() {
-        dim.vehicles.save();
+        dim.keep.save(&dim);
         dim.props.save();
     }
     shared.maps.save();
@@ -208,7 +208,8 @@ async fn save_world(shared: &Arc<Shared>) {
     // The creatures each dimension keeps, in its own folder.
     for dim in shared.dimensions() {
         let Some(folder) = dim.folder() else { continue };
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, dim.props.for_the_game()))).await {
+        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).collect();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }
@@ -1129,14 +1130,14 @@ mod tests {
         let air = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s));
         assert!(air((30, -60, 30)), "the lit block is gone at once");
         for _ in 0..200 {
-            if air((30, -61, 30)) && air((32, -60, 30)) && shared.primed.lock().unwrap().is_empty() {
+            if air((30, -61, 30)) && air((32, -60, 30)) && shared.primed.is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(air((30, -61, 30)), "the grass under it was blown away");
         assert!(air((32, -60, 30)), "the second TNT was set off");
-        assert!(shared.primed.lock().unwrap().is_empty(), "and has gone off too");
+        assert!(shared.primed.is_empty(), "and has gone off too");
     }
 
     /// A hoe tills grass, seeds go in, bone meal makes them grow, and ripe wheat gives wheat.

@@ -6,22 +6,24 @@
 
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{DataEntry, EntityEvent, ItemEntityData, RemoveEntities, SetEntityData, SetEntityMotion, SpawnObject, sound_source};
+use titan_protocol::packets::play::{DataEntry, EntityEvent, RemoveEntities, SetEntityMotion, sound_source};
 use uuid::Uuid;
 
 use crate::menu::Stack;
+use crate::nbt::Tag;
 use crate::players::{Blow, frame};
 use crate::state::Shared;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
 type Vec3 = (f64, f64, f64);
 
-const FIREWORK: i32 = 54;
-
 struct Rocket {
-    id: i32,
-    life: u32,
-    pos: Vec3,
-    vel: Vec3,
+    core: Core,
+    /// How long it has flown, and how long it does.
+    life: i32,
+    lasts: i32,
+    /// Itself, as an item.
+    stack: Vec<u8>,
     /// Shot from a crossbow, or by a dispenser: it flies straight.
     straight: bool,
     /// The player it pulls.
@@ -29,6 +31,8 @@ struct Rocket {
     by: Option<(Uuid, i32)>,
     stars: i32,
 }
+
+crate::things::has_core!(Rocket);
 
 #[derive(Default)]
 pub struct Rockets(Mutex<Vec<Rocket>>);
@@ -40,16 +44,10 @@ impl Rockets {
 
     fn launch(&self, shared: &Shared, mut r: Rocket, stack: &Stack) {
         let (flight, stars) = crate::components::fireworks(stack);
-        r.life = (10 * (1 + flight.clamp(-1, 127))) as u32 + crate::enchant::chance(6) + crate::enchant::chance(7);
+        r.lasts = 10 * (1 + flight.clamp(-1, 127)) + (crate::enchant::chance(6) + crate::enchant::chance(7)) as i32;
         r.stars = stars;
-        let one = Stack { count: 1, ..stack.clone() };
-        let mut entries = vec![DataEntry::Bool(10, r.straight)];
-        if r.rider.is_some() {
-            entries.push(DataEntry::OptionalUnsigned(9, r.rider));
-        }
-        shared.players.broadcast(frame(&SpawnObject { entity_id: r.id, uuid: Uuid::new_v4(), kind: FIREWORK, x: r.pos.0, y: r.pos.1, z: r.pos.2, data: r.by.map_or(0, |b| b.1), velocity: r.vel, yaw: 0.0, pitch: 0.0 }));
-        shared.players.broadcast(frame(&ItemEntityData { entity_id: r.id, stack: one.to_raw() }));
-        shared.players.broadcast(frame(&SetEntityData { entity_id: r.id, entries }));
+        r.stack = Stack { count: 1, ..stack.clone() }.to_raw();
+        things::born(shared, &mut r);
         crate::sounds::play(shared, "entity.firework_rocket.launch", sound_source::AMBIENT, r.pos, 3.0, 1.0);
         self.list().push(r);
     }
@@ -57,21 +55,22 @@ impl Rockets {
     /// A firework rocket fired by a gliding player: it pulls them along for a while.
     pub fn boost(&self, shared: &Shared, rider: i32, at: Vec3, rocket: &[u8]) {
         let by = shared.players.uuid_of_entity(rider).map(|u| (u, rider));
-        self.launch(shared, Rocket { id: shared.next_entity_id(), life: 0, pos: at, vel: (0.0, 0.0, 0.0), straight: false, rider: Some(rider), by, stars: 0 }, &Stack::from_raw(rocket));
+        self.launch(shared, Rocket { rider: Some(rider), by, ..Rocket::at(Core::new(shared, at, (0.0, 0.0, 0.0))) }, &Stack::from_raw(rocket));
     }
 
     /// One set off on the ground: it climbs.
     pub fn light(&self, shared: &Shared, at: Vec3, by: Option<(Uuid, i32)>, stack: &Stack) {
         let stray = || (shared.drops.roll() - shared.drops.roll()) * 0.002_297;
-        self.launch(shared, Rocket { id: shared.next_entity_id(), life: 0, pos: at, vel: (stray(), 0.05, stray()), straight: false, rider: None, by, stars: 0 }, stack);
+        self.launch(shared, Rocket { by, ..Rocket::at(Core::new(shared, at, (stray(), 0.05, stray()))) }, stack);
     }
 
     /// One shot straight ahead.
     pub fn shoot(&self, shared: &Shared, from: Vec3, vel: Vec3, by: Option<(Uuid, i32)>, stack: &Stack) {
-        self.launch(shared, Rocket { id: shared.next_entity_id(), life: 0, pos: from, vel, straight: true, rider: None, by, stars: 0 }, stack);
+        self.launch(shared, Rocket { straight: true, by, ..Rocket::at(Core::new(shared, from, vel)) }, stack);
     }
 
     pub fn tick(&self, shared: &Shared) {
+        let _flying = shared.flight.lock().unwrap_or_else(|e| e.into_inner());
         let mut rockets = std::mem::take(&mut *self.list());
         if rockets.is_empty() {
             return;
@@ -80,8 +79,11 @@ impl Rockets {
         let players = shared.players.targets();
         let mut gone = Vec::new();
         rockets.retain_mut(|r| {
-            r.life = r.life.saturating_sub(1);
-            let mut over = r.life == 0;
+            if r.rider.is_none() && !r.awake(shared) {
+                return true;
+            }
+            r.life += 1;
+            let mut over = r.life > r.lasts;
             match r.rider {
                 Some(rider) => {
                     if let Some((_, at)) = shared.players.target_by_entity(rider) {
@@ -120,7 +122,86 @@ impl Rockets {
     }
 }
 
+impl Thing for Rocket {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "firework_rocket"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.25, 0.25)
+    }
+
+    fn owner(&self) -> (i32, Option<Uuid>) {
+        (self.by.map_or(0, |b| b.1), self.by.map(|b| b.0))
+    }
+
+    fn detail(&self) -> i32 {
+        self.by.map_or(0, |b| b.1)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        f.push(("Life".to_owned(), Tag::Int(self.life)));
+        f.push(("LifeTime".to_owned(), Tag::Int(self.lasts)));
+        things::item_field(f, "FireworksItem", &self.stack);
+        f.push(("ShotAtAngle".to_owned(), Tag::Byte(i8::from(self.straight))));
+        f.extend(self.by.map(|b| ("Owner".to_owned(), crate::script::uuid_tag(b.0))));
+        f.push(("HasBeenShot".to_owned(), Tag::Byte(1)));
+    }
+
+    fn read(&mut self, _: &Shared, who: &Names, t: &Tag) {
+        (self.life, self.lasts) = (things::int(t, "Life").unwrap_or(0), things::int(t, "LifeTime").unwrap_or(0));
+        self.stack = things::item(t, "FireworksItem").unwrap_or_else(|| crate::drops::stack_of(crate::drops::item_named("firework_rocket").unwrap_or(0), 1));
+        self.stars = crate::components::fireworks(&Stack::from_raw(&self.stack)).1;
+        self.straight = things::yes(t, "ShotAtAngle");
+        let (id, uuid) = who.owner(t, "Owner");
+        self.by = uuid.map(|u| (u, id));
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.push(DataEntry::Raw(8, things::serial::STACK, self.stack.clone()));
+        if self.rider.is_some() {
+            out.push(DataEntry::OptionalUnsigned(9, self.rider));
+        }
+        out.push(DataEntry::Bool(10, self.straight));
+        0
+    }
+}
+
+impl Keeper for Rockets {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if kind != "firework_rocket" {
+            return false;
+        }
+        let mut t = Rocket::at(core);
+        if set(&mut t) {
+            self.list().push(t);
+        }
+        true
+    }
+}
+
 impl Rocket {
+    fn at(core: Core) -> Self {
+        Self { core, life: 0, lasts: 0, stack: vec![0], straight: false, rider: None, by: None, stars: 0 }
+    }
+
     /// Its stars hurt those within five blocks with a clear way to it, less the further off, and
     /// whoever it was pulling.
     fn bursts(&self, shared: &Shared) {

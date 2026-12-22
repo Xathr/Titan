@@ -811,6 +811,11 @@ impl Players {
     }
 
     /// Whose entity id this is, if a player's.
+    /// Everybody's entity id and their id for good.
+    pub fn names_now(&self) -> Vec<(i32, Uuid)> {
+        self.members().iter().filter(|(_, m)| m.announced).map(|(id, m)| (m.entity_id, *id)).collect()
+    }
+
     pub fn uuid_of_entity(&self, entity_id: i32) -> Option<Uuid> {
         self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced).map(|(id, _)| *id)
     }
@@ -828,6 +833,11 @@ impl Players {
     /// Everyone here that can be pushed: who, where, and whether they are crouching.
     pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// The way a player looks, from side to side.
+    pub fn yaw_of(&self, who: Uuid) -> f32 {
+        self.members().get(&who).map_or(0.0, |m| m.motion.yaw)
     }
 
     /// What an attribute of a player comes to.

@@ -2,14 +2,16 @@
 //! shown; the server follows the same path to see what they hit. One that hits a block
 //! stays in it for a minute, for whoever may to pick up; a loyal trident flies back.
 
-use titan_protocol::packets::play::{DataEntry, EntityPositionSync, GameEvent, RemoveEntities, SetEntityData, SetEntityMotion, SpawnObject, TakeItemEntity, sound_source};
+use titan_protocol::packets::play::{DataEntry, EntityPositionSync, GameEvent, RemoveEntities, SetEntityData, SetEntityMotion, TakeItemEntity, sound_source};
 use uuid::Uuid;
 
 use crate::menu::Stack;
+use crate::nbt::Tag;
 use crate::mobs::{Hurt, Wound};
 use crate::players::{Blow, frame};
 use crate::script::Being;
 use crate::state::Shared;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
 pub type Vec3 = (f64, f64, f64);
 
@@ -49,12 +51,8 @@ impl Kind {
         }
     }
 
-    fn id(self) -> i32 {
-        match self {
-            Kind::Arrow => 6,
-            Kind::Spectral => 128,
-            Kind::Trident => 141,
-        }
+    fn named(name: &str) -> Option<Self> {
+        [Kind::Arrow, Kind::Spectral, Kind::Trident].into_iter().find(|k| k.name() == name)
     }
 }
 
@@ -94,12 +92,12 @@ impl Launch {
 }
 
 pub struct Arrow {
-    id: i32,
+    core: Core,
     kind: Kind,
-    pos: Vec3,
-    vel: Vec3,
     what: Launch,
     pub(crate) owner: i32,
+    /// Whoever shot it, by their id for good, where they were not about when it was read back.
+    owned: Option<Uuid>,
     age: u32,
     /// The block it is in, how long it has been, and for how long it has lain about.
     stuck: Option<u16>,
@@ -118,7 +116,11 @@ pub struct Arrow {
     spent: bool,
     /// On its way back.
     returning: bool,
+    /// How long one of a spectral arrow lets its light be seen.
+    glow: i32,
 }
+
+crate::things::has_core!(Arrow);
 
 fn length(v: Vec3) -> f64 {
     (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt()
@@ -204,7 +206,8 @@ pub fn scattered(shared: &Shared, dir: Vec3, power: f64, off: f64) -> Vec3 {
 
 /// Lets an arrow or trident fly.
 pub fn send(shared: &Shared, what: Launch) {
-    let id = shared.next_entity_id();
+    let core = Core::new(shared, what.from, what.vel).facing(turned(what.vel));
+    let id = core.id;
     let kind = Kind::of(&what.stack);
     let flying = Being::flying(kind.name(), id, what.from, shared.dim);
     let by = (what.owner != 0).then_some(what.owner);
@@ -214,9 +217,8 @@ pub fn send(shared: &Shared, what: Launch) {
     let pierces = if plain { 0 } else { crate::powers::of_item(shared, weapon, "projectile_piercing", 0.0, Some(&what.stack)).max(0.0) as i32 };
     let loyalty = if plain { 0 } else { crate::powers::of_item(shared, weapon, "trident_return_acceleration", 0.0, None).clamp(0.0, 127.0) as i32 };
     let lit = !plain && crate::powers::sent(shared, weapon, by, &flying);
-    let arrow = Arrow { id, kind, pos: what.from, vel: what.vel, owner: what.owner, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
-    near(shared, arrow.pos, frame(&arrow.spawn()));
-    near(shared, arrow.pos, frame(&SetEntityData { entity_id: id, entries: arrow.looks() }));
+    let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
+    things::born(shared, &mut arrow);
     shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(arrow);
 }
 
@@ -238,14 +240,6 @@ pub fn aim(from: Vec3, at: Vec3, speed: f64) -> Vec3 {
     (dx / length * speed, dy / length * speed, dz / length * speed)
 }
 
-/// Every arrow there is, for a player who joins.
-pub fn join_packets(shared: &Shared, out: &mut Vec<u8>) {
-    for a in shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let _ = titan_protocol::encode_typed(out, &a.spawn());
-        let _ = titan_protocol::encode_typed(out, &SetEntityData { entity_id: a.id, entries: a.looks() });
-    }
-}
-
 /// Somebody or something an arrow might hit.
 struct Body {
     id: i32,
@@ -253,6 +247,8 @@ struct Body {
     pos: Vec3,
     width: f64,
     height: f64,
+    /// A boat or minecart.
+    thing: bool,
 }
 
 impl Body {
@@ -267,6 +263,7 @@ impl Body {
 /// One tick for every arrow and trident.
 pub fn tick(shared: &Shared) {
     // (Taken out while they move: what they hit may well shoot back.)
+    let _flying = shared.flight.lock().unwrap_or_else(|e| e.into_inner());
     let mut arrows = std::mem::take(&mut *shared.arrows.lock().unwrap_or_else(|e| e.into_inner()));
     if arrows.is_empty() {
         return;
@@ -274,9 +271,10 @@ pub fn tick(shared: &Shared) {
     let flying = arrows.iter().any(|a| a.stuck.is_none() && !a.returning);
     let bodies: Vec<Body> = if flying {
         let pvp = shared.rules.on(crate::gamerules::rule::PVP);
-        let players = shared.players.targets().into_iter().filter_map(|(uuid, pos)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: 1.8 }));
+        let players = shared.players.targets().into_iter().filter_map(|(uuid, pos)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: 1.8, thing: false }));
         let players: Vec<Body> = if pvp || arrows.iter().any(|a| a.what.by.is_none()) { players.collect() } else { Vec::new() };
-        players.into_iter().chain(shared.mobs.boxes().into_iter().map(|(id, pos, width, height)| Body { id, player: None, pos, width, height })).collect()
+        let body = |thing: bool| move |(id, pos, width, height)| Body { id, player: None, pos, width, height, thing };
+        players.into_iter().chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().map(body(true))).collect()
     } else {
         Vec::new()
     };
@@ -295,14 +293,8 @@ pub fn tick(shared: &Shared) {
 }
 
 impl Arrow {
-    fn spawn(&self) -> SpawnObject {
-        let (yaw, pitch) = turned(self.vel);
-        SpawnObject { entity_id: self.id, uuid: Uuid::from_u128(0xA220_0000_0000_0000_0000_0000_0000_0000 | self.id as u128), kind: self.kind.id(), x: self.pos.0, y: self.pos.1, z: self.pos.2, data: self.owner, velocity: self.vel, yaw, pitch }
-    }
-
-    fn looks(&self) -> Vec<DataEntry> {
+    fn data(&self) -> Vec<DataEntry> {
         let mut all = vec![
-            DataEntry::Byte(0, u8::from(self.lit > 0)),
             DataEntry::Byte(FLAGS, u8::from(self.what.critical) | if self.returning { 2 } else { 0 }),
             DataEntry::Byte(PIERCES, self.pierces as u8),
             DataEntry::Bool(IN_GROUND, self.stuck.is_some()),
@@ -319,13 +311,13 @@ impl Arrow {
         all
     }
 
-    fn show(&self, shared: &Shared, entries: Vec<DataEntry>) {
+    fn shows(&self, shared: &Shared, entries: Vec<DataEntry>) {
         near(shared, self.pos, frame(&SetEntityData { entity_id: self.id, entries }));
     }
 
     /// Tells those near where it is and where it is going, where their own guess would be off.
     fn sync(&self, shared: &Shared) {
-        let (yaw, pitch) = turned(self.vel);
+        let (yaw, pitch) = self.rot;
         if self.stuck.is_none() {
             near(shared, self.pos, frame(&EntityPositionSync { entity_id: self.id, x: self.pos.0, y: self.pos.1, z: self.pos.2, yaw, pitch, head_yaw: 0.0, on_ground: false }));
         }
@@ -351,13 +343,16 @@ impl Arrow {
         let slow = |v: f64| v * shared.drops.roll() * 0.2;
         self.vel = (slow(self.vel.0), slow(self.vel.1), slow(self.vel.2));
         (self.stuck, self.age, self.rested) = (None, 0, 0);
-        self.show(shared, vec![DataEntry::Bool(IN_GROUND, false)]);
+        self.shows(shared, vec![DataEntry::Bool(IN_GROUND, false)]);
         self.sync(shared);
     }
 
     /// Its tick. Whether it is still there.
     fn tick(&mut self, shared: &Shared, bodies: &[Body]) -> bool {
         let cell = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        if self.owner == 0 && self.owned.is_some() && self.age % 20 == 0 {
+            self.known_again(shared);
+        }
         // (Where the land is put away it waits; below the world it is lost.)
         if self.pos.1 < f64::from(crate::world::MIN_Y) - 64.0 {
             return false;
@@ -372,7 +367,7 @@ impl Arrow {
         if self.lit > 0 {
             self.lit = if water || crate::weather::rain_on(shared, cell) { 0 } else { self.lit - 1 };
             if self.lit == 0 {
-                self.show(shared, vec![DataEntry::Byte(0, 0)]);
+                self.shows(shared, vec![DataEntry::Byte(0, self.flags(0))]);
             }
         }
         if self.kind == Kind::Trident {
@@ -401,7 +396,7 @@ impl Arrow {
             if self.kind == Kind::Arrow && self.rested == 600 && crate::effects::potion_of(&self.what.stack.to_raw()).is_some() {
                 near(shared, self.pos, frame(&titan_protocol::packets::play::EntityEvent { entity_id: self.id, event: 0 }));
                 self.what.stack = Stack::new(crate::drops::item_named("arrow").unwrap_or(0), 1);
-                self.show(shared, vec![DataEntry::Int(COLOUR, -1)]);
+                self.shows(shared, vec![DataEntry::Int(COLOUR, -1)]);
             }
             return self.picked_up(shared);
         }
@@ -424,7 +419,9 @@ impl Arrow {
             if !water {
                 self.vel = (self.vel.0 * drag, self.vel.1 * drag, self.vel.2 * drag);
             }
-            self.vel.1 -= 0.05;
+            if !self.floats() {
+                self.vel.1 -= 0.05;
+            }
         }
         true
     }
@@ -441,7 +438,7 @@ impl Arrow {
         if !self.returning {
             self.returning = true;
             self.stuck = None;
-            self.show(shared, self.looks());
+            self.shows(shared, self.data());
             crate::sounds::play(shared, "item.trident.return", sound_source::NEUTRAL, self.pos, 10.0, 1.0);
         }
         let to = (owner.pos.0 - self.pos.0, owner.pos.1 + owner.eye - self.pos.1, owner.pos.2 - self.pos.2);
@@ -464,8 +461,9 @@ impl Arrow {
         }
         let Some((who, collector)) = shared.players.nearest_taker(self.pos, 1.55, (-0.75, 2.3)) else { return true };
         // (A trident is only for whoever threw it.)
-        let theirs = self.what.by.is_some_and(|b| b.0 == who);
-        if self.kind == Kind::Trident && self.what.by.is_some() && !theirs {
+        let whose = self.what.by.map(|b| b.0).or(self.owned);
+        let theirs = whose == Some(who);
+        if self.kind == Kind::Trident && whose.is_some() && !theirs {
             return true;
         }
         let taken = match self.what.pickup {
@@ -481,13 +479,16 @@ impl Arrow {
 
     /// Moves it along, into whatever is in its way. Whether it is still there.
     fn fly(&mut self, shared: &Shared, bodies: &[Body]) -> bool {
+        if length(self.vel) > 1.0e-6 {
+            self.rot = turned(self.vel);
+        }
         let mut left = self.vel;
         let wall = blocked(shared, self.pos, left);
         if let Some((t, ..)) = wall {
             left = (left.0 * t, left.1 * t, left.2 * t);
         }
         if !self.clear {
-            let mine = shared.players.targets_all().into_iter().find(|t| self.what.by.is_some_and(|b| b.0 == t.0)).map(|t| Body { id: self.owner, player: None, pos: t.1, width: 0.6, height: 1.8 });
+            let mine = shared.players.targets_all().into_iter().find(|t| self.what.by.is_some_and(|b| b.0 == t.0)).map(|t| Body { id: self.owner, player: None, pos: t.1, width: 0.6, height: 1.8, thing: false });
             let mine = mine.as_ref().or_else(|| bodies.iter().find(|b| b.id == self.owner));
             self.clear = mine.is_none_or(|b| b.met(self.pos, left, 1.0).is_none());
         }
@@ -546,6 +547,9 @@ impl Arrow {
             // Up to half as much again, and a little more.
             damage += (shared.drops.roll() * (damage / 2.0).floor() + shared.drops.roll() * 2.0).floor().min((damage / 2.0).floor() + 1.0);
         }
+        if body.thing {
+            shared.vehicles.hurt(shared, body.id, damage as f32, crate::vehicles::Hurt::Shot { burning: self.lit > 0, speed, by: self.what.by });
+        }
         let push = strike.as_ref().map_or(0.0, |s| s.weigh(shared, "knockback", 0.0)) * 0.6;
         let flat = self.vel.0.hypot(self.vel.2).max(1e-6);
         let away = (self.vel.0 / flat, self.vel.2 / flat);
@@ -560,7 +564,7 @@ impl Arrow {
         }
         effects.extend(self.what.effect);
         if self.kind == Kind::Spectral {
-            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: 200 });
+            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow });
         }
         let hurt = if let Some(who) = body.player {
             let amount = if self.what.by.is_none() && self.owner != 0 { shared.rules.monster_damage(damage as f32) } else { damage as f32 };
@@ -580,6 +584,8 @@ impl Arrow {
             if let Some(by) = self.what.by.filter(|b| b.0 != who && !trident) {
                 shared.players.send_to(by.1, frame(&GameEvent { event: 6, value: 0.0 }));
             }
+            true
+        } else if body.thing {
             true
         } else {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
@@ -631,7 +637,7 @@ impl Arrow {
             // One that burns sets off TNT, and lights campfires and candles.
             if name == "tnt" {
                 let _ = shared.edit_block(cell, 0);
-                crate::explosion::prime(shared, cell, 80);
+                crate::explosion::prime_by(shared, cell, 80, self.owner);
             } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
                 let _ = shared.edit_block(cell, blocks.changed(state, &[("lit", "true")]));
             }
@@ -648,7 +654,140 @@ impl Arrow {
         (self.stuck, self.shakes, self.pierces, self.what.critical, self.what.bolt) = (held_by.or(Some(state)), 7, 0, false, false);
         (self.age, self.rested) = (0, 0);
         self.been.clear();
-        self.show(shared, vec![DataEntry::Byte(FLAGS, 0), DataEntry::Byte(PIERCES, 0), DataEntry::Bool(IN_GROUND, true)]);
+        self.shows(shared, vec![DataEntry::Byte(FLAGS, 0), DataEntry::Byte(PIERCES, 0), DataEntry::Bool(IN_GROUND, true)]);
+    }
+}
+
+impl Arrow {
+    /// Its owner, a player, has come back.
+    fn known_again(&mut self, shared: &Shared) {
+        if let Some((uuid, id)) = self.owned.and_then(|u| Some((u, shared.players.entity_id_of(u)?))) {
+            (self.owner, self.what.owner, self.what.by) = (id, id, Some((uuid, id)));
+        }
+    }
+}
+
+impl Thing for Arrow {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind.name()
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.5, 0.5)
+    }
+
+    fn owner(&self) -> (i32, Option<Uuid>) {
+        (self.owner, self.what.by.map(|b| b.0).or(self.owned))
+    }
+
+    fn detail(&self) -> i32 {
+        self.owner
+    }
+
+    fn write(&self, _: &Shared, who: &Names, f: &mut Fields) {
+        let yes = |b: bool| Tag::Byte(i8::from(b));
+        f.push(("life".to_owned(), Tag::Short(self.age.min(1200) as i16)));
+        f.extend(self.stuck.map(|s| ("inBlockState".to_owned(), crate::anvil::States::get().entry(s))));
+        for (k, v) in [
+            ("shake", Tag::Byte(self.shakes as i8)),
+            ("inGround", yes(self.stuck.is_some())),
+            ("pickup", Tag::Byte(match self.what.pickup {
+                Pickup::Nobody => 0,
+                Pickup::Anyone => 1,
+                Pickup::Creative => 2,
+            })),
+            ("damage", Tag::Double(self.what.base)),
+            ("crit", yes(self.what.critical)),
+            ("PierceLevel", Tag::Byte(self.pierces as i8)),
+            ("SoundEvent", Tag::String(format!("minecraft:{}", self.sound()))),
+            ("LeftOwner", yes(self.clear)),
+            ("HasBeenShot", yes(true)),
+        ] {
+            f.push((k.to_owned(), v));
+        }
+        things::item_field(f, "item", &self.what.stack.to_raw());
+        things::item_field(f, "weapon", &self.what.weapon.to_raw());
+        f.extend(self.owner().1.or_else(|| who.uuid(self.owner)).map(|u| ("Owner".to_owned(), crate::script::uuid_tag(u))));
+        match self.kind {
+            Kind::Trident => f.push(("DealtDamage".to_owned(), yes(self.spent))),
+            Kind::Spectral => f.push(("Duration".to_owned(), Tag::Int(self.glow))),
+            Kind::Arrow => {}
+        }
+        if self.lit > 0 {
+            f.retain(|(k, _)| k != "Fire");
+            f.push(("Fire".to_owned(), Tag::Short(self.lit.min(32_767) as i16)));
+        }
+        if let Some(e) = self.what.effect {
+            f.push(("titan_effect".to_owned(), Tag::List(vec![Tag::Int(e.id.into()), Tag::Int(e.amplifier.into()), Tag::Int(e.ticks)])));
+        }
+    }
+
+    fn read(&mut self, _: &Shared, who: &Names, t: &Tag) {
+        let number = |k: &str| things::int(t, k).unwrap_or(0);
+        self.age = number("life").max(0) as u32;
+        self.stuck = things::yes(t, "inGround").then(|| t.get("inBlockState").map_or(0, |b| crate::anvil::States::get().lookup(b)));
+        self.shakes = number("shake") as u8;
+        self.what.pickup = match number("pickup") {
+            1 => Pickup::Anyone,
+            2 => Pickup::Creative,
+            _ => Pickup::Nobody,
+        };
+        self.what.base = things::double(t, "damage").unwrap_or(2.0);
+        self.what.critical = things::yes(t, "crit");
+        self.pierces = number("PierceLevel").clamp(0, 127);
+        self.what.bolt = t.get("SoundEvent").and_then(Tag::as_str).is_some_and(|s| s.ends_with("item.crossbow.hit"));
+        self.clear = things::yes(t, "LeftOwner");
+        let usual = || Stack::new(crate::drops::item_named(self.kind.name()).unwrap_or(0), 1);
+        self.what.stack = things::item(t, "item").map_or_else(usual, |s| Stack::from_raw(&s));
+        self.what.weapon = things::item(t, "weapon").map_or(Stack::EMPTY, |s| Stack::from_raw(&s));
+        (self.owner, self.owned) = who.owner(t, "Owner");
+        self.what.owner = self.owner;
+        self.what.by = who.player(self.owner).map(|u| (u, self.owner));
+        self.spent = things::yes(t, "DealtDamage");
+        self.glow = things::int(t, "Duration").unwrap_or(200);
+        self.lit = number("Fire").max(0) as u32;
+        self.loyalty = if self.kind == Kind::Trident { crate::enchant::level(&self.what.stack, "loyalty") } else { 0 };
+        self.what.effect = t.get("titan_effect").and_then(Tag::as_list).and_then(|l| match l.iter().filter_map(crate::script::snbt::number).map(|n| n as i32).collect::<Vec<_>>()[..] {
+            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks }),
+            _ => None,
+        });
+        if self.core.rot == (0.0, 0.0) && length(self.core.vel) > 1.0e-6 {
+            self.core.rot = turned(self.core.vel);
+        }
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.append(&mut self.data());
+        u8::from(self.lit > 0)
+    }
+}
+
+impl Keeper for std::sync::Mutex<Vec<Arrow>> {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        let Some(kind) = Kind::named(kind) else { return false };
+        let what = Launch::of(Stack::EMPTY, core.pos, core.vel);
+        let mut t = Arrow { core, kind, owner: 0, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces: 0, been: Vec::new(), lit: 0, clear: false, loyalty: 0, spent: false, returning: false, what };
+        if set(&mut t) {
+            self.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+        }
+        true
     }
 }
 

@@ -1071,14 +1071,14 @@ impl Props {
                 return p.rider.iter().map(|r| r.1).chain(riders(&list, vehicle)).collect();
             }
         }
-        shared.mobs.riders(vehicle).unwrap_or_default()
+        shared.mobs.riders(vehicle).or_else(|| crate::things::seen_one(shared, vehicle).map(|t| t.riders)).unwrap_or_default()
     }
 
     /// Tells everyone near who rides `vehicle` now.
     fn tell_riders(&self, shared: &Shared, vehicle: i32) {
         let mine: Vec<i32> = riders(&self.list(), vehicle);
         // (A creature keeps count of what it carries, and tells of it itself.)
-        if !shared.mobs.carry_props(shared, vehicle, mine) {
+        if !shared.mobs.carry_props(shared, vehicle, mine.clone()) && !shared.vehicles.carry_props(shared, vehicle, mine) {
             let passengers = self.on(shared, vehicle);
             shared.players.broadcast(frame(&SetPassengers { vehicle, passengers }));
         }
@@ -1736,7 +1736,10 @@ impl Props {
                 }
             }
         }
-        let tops: HashMap<i32, V3> = from_mobs.into_iter().filter_map(|v| shared.mobs.seen_one(v).map(|m| (v, (m.pos.0, m.pos.1 + m.size.1, m.pos.2)))).collect();
+        let tops: HashMap<i32, V3> = from_mobs.into_iter().filter_map(|v| {
+            let on = shared.mobs.seen_one(v).map(|m| (m.pos, m.size.1)).or_else(|| crate::things::seen_one(shared, v).map(|t| (t.pos, 0.1875)));
+            on.map(|(pos, up)| (v, (pos.0, pos.1 + up, pos.2)))
+        }).collect();
         let mut list = self.list();
         let mut crossed = Vec::new();
         for (id, v) in pairs {
@@ -2079,7 +2082,7 @@ mod tests {
     fn lying(shared: &Shared) -> Vec<String> {
         let mut out: Vec<String> = shared.drops.seen().into_iter().filter_map(|(id, ..)| {
             let s = shared.drops.stack(id)?;
-            shared.drops.remove(&shared.players, id);
+            crate::things::remove(shared, id);
             Some(crate::drops::item_name(crate::container::item_of(&s)?)?.to_owned())
         }).collect();
         out.sort();

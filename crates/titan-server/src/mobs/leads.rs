@@ -1,10 +1,11 @@
 //! Leads: creatures held by players, tied to fences and to one another
 //! (after the game's `Leashable` and `LeashFenceKnotEntity`).
 //!
-//! What a creature is tied to is kept with it. The knot on a fence is there
+//! Boats go on leads as creatures do. What one is tied to is kept with it. The knot on a fence is there
 //! only while something is tied to it, so it is never saved by itself.
 
 use super::*;
+use crate::vehicles::Vehicle;
 use std::collections::HashMap;
 use titan_protocol::packets::play::{SetEntityLink, SpawnObject};
 
@@ -20,7 +21,7 @@ const WAITS: u8 = 100;
 
 /// The other end of a lead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum End {
+pub enum End {
     /// A player or creature.
     Being(Uuid),
     /// The knot on a fence.
@@ -45,7 +46,7 @@ impl End {
     }
 
     /// As the game saves it.
-    pub(super) fn to_game(self) -> crate::nbt::Tag {
+    pub fn to_game(self) -> crate::nbt::Tag {
         use crate::nbt::Tag;
         match self {
             End::Being(id) => {
@@ -56,7 +57,7 @@ impl End {
         }
     }
 
-    pub(super) fn from_game(tag: &crate::nbt::Tag) -> Option<Self> {
+    pub fn from_game(tag: &crate::nbt::Tag) -> Option<Self> {
         use crate::nbt::Tag;
         match (tag, tag.get("UUID")) {
             (Tag::IntArray(p), _) if p.len() == 3 => Some(End::Fence((p[0], p[1], p[2]))),
@@ -68,8 +69,8 @@ impl End {
 
 /// The lead a creature is on.
 #[derive(Clone, Debug)]
-pub(super) struct Lead {
-    pub(super) to: End,
+pub struct Lead {
+    pub to: End,
     /// How the pull of it turns the creature.
     spin: f64,
     /// Ticks it has waited for the other end since it was loaded; none once that was found.
@@ -78,7 +79,7 @@ pub(super) struct Lead {
 
 impl Lead {
     /// One read from a file: the other end is still to be found.
-    pub(super) fn kept(to: End) -> Self {
+    pub fn kept(to: End) -> Self {
         Self { to, spin: 0.0, waited: Some(0) }
     }
 }
@@ -151,6 +152,16 @@ fn apart(a: V3, a_height: f64, b: V3, b_height: f64) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 + a_height / 2.0 - b.1 - b_height / 2.0).powi(2) + (a.2 - b.2).powi(2)).sqrt()
 }
 
+/// Something on a lead, as the pull of it goes.
+struct Towed {
+    pos: V3,
+    size: (f64, f64),
+    yaw: f32,
+    slack: (f64, f64),
+    four: bool,
+    moved: V3,
+}
+
 fn slack(m: &Mob) -> (f64, f64) {
     if matches!(m.kind, Kind::Ghast | Kind::HappyGhast) { GHAST_SLACK } else { SLACK }
 }
@@ -204,19 +215,19 @@ fn turned(p: V3, yaw: f64) -> V3 {
 
 /// The pull of a taut lead on a creature: what it adds to its speed and its turning
 /// (`checkElasticInteractions`). None where it hangs slack.
-fn pull(m: &Mob, holder: &Holder, moved: V3) -> Option<(V3, f64)> {
+fn pull(m: &Towed, holder: &Holder) -> Option<(V3, f64)> {
     const ONE: ([V3; 1], [V3; 1]) = ([(0.0, 0.5, 0.5)], [(0.0, 0.5, 0.0)]);
     const FOUR: [V3; 4] = [(-0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (0.5, 0.5, 0.5)];
-    let four = holder.four && held_by_four(m.kind);
+    let four = holder.four && m.four;
     let (on_it, on_holder): (&[V3], &[V3]) = if four { (&FOUR, &FOUR) } else { (&ONE.0, &ONE.1) };
-    let (width, height) = size_of(m);
+    let ((width, height), moved) = (m.size, m.moved);
     let (mut force, mut turn, mut taut) = ((0.0, 0.0, 0.0), 0.0, false);
     for (a, b) in on_it.iter().zip(on_holder) {
         let lever = turned((a.0 * width, a.1 * height, a.2 * width), f64::from(m.yaw));
         let hand = turned((b.0 * holder.size.0, b.1 * holder.size.1, b.2 * holder.size.0), f64::from(holder.yaw));
         let d = (holder.pos.0 + hand.0 - m.pos.0 - lever.0, holder.pos.1 + hand.1 - m.pos.1 - lever.1, holder.pos.2 + hand.2 - m.pos.2 - lever.2);
         let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
-        let past = far - slack(m).0;
+        let past = far - m.slack.0;
         if past < 0.0 {
             continue;
         }
@@ -239,7 +250,8 @@ fn pull(m: &Mob, holder: &Holder, moved: V3) -> Option<(V3, f64)> {
 
 /// Once a tick, before the creatures have their turns: leads pull, lead, and break.
 pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: i64) {
-    if knots.at.is_empty() && !list.iter().any(|m| m.view.lead.is_some()) {
+    let boats = shared.vehicles.list().iter().any(|v| v.lead.is_some());
+    if knots.at.is_empty() && !boats && !list.iter().any(|m| m.view.lead.is_some()) {
         knots.players.clear();
         return;
     }
@@ -252,6 +264,14 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
         }
     }
     let mut held: HashMap<End, Option<Holder>> = list.iter().filter_map(|m| m.view.lead.as_ref()).map(|l| (l.to, None)).collect();
+    if boats {
+        held.extend(shared.vehicles.list().iter().filter_map(|v| v.lead.as_ref()).map(|l| (l.to, None)));
+    }
+    for v in shared.vehicles.list().iter().filter(|v| v.is_boat()) {
+        if let Some(h) = held.get_mut(&End::Being(v.uuid)) {
+            *h = Some(Holder { id: v.id, pos: v.pos, size: BOAT, yaw: v.rot.0, moved: v.vel, four: false });
+        }
+    }
     let moved = |m: &Mob| if m.view.started && !m.marks.has(NO_AI) { (m.pos.0 - m.view.last.0, m.pos.1 - m.view.last.1, m.pos.2 - m.view.last.2) } else { (0.0, 0.0, 0.0) };
     for m in list.iter().filter(|m| m.dead == 0) {
         if let Some(h) = held.get_mut(&End::Being(m.uuid)) {
@@ -301,7 +321,7 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
         }
         let its = moved(m);
         let mut spin = lead.spin;
-        let pulled = (far > taut - holder.size.0 - size_of(m).0).then(|| pull(m, &holder, its)).flatten();
+        let pulled = (far > taut - holder.size.0 - size_of(m).0).then(|| pull(&Towed { pos: m.pos, size: size_of(m), yaw: m.yaw, slack: slack(m), four: held_by_four(m.kind), moved: its }, &holder)).flatten();
         m.view.tow = None;
         if let Some((force, turn)) = pulled {
             m.vel = (m.vel.0 + force.0, m.vel.1 + force.1, m.vel.2 + force.2);
@@ -326,11 +346,93 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
             lead.spin = if spin.abs() < 1.0e-3 { 0.0 } else { spin };
         }
     }
+    if boats {
+        for v in shared.vehicles.list().iter_mut() {
+            tow(shared, v, &held, knots, &mut used, drops);
+        }
+    }
     let loose: Vec<i32> = knots.at.iter().filter(|(p, _)| !used.contains(p)).map(|(_, k)| k.0).collect();
     if !loose.is_empty() {
         knots.at.retain(|p, _| used.contains(p));
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: loose }));
     }
+}
+
+/// How big a boat is.
+const BOAT: (f64, f64) = (1.375, 0.5625);
+
+/// A boat on a lead is pulled along, or breaks loose.
+fn tow(shared: &Shared, v: &mut Vehicle, held: &HashMap<End, Option<Holder>>, knots: &mut Knots, used: &mut std::collections::HashSet<Pos>, drops: bool) {
+    let Some(lead) = v.lead.clone() else { return };
+    let holder = match lead.to {
+        End::Fence(pos) => Some(Holder { id: knots.tie(shared, pos), pos: knot_spot(pos), size: KNOT_SIZE, yaw: 0.0, moved: (0.0, 0.0, 0.0), four: false }),
+        to => held.get(&to).copied().flatten(),
+    };
+    let Some(holder) = holder else {
+        match lead.waited {
+            Some(n) if n < WAITS => v.lead = Some(Lead { waited: Some(n + 1), ..lead }),
+            _ => let_go(shared, v, drops || lead.waited.is_some()),
+        }
+        return;
+    };
+    if v.held_by != Some(holder.id) {
+        moor(shared, v, lead.to, holder.id);
+    }
+    let far = apart(v.pos, BOAT.1, holder.pos, holder.size.1);
+    if far > SLACK.1 {
+        hears(shared, "item.lead.break", holder.pos);
+        let_go(shared, v, true);
+        return;
+    }
+    if let End::Fence(pos) = lead.to {
+        used.insert(pos);
+    }
+    if v.steered() || !v.awake(shared) {
+        return;
+    }
+    let mut spin = lead.spin;
+    let towed = Towed { pos: v.pos, size: BOAT, yaw: v.rot.0, slack: SLACK, four: true, moved: v.vel };
+    if let Some((force, turn)) = (far > SLACK.0 - holder.size.0 - BOAT.0).then(|| pull(&towed, &holder)).flatten() {
+        v.vel = (v.vel.0 + force.0, v.vel.1 + force.1, v.vel.2 + force.2);
+        v.stir();
+        spin += turn;
+    }
+    if spin.abs() > 0.01 {
+        v.rot.0 = crate::script::wrap(v.rot.0 - spin as f32);
+        v.turned();
+        v.stir();
+    }
+    spin *= if v.on_ground { 0.546 } else { 0.8 };
+    if let Some(lead) = &mut v.lead {
+        lead.spin = if spin.abs() < 1.0e-3 { 0.0 } else { spin };
+    }
+}
+
+fn moor(shared: &Shared, v: &mut Vehicle, to: End, holder: i32) {
+    v.lead = Some(Lead { to, spin: 0.0, waited: None });
+    v.held_by = Some(holder);
+    shared.players.broadcast(frame(&SetEntityLink { entity: v.id, holder: Some(holder) }));
+}
+
+fn let_go(shared: &Shared, v: &mut Vehicle, drops: bool) {
+    if v.lead.take().is_none() {
+        return;
+    }
+    v.held_by = None;
+    shared.players.broadcast(frame(&SetEntityLink { entity: v.id, holder: None }));
+    if let Some(item) = crate::drops::item_named("lead").filter(|_| drops) {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), v.pos, crate::drops::stack_of(item, 1));
+    }
+}
+
+/// Boats tied to one end are tied to another, those within reach of it. Whether any was.
+fn moor_all(shared: &Shared, from: End, (to, id): (End, i32), spot: V3, height: f64) -> bool {
+    let mut any = false;
+    for v in shared.vehicles.list().iter_mut().filter(|v| v.id != id && v.lead.as_ref().is_some_and(|l| l.to == from) && apart(v.pos, BOAT.1, spot, height) <= SLACK.1) {
+        moor(shared, v, to, id);
+        any = true;
+    }
+    any
 }
 
 /// A knot comes off its fence, and all that is tied to it is free.
@@ -340,6 +442,9 @@ fn untie(shared: &Shared, list: &mut [Mob], knots: &mut Knots, pos: Pos) {
     let drops = shared.rules.on(crate::gamerules::rule::ENTITY_DROPS);
     for m in list.iter_mut().filter(|m| m.view.lead.as_ref().is_some_and(|l| l.to == End::Fence(pos))) {
         take_off(shared, m, drops);
+    }
+    for v in shared.vehicles.list().iter_mut().filter(|v| v.lead.as_ref().is_some_and(|l| l.to == End::Fence(pos))) {
+        let_go(shared, v, drops);
     }
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
 }
@@ -366,19 +471,19 @@ pub(super) fn tie_together(shared: &Shared, m: &mut Mob, to: &Mob) {
 }
 
 /// The packets that show who is on whose lead, for a player arriving.
-pub(super) fn links(state: &State, players: &crate::players::Players, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
+pub(super) fn links(state: &State, players: &crate::players::Players, boats: &[(i32, Uuid)], out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
     for m in state.list.iter().filter(|m| m.dead == 0) {
-        if let Some(holder) = holder_id(state, players, m) {
+        if let Some(holder) = holder_id(state, players, boats, m) {
             titan_protocol::encode_typed(out, &SetEntityLink { entity: m.id, holder: Some(holder) })?;
         }
     }
     Ok(())
 }
 
-fn holder_id(state: &State, players: &crate::players::Players, m: &Mob) -> Option<i32> {
+fn holder_id(state: &State, players: &crate::players::Players, boats: &[(i32, Uuid)], m: &Mob) -> Option<i32> {
     match m.view.lead.as_ref()?.to {
         End::Fence(pos) => state.knots.at.get(&pos).map(|k| k.0),
-        End::Being(id) => state.list.iter().find(|o| o.uuid == id && o.dead == 0).map(|o| o.id).or_else(|| players.entity_id_of(id)),
+        End::Being(id) => state.list.iter().find(|o| o.uuid == id && o.dead == 0).map(|o| o.id).or_else(|| players.entity_id_of(id)).or_else(|| boats.iter().find(|b| b.1 == id).map(|b| b.0)),
     }
 }
 
@@ -386,7 +491,10 @@ impl Mobs {
     /// Who or what holds a creature's lead, by entity id.
     pub fn leasher(&self, shared: &Shared, id: i32) -> Option<i32> {
         let state = self.state();
-        holder_id(&state, &shared.players, state.list.iter().find(|m| m.id == id)?)
+        let Some(m) = state.list.iter().find(|m| m.id == id) else {
+            return shared.vehicles.list().iter().find(|v| v.id == id).and_then(|v| v.held_by);
+        };
+        holder_id(&state, &shared.players, &shared.vehicles.boats(), m)
     }
 
     /// A player who may be holding leads clicks a fence: what they lead is tied to it
@@ -400,6 +508,10 @@ impl Mobs {
             let knot = knots.tie(shared, pos);
             put_on(shared, m, End::Fence(pos), knot);
             any = true;
+        }
+        if shared.vehicles.list().iter().any(|v| v.lead.as_ref().is_some_and(|l| l.to == End::Being(who))) {
+            let knot = knots.tie(shared, pos);
+            any |= moor_all(shared, End::Being(who), (End::Fence(pos), knot), spot, KNOT_SIZE.1);
         }
         if any {
             hears(shared, "item.lead.tied", spot);
@@ -434,19 +546,23 @@ impl Mobs {
                 put_on(shared, m, there, target);
                 any = true;
             }
+            any |= moor_all(shared, me, (there, target), spot, KNOT_SIZE.1);
             // With nothing to tie, they take what is tied there.
             if !any && !sneaking {
                 for m in list.iter_mut().filter(|m| m.dead == 0 && on_lead_of(m, there) && reaches(m, at, 1.8)) {
                     put_on(shared, m, me, entity);
                     any = true;
                 }
+                any |= moor_all(shared, there, (me, entity), at, 1.8);
             }
             if any {
                 hears(shared, "item.lead.tied", spot);
             }
             return Some(Used::Done);
         }
-        let i = list.iter().position(|m| m.id == target && m.dead == 0)?;
+        let Some(i) = list.iter().position(|m| m.id == target && m.dead == 0) else {
+            return use_on_boat(shared, list, (who, entity, at), (creative, sneaking), held, target);
+        };
         let (uuid, pos, height) = (list[i].uuid, list[i].pos, size_of(&list[i]).1);
         let this = End::Being(uuid);
         // Sneaking, whatever they lead is tied to this one instead.
@@ -456,6 +572,7 @@ impl Mobs {
                 put_on(shared, m, this, target);
                 any = true;
             }
+            any |= moor_all(shared, me, (this, target), pos, height);
             if any {
                 hears(shared, "item.lead.tied", pos);
                 return Some(Used::Done);
@@ -465,6 +582,10 @@ impl Mobs {
             let mut any = false;
             for m in list.iter_mut().filter(|m| m.view.lead.is_some() && (m.id == target || on_lead_of(m, this))) {
                 take_off(shared, m, true);
+                any = true;
+            }
+            for v in shared.vehicles.list().iter_mut().filter(|v| v.lead.as_ref().is_some_and(|l| l.to == this)) {
+                let_go(shared, v, true);
                 any = true;
             }
             if any {
@@ -487,6 +608,54 @@ impl Mobs {
         }
         None
     }
+}
+
+/// The same where a boat is clicked.
+fn use_on_boat(shared: &Shared, list: &mut [Mob], (who, entity, at): (Uuid, i32, V3), (creative, sneaking): (bool, bool), held: Option<&str>, target: i32) -> Option<Used> {
+    let me = End::Being(who);
+    let (uuid, pos, led) = shared.vehicles.list().iter().find(|v| v.id == target && v.is_boat()).map(|v| (v.uuid, v.pos, v.lead.as_ref().map(|l| l.to)))?;
+    let this = End::Being(uuid);
+    if sneaking {
+        let mut any = moor_all(shared, me, (this, target), pos, BOAT.1);
+        for m in list.iter_mut().filter(|m| m.dead == 0 && on_lead_of(m, me) && reaches(m, pos, BOAT.1)) {
+            put_on(shared, m, this, target);
+            any = true;
+        }
+        if any {
+            hears(shared, "item.lead.tied", pos);
+            return Some(Used::Done);
+        }
+    }
+    if held == Some("shears") {
+        let mut any = false;
+        for m in list.iter_mut().filter(|m| on_lead_of(m, this)) {
+            take_off(shared, m, true);
+            any = true;
+        }
+        for v in shared.vehicles.list().iter_mut().filter(|v| v.lead.as_ref().is_some_and(|l| v.id == target || l.to == this)) {
+            let_go(shared, v, true);
+            any = true;
+        }
+        if any {
+            shears(shared, pos);
+            return Some(Used::Shears);
+        }
+    }
+    let mut boats = shared.vehicles.list();
+    let v = boats.iter_mut().find(|v| v.id == target)?;
+    if led == Some(me) {
+        let_go(shared, v, !creative);
+        hears(shared, "item.lead.untied", pos);
+        return Some(Used::Done);
+    }
+    let by_player = matches!(led, Some(End::Being(id)) if shared.players.entity_id_of(id).is_some());
+    if held == Some("lead") && !by_player && apart(pos, BOAT.1, at, 1.8) <= SLACK.1 {
+        let_go(shared, v, true);
+        moor(shared, v, me, entity);
+        hears(shared, "item.lead.tied", pos);
+        return Some(Used::Lead);
+    }
+    None
 }
 
 fn shears(shared: &Shared, at: V3) {
@@ -582,6 +751,41 @@ mod tests {
         assert_eq!(click(false, Some("lead"), pig), Some(Used::Lead));
         assert_eq!(click(false, None, pig), Some(Used::Done));
         assert_eq!(shared.mobs.leasher(&shared, pig), None);
+    }
+
+    #[test]
+    fn a_boat_is_led_tied_up_and_cut_loose() {
+        let shared = flat();
+        let me = Uuid::from_u128(77);
+        let slot = shared.players.reserve(me, "Ann", 99).unwrap();
+        let _ = slot.announce();
+        let stand = |x: f64| slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((x, -60.0, 0.5)), rotation: None, on_ground: true });
+        stand(0.5);
+        let who = |x: f64| (me, slot.entity_id(), (x, -60.0, 0.5));
+        assert!(shared.vehicles.launch(&shared, "oak_boat", None, (4.5, -60.0, 0.5), 0.0));
+        let boat = shared.vehicles.list()[0].id;
+        let click = |x: f64, sneaking, held, id| shared.mobs.use_lead(&shared, who(x), (false, sneaking), held, id);
+        assert_eq!(click(0.5, false, Some("lead"), boat), Some(Used::Lead));
+        assert_eq!(shared.mobs.leasher(&shared, boat), Some(slot.entity_id()));
+        // It is dragged along.
+        stand(-6.0);
+        for _ in 0..60 {
+            run(&shared, 1);
+            shared.vehicles.tick(&shared);
+        }
+        let at = shared.vehicles.list()[0].pos;
+        assert!(at.0 < 1.5, "{at:?}");
+        // Onto a fence, a cow onto it, and all cut loose.
+        shared.edit_block((0, -60, 3), shared.world.blocks().parse_state("oak_fence").unwrap()).unwrap();
+        assert!(shared.mobs.tie_to_fence(&shared, me, (0, -60, 3)));
+        run(&shared, 1);
+        assert_eq!(shared.mobs.state().knots.at.len(), 1);
+        let cow = add(&shared, "cow", (at.0, -60.0, 3.5));
+        assert_eq!(click(at.0, false, Some("lead"), cow), Some(Used::Lead));
+        assert_eq!(click(at.0, true, None, boat), Some(Used::Done));
+        assert_eq!(shared.mobs.leasher(&shared, cow), Some(boat));
+        assert_eq!(click(at.0, false, Some("shears"), boat), Some(Used::Shears));
+        assert_eq!((shared.mobs.leasher(&shared, cow), shared.mobs.leasher(&shared, boat)), (None, None));
     }
 
     #[test]

@@ -59,26 +59,9 @@ fn perform(shared: &Arc<Shared>, at: Cell, way: Cell) -> bool {
     if c.last == now {
         return false;
     }
-    let mut success = 0;
-    let mut said = None;
-    if c.command.eq_ignore_ascii_case("Searge") {
-        success = 1;
-        said = Some("#itzlipofutzli".to_owned());
-    } else if !c.command.trim().is_empty() && shared.rules.on(crate::gamerules::rule::COMMAND_BLOCKS_WORK) {
-        let mut src = Source::server(shared, c.name.as_deref().unwrap_or("@"));
-        src.pos = middle(at);
-        // Facing the way it points, level.
-        src.rot = (match way { (0, _, 1) => 0.0, (-1, _, 0) => 90.0, (0, _, -1) => 180.0, (1, _, 0) => -90.0, _ => 0.0 }, 0.0);
-        src.level = 2;
-        let out = super::run(&src, &c.command);
-        success = out.successes();
-        said = out.lines.last().map(|l| titan_protocol::text::strip_codes(l.trim_start_matches("! ")));
-        if shared.rules.on(crate::gamerules::rule::COMMAND_BLOCK_OUTPUT) && success > 0 {
-            if let Some(line) = &said {
-                crate::commands::tell_operators(shared, &src.name, line, None);
-            }
-        }
-    }
+    // Facing the way it points, level.
+    let yaw = match way { (0, _, 1) => 0.0, (-1, _, 0) => 90.0, (0, _, -1) => 180.0, (1, _, 0) => -90.0, _ => 0.0 };
+    let (success, said) = say(shared, c.name.as_deref().unwrap_or("@"), &c.command, middle(at), yaw);
     kept.with_command(at, |c| {
         c.success = success;
         c.last = now;
@@ -88,6 +71,35 @@ fn perform(shared: &Arc<Shared>, at: Cell, way: Cell) -> bool {
     });
     shared.redstone.changed(at);
     true
+}
+
+/// Runs the command of a minecart with a command block, and says how often it worked.
+pub fn perform_cart(shared: &Arc<Shared>, at: super::V3, yaw: f32, command: &str) -> i32 {
+    say(shared, "@", command, at, yaw).0
+}
+
+/// Runs a command as a command block does: how often it worked, and what it had to say.
+fn say(shared: &Arc<Shared>, name: &str, command: &str, at: super::V3, yaw: f32) -> (i32, Option<String>) {
+    let mut success = 0;
+    let mut said = None;
+    if command.eq_ignore_ascii_case("Searge") {
+        success = 1;
+        said = Some("#itzlipofutzli".to_owned());
+    } else if !command.trim().is_empty() && shared.rules.on(crate::gamerules::rule::COMMAND_BLOCKS_WORK) {
+        let mut src = Source::server(shared, name);
+        src.pos = at;
+        src.rot = (yaw, 0.0);
+        src.level = 2;
+        let out = super::run(&src, command);
+        success = out.successes();
+        said = out.lines.last().map(|l| titan_protocol::text::strip_codes(l.trim_start_matches("! ")));
+        if shared.rules.on(crate::gamerules::rule::COMMAND_BLOCK_OUTPUT) && success > 0 {
+            if let Some(line) = &said {
+                crate::commands::tell_operators(shared, &src.name, line, None);
+            }
+        }
+    }
+    (success, said)
 }
 
 /// The time of day where the server is, as far as it knows: by UTC.

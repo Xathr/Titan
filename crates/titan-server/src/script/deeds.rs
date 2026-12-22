@@ -43,7 +43,7 @@ pub fn tag(src: &Source, r: &mut Reader<'_>) -> Deed {
             }
             new
         }).unwrap_or(false),
-        Who::Item => false,
+        Who::Thing => crate::things::tag(&b.home(src), b.id, name, add),
     }).count();
     match (changed, add) {
         (0, true) => Err("! Target either already has the tag or has too many tags".to_owned()),
@@ -96,7 +96,23 @@ fn send(src: &Source, b: &Being, to: V3, rot: Option<(f32, f32)>) {
         Who::Prop => {
             home.props.move_to(&home, b.id, to, rot);
         }
-        Who::Item => home.drops.move_to(&home.players, b.id, to),
+        Who::Thing if b.dim != there.dim => {
+            if let (Some(mut nbt), Some(kind)) = (crate::things::nbt_of(&home, b.id), crate::things::named(b.kind)) {
+                if let Some((store, _)) = home.vehicles.storage(b.id) {
+                    // (What it holds goes with it.)
+                    home.world.entities().set_chest(store, Vec::new());
+                }
+                crate::things::remove(&home, b.id);
+                if let Tag::Compound(f) = &mut nbt {
+                    f.retain(|(k, _)| k != "Pos" && (k != "Rotation" || rot.is_none()));
+                    f.extend(rot.map(|r| ("Rotation".to_owned(), Tag::List(vec![Tag::Float(r.0), Tag::Float(r.1)]))));
+                }
+                crate::things::summon(there, kind, to, &nbt);
+            }
+        }
+        Who::Thing => {
+            crate::things::move_to(&home, b.id, to, rot);
+        }
     }
 }
 
@@ -173,7 +189,9 @@ pub fn kill(src: &Source, r: &mut Reader<'_>) -> Deed {
             Who::Prop => {
                 home.props.remove(&home, b.id);
             }
-            Who::Item => home.drops.remove(&home.players, b.id),
+            Who::Thing => {
+                crate::things::remove(&home, b.id);
+            }
         }
     }
     Ok(count(&who, format!("Killed {}", whom(&who))))
@@ -454,7 +472,8 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
             }
             let seated = match b.who {
                 Who::Player if on.who == Who::Prop => home.props.seat(&home, (b.uuid, b.id), on.id),
-                Who::Prop if matches!(on.who, Who::Creature | Who::Prop) => home.props.mount(&home, b.id, on.id),
+                Who::Prop if matches!(on.who, Who::Creature | Who::Prop | Who::Thing) => home.props.mount(&home, b.id, on.id),
+                Who::Player | Who::Creature if on.who == Who::Thing => home.vehicles.seat(&home, (b.id, (b.who == Who::Player).then_some(b.uuid)), on.id),
                 Who::Player => home.mobs.seat(&home, Some((b.uuid, b.id)), None, on.id),
                 Who::Creature => home.mobs.seat(&home, None, Some(b.id), on.id),
                 _ => false,
@@ -466,7 +485,7 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
             let off = match b.who {
                 Who::Player => home.mobs.dismount(&home, b.uuid).is_some() || home.vehicles.dismount(&home, b.uuid).is_some() || home.props.dismount(&home, b.uuid).is_some(),
                 Who::Prop => home.props.climb_down(&home, b.id),
-                _ => home.mobs.unseat(&home, b.id),
+                _ => home.vehicles.unseat(&home, b.id) || home.mobs.unseat(&home, b.id),
             };
             if off { Ok((1, format!("{} stopped riding", b.name))) } else { Err(format!("! {} is not riding any vehicle", b.name)) }
         }
@@ -855,14 +874,17 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
         return super::select::again(src, uuid).ok_or_else(|| "! It could not be made".to_owned());
     }
     let placed = crate::props::Kind::named(kind);
-    if placed.is_none() && crate::mobs::entity_type_of(kind).is_none() {
-        return Err(format!("! Titan cannot make a {kind} (creatures, armor stands, frames, paintings, displays, interactions and markers, by the game's name, e.g. zombie)"));
+    let loose = crate::things::named(kind);
+    if placed.is_none() && loose.is_none() && crate::mobs::entity_type_of(kind).is_none() {
+        return Err(format!("! Titan cannot make a {kind} (creatures, items, orbs, projectiles, TNT, falling blocks, minecarts, boats, armor stands, frames, paintings, displays, interactions and markers, by the game's name, e.g. zombie)"));
     }
     // What the text of a display or a name stands for is told now, for whoever runs this.
     let nbt = nbt.map(|t| words_of(src, t)).transpose()?;
-    let id = match placed {
-        Some(k) => shared.props.summon(shared, k, at, nbt.as_ref().unwrap_or(&Tag::Compound(Vec::new()))),
-        None => shared.mobs.summon_with(shared, kind, at, nbt.as_ref()).ok_or("! It could not be made")?,
+    let empty = Tag::Compound(Vec::new());
+    let id = match (placed, loose) {
+        (Some(k), _) => shared.props.summon(shared, k, at, nbt.as_ref().unwrap_or(&empty)),
+        (_, Some(k)) => crate::things::summon(shared, k, at, nbt.as_ref().unwrap_or(&empty)).ok_or("! It could not be made")?,
+        _ => shared.mobs.summon_with(shared, kind, at, nbt.as_ref()).ok_or("! It could not be made")?,
     };
     // Those that ride it, and those that ride them.
     for t in nbt.as_ref().and_then(|t| t.get("Passengers")).and_then(Tag::as_list).unwrap_or(&[]) {
@@ -870,6 +892,7 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
         if let Ok(on) = make(src, kind, at, Some(t)) {
             match on.who {
                 Who::Prop => { shared.props.mount(shared, on.id, id); }
+                Who::Creature if loose.is_some() => { shared.vehicles.seat(shared, (on.id, None), id); }
                 Who::Creature if placed.is_none() => { shared.mobs.seat(shared, None, Some(on.id), id); }
                 _ => {}
             }
@@ -1020,8 +1043,10 @@ pub fn stacks_of(src: &Source, b: &Being) -> Stacks {
             let slots = if b.kind == "armor_stand" { (0..6).map(|i| (300 + i, i)).collect() } else { vec![(0, 0), (300, 0)] };
             out.extend(slots.into_iter().map(|(at, i)| (at, home.props.stack(b.id, i))).filter(|(_, s)| crate::drops::count_of(s) > 0));
         }
-        Who::Item => {
-            out.extend(home.drops.stack(b.id).map(|s| (300, s)));
+        Who::Thing if b.kind == "item" => out.extend(home.drops.stack(b.id).map(|s| (300, s))),
+        Who::Thing => {
+            let kept = home.vehicles.storage(b.id).and_then(|s| home.world.entities().chest(s.0));
+            out.extend(kept.into_iter().flatten().enumerate().filter(|(_, s)| crate::drops::count_of(s) > 0));
         }
         Who::Marker => {}
     }
@@ -1056,7 +1081,15 @@ fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
         (Who::Creature, 300..=307) => home.mobs.equip(&home, b.id, (slot - 300) as u8, if empty { None } else { crate::container::item_of(stack).and_then(crate::drops::item_name) }),
         (Who::Prop, 300..=305) if b.kind == "armor_stand" => home.props.set_stack(&home, b.id, slot - 300, if empty { &[0] } else { stack }),
         (Who::Prop, 0 | 300) if b.kind != "armor_stand" => home.props.set_stack(&home, b.id, 0, if empty { &[0] } else { stack }),
-        (Who::Item, 300) if !empty => home.drops.replace(&home.players, b.id, stack.to_vec()),
+        (Who::Thing, 0..=26) => {
+            let Some((store, _)) = home.vehicles.storage(b.id) else { return false };
+            let mut all = home.world.entities().chest(store).unwrap_or_default();
+            let Some(there) = all.get_mut(slot) else { return false };
+            *there = if empty { crate::blockentity::EMPTY.to_vec() } else { stack.to_vec() };
+            home.world.entities().set_chest(store, all);
+            true
+        }
+        (Who::Thing, 300) if !empty && b.kind == "item" => home.drops.replace(&home.players, b.id, stack.to_vec()),
         _ => false,
     }
 }

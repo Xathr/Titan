@@ -284,6 +284,56 @@ impl Mobs {
         true
     }
 
+    /// Every creature's entity id for now and its id for good.
+    pub fn names_now(&self) -> Vec<(i32, Uuid)> {
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.uuid)).collect()
+    }
+
+    /// A creature got into a vehicle, or out. False if it is not there, or rides something already.
+    pub fn set_mount(&self, id: i32, on: Option<i32>) -> bool {
+        self.with(id, |m| {
+            if on.is_some() && m.mount.is_some() {
+                return false;
+            }
+            (m.mount, m.vel, m.fall) = (on, (0.0, 0.0, 0.0), 0.0);
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    /// Which of these creatures still ride the vehicles they are said to.
+    pub fn mounted(&self, pairs: &[(i32, i32)]) -> Vec<i32> {
+        let state = self.state();
+        pairs.iter().filter(|(id, on)| state.list.iter().any(|m| m.id == *id && m.mount == Some(*on) && m.dead == 0)).map(|p| p.0).collect()
+    }
+
+    /// The creatures boats and minecarts push against, or take in.
+    pub fn near_vehicles(&self) -> Vec<crate::vehicles::Near> {
+        let state = self.state();
+        let grown = |m: &Mob| if m.baby > 0 { 0.5 } else { 1.0 };
+        let out = state.list.iter().filter(|m| m.dead == 0 && !matches!(m.kind, Kind::Bat | Kind::Vex)).map(|m| {
+            let rides = !matches!(m.kind, Kind::Wither | Kind::Warden);
+            crate::vehicles::Near {
+                id: m.id,
+                player: None,
+                pos: m.pos,
+                width: m.kind.attr().width * grown(m),
+                height: m.kind.attr().height * grown(m),
+                riding: m.mount.is_some(),
+                ridden: m.rider.is_some() || !m.passengers.is_empty(),
+                // (`cannot_be_pushed_onto_boats`)
+                boats: rides && !matches!(m.kind, Kind::ElderGuardian | Kind::Cod | Kind::Pufferfish | Kind::Salmon | Kind::TropicalFish | Kind::Dolphin | Kind::Squid | Kind::GlowSquid | Kind::Tadpole | Kind::Creaking | Kind::Nautilus | Kind::ZombieNautilus | Kind::SulfurCube),
+                carts: rides && m.kind != Kind::IronGolem,
+            }
+        });
+        out.collect()
+    }
+
+    /// The packets that show who is on whose lead, once all else has been shown.
+    pub fn lead_packets(&self, players: &crate::players::Players, boats: &[(i32, Uuid)], out: &mut Vec<u8>) {
+        let _ = leads::links(&self.state(), players, boats, out);
+    }
+
     /// Takes a creature off the one it rides.
     pub fn unseat(&self, shared: &Shared, id: i32) -> bool {
         let Some(Some(vehicle)) = self.with(id, |m| m.mount.take()) else { return false };

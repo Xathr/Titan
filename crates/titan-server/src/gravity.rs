@@ -1,43 +1,101 @@
 //! Sand, gravel and the other blocks that fall when nothing holds them up.
 //!
-//! A block that starts to fall is taken out of the world and shown to
-//! players as a falling block, which their own games move. When it would
-//! have reached the ground the server puts the block there.
+//! A block that starts to fall is taken out of the world and falls as an entity
+//! (`FallingBlockEntity`): it goes where the game's would, carries on past ledges, is thrown
+//! by explosions, and where it comes down it is a block again, or breaks if it cannot be.
 
-use titan_protocol::packets::play::{RemoveEntities, SpawnObject};
+use std::sync::Mutex;
 
+use titan_protocol::packets::play::{DataEntry, LevelEvent, RemoveEntities};
+
+use crate::nbt::Tag;
 use crate::players::frame;
 use crate::state::Shared;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 use crate::world::MIN_Y;
 
 type Pos = (i32, i32, i32);
 
-/// The falling block in the `minecraft:entity_type` registry.
-const FALLING_BLOCK: i32 = 52;
+const SIZE: (f64, f64) = (0.98, 0.98);
 
-/// A block on its way down: when it lands, its entity, where, what it is, and how far it fell.
-pub type Falling = (i64, i32, Pos, u16, i32);
+/// A block on its way down.
+pub struct Fall {
+    core: Core,
+    block: u16,
+    time: i32,
+    /// Whether it leaves an item when it cannot be put down, and whether it never is put down.
+    drops: bool,
+    cancelled: bool,
+    /// Whether it hurts what it lands on: so much for each block it fell, up to so much.
+    hurts: bool,
+    each: f32,
+    most: i32,
+    start: Pos,
+    /// What the block held.
+    data: Option<Tag>,
+}
+
+crate::things::has_core!(Fall);
+
+/// All of them in a dimension.
+#[derive(Default)]
+pub struct Falling(Mutex<Vec<Fall>>);
+
+impl Falling {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<Fall>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Dripstone and its like.
+fn spike(name: &str) -> bool {
+    matches!(name, "pointed_dripstone" | "sulfur_spike" | "icicle")
+}
 
 /// Whether a block of this name falls.
 pub fn falls(name: &str) -> bool {
-    matches!(name, "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" | "anvil" | "chipped_anvil" | "damaged_anvil" | "dragon_egg" | "pointed_dripstone") || name.ends_with("_concrete_powder")
+    matches!(name, "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" | "anvil" | "chipped_anvil" | "damaged_anvil" | "dragon_egg") || spike(name) || name.ends_with("_concrete_powder")
 }
 
-/// Whether a falling block passes through (and lands in place of) this block.
-fn open(shared: &Shared, pos: Pos) -> bool {
+/// Whether a block can be put where this one is.
+fn gives_way(shared: &Shared, state: u16) -> bool {
     let blocks = shared.world.blocks();
-    shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some() || crate::mobs::walk_through(blocks.name_of(s)))
+    let name = blocks.name_of(state);
+    blocks.is_air(state) || blocks.liquid_of(state).is_some() || name == "bubble_column" || name == "soul_fire" || (crate::building::replaceable(name) && (name != "snow" || blocks.property(state, "layers") == Some("1")))
 }
 
-/// How many ticks a block takes to fall `blocks` blocks, as the game moves it.
-fn fall_ticks(blocks: i32) -> i64 {
-    let (mut fallen, mut speed, mut ticks) = (0.0f64, 0.0f64, 0);
-    while fallen < f64::from(blocks) && ticks < 400 {
-        speed = (speed + 0.04) * 0.98;
-        fallen += speed;
-        ticks += 1;
+/// Whether a block falls into this one (`FallingBlock.isFree`).
+fn open(shared: &Shared, pos: Pos) -> bool {
+    shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| gives_way(shared, s))
+}
+
+/// The concrete a powder becomes, if there is water at it.
+fn hardened(shared: &Shared, pos: Pos, state: u16) -> Option<u16> {
+    let blocks = shared.world.blocks();
+    let hard = blocks.name_of(state).strip_suffix("_powder")?;
+    let wet = |s: u16| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+    let at = |d: Pos| shared.world.block_at_resident(pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
+    let touches = at((0, 0, 0)).is_some_and(wet) || [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].into_iter().any(|d| at(d).is_some_and(|s| wet(s) && !crate::physics::face_full(s, (-d.0, -d.1, -d.2))));
+    touches.then(|| blocks.state_of(hard)).flatten()
+}
+
+/// Concrete powder at `pos` hardens if there is water by it.
+pub fn harden(shared: &Shared, pos: Pos) {
+    if let Some(hard) = shared.world.block_at_resident(pos.0, pos.1, pos.2).and_then(|s| hardened(shared, pos, s)) {
+        let _ = shared.edit_block(pos, hard);
     }
-    ticks
+}
+
+/// Water has come to `pos`: powder round it hardens.
+pub fn wetted(shared: &Shared, pos: Pos) {
+    for d in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+        harden(shared, (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2));
+    }
+}
+
+/// A spike pointing down.
+pub fn hangs(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
+    spike(blocks.name_of(state)) && blocks.property(state, "vertical_direction") == Some("down")
 }
 
 /// Lets the block at `pos` fall if it is one that does and nothing is under it.
@@ -45,127 +103,278 @@ pub fn check(shared: &Shared, pos: Pos) {
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return };
     let blocks = shared.world.blocks();
     let name = blocks.name_of(state);
+    if spike(name) {
+        // One hanging down falls with nothing left holding it up, and all that hangs from it too.
+        let hangs = |s: u16| hangs(blocks, s);
+        let held = shared.world.block_at(pos.0, pos.1 + 1, pos.2).is_none_or(|s| hangs(s) || crate::physics::face_full(s, (0, -1, 0)));
+        if !hangs(state) || held {
+            return;
+        }
+        let mut at = pos;
+        while let Some(s) = shared.world.block_at(at.0, at.1, at.2).filter(|s| hangs(*s)) {
+            let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
+            let size = (1 + pos.1 - at.1).max(6) as f32;
+            start(shared, at, s, tip.then_some((size, 40)), false);
+            if tip {
+                break;
+            }
+            at.1 -= 1;
+        }
+        return;
+    }
     if !falls(name) || pos.1 <= MIN_Y || !open(shared, (pos.0, pos.1 - 1, pos.2)) {
         return;
     }
-    // Pointed dripstone falls only as a stalactite (pointing down) with nothing left holding it up.
-    if name == "pointed_dripstone" {
-        let above = shared.world.block_at(pos.0, pos.1 + 1, pos.2);
-        let held = above.is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !(blocks.name_of(s) == "pointed_dripstone" && blocks.property(s, "vertical_direction") == Some("up")));
-        if blocks.property(state, "vertical_direction") != Some("down") || held {
-            return;
-        }
-    }
-    let mut land = pos.1 - 1;
-    while land > MIN_Y && open(shared, (pos.0, land - 1, pos.2)) {
-        land -= 1;
-    }
-    if shared.edit_block(pos, 0).is_err() {
+    start(shared, pos, state, name.ends_with("anvil").then_some((2.0, 40)), name.starts_with("suspicious"));
+}
+
+fn start(shared: &Shared, pos: Pos, state: u16, hurts: Option<(f32, i32)>, cancelled: bool) {
+    let blocks = shared.world.blocks();
+    if shared.take_block(pos).is_err() {
         return;
     }
-    let id = shared.next_entity_id();
-    shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0xFA11_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: FALLING_BLOCK, x: f64::from(pos.0) + 0.5, y: f64::from(pos.1), z: f64::from(pos.2) + 0.5, data: i32::from(state), velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-    let due = shared.world_ticks() + fall_ticks(pos.1 - land);
-    shared.falling.lock().unwrap_or_else(|e| e.into_inner()).push((due, id, (pos.0, land, pos.2), state, pos.1 - land));
-    // A stalactite above it, now hanging from nothing, follows it down.
-    let over = (pos.0, pos.1 + 1, pos.2);
-    if shared.world.block_at(over.0, over.1, over.2).is_some_and(|s| blocks.name_of(s) == "pointed_dripstone") {
-        check(shared, over);
+    let dry = if blocks.property(state, "waterlogged") == Some("true") { blocks.changed(state, &[("waterlogged", "false")]) } else { state };
+    let core = Core::new(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5), (0.0, 0.0, 0.0));
+    let (each, most) = hurts.unwrap_or((0.0, 40));
+    let mut f = Fall { core, block: dry, time: 0, drops: true, cancelled, hurts: hurts.is_some(), each, most, start: pos, data: None };
+    things::born(shared, &mut f);
+    shared.falling.list().push(f);
+}
+
+/// Moves every block that is falling, and puts down those that have landed.
+pub fn tick(shared: &Shared) {
+    let mut gone = Vec::new();
+    let mut i = 0;
+    loop {
+        // (One that lands is a block before the next moves, which may come down on it.)
+        let mut landed = {
+            let mut list = shared.falling.list();
+            while i < list.len() && !(list[i].awake(shared) && list[i].moves(shared)) {
+                i += 1;
+            }
+            if i >= list.len() {
+                break;
+            }
+            list.remove(i)
+        };
+        landed.lands(shared);
+        gone.push(landed.id);
+    }
+    if !gone.is_empty() {
+        shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
     }
 }
 
-/// Lands every block whose fall is over.
-pub fn tick(shared: &Shared, now: i64) {
-    let landed: Vec<Falling> = {
-        let mut falling = shared.falling.lock().unwrap_or_else(|e| e.into_inner());
-        if falling.is_empty() {
+impl Fall {
+    /// Its movement. Whether that is over.
+    fn moves(&mut self, shared: &Shared) -> bool {
+        self.time += 1;
+        if !self.floats() {
+            self.vel.1 -= 0.04;
+        }
+        let from = self.pos;
+        if let Some(fell) = self.slide(shared, SIZE, 0.0) {
+            self.fall = fell;
+        }
+        let blocks = shared.world.blocks();
+        let powder = blocks.name_of(self.block).ends_with("_concrete_powder");
+        let wet = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+        // Powder stops at the first water it comes to, however fast it falls.
+        if powder {
+            let steps = ((from.1 - self.pos.1).abs().ceil() as i32).max(1);
+            for n in 1..=steps {
+                let part = f64::from(n) / f64::from(steps);
+                let at = (self.pos.0.floor() as i32, (from.1 + (self.pos.1 - from.1) * part).floor() as i32, self.pos.2.floor() as i32);
+                if wet(at) {
+                    self.pos.1 = f64::from(at.1);
+                    return true;
+                }
+            }
+        }
+        if self.on_ground {
+            return true;
+        }
+        let y = self.cell().1;
+        if self.lost() || (self.time > 100 && (y <= MIN_Y || y > 319)) || self.time > 600 {
+            self.time = i32::MAX;
+            return true;
+        }
+        self.vel = (self.vel.0 * 0.98, self.vel.1 * 0.98, self.vel.2 * 0.98);
+        if self.time % 20 == 0 {
+            self.tell(shared);
+        }
+        false
+    }
+
+    /// Comes down: hurts those under it, and is a block again if it can be.
+    fn lands(&mut self, shared: &Shared) {
+        let blocks = shared.world.blocks();
+        let pos = self.cell();
+        if self.time == i32::MAX {
+            return self.breaks_up(shared, pos);
+        }
+        self.crushes(shared);
+        if self.cancelled {
+            return self.shatters(shared, pos);
+        }
+        let name = blocks.name_of(self.block);
+        let there = shared.world.block_at(pos.0, pos.1, pos.2);
+        let hard = hardened(shared, pos, self.block);
+        let falls_on = hard.is_none() && open(shared, (pos.0, pos.1 - 1, pos.2)) && pos.1 > MIN_Y;
+        if spike(name) || falls_on || !there.is_some_and(|s| gives_way(shared, s)) {
+            return self.breaks_up(shared, pos);
+        }
+        let wet = there.is_some_and(|s| crate::fluid::holds_water(blocks, s)) && blocks.property(self.block, "waterlogged").is_some();
+        let state = hard.unwrap_or(if wet { blocks.changed(self.block, &[("waterlogged", "true")]) } else { self.block });
+        if shared.edit_block(pos, state).is_err() {
+            return self.breaks_up(shared, pos);
+        }
+        if name.ends_with("anvil") {
+            shared.players.broadcast_near(frame(&LevelEvent { event: 1031, pos, data: 0 }), pos.0, pos.2);
+        }
+        if let Some(Tag::Compound(mine)) = &self.data {
+            if let Some(Tag::Compound(mut all)) = crate::script::data::block_nbt(shared, pos) {
+                for (k, v) in mine {
+                    crate::script::snbt::put(&mut all, k, v.clone());
+                }
+                crate::script::data::set_block_nbt(shared, pos, &Tag::Compound(all));
+            }
+        }
+    }
+
+    /// Those it comes down on are hurt by how far it fell; an anvil may be chipped by it.
+    fn crushes(&mut self, shared: &Shared) {
+        let past = (self.fall - 1.0).ceil();
+        if !self.hurts || past < 0.0 {
             return;
         }
-        let (done, still): (Vec<Falling>, Vec<Falling>) = falling.drain(..).partition(|f| f.0 <= now);
-        *falling = still;
-        done
-    };
-    if landed.is_empty() {
-        return;
-    }
-    shared.players.broadcast(frame(&RemoveEntities { entity_ids: landed.iter().map(|f| f.1).collect() }));
-    for (_, _, mut pos, state, fell) in landed {
-        let name = shared.world.blocks().name_of(state);
-        // Anvils and stalactites hurt what they land on: per block fallen past the first, two
-        // points an anvil (at most 40) and six a stalactite (at most 40).
-        let (per, kind) = match name {
-            "anvil" | "chipped_anvil" | "damaged_anvil" => (2.0, "falling_anvil"),
-            "pointed_dripstone" => (6.0, "falling_stalactite"),
-            _ => (0.0, ""),
-        };
-        let blocks_past = fell - 1;
-        if per > 0.0 && blocks_past > 0 {
-            let damage = (f64::from(blocks_past) * per).floor().min(40.0) as f32;
-            let inside = |p: (f64, f64, f64), height: f64| (p.0 - f64::from(pos.0) - 0.5).abs() < 0.8 && (p.2 - f64::from(pos.2) - 0.5).abs() < 0.8 && p.1 < f64::from(pos.1 + 1) && p.1 + height > f64::from(pos.1);
+        let blocks = shared.world.blocks();
+        let name = blocks.name_of(self.block);
+        let cause = if name.ends_with("anvil") { "falling_anvil" } else if spike(name) { "falling_stalactite" } else { "falling_block" };
+        let damage = (past * f64::from(self.each)).floor().min(f64::from(self.most)) as f32;
+        if damage > 0.0 {
+            let at = self.pos;
+            let inside = |p: things::V3, half: f64, height: f64| (p.0 - at.0).abs() < 0.49 + half && (p.2 - at.2).abs() < 0.49 + half && p.1 < at.1 + 0.98 && p.1 + height > at.1;
             for (uuid, p) in shared.players.targets() {
-                if inside(p, 1.8) {
-                    shared.players.harm_player(uuid, damage, kind);
+                if inside(p, 0.3, 1.8) {
+                    shared.players.harm_player(uuid, damage, cause);
                 }
             }
-            for (id, p, height) in shared.mobs.bodies() {
-                if inside(p, height) {
-                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage, (kind, "falling_block"));
+            for (id, p, width, height) in shared.mobs.boxes() {
+                if inside(p, width / 2.0, height) {
+                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage, (cause, "falling_block"));
                 }
             }
         }
-        // A stalactite shatters where it lands.
-        if name == "pointed_dripstone" {
-            if let Some(sound) = crate::sounds::id("block.pointed_dripstone.land") {
-                let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
-                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 2.0, pitch: 1.0 }), pos.0, pos.2);
-            }
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos, data: i32::from(state) }), pos.0, pos.2);
-            continue;
-        }
-        // An anvil lands with a clang, and now and then is chipped (or, chipped twice, breaks): a
-        // chance of 5% and 5% more for each block past the first it fell.
-        let state = if name.ends_with("anvil") && fell > 1 {
+        if name.ends_with("anvil") && damage > 0.0 && shared.drops.roll() < 0.05 + past * 0.05 {
             let worse = match name {
-                "anvil" => Some("chipped_anvil"),
-                "chipped_anvil" => Some("damaged_anvil"),
-                _ => None,
-            };
-            let roll = (pos.0.wrapping_mul(31) ^ pos.2.wrapping_mul(17) ^ now as i32).rem_euclid(100);
-            let chipped = roll < 5 + 5 * blocks_past;
-            if chipped {
-                match worse {
-                    Some(worse) => {
-                        let blocks = shared.world.blocks();
-                        blocks.state_of(worse).map_or(state, |w| blocks.changed(w, &[("facing", blocks.property(state, "facing").unwrap_or("north"))]))
-                    }
-                    None => {
-                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1029, pos, data: 0 }), pos.0, pos.2);
-                        continue;
-                    }
+                "anvil" => "chipped_anvil",
+                "chipped_anvil" => "damaged_anvil",
+                _ => {
+                    self.cancelled = true;
+                    return;
                 }
-            } else {
-                state
-            }
-        } else {
-            state
-        };
+            };
+            let facing = blocks.property(self.block, "facing").unwrap_or("north");
+            self.block = blocks.state_of(worse).map_or(self.block, |w| blocks.changed(w, &[("facing", facing)]));
+        }
+    }
+
+    /// The noise and dust of one that goes to pieces.
+    fn shatters(&self, shared: &Shared, pos: Pos) {
+        let name = shared.world.blocks().name_of(self.block);
+        let near = |event: i32, data: i32| shared.players.broadcast_near(frame(&LevelEvent { event, pos, data }), pos.0, pos.2);
         if name.ends_with("anvil") {
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1031, pos, data: 0 }), pos.0, pos.2);
+            near(1029, 0);
+        } else if spike(name) {
+            near(1045, 0);
+        } else if name.starts_with("suspicious") {
+            near(2001, i32::from(self.block));
         }
-        // Something that fell just before may have filled the spot: rest on top of it.
-        for _ in 0..16 {
-            if open(shared, pos) || !shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| falls(shared.world.blocks().name_of(s))) {
-                break;
-            }
-            pos.1 += 1;
+    }
+
+    /// It cannot be a block here: it leaves an item, if it is one that does.
+    fn breaks_up(&self, shared: &Shared, pos: Pos) {
+        if !self.drops || !shared.rules.on(crate::gamerules::rule::ENTITY_DROPS) {
+            return;
         }
-        if open(shared, pos) {
-            let _ = shared.edit_block(pos, state);
-        } else if let Some(item) = crate::drops::item_of_block(shared.world.blocks().name_of(state)) {
-            // Something got in the way: it breaks into an item.
-            let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
-            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, 1));
+        self.shatters(shared, pos);
+        if let Some(item) = crate::drops::item_of_block(shared.world.blocks().name_of(self.block)) {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), self.pos, crate::drops::stack_of(item, 1));
         }
+    }
+}
+
+impl Thing for Fall {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "falling_block"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        SIZE
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        let yes = |b: bool| Tag::Byte(i8::from(b));
+        for (k, v) in [("BlockState", crate::anvil::States::get().entry(self.block)), ("Time", Tag::Int(self.time)), ("DropItem", yes(self.drops)), ("HurtEntities", yes(self.hurts)), ("FallHurtAmount", Tag::Float(self.each)), ("FallHurtMax", Tag::Int(self.most)), ("CancelDrop", yes(self.cancelled))] {
+            f.push((k.to_owned(), v));
+        }
+        f.extend(self.data.clone().map(|d| ("TileEntityData".to_owned(), d)));
+    }
+
+    fn read(&mut self, shared: &Shared, _: &Names, t: &Tag) {
+        let blocks = shared.world.blocks();
+        self.block = t.get("BlockState").map_or_else(|| blocks.state_of("sand").unwrap_or(0), |b| crate::anvil::States::get().lookup(b));
+        self.time = things::int(t, "Time").unwrap_or(0);
+        self.hurts = if t.get("HurtEntities").is_some() { things::yes(t, "HurtEntities") } else { blocks.name_of(self.block).ends_with("anvil") };
+        self.each = things::double(t, "FallHurtAmount").unwrap_or(0.0) as f32;
+        self.most = things::int(t, "FallHurtMax").unwrap_or(40);
+        self.drops = t.get("DropItem").is_none() || things::yes(t, "DropItem");
+        self.cancelled = things::yes(t, "CancelDrop");
+        self.data = t.get("TileEntityData").cloned();
+        self.start = self.cell();
+    }
+
+    fn detail(&self) -> i32 {
+        i32::from(self.block)
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        let (x, y, z) = (self.start.0 as i64, self.start.1 as i64, self.start.2 as i64);
+        let packed = (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | (y & 0xFFF);
+        out.push(DataEntry::Raw(8, things::serial::POSITION, packed.to_be_bytes().to_vec()));
+        0
+    }
+}
+
+impl Keeper for Falling {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if kind != "falling_block" {
+            return false;
+        }
+        let start = core.cell();
+        let mut f = Fall { core, block: 0, time: 0, drops: true, cancelled: false, hurts: false, each: 0.0, most: 40, start, data: None };
+        if set(&mut f) {
+            self.list().push(f);
+        }
+        true
     }
 }
 
@@ -186,30 +395,51 @@ mod tests {
         // An anvil dropping ten blocks: nine past the first, eighteen points.
         put((0, -50, 0), "anvil");
         check(&shared, (0, -50, 0));
-        for t in 0..200 {
-            tick(&shared, shared.world_ticks() + t);
+        for _ in 0..200 {
+            tick(&shared);
         }
         assert_eq!(slot.take_harm(), Some((18.0, "falling_anvil")));
         // A stalactite hanging from stone stays; with the stone gone it falls and shatters.
         put((5, -50, 5), "stone");
         put((5, -51, 5), "pointed_dripstone[vertical_direction=down,thickness=tip]");
         check(&shared, (5, -51, 5));
-        assert_eq!(shared.falling.lock().unwrap().len(), 0, "held up");
+        assert_eq!(shared.falling.list().len(), 0, "held up");
         shared.edit_block((5, -50, 5), 0).unwrap();
         check(&shared, (5, -51, 5));
-        assert_eq!(shared.falling.lock().unwrap().len(), 1, "cut loose");
-        for t in 0..400 {
-            tick(&shared, shared.world_ticks() + 1000 + t);
+        assert_eq!(shared.falling.list().len(), 1, "cut loose");
+        for _ in 0..400 {
+            tick(&shared);
         }
         assert!(blocks.is_air(shared.world.block_at(5, -60, 5).unwrap()), "it shattered rather than standing there");
         std::mem::forget(slot);
     }
 
     #[test]
-    fn the_right_blocks_fall_and_a_long_drop_takes_longer() {
+    fn the_right_blocks_fall_and_powder_hardens() {
         assert!(falls("sand") && falls("gravel") && falls("red_concrete_powder") && falls("anvil"));
         assert!(!falls("sandstone") && !falls("stone") && !falls("red_concrete"));
-        assert_eq!(fall_ticks(1), 7);
-        assert!(fall_ticks(10) > fall_ticks(1) && fall_ticks(10) < 40);
+        let shared = crate::script::tests::flat(None);
+        let put = |p: Pos, name: &str| shared.edit_block(p, shared.world.blocks().parse_state(name).unwrap()).unwrap();
+        let at = |p: Pos| shared.world.blocks().name_of(shared.world.block_at(p.0, p.1, p.2).unwrap());
+        // Powder dropped into water is concrete at once; put beside water it is too.
+        put((0, -61, 0), "water");
+        put((0, -50, 0), "red_concrete_powder");
+        check(&shared, (0, -50, 0));
+        for _ in 0..60 {
+            tick(&shared);
+        }
+        assert_eq!(at((0, -61, 0)), "red_concrete");
+        put((5, -61, 5), "water");
+        put((5, -61, 6), "white_concrete_powder");
+        assert_eq!(at((5, -61, 6)), "white_concrete");
+        // Sand coming down on a torch breaks.
+        put((9, -60, 9), "torch");
+        put((9, -50, 9), "sand");
+        check(&shared, (9, -50, 9));
+        for _ in 0..60 {
+            tick(&shared);
+        }
+        assert_eq!(at((9, -60, 9)), "torch");
+        assert!(shared.drops.positions().iter().any(|p| (p.0 - 9.5).abs() < 1.0), "it left an item");
     }
 }

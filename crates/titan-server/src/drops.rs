@@ -6,16 +6,19 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use titan_protocol::packets::play::{ItemEntityData, RemoveEntities, SpawnItem, TakeItemEntity};
+use titan_protocol::packets::play::{DataEntry, ItemEntityData, RemoveEntities, SpawnItem, TakeItemEntity};
 use uuid::Uuid;
 
+use crate::nbt::Tag;
 use crate::players::{Players, frame};
+use crate::state::Shared;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
 /// Ticks until a dropped item can be picked up.
 const PICKUP_DELAY: u32 = 10;
 /// How close a player has to be, sideways and up and down.
-const REACH_XZ: f64 = 1.2;
-const REACH_Y: (f64, f64) = (-1.0, 2.0);
+const REACH_XZ: f64 = 1.425;
+const REACH_Y: (f64, f64) = (-0.75, 2.3);
 
 fn item_ids() -> &'static HashMap<&'static str, i32> {
     static IDS: OnceLock<HashMap<&'static str, i32>> = OnceLock::new();
@@ -156,19 +159,24 @@ pub fn stack_of(item: i32, count: u32) -> Vec<u8> {
 }
 
 struct Drop {
-    id: i32,
-    uuid: Uuid,
-    pos: (f64, f64, f64),
+    core: Core,
     stack: Vec<u8>,
-    age: u32,
-    /// Ticks before it can be picked up.
-    delay: u32,
-    /// Blocks per tick while it is still moving.
-    vel: (f64, f64, f64),
-    resting: bool,
-    /// The player who threw it.
+    /// Ticks it has lain there; [`FOR_GOOD`] for one that is never taken away.
+    age: i32,
+    /// Ticks before it can be picked up; [`NEVER`] for one nobody can.
+    delay: i32,
+    health: i32,
+    /// The player who threw it, and the only one who may have it, if there is one.
     thrower: Option<Uuid>,
+    only: Option<Uuid>,
 }
+
+crate::things::has_core!(Drop);
+
+/// How the game marks an item that stays for good, and one that cannot be picked up.
+const FOR_GOOD: i32 = -32_768;
+const NEVER: i32 = 32_767;
+const SIZE: (f64, f64) = (0.25, 0.25);
 
 /// Every dropped item in the world.
 #[derive(Default)]
@@ -188,21 +196,14 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
-    /// Every dropped item: its entity id, uuid and place.
-    #[allow(clippy::type_complexity)]
-    pub fn seen(&self) -> Vec<(i32, Uuid, (f64, f64, f64), Option<Uuid>)> {
-        self.list().iter().map(|d| (d.id, d.uuid, d.pos, d.thrower)).collect()
+    #[cfg(test)]
+    pub fn seen(&self) -> Vec<(i32, Uuid)> {
+        self.list().iter().map(|d| (d.id, d.uuid)).collect()
     }
 
     /// What lies there under an entity id.
     pub fn stack(&self, id: i32) -> Option<Vec<u8>> {
         self.list().iter().find(|d| d.id == id).map(|d| d.stack.clone())
-    }
-
-    /// Takes a dropped item away.
-    pub fn remove(&self, players: &Players, id: i32) {
-        self.list().retain(|d| d.id != id);
-        players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
     }
 
     /// Puts another stack in a dropped item's place. False if it is gone.
@@ -212,14 +213,6 @@ impl Drops {
         d.stack.clone_from(&stack);
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack }));
         true
-    }
-
-    /// Moves a dropped item.
-    pub fn move_to(&self, players: &Players, id: i32, pos: (f64, f64, f64)) {
-        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
-            (d.pos, d.vel, d.resting) = (pos, (0.0, 0.0, 0.0), false);
-            players.broadcast(frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: id, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
-        }
     }
 
     /// A number from 0 to 1, different each time.
@@ -260,10 +253,10 @@ impl Drops {
     }
 
     pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
-        let uuid = Uuid::new_v4();
-        players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
+        let core = Core::with_id(id, pos, vel);
+        players.broadcast(frame(&SpawnItem { entity_id: id, uuid: core.uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false, thrower: None });
+        self.list().push(Drop { core, stack, age: 0, delay: delay as i32, health: 5, thrower: None, only: None });
     }
 
     /// The nearest item lying within `reach` of `pos` (and ready to be picked up)
@@ -312,42 +305,51 @@ impl Drops {
         }
     }
 
-    /// The packets that show every item already on the ground to a new arrival.
-    pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
-        for d in self.list().iter() {
-            titan_protocol::encode_typed(out, &SpawnItem { entity_id: d.id, uuid: d.uuid, x: d.pos.0, y: d.pos.1, z: d.pos.2, velocity: d.vel })?;
-            titan_protocol::encode_typed(out, &ItemEntityData { entity_id: d.id, stack: d.stack.clone() })?;
-        }
-        Ok(())
-    }
-
-    /// One tick: items fly and settle, players pick up what they stand near, old items vanish.
-    pub fn tick(&self, shared: &crate::state::Shared) {
+    /// One tick: items fly, float and settle, those alike and together become one, fire takes
+    /// them, players pick up what they stand near, and old ones vanish.
+    pub fn tick(&self, shared: &Shared) {
         let players = &shared.players;
         let mut list = self.list();
         if list.is_empty() {
             return;
         }
+        let now = shared.world_ticks();
         let mut gone = Vec::new();
-        let lifetime = shared.config.item_despawn_seconds.saturating_mul(20);
+        let lifetime = shared.config.item_despawn_seconds.saturating_mul(20) as i32;
+        let mut joins = Vec::new();
         list.retain_mut(|d| {
-            d.age += 1;
-            if !d.resting {
-                fly(shared, d);
-                if d.resting {
-                    // Say where it came to rest, in case the client's own guess drifted.
-                    players.broadcast(frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: true }));
-                }
-            }
-            if d.age >= lifetime {
+            if d.lost() {
                 gone.push(d.id);
                 return false;
             }
-            if d.age < d.delay {
+            if !d.awake(shared) {
+                return true;
+            }
+            if d.delay > 0 && d.delay != NEVER {
+                d.delay -= 1;
+            }
+            let cell = d.cell();
+            let still = d.fly(shared, now);
+            if d.age != FOR_GOOD {
+                d.age += 1;
+            }
+            if d.health <= 0 || (d.age != FOR_GOOD && d.age >= lifetime) {
+                gone.push(d.id);
+                return false;
+            }
+            if !still || d.on_ground {
+                d.told_now_and_then(shared, now);
+            }
+            // Now and then it looks for more of its kind to lie with.
+            let every = if d.cell() == cell { 40 } else { 2 };
+            if (now + i64::from(d.id)) % every == 0 && d.joins() {
+                joins.push(d.id);
+            }
+            if d.delay != 0 {
                 return true;
             }
             let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };
-            if players.give(uuid, &d.stack) {
+            if d.only.is_none_or(|o| o == uuid) && players.give(uuid, &d.stack) {
                 players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
                 shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
                 gone.push(d.id);
@@ -355,50 +357,222 @@ impl Drops {
             }
             true
         });
+        for id in joins {
+            join(players, &mut list, id, &mut gone);
+        }
+        drop(list);
         if !gone.is_empty() {
             players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
     }
 }
 
-/// One tick of a dropped item's flight, by the game's numbers: gravity 0.04,
-/// drag 0.98, and friction on the ground until it stops.
-fn fly(shared: &crate::state::Shared, d: &mut Drop) {
-    use crate::mobs::{firm, passable};
-    let cell = |v: f64| v.floor() as i32;
-    d.vel.1 -= 0.04;
-    // Sideways, one axis at a time, stopping at walls.
-    let nx = d.pos.0 + d.vel.0;
-    if passable(shared, cell(nx), cell(d.pos.1 + 0.1), cell(d.pos.2)) {
-        d.pos.0 = nx;
-    } else {
-        d.vel.0 = 0.0;
+/// Puts the items round one together with it where they are alike and fit in one stack
+/// (`ItemEntity.mergeWithNeighbours`): the fewer go to the more.
+fn join(players: &Players, list: &mut Vec<Drop>, id: i32, gone: &mut Vec<i32>) {
+    let Some(mut me) = list.iter().position(|d| d.id == id).filter(|i| list[*i].joins()) else { return };
+    let at = list[me].pos;
+    let mut other = 0;
+    while other < list.len() {
+        let near = |o: &Drop| (o.pos.0 - at.0).abs() < 0.75 && (o.pos.2 - at.2).abs() < 0.75 && (o.pos.1 - at.1).abs() < 0.25;
+        if other == me || !near(&list[other]) || !list[other].joins() || list[me].only != list[other].only {
+            other += 1;
+            continue;
+        }
+        let Some(both) = merged(&list[me].stack, &list[other].stack) else {
+            other += 1;
+            continue;
+        };
+        let (to, from) = if count_of(&list[other].stack) < count_of(&list[me].stack) { (me, other) } else { (other, me) };
+        let (delay, age) = (list[from].delay, list[from].age);
+        let d = &mut list[to];
+        (d.delay, d.age) = (d.delay.max(delay), d.age.min(age));
+        d.stack.clone_from(&both);
+        players.broadcast(frame(&ItemEntityData { entity_id: d.id, stack: both }));
+        let kept = d.id;
+        gone.push(list.remove(from).id);
+        if kept != id {
+            return;
+        }
+        // (What came after the one taken out has moved up.)
+        if from < me {
+            me -= 1;
+        }
     }
-    let nz = d.pos.2 + d.vel.2;
-    if passable(shared, cell(d.pos.0), cell(d.pos.1 + 0.1), cell(nz)) {
-        d.pos.2 = nz;
-    } else {
-        d.vel.2 = 0.0;
+}
+
+impl Drop {
+    /// Whether it may be put together with others.
+    fn joins(&self) -> bool {
+        self.delay != NEVER && self.age != FOR_GOOD && crate::container::item_of(&self.stack).is_some_and(|i| count_of(&self.stack) < crate::iteminfo::max_stack(i))
     }
-    let ny = d.pos.1 + d.vel.1;
-    let mut on_ground = false;
-    if d.vel.1 <= 0.0 && firm(shared, cell(d.pos.0), cell(ny), cell(d.pos.2)) {
-        d.pos.1 = f64::from(cell(ny) + 1);
-        d.vel.1 = 0.0;
-        on_ground = true;
-    } else if d.vel.1 > 0.0 && firm(shared, cell(d.pos.0), cell(ny + 0.25), cell(d.pos.2)) {
-        d.vel.1 = 0.0;
-    } else {
-        d.pos.1 = ny;
+
+    /// Its movement (`ItemEntity.tick`). Whether it lies still.
+    fn fly(&mut self, shared: &Shared, now: i64) -> bool {
+        // Lying on something, it is looked at every fourth tick: what held it may be gone.
+        let before = self.vel;
+        let turn = (now + i64::from(self.id)) % 4 == 0;
+        if self.on_ground && !turn && self.vel.0 * self.vel.0 + self.vel.2 * self.vel.2 <= 1.0e-5 {
+            return true;
+        }
+        let world = crate::physics::World { shared, on_lava: false };
+        let ((water, lava), push) = world.current(&self.area(SIZE), self.vel);
+        let afloat = |v: (f64, f64, f64), slow: f64| (v.0 * slow, v.1 + if v.1 < 0.06 { 5.0e-4 } else { 0.0 }, v.2 * slow);
+        self.vel = (self.vel.0 + push.0, self.vel.1 + push.1, self.vel.2 + push.2);
+        if water > 0.1 {
+            self.vel = afloat(self.vel, 0.99);
+        } else if lava > 0.1 {
+            self.vel = afloat(self.vel, 0.95);
+        } else if !self.floats() {
+            self.vel.1 -= 0.04;
+        }
+        if world.collides(&self.area((SIZE.0 - 2.0e-7, SIZE.1 - 1.0e-7))) {
+            self.squeezed_out(shared);
+        }
+        self.slide(shared, SIZE, 0.0);
+        let slow = if self.on_ground { self.grip(shared) * 0.98 } else { 0.98 };
+        self.vel = (self.vel.0 * slow, self.vel.1 * 0.98, self.vel.2 * slow);
+        if self.on_ground && self.vel.1 < 0.0 {
+            self.vel.1 *= -0.5;
+        }
+        self.burn(shared, lava > 0.0);
+        self.on_ground && (self.vel.0 - before.0).abs() + (self.vel.2 - before.2).abs() < 1.0e-4
     }
-    let slow = if on_ground { 0.6 * 0.98 } else { 0.98 };
-    d.vel.0 *= slow;
-    d.vel.2 *= slow;
-    d.vel.1 *= 0.98;
-    // At rest, or fallen out of the loaded world: stop working it out.
-    if (on_ground && d.vel.0.abs() < 0.003 && d.vel.2.abs() < 0.003) || d.pos.1 < -128.0 || shared.world.block_at_resident(cell(d.pos.0), cell(d.pos.1), cell(d.pos.2)).is_none() {
-        d.vel = (0.0, 0.0, 0.0);
-        d.resting = true;
+
+    /// Fire, lava and cactuses are the end of it, unless it is made of better stuff.
+    fn burn(&mut self, shared: &Shared, in_lava: bool) {
+        let c = self.cell();
+        let blocks = shared.world.blocks();
+        let harm = match shared.world.block_at_resident(c.0, c.1, c.2).map_or("", |s| blocks.name_of(s)) {
+            "fire" => 1,
+            "soul_fire" => 2,
+            _ if in_lava => 4,
+            _ => {
+                let touches = [(0.14, 0.0), (-0.14, 0.0), (0.0, 0.14), (0.0, -0.14), (0.0, 0.0)].iter().any(|(x, z)| {
+                    [0.0, -0.05].iter().any(|y| shared.world.block_at_resident((self.pos.0 + x).floor() as i32, (self.pos.1 + y).floor() as i32, (self.pos.2 + z).floor() as i32).is_some_and(|s| blocks.name_of(s) == "cactus"))
+                });
+                if touches && !self.flag("Invulnerable") {
+                    self.health -= 1;
+                }
+                return;
+            }
+        };
+        let item = crate::container::item_of(&self.stack).and_then(item_name).unwrap_or("");
+        if self.flag("Invulnerable") || crate::iteminfo::fireproof(item) {
+            return;
+        }
+        self.health -= harm;
+        if self.health <= 0 && in_lava {
+            crate::sounds::play(shared, "entity.generic.burn", titan_protocol::packets::play::sound_source::NEUTRAL, self.pos, 0.4, 2.0 + shared.drops.toss() as f32 * 0.4);
+        }
+    }
+
+    /// Inside a block it is pushed towards the nearest open side (`moveTowardsClosestSpace`).
+    fn squeezed_out(&mut self, shared: &Shared) {
+        let mid = (self.pos.0, self.pos.1 + SIZE.1 / 2.0, self.pos.2);
+        let c = (mid.0.floor() as i32, mid.1.floor() as i32, mid.2.floor() as i32);
+        let part = (mid.0 - f64::from(c.0), mid.1 - f64::from(c.1), mid.2 - f64::from(c.2));
+        let full = |d: (i32, i32, i32)| shared.world.block_at_resident(c.0 + d.0, c.1 + d.1, c.2 + d.2).is_none_or(|s| crate::physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]]);
+        let ways = [((0, 0, -1), part.2), ((0, 0, 1), 1.0 - part.2), ((-1, 0, 0), part.0), ((1, 0, 0), 1.0 - part.0), ((0, 1, 0), 1.0 - part.1)];
+        let (mut way, mut far) = ((0, 1, 0), f64::MAX);
+        for (d, f) in ways {
+            if f < far && !full(d) {
+                (way, far) = (d, f);
+            }
+        }
+        let speed = shared.drops.roll() * 0.2 + 0.1;
+        let v = (self.vel.0 * 0.75, self.vel.1 * 0.75, self.vel.2 * 0.75);
+        self.vel = match way {
+            (x, 0, 0) => (f64::from(x) * speed, v.1, v.2),
+            (0, y, 0) => (v.0, f64::from(y) * speed, v.2),
+            (_, _, z) => (v.0, v.1, f64::from(z) * speed),
+        };
+        // (Its game does not hold it back while it is inside.)
+        self.pos = (self.pos.0 + self.vel.0, self.pos.1 + self.vel.1, self.pos.2 + self.vel.2);
+    }
+
+    /// Their games move it too: they are put right once a second, and when it comes to rest.
+    fn told_now_and_then(&mut self, shared: &Shared, now: i64) {
+        if (now + i64::from(self.id)) % 20 == 0 {
+            self.tell(shared);
+        }
+    }
+}
+
+impl Thing for Drop {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "item"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        SIZE
+    }
+
+    fn breaks(&mut self, damage: f32) -> bool {
+        let item = crate::container::item_of(&self.stack).and_then(item_name).unwrap_or("");
+        if !crate::iteminfo::blastproof(item) {
+            self.health -= damage as i32;
+        }
+        self.health <= 0
+    }
+
+    fn owner(&self) -> (i32, Option<Uuid>) {
+        (0, self.thrower)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        f.push(("Health".to_owned(), Tag::Short(self.health as i16)));
+        f.push(("Age".to_owned(), Tag::Short(self.age.clamp(FOR_GOOD, NEVER) as i16)));
+        f.push(("PickupDelay".to_owned(), Tag::Short(self.delay.clamp(0, NEVER) as i16)));
+        for (k, who) in [("Thrower", self.thrower), ("Owner", self.only)] {
+            f.extend(who.map(|w| (k.to_owned(), crate::script::uuid_tag(w))));
+        }
+        things::item_field(f, "Item", &self.stack);
+    }
+
+    fn read(&mut self, _: &Shared, _: &Names, t: &Tag) {
+        let short = |k: &str, usual: i32| things::int(t, k).map_or(usual, |n| i32::from(n as i16));
+        (self.health, self.age, self.delay) = (short("Health", 5), short("Age", 0), short("PickupDelay", 0));
+        self.thrower = t.get("Thrower").and_then(crate::script::uuid_of);
+        self.only = t.get("Owner").and_then(crate::script::uuid_of);
+        if let Some(stack) = things::item(t, "Item") {
+            self.stack = stack;
+        }
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.push(DataEntry::Raw(8, things::serial::STACK, self.stack.clone()));
+        0
+    }
+}
+
+impl Keeper for Drops {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|d| f(d));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|d| d.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if kind != "item" {
+            return false;
+        }
+        let mut d = Drop { core, stack: vec![0], age: 0, delay: 0, health: 5, thrower: None, only: None };
+        if set(&mut d) {
+            self.list().push(d);
+        }
+        true
     }
 }
 

@@ -137,11 +137,15 @@ pub struct Shared {
     /// Block changes waiting for a later tick: `(due tick, block)`.
     scheduled: std::sync::Mutex<Schedule>,
     /// Sand, gravel and the like on their way down.
-    pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
+    pub falling: crate::gravity::Falling,
     /// Arrows in flight.
     pub arrows: std::sync::Mutex<Vec<crate::arrows::Arrow>>,
     /// TNT that has been lit.
-    pub primed: std::sync::Mutex<Vec<crate::explosion::Primed>>,
+    pub primed: crate::explosion::Primed,
+    /// Held while things in flight are out of their lists, being moved.
+    pub flight: std::sync::Mutex<()>,
+    /// Where all the loose things are kept over a restart.
+    pub keep: crate::things::Keep,
     /// Leaves that have lost their tree, and when each goes.
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
     /// The WebAssembly plugins loaded from the `plugins` folder.
@@ -223,12 +227,13 @@ impl Shared {
             orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
-            vehicles: {
-                let vehicles = crate::vehicles::Vehicles::default();
+            vehicles: Default::default(),
+            keep: {
+                let keep = crate::things::Keep::default();
                 if !config.world_dir.as_os_str().is_empty() {
-                    vehicles.set_folder(&config.world_dir);
+                    keep.set_folder(&config.world_dir);
                 }
-                vehicles
+                keep
             },
             rockets: Default::default(),
             props: {
@@ -289,9 +294,10 @@ impl Shared {
             time_offset: Arc::default(),
             skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
             scheduled: std::sync::Mutex::default(),
-            falling: std::sync::Mutex::default(),
+            falling: Default::default(),
+            flight: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
-            primed: std::sync::Mutex::default(),
+            primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
             next_entity_id: next_id.clone(),
@@ -348,12 +354,13 @@ impl Shared {
             orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
-            vehicles: {
-                let vehicles = crate::vehicles::Vehicles::default();
+            vehicles: Default::default(),
+            keep: {
+                let keep = crate::things::Keep::default();
                 if saved {
-                    vehicles.set_folder(&dimension_dir(&self.config.world_dir, folder));
+                    keep.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
-                vehicles
+                keep
             },
             rockets: Default::default(),
             props: {
@@ -409,9 +416,10 @@ impl Shared {
             time_offset: self.time_offset.clone(),
             skies: self.skies.clone(),
             scheduled: std::sync::Mutex::default(),
-            falling: std::sync::Mutex::default(),
+            falling: Default::default(),
+            flight: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
-            primed: std::sync::Mutex::default(),
+            primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
             next_entity_id: self.next_entity_id.clone(),
@@ -607,6 +615,9 @@ impl Shared {
         // (What changed more than once is told as it is now.)
         for (pos, state) in &mut changed {
             *state = self.world.block_at_resident(pos.0, pos.1, pos.2).unwrap_or(*state);
+            if crate::fluid::holds_water(blocks, *state) {
+                crate::gravity::wetted(self, *pos);
+            }
         }
         self.announce(&changed);
     }
@@ -650,6 +661,18 @@ impl Shared {
             }
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
+            }
+            // Concrete powder hardens when water comes to it, or it to water.
+            if self.world.blocks().name_of(state).ends_with("_concrete_powder") {
+                crate::gravity::harden(self, pos);
+            }
+            if crate::fluid::holds_water(self.world.blocks(), state) {
+                crate::gravity::wetted(self, pos);
+            }
+            // A spike hanging from what is gone falls.
+            let under = (pos.0, pos.1 - 1, pos.2);
+            if self.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| crate::gravity::hangs(self.world.blocks(), s)) {
+                self.schedule(2, under);
             }
             // Sand and gravel fall when put over nothing, or when what held them goes.
             for p in [pos, (pos.0, pos.1 + 1, pos.2)] {

@@ -94,6 +94,8 @@ enum Role {
     /// Crafts what its grid holds when powered.
     Crafter,
     Rail,
+    /// Gives power while a minecart is on it.
+    Detector,
     Bell,
     Bulb,
     Hook,
@@ -130,6 +132,7 @@ impl Role {
             "hopper" => Role::Hopper,
             "crafter" => Role::Crafter,
             "powered_rail" | "activator_rail" => Role::Rail,
+            "detector_rail" => Role::Detector,
             "bell" => Role::Bell,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
             _ if name.ends_with("_button") => Role::Button,
@@ -152,7 +155,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox)
     }
 }
 
@@ -298,7 +301,7 @@ impl<'a> View<'a> {
                 let lit = self.is(p, "lit", "true");
                 if direct { on(lit && toward == UP) } else { on(lit && self.attached(p) != Some(toward)) }
             }
-            Role::Plate => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
+            Role::Plate | Role::Detector => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
             Role::WeightedPlate => {
                 let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if !direct || toward == DOWN { power } else { 0 }
@@ -813,6 +816,7 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
                 shared.schedule(if v.role(p) == Role::WeightedPlate { 10 } else { 20 }, p);
             }
         }
+        Role::Detector => press_rail(&v, p),
         Role::Dispenser | Role::Dropper => dispense(&v, p),
         Role::Crafter => {
             if v.is(p, "crafting", "true") {
@@ -878,12 +882,14 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
     } else {
         entities.furnace(p)?.items.to_vec()
     };
-    if stacks.is_empty() {
-        return Some(0);
-    }
+    Some(fullness(&stacks))
+}
+
+/// How full some slots are, as a comparator tells it.
+pub fn fullness(stacks: &[Vec<u8>]) -> u8 {
     let mut full = 0.0f32;
     let mut any = false;
-    for stack in &stacks {
+    for stack in stacks {
         let Some(item) = crate::container::item_of(stack) else { continue };
         let count = crate::drops::count_of(stack);
         if count > 0 {
@@ -891,7 +897,13 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
             full += count as f32 / crate::iteminfo::max_stack(item).max(1) as f32;
         }
     }
-    Some(((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any))
+    if stacks.is_empty() { 0 } else { ((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any) }
+}
+
+/// Whether a block carries power on, as a whole solid one does.
+pub fn conducts(shared: &Shared, p: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| matches!(Role::of(blocks, s), Role::Conductor | Role::Jukebox))
 }
 
 /// What a block's state tells a comparator (`getAnalogOutputSignal`): a
@@ -907,6 +919,7 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "water_cauldron" | "powder_snow_cauldron" => int("level")?,
         "lava_cauldron" => 3,
         "cauldron" => 0,
+        "detector_rail" => if v.is(p, "powered", "true") { v.shared.vehicles.on_detector(v.shared, p).unwrap_or(0) } else { 0 },
         n if crate::script::blocks::is_command_block(n) => v.shared.world.entities().command(p).map_or(0, |c| c.success.clamp(0, 15) as u8),
         "jukebox" => crate::blockuse::jukebox_signal(v.shared, p),
         "cake" => (7 - int("bites")?) * 2,
@@ -1170,11 +1183,22 @@ fn standing_on(v: &View<'_>, p: Pos) -> usize {
     let players = v.shared.players.positions().iter().filter(|q| inside(q)).count();
     let creatures = v.shared.mobs.positions().iter().filter(|q| inside(q)).count();
     let items = if v.role(p) == Role::WeightedPlate || v.state(p).is_some_and(|s| v.shared.world.blocks().name_of(s) != "stone_pressure_plate" && !v.shared.world.blocks().name_of(s).contains("blackstone")) {
-        v.shared.drops.positions().iter().filter(|q| inside(q)).count()
+        v.shared.drops.positions().iter().chain(&v.shared.vehicles.positions()).filter(|q| inside(q)).count()
     } else {
         0
     };
     players + creatures + items
+}
+
+/// A detector rail gives power while a minecart is on it, and looks again every second.
+fn press_rail(v: &View<'_>, p: Pos) {
+    let on = v.shared.vehicles.on_detector(v.shared, p).is_some();
+    v.set(p, &[("powered", if on { "true" } else { "false" })]);
+    if on {
+        v.shared.schedule(20, p);
+    }
+    // (A comparator beside it reads what the minecart holds.)
+    v.shared.redstone.changed(p);
 }
 
 fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
@@ -1209,6 +1233,12 @@ fn plates(v: &View<'_>) {
             }
         }
     }
+    for p in v.shared.vehicles.carts() {
+        if v.role(p) == Role::Detector && !v.is(p, "powered", "true") {
+            press_rail(v, p);
+        }
+    }
+    spots.extend(v.shared.vehicles.positions());
     // String stepped on pulls its hooks.
     for at in &spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -1364,6 +1394,8 @@ fn dispense(v: &View<'_>, p: Pos) {
             _ => 0.0,
         };
         used_up = shared.props.dispense(shared, &stack, front, yaw);
+    } else if dispenser && crate::vehicles::is_vehicle(name) && shared.vehicles.dispense(shared, name, &stack, p, face).is_some() {
+        sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
     } else if dispenser && name == "tnt" && front_air {
         crate::explosion::prime(shared, front, 80);
     } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && v.state(front).is_some_and(|s| front_air || !crate::physics::boxes_of(s).contains(&[0, 0, 0, 64, 64, 64])) {

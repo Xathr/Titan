@@ -16,7 +16,7 @@ use crate::pathfind;
 use crate::physics;
 use crate::state::Shared;
 
-mod leads;
+pub mod leads;
 pub mod script;
 pub use leads::Used;
 
@@ -1113,6 +1113,11 @@ impl Kind {
     /// Floats in the air instead of walking (and falling).
     fn flies(self) -> bool {
         matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom | Kind::Wither | Kind::HappyGhast)
+    }
+
+    /// Not carried along by currents (`isPushedByFluid`).
+    fn swims_free(self) -> bool {
+        matches!(self, Kind::Turtle | Kind::Axolotl) || matches!(self.category(), Category::Water | Category::Fish | Category::Underground)
     }
 
     /// Takes part in raids, and goes for villagers and iron golems.
@@ -3437,7 +3442,7 @@ impl Mobs {
     }
 
     /// The packets that show every animal to a new arrival.
-    pub fn join_packets(&self, players: &crate::players::Players, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
+    pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
             titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
             if m.baby > 0 {
@@ -3483,7 +3488,6 @@ impl Mobs {
         // Creatures that ride other creatures, once both have been shown.
         let state = self.state();
         state.knots.join_packets(out)?;
-        leads::links(&state, players, out)?;
         for m in state.list.iter().filter(|m| m.dead == 0) {
             if let Some(mount) = m.mount.filter(|mount| state.list.iter().any(|o| o.id == *mount && o.dead == 0)) {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: mount, passengers: vec![m.id] })?;
@@ -3958,8 +3962,12 @@ impl Mobs {
             }
             return None;
         }
+        let forced = shared.script.forced(shared.dim);
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
+            for &c in forced.iter().filter(|c| shared.world.is_resident(c.0, c.1)) {
+                wake(shared, &mut state, c);
+            }
         }
         let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, hived, obituaries, knots, .. } = &mut *state;
         leads::tick(shared, list, knots, ticks);
@@ -4052,6 +4060,7 @@ impl Mobs {
         }
         // Where every creature is, for those that fight other creatures, and where each player is.
         let bodies: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind)).collect();
+        let seats = shared.vehicles.seats();
         let owners: std::collections::HashMap<Uuid, (f64, f64, f64)> = shared.players.targets_all().into_iter().collect();
         // What players hold (animals follow their food), the animals in love, the grown ones
         // (their young keep by them) and the smallest cubes (frogs eat them).
@@ -4163,7 +4172,8 @@ impl Mobs {
                 continue;
             }
             // A boss stays wherever it is.
-            let near = m.kind.boss() || nearest < DESPAWN_DISTANCE;
+            // Neither do those the game keeps, in a chunk `/forceload` holds.
+            let near = m.kind.boss() || nearest < DESPAWN_DISTANCE || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
             if !near {
                 if let (true, Some(bed)) = (m.asleep, m.bed) {
                     crate::farming::leave_bed(shared, bed);
@@ -4999,10 +5009,11 @@ impl Mobs {
                     continue;
                 }
             }
-            match m.mount.map(|mount| bodies.iter().find(|b| b.0 == mount)) {
+            let seat = m.mount.map(|mount| bodies.iter().find(|b| b.0 == mount).map(|b| (b.1.0, b.1.1 + seat_height(b.2), b.1.2)).or_else(|| seats.get(&m.id).copied()));
+            match seat {
                 // Riding: it goes where its mount goes, and the players' games draw it there.
-                Some(Some(mount)) => {
-                    m.pos = (mount.1.0, mount.1.1 + seat_height(mount.2), mount.1.2);
+                Some(Some(seat)) => {
+                    m.pos = seat;
                     m.vel = (0.0, 0.0, 0.0);
                     m.sent = m.pos;
                 }
@@ -5481,7 +5492,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     // The game's MoveControl: turned towards the next point by up to 90 degrees a
     // tick and walking at its speed; jumping when that point is up more than a
     // step close by, or when it stands in something low it cannot step out of.
-    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), strafe: None };
+    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), drifts: !m.kind.swims_free(), strafe: None };
     if let Some((gx, gy, gz, speed)) = wanted {
         let (xd, yd, zd) = (gx - m.pos.0, gy - m.pos.1, gz - m.pos.2);
         if xd * xd + yd * yd + zd * zd >= 2.5e-7 {
@@ -8563,6 +8574,38 @@ const PEOPLE_EVERY: i64 = 40;
 /// How many chunks from a player a structure's creatures appear.
 const PEOPLE_REACH: i32 = 3;
 
+/// Creatures put away when players left a chunk come back as they were. Whether any did.
+fn wake(shared: &Shared, state: &mut State, (cx, cz): (i32, i32)) -> bool {
+    let Some(kept) = state.away.remove(&(cx, cz)) else { return false };
+    for k in kept {
+        let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
+        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
+        let mut m = m;
+        m.view.lead = k.lead.map(leads::Lead::kept);
+        if !k.gear.is_empty() {
+            m.gear = k.gear;
+            shared.players.broadcast(frame(&gear_packet(&m)));
+        }
+        if m.baby > 0 {
+            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+        }
+        if m.carry.is_some() {
+            shared.players.broadcast(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }));
+        }
+        show_villager(shared, &m);
+        // The variety it had, not the one it was just made with.
+        show_variety(shared, &m);
+        if m.saddled {
+            shared.players.broadcast(frame(&saddle_packet(&m)));
+        }
+        if m.tamed {
+            shared.players.broadcast(frame(&tame_data(&m)));
+        }
+        state.list.push(m);
+    }
+    true
+}
+
 /// Puts the creatures of the structures near players where they belong: a
 /// village's villagers, cats, golems and animals. Each chunk is done once,
 /// when a player first comes near it.
@@ -8575,34 +8618,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if !shared.world.is_resident(cx, cz) {
                     continue;
                 }
-                // Those put away when players left come back as they were.
-                if let Some(kept) = state.away.remove(&(cx, cz)) {
-                    for k in kept {
-                        let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
-                        let mut m = m;
-                        m.view.lead = k.lead.map(leads::Lead::kept);
-                        if !k.gear.is_empty() {
-                            m.gear = k.gear;
-                            shared.players.broadcast(frame(&gear_packet(&m)));
-                        }
-                        if m.baby > 0 {
-                            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-                        }
-                        if m.carry.is_some() {
-                            shared.players.broadcast(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }));
-                        }
-                        show_villager(shared, &m);
-                        // The variety it had, not the one it was just made with.
-                        show_variety(shared, &m);
-                        if m.saddled {
-                            shared.players.broadcast(frame(&saddle_packet(&m)));
-                        }
-                        if m.tamed {
-                            shared.players.broadcast(frame(&tame_data(&m)));
-                        }
-                        state.list.push(m);
-                    }
+                if wake(shared, state, (cx, cz)) {
                     continue;
                 }
                 if state.peopled.contains(&(cx, cz)) {
@@ -10477,7 +10493,7 @@ mod tests {
             let mut last = body.pos.0;
             let mut pace = 0.0;
             for _ in 0..60 {
-                physics::tick(&world, &mut body, &build, physics::Intent { speed, yaw: -90.0, jump: false, climbs: false, strafe: None });
+                physics::tick(&world, &mut body, &build, physics::Intent { speed, yaw: -90.0, jump: false, climbs: false, drifts: false, strafe: None });
                 pace = body.pos.0 - last;
                 last = body.pos.0;
             }
@@ -11029,7 +11045,7 @@ mod tests {
         shared.mobs.state().list.extend(list);
         // A new arrival is told who rides whom.
         let mut seen = Vec::new();
-        shared.mobs.join_packets(&shared.players, &mut seen).unwrap();
+        shared.mobs.join_packets(&mut seen).unwrap();
         let mut riding = Vec::new();
         titan_protocol::encode_typed(&mut riding, &titan_protocol::packets::play::SetPassengers { vehicle: spider, passengers: vec![skeleton] }).unwrap();
         assert!(seen.windows(riding.len()).any(|w| w == riding));

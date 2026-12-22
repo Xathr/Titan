@@ -23,16 +23,7 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
             common(&mut f, b);
             Tag::Compound(f)
         }),
-        Who::Item => {
-            let stack = home.drops.stack(b.id)?;
-            let mut f = Vec::new();
-            common(&mut f, b);
-            if let Some(Tag::Compound(mut item)) = crate::playerdata::item_tag(0, &stack) {
-                item.retain(|(k, _)| k != "Slot" && k != "titan_stack");
-                f.push(("Item".to_owned(), Tag::Compound(item)));
-            }
-            Some(Tag::Compound(f))
-        }
+        Who::Thing => crate::things::nbt_of(&home, b.id),
         Who::Player => {
             let Tag::Compound(mut f) = home.players.data_of(b.uuid)?.to_nbt(b.uuid) else { return None };
             f.retain(|(k, _)| !k.starts_with("Titan") && k != "DataVersion");
@@ -136,11 +127,7 @@ impl Place {
                     Who::Creature => b.home(src).mobs.set_nbt(&b.home(src), b.id, tag).then_some(()).ok_or_else(gone),
                     Who::Prop => b.home(src).props.set_nbt(&b.home(src), b.id, tag).then_some(()).ok_or_else(gone),
                     Who::Marker => src.shared.script.change_marker(b.uuid, |m| super::deeds::dress_marker(m, tag)).ok_or_else(gone),
-                    Who::Item => {
-                        let stack = tag.get("Item").and_then(crate::playerdata::item_from_tag).ok_or("! That is not an item")?;
-                        let home = b.home(src);
-                        home.drops.replace(&home.players, b.id, stack).then_some(()).ok_or_else(gone)
-                    }
+                    Who::Thing => crate::things::set_nbt(&b.home(src), b.id, tag).then_some(()).ok_or_else(gone),
                 }
             }
             Self::Storage(id) => {
