@@ -136,9 +136,25 @@ pub struct Script {
     rewards: Mutex<Vec<(Uuid, String)>>,
     /// Who struck whom last, and which player did, by entity id, each with the tick.
     blows: Mutex<HashMap<i32, [(i32, i64); 2]>>,
+    /// Templates made by structure blocks but not written down, by name, as they would be in the file.
+    templates: Mutex<HashMap<String, std::sync::Arc<Vec<u8>>>>,
 }
 
 impl Script {
+    /// A template that was made but not written down.
+    pub fn template(&self, id: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.templates.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    }
+
+    /// Keeps one, or forgets it.
+    pub fn keep_template(&self, id: &str, raw: Option<Vec<u8>>) {
+        let mut all = self.templates.lock().unwrap_or_else(|e| e.into_inner());
+        match raw {
+            Some(raw) => all.insert(id.to_owned(), std::sync::Arc::new(raw)),
+            None => all.remove(id),
+        };
+    }
+
     /// `LivingEntity.setLastHurtByMob` and `setLastHurtByPlayer`: the game forgets each after a hundred ticks.
     pub fn struck(&self, victim: i32, by: i32, player: bool, now: i64) {
         if by == 0 || by == victim {

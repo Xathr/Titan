@@ -140,7 +140,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             // Swords and the like break nothing in creative.
             && crate::uses::says(&slot.held_stack(), "tool").and_then(|t| crate::script::snbt::number(t.get("can_destroy_blocks_in_creative")?)).is_none_or(|n| n != 0.0)
             // Command blocks are only for operators to touch.
-            && !(shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::script::blocks::is_command_block(shared.world.blocks().name_of(s))) && !crate::script::blocks::may(slot));
+            && !(shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::mapmaker::is_masters(shared.world.blocks().name_of(s))) && !crate::script::blocks::may(slot));
     } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
         let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
@@ -471,7 +471,7 @@ pub fn furnish(shared: &Shared, pos: (i32, i32, i32), state: u16) {
         kept.create_box(pos, slots);
     } else if let Some(kind) = crate::container::furnace_kind(name) {
         kept.create_furnace_kind(pos, kind);
-    } else if kept.put(pos, name, Vec::new()) {
+    } else if kept.put(pos, name, crate::mapmaker::fresh(shared, state).unwrap_or_default()) {
         shown = true;
     } else if is_sign(shared.world.blocks(), state) {
         kept.create(pos, name.contains("hanging"));
@@ -1002,6 +1002,14 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         crate::script::blocks::open(shared, slot, click.pos);
         return true;
     }
+    // Their game opens the screens of these by itself.
+    if crate::mapmaker::is_ours(name) && crate::script::blocks::may(slot) && slot.reaches(click.pos) {
+        if shared.world.entities().shown(click.pos).is_none() {
+            furnish(shared, click.pos, state);
+            crate::script::blocks::show(shared, click.pos);
+        }
+        return true;
+    }
     set_by_hand(shared, slot, click, state)
 }
 
@@ -1206,7 +1214,7 @@ fn try_place(
     placement.state = as_item_says(blocks, placement.state, &slot.held_stack());
     if !ok
         || !crate::support::may_stand(shared, placement.pos, placement.state)
-        || (crate::script::blocks::is_command_block(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
+        || (crate::mapmaker::is_masters(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
         || shared.plugins.on_block_place(shared, slot.name(), placement.pos, blocks.name_of(placement.state))
     {
@@ -1258,7 +1266,11 @@ fn try_place(
         }
         // A banner's patterns, a pot's sherds, whose head it is: everyone is shown them.
         let name = blocks.name_of(placement.state);
-        if shared.world.entities().put(placement.pos, name, crate::blockuse::data_of_item(name, &slot.held_stack())) {
+        let mut holds = crate::mapmaker::fresh(shared, placement.state).unwrap_or_else(|| crate::blockuse::data_of_item(name, &slot.held_stack()));
+        if name == "structure_block" {
+            crate::script::snbt::put(&mut holds, "author", crate::nbt::Tag::String(slot.name().to_owned()));
+        }
+        if shared.world.entities().put(placement.pos, name, holds) {
             crate::script::blocks::show(shared, placement.pos);
         }
         // What the item says the block's own data is.

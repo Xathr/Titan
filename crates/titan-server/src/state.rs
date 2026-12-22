@@ -91,6 +91,8 @@ pub struct Shared {
     writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
     /// Blocks that may have lost what held them.
     pub loose: crate::support::Loose,
+    /// Game tests under way.
+    pub trials: crate::trials::Trials,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub hoppers: crate::hopper::Hoppers,
@@ -234,6 +236,7 @@ impl Shared {
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            trials: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -369,6 +372,7 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            trials: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -658,6 +662,10 @@ impl Shared {
             } else if crate::script::blocks::is_command_block(blocks.name_of(state)) {
                 if let Some(shared) = self.arc() {
                     crate::script::blocks::tick(&shared, pos);
+                }
+            } else if blocks.name_of(state) == "structure_block" {
+                if let Some(shared) = self.arc() {
+                    crate::mapmaker::tick(&shared, pos);
                 }
             } else if crate::redstone::scheduled(self, pos) {
                 // A redstone part's time came.

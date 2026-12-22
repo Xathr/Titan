@@ -64,19 +64,29 @@ impl Element {
         }
     }
 
-    /// The element's connectors, in the world, in the order the game tries them.
-    fn jigsaws(&self, position: Pos, rotation: u8, random: &mut LegacyRandom) -> Vec<Jigsaw> {
+    /// The element's connectors, in the world, as they lie in it.
+    pub fn connectors(&self, position: Pos, rotation: u8) -> Vec<Jigsaw> {
         match self {
             Self::Template { location, .. } => {
                 let Some(raw) = templates::raw(location) else { return Vec::new() };
-                let mut list: Vec<Jigsaw> = raw
-                    .jigsaws
+                raw.jigsaws
                     .iter()
                     .map(|j| {
                         let turned = turn(j.pos, rotation);
                         Jigsaw { pos: (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2), front: turn_direction(j.front, rotation), top: turn_direction(j.top, rotation), ..j.clone() }
                     })
-                    .collect();
+                    .collect()
+            }
+            Self::List { elements, .. } => elements.iter().flat_map(|e| e.connectors(position, rotation)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same in the order the game tries them.
+    fn jigsaws(&self, position: Pos, rotation: u8, random: &mut LegacyRandom) -> Vec<Jigsaw> {
+        match self {
+            Self::Template { .. } => {
+                let mut list = self.connectors(position, rotation);
                 shuffle(&mut list, random);
                 list.sort_by_key(|j| std::cmp::Reverse(j.selection_priority));
                 list

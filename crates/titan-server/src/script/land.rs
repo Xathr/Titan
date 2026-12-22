@@ -245,7 +245,6 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
     let here = |r: &mut Reader<'_>| -> Res<Cell> { if done(r) { Ok((src.pos.0.floor() as i32, src.pos.1.floor() as i32, src.pos.2.floor() as i32)) } else { loaded_pos(src, r) } };
     let seed = i64::from(crate::enchant::chance(u32::MAX));
     let unknown = |r: crate::terrain::Unplaced| match r {
-        crate::terrain::Unplaced::NoWorld => "! Only a world made by the game's generator has these to place".to_owned(),
         crate::terrain::Unplaced::Unknown => format!("! There is no {what} called {name} in this dimension"),
         crate::terrain::Unplaced::NoRoom => format!("! Failed to place the {what}"),
         crate::terrain::Unplaced::NotLoaded => "! That position is not loaded".to_owned(),
@@ -292,7 +291,7 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
             let seed: i32 = maybe(r, "The seed", 0)?;
             take(r, "strict");
             end(r)?;
-            super::template::place(src, &name, at, &super::template::How { rotation, mirror, whole, seed: i64::from(seed) })?;
+            super::template::place(src, &name, at, &super::template::How { rotation, mirror, whole, seed: i64::from(seed), alone: false })?;
             return Ok((1, format!("Loaded template \"{name}\" at {}, {}, {}", at.0, at.1, at.2)));
         }
         other => return Err(format!("! {other}? Use feature, jigsaw, structure or template")),
@@ -303,6 +302,15 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
     }
     set_down(src, &made, seed);
     Ok((1, format!("Placed {what} \"{name}\" at {}, {}, {}", at.0, at.1, at.2)))
+}
+
+/// The same, with the pieces' connectors left standing as jigsaw blocks if they are to be.
+pub fn set_down_with(src: &Source, made: &crate::terrain::Made, seed: i64, jigsaws: bool) {
+    set_down(src, made, seed);
+    if jigsaws {
+        let blocks: Vec<(Cell, u16)> = made.jigsaws.iter().map(|j| (j.pos, super::template::jigsaw_state(j))).collect();
+        put(src, &blocks, &|c| made.jigsaws.iter().find(|j| j.pos == c).map(super::template::jigsaw_data));
+    }
 }
 
 /// Puts what the generator made for a spot into the world: blocks, loot and creatures.

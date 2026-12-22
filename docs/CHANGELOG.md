@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Structure blocks.** Operators in creative can save, load and measure structures with the game's own screens, turned, mirrored or with only part of their blocks. Structures are saved in the world's `generated` folder, as in the game, and redstone sets the blocks off.
+- **Jigsaw blocks.** They keep their settings, point the way they are put down and build from their pool, in flat worlds too. `/place` now works in flat worlds as well.
+- **Test blocks.** Test blocks and test instance blocks work, and tests from data packs can be run from the block. The `/test` command is not there yet.
+- **Minecarts with a command block** can be edited on their own screen, which also shows what the last command said.
+- **Game rules on the game's own screen.** Operators can see and change them there.
+- **Spectators** can click on a creature or player to see through its eyes, go along with it, and sneak to stop.
+- **Command blocks and structure blocks from older versions.** Players on 1.12.2 and older can now edit command blocks, minecarts with a command block and (from 1.9) structure blocks. What they typed was thrown away before.
+- **Command blocks carry redstone power** on to what is next to them, as other solid blocks do.
 - **What holds blocks up.** Every block that needs something to stand on or hang from now follows the game's own rules for what will hold it, and drops when that goes, whatever took it: a player, an explosion, a piston or a command. This covers torches, rails, doors, plants, bells, signs, lanterns, carpets and the rest. Vines and lichen lose only the side that has nothing behind it.
 - **Scaffolding.** It reaches six blocks out from what holds it up, and falls when it is further than that.
 - **Pale hanging moss and other growths.** Hanging moss, kelp, the vines of the Nether and dripleaf change shape at the end when they are cut or grow.

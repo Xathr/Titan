@@ -152,6 +152,26 @@ pub(super) fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
     out
 }
 
+/// Everything but players that touches a box of whole blocks.
+pub fn within(shared: &Shared, lo: super::Cell, hi: super::Cell) -> Vec<Being> {
+    let touches = |at: f64, long: f64, lo: i32, hi: i32| at < f64::from(hi) + 1.0 && at + long > f64::from(lo) || (at >= f64::from(lo) && at < f64::from(hi) + 1.0);
+    let mut all = others(shared, None);
+    all.retain(|b| {
+        let (wide, tall) = b.size;
+        touches(b.pos.0 - wide / 2.0, wide, lo.0, hi.0) && touches(b.pos.1, tall, lo.1, hi.1) && touches(b.pos.2 - wide / 2.0, wide, lo.2, hi.2)
+    });
+    all
+}
+
+/// Whoever has an entity id in a dimension, if anybody.
+pub fn one_with(shared: &Shared, id: i32) -> Option<Being> {
+    let dim = shared.dim;
+    let player = || everyone(shared).into_iter().find(|p| p.id == id && p.dim == dim);
+    let mob = || shared.mobs.seen_one(id).map(|m| creature(m, dim));
+    let held = || shared.props.seen_one(id).map(|p| prop(p, dim));
+    player().or_else(mob).or_else(held).or_else(|| crate::things::seen_one(shared, id).map(|t| thing(t, dim)))
+}
+
 /// A being as it is now, if it is still there.
 fn afresh(src: &Source, b: &Being) -> Option<Being> {
     match b.who {

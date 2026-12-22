@@ -525,7 +525,7 @@ mod tests {
         assert_eq!((back.port, back.compression_threshold), (30000, 256));
         assert_eq!(back.world_dir, config.world_dir);
         assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&config).unwrap());
-        let dir = tempfile_dir();
+        let dir = tempfile_dir("written");
         let path = dir.join("titan.toml");
         let made = Config::load_or_create(&path).unwrap();
         assert_eq!(made.port, 25565);
@@ -533,16 +533,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn tempfile_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("titan-config-test-{}", std::process::id()));
+    fn tempfile_dir(whose: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("titan-config-test-{whose}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
     fn new_settings_are_added_to_an_old_file() {
-        let dir = tempfile_dir().join("upgrade");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile_dir("upgrade");
         let path = dir.join("titan.toml");
         std::fs::write(&path, "port = 30001\nmotd = \"Old\"\n").unwrap();
         let config = Config::load_or_create(&path).unwrap();

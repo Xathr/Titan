@@ -1191,6 +1191,11 @@ where
                         if command.action == 1 {
                             write_typed(w, &titan_protocol::packets::play::AwardStats { entries: shared.statistics.all(slot.uuid()) }).await?;
                         }
+                        // And an operator's screen of game rules for those.
+                        if command.action == 2 && crate::access::is_op(name) {
+                            let rules = crate::gamerules::RULES.iter().filter_map(|(rule, ..)| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
+                            write_typed(w, &titan_protocol::packets::play::GameRuleValues { rules }).await?;
+                        }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
                             burning_until = None;
@@ -1374,6 +1379,13 @@ where
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
+                    serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),
+                    serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode()?),
+                    serverbound::JIGSAW_GENERATE => crate::mapmaker::generate(&shared, slot, &packet.decode()?),
+                    serverbound::SET_TEST_BLOCK => crate::mapmaker::set_test(&shared, slot, &packet.decode()?),
+                    // (The error the client has comes last and is left unread.)
+                    serverbound::TEST_INSTANCE_BLOCK_ACTION => crate::trials::act(&shared, slot, &packet.decode_prefix()?),
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(&shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
                     }
@@ -1394,11 +1406,26 @@ where
                         slot.set_sneaking(input.sneaking());
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
+                            // (And a spectator back to their own eyes.)
+                            if slot.camera().is_some() {
+                                shared.players.look_through(slot.uuid(), None);
+                            }
                             if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid())) {
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
                             shared.vehicles.press(slot.uuid(), input.flags);
+                        }
+                    }
+                    // An operator changed game rules on the game's own screen.
+                    serverbound::SET_GAME_RULE if crate::access::is_op(name) => {
+                        for (rule, value) in packet.decode::<titan_protocol::packets::play::SetGameRule>()?.rules {
+                            commands::rule_chosen(&shared, name, &rule, &value);
+                        }
+                    }
+                    serverbound::SPECTATOR_ACTION if slot.game_mode() == 3 => {
+                        if let Some(id) = packet.decode::<titan_protocol::packets::play::SpectatorAction>()?.entity_id {
+                            crate::spectating::look_through(&shared, slot, id);
                         }
                     }
                     // An operator chose the difficulty, or locked it, on the game's options screen.
@@ -1552,6 +1579,13 @@ where
                 if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
                     vitals.forget_fall();
+                }
+                // One who sees through another's eyes goes along too, until that one is gone.
+                if let Some(id) = slot.camera() {
+                    match crate::script::select::one_with(&shared, id).filter(|_| slot.game_mode() == 3) {
+                        Some(b) => slot.apply_move(&PlayerMove { position: Some(b.pos), rotation: None, on_ground: false }),
+                        None => shared.players.look_through(slot.uuid(), None),
+                    }
                 }
                 // Chunks follow a player who rides, or was sent elsewhere and has not moved since.
                 let at = slot.position();

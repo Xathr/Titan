@@ -621,18 +621,18 @@ pub fn spectate(src: &Source, r: &mut Reader<'_>) -> Deed {
     if who.mode != 3 {
         return Err(format!("! {} is not in spectator mode", who.name));
     }
-    let camera = |id: i32| src.shared.players.send_to(who.id, frame(&titan_protocol::packets::play::SetCamera { entity_id: id }));
+    let camera = |id: Option<i32>| src.shared.players.look_through(who.uuid, id);
     match to {
         Some(to) if to.uuid == who.uuid => Err("! Cannot spectate yourself".to_owned()),
         Some(to) if !matches!(to.who, Who::Player | Who::Creature | Who::Prop) => Err(format!("! {} cannot be spectated", to.name)),
         Some(to) => {
             let there = Source { shared: to.home(src), ..src.clone() };
             send(&there, &who, to.pos, Some(to.rot));
-            camera(to.id);
+            camera(Some(to.id));
             Ok((1, format!("Now spectating {}", to.name)))
         }
         None => {
-            camera(who.id);
+            camera(None);
             Ok((1, "No longer spectating an entity".to_owned()))
         }
     }

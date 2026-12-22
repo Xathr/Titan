@@ -389,6 +389,14 @@ impl Vehicles {
         self.list().iter().filter(|v| v.kind == "hopper_minecart" && !v.cart.off).filter_map(|v| Some((v.pos, store_pos(v.store?)))).collect()
     }
 
+    /// Sets the command of a minecart with a command block. False if it is none.
+    pub fn command(&self, shared: &Shared, id: i32, command: &str, track: bool) -> bool {
+        let mut list = self.list();
+        let Some(v) = list.iter_mut().find(|v| v.id == id && v.kind == "command_block_minecart") else { return false };
+        v.command(shared, command, track);
+        true
+    }
+
     /// Whether a minecart is on a detector rail there; and what a comparator reads from it.
     pub fn on_detector(&self, shared: &Shared, cell: Pos) -> Option<u8> {
         let (x, y, z) = (f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
@@ -871,9 +879,9 @@ impl Vehicles {
             things::remove(shared, id);
         }
         for (id, at, yaw, command) in after.commands {
-            let success = crate::script::blocks::perform_cart(shared, at, yaw, &command);
+            let (success, said) = crate::script::blocks::perform_cart(shared, at, yaw, &command);
             if let Some(v) = self.list().iter_mut().find(|v| v.id == id) {
-                v.cart.success = success;
+                v.commanded(shared, success, said.map(crate::nbt::Tag::String));
             }
         }
     }

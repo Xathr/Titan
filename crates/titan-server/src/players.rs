@@ -291,6 +291,8 @@ impl Look {
 
 struct Member {
     name: String,
+    /// Whose eyes a spectator sees through, by entity id.
+    camera: Option<i32>,
     game_mode: i32,
     entity_id: i32,
     /// True once the player is in the world and visible to others.
@@ -1079,6 +1081,22 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
+    /// Whose eyes somebody sees through, if not their own.
+    pub fn camera_of(&self, uuid: Uuid) -> Option<i32> {
+        self.members().get(&uuid)?.camera
+    }
+
+    /// Has a spectator see through somebody's eyes, or their own again.
+    pub fn look_through(&self, uuid: Uuid, whose: Option<i32>) {
+        let own = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            m.camera = whose;
+            m.entity_id
+        };
+        self.send_to(own, frame(&titan_protocol::packets::play::SetCamera { entity_id: whose.unwrap_or(own) }));
+    }
+
     /// Gives a player experience points; their connection tells them. (What they have that
     /// mends with it takes its share first: `powers::award_xp`.)
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
@@ -1520,6 +1538,7 @@ impl Players {
         members.insert(
             uuid,
             Member {
+                camera: None,
                 name: name.to_owned(),
                 game_mode,
                 entity_id,
@@ -1727,6 +1746,11 @@ impl PlayerSlot<'_> {
     /// What an attribute of theirs comes to.
     pub fn attribute(&self, name: &str) -> f64 {
         self.players.attribute(self.uuid, name)
+    }
+
+    /// Whose eyes they see through, if not their own.
+    pub fn camera(&self) -> Option<i32> {
+        self.players.camera_of(self.uuid)
     }
 
     /// Whether a block is in their reach.

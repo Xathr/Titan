@@ -73,9 +73,23 @@ fn perform(shared: &Arc<Shared>, at: Cell, way: Cell) -> bool {
     true
 }
 
-/// Runs the command of a minecart with a command block, and says how often it worked.
-pub fn perform_cart(shared: &Arc<Shared>, at: super::V3, yaw: f32, command: &str) -> i32 {
-    say(shared, "@", command, at, yaw).0
+/// Runs the command of a minecart with a command block: how often it worked, and what it had to say.
+pub fn perform_cart(shared: &Arc<Shared>, at: super::V3, yaw: f32, command: &str) -> (i32, Option<String>) {
+    let (success, said) = say(shared, "@", command, at, yaw);
+    (success, said.map(|s| format!("[{}] {s}", clock())))
+}
+
+/// The screen of a minecart with a command block was closed with Done.
+pub fn set_cart(shared: &Shared, slot: &PlayerSlot<'_>, p: &titan_protocol::packets::play::SetCommandMinecart) {
+    use crate::mapmaker::tell;
+    if !may(slot) {
+        tell(shared, slot, "advMode.notAllowed", Vec::new());
+        return;
+    }
+    if shared.vehicles.command(shared, p.entity_id, &p.command, p.track_output) && !p.command.is_empty() {
+        let works = shared.rules.on(crate::gamerules::rule::COMMAND_BLOCKS_WORK);
+        tell(shared, slot, if works { "advMode.setCommand.success" } else { "advMode.setCommand.disabled" }, vec![p.command.clone()]);
+    }
 }
 
 /// Runs a command as a command block does: how often it worked, and what it had to say.

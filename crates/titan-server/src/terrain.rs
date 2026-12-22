@@ -210,13 +210,13 @@ pub struct Made {
     pub blocks: Vec<((i32, i32, i32), u16)>,
     pub loot: Vec<((i32, i32, i32), String)>,
     pub creatures: Vec<((i32, i32, i32), String)>,
+    /// The connectors of the pieces put together, which are no longer among the blocks.
+    pub jigsaws: Vec<titan_worldgen::templates::Jigsaw>,
 }
 
 /// Why nothing could be placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unplaced {
-    /// The world is not made by the game's generator.
-    NoWorld,
     /// There is nothing of that name.
     Unknown,
     /// It does not go there.
@@ -227,12 +227,60 @@ pub enum Unplaced {
 /// A chunk's blocks in the generator's numbers, with its biomes and heights.
 type Land = (Vec<u16>, std::sync::Arc<Vec<[u16; 64]>>, titan_worldgen::feature::Heights);
 
+/// The ground of a world the game's generator did not make, for what is built on it.
+struct Ground<'a> {
+    made: &'a titan_worldgen::overworld::Overworld,
+    /// The highest block of a column.
+    top: &'a dyn Fn(i32, i32) -> i32,
+}
+
+impl titan_worldgen::structure::Land for Ground<'_> {
+    fn top_y(&self, x: i32, z: i32) -> i32 {
+        (self.top)(x, z)
+    }
+
+    fn floor_y(&self, x: i32, z: i32) -> i32 {
+        (self.top)(x, z)
+    }
+
+    fn heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        std::array::from_fn(|i| (self.top)(chunk_x * 16 + (i as i32 & 15), chunk_z * 16 + (i as i32 >> 4)))
+    }
+
+    fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        self.heights(chunk_x, chunk_z)
+    }
+
+    fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32 {
+        (self.top)(x, z).min(y)
+    }
+
+    fn bare_column(&self, x: i32, z: i32) -> Vec<u8> {
+        let (top, (low, high)) = ((self.top)(x, z), self.level());
+        (low..high).map(|y| if y <= top { 2 } else { 0 }).collect()
+    }
+
+    fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.made.biome(x, y, z)
+    }
+
+    fn noise_biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.made.noise_biome(x, y, z)
+    }
+
+    fn level(&self) -> (i32, i32) {
+        self.made.level()
+    }
+}
+
 impl Vanilla {
     /// Places a feature, a structure or a template in the world as it is (`sections` gives
     /// a chunk's blocks, where it is loaded).
-    fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
+    fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>, top: Option<&dyn Fn(i32, i32) -> i32>) -> Result<Made, Unplaced> {
         use titan_worldgen::feature::{ChunkInput, Region};
         let made = &self.overworld;
+        let own = top.map(|top| Ground { made, top });
+        let ground: &dyn titan_worldgen::structure::Land = own.as_ref().map_or(&**made, |g| g);
         let decorator = made.decorator();
         let flags = decorator.flags();
         let palette = made.palette();
@@ -322,8 +370,8 @@ impl Vanilla {
                 out.blocks = put.into_iter().collect();
                 return Ok(out);
             }
-            Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, &**made),
-            Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, &**made),
+            Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, ground),
+            Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, ground),
         };
         let start = start.map_err(|_| Unplaced::Unknown)?.ok_or(Unplaced::NoRoom)?;
         let edge = |i: usize, most: bool| { let all = start.pieces.iter().map(|p| p.bounds[i]); if most { all.max() } else { all.min() }.unwrap_or(0) >> 4 };
@@ -340,6 +388,9 @@ impl Vanilla {
             }
         }
         out.blocks = put.into_iter().collect();
+        if matches!(what, Request::Jigsaw { .. }) {
+            out.jigsaws = start.pieces.iter().filter_map(|p| p.pool.as_ref()).flat_map(|p| p.element.connectors(p.position, p.rotation)).collect();
+        }
         Ok(out)
     }
 }
@@ -751,7 +802,13 @@ impl Generator {
 
     /// What `/place` would put at a spot (see [`Vanilla::place`]).
     pub fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
-        self.vanilla().ok_or(Unplaced::NoWorld)?.place(what, at, seed, sections)
+        if let Some(made) = self.vanilla() {
+            return made.place(what, at, seed, sections, None);
+        }
+        // A flat world has no use for the game's generator but this: it is made for the
+        // occasion and kept no longer.
+        let made = Vanilla::new(self.seed, &WorldBlocks::load(), Kind::Vanilla);
+        made.place(what, at, seed, sections, Some(&|x, z| low_y() + i32::from(self.column_top(x, z)) - 1))
     }
 
     /// The biome of every block of a chunk, as registry IDs: for each of the 24

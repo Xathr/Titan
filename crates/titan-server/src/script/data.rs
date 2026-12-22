@@ -157,7 +157,35 @@ pub fn block_nbt(shared: &crate::state::Shared, at: Cell) -> Option<Tag> {
     let name = |p: Cell| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
     crate::blockuse::settle(shared, at);
     let int = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_int);
-    let mut tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2)).or_else(|| shared.world.generated_cage(at))?;
+    let tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2)).or_else(|| shared.world.generated_cage(at))?;
+    Some(without_ours(tag))
+}
+
+/// The same for every block of a box that has any.
+pub fn blocks_nbt(shared: &crate::state::Shared, lo: Cell, hi: Cell) -> std::collections::HashMap<Cell, Tag> {
+    let mut out = std::collections::HashMap::new();
+    for c in super::land::cells(lo, hi) {
+        let known = shared.world.block_at(c.0, c.1, c.2).is_some_and(|s| crate::blockentity::kind_of(shared.world.blocks().name_of(s)).is_some());
+        if known {
+            crate::blockuse::settle(shared, c);
+            out.extend(shared.world.generated_cage(c).map(|tag| (c, without_ours(tag))));
+        }
+    }
+    let name = |p: Cell| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
+    for chunk in (lo.0 >> 4..=hi.0 >> 4).flat_map(|x| (lo.2 >> 4..=hi.2 >> 4).map(move |z| (x, z))) {
+        for tag in shared.world.entities().to_game(chunk, &name) {
+            let int = |k: &str| tag.get(k).and_then(Tag::as_int);
+            let (Some(x), Some(y), Some(z)) = (int("x"), int("y"), int("z")) else { continue };
+            if (lo.0..=hi.0).contains(&x) && (lo.1..=hi.1).contains(&y) && (lo.2..=hi.2).contains(&z) {
+                out.insert((x, y, z), without_ours(tag));
+            }
+        }
+    }
+    out
+}
+
+/// What a block holds without the notes only Titan's own saves have.
+fn without_ours(mut tag: Tag) -> Tag {
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| k != "keepPacked");
         for (_, v) in f.iter_mut().filter(|(k, _)| k == "item" || k == "RecordItem") {
@@ -175,7 +203,7 @@ pub fn block_nbt(shared: &crate::state::Shared, at: Cell) -> Option<Tag> {
             }
         }
     }
-    Some(tag)
+    tag
 }
 
 /// Gives a block's own data what this says, and shows it.
@@ -204,6 +232,7 @@ pub fn set_block_nbt(shared: &crate::state::Shared, at: Cell, tag: &Tag) {
         }
     }
     kept.touch(at);
+    crate::mapmaker::follow(shared, at);
     super::blocks::show(shared, at);
     shared.redstone.changed(at);
 }

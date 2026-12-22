@@ -836,6 +836,38 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
 }
 
+/// Sets a game rule, and what goes with it. Gives its name and what it is now.
+fn set_rule<'a>(server: &crate::state::Shared, rule: &'a str, value: &str) -> Result<(&'a str, String), String> {
+    let now = server.rules.set(rule, value)?;
+    let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
+    // What the client shows itself follows at once.
+    let on = if now == "true" { 1.0 } else { 0.0 };
+    let event = |event: u8| server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event, value: on }));
+    match rule {
+        "immediate_respawn" => event(11),
+        "limited_crafting" => event(12),
+        "advance_time" => server.players.broadcast_everywhere(server.time_frame()),
+        _ => {}
+    }
+    Ok((rule, now))
+}
+
+/// An operator set a rule on the game's own screen: every operator is told.
+pub fn rule_chosen(server: &crate::state::Shared, by: &str, rule: &str, value: &str) {
+    match set_rule(server, rule, value) {
+        Ok((rule, now)) => {
+            tracing::info!("§7[{by}: set the game rule {rule} to {now}]");
+            let said = crate::players::frame(&titan_protocol::packets::play::SystemChatTranslated { key: "commands.gamerule.set".to_owned(), args: vec![titan_protocol::text::TextPart::Plain(rule.to_owned()), titan_protocol::text::TextPart::Plain(now)] });
+            for player in server.players.names().into_iter().filter(|n| crate::access::is_op(n)) {
+                if let Some((id, _)) = server.players.entity_of(&player) {
+                    server.players.send_to(id, said.clone());
+                }
+            }
+        }
+        Err(e) => tracing::warn!("{by} chose a game rule that cannot be: {e}"),
+    }
+}
+
 /// `/gamerule`: every rule and its value; `/gamerule <rule>`: one;
 /// `/gamerule <rule> <value>`: sets it.
 fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -862,21 +894,8 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 None => vec![format!("! No game rule called {rule}")],
             }
         }
-        [rule, value] => match rules.set(rule, value) {
-            Ok(now) => {
-                let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
-                // What the client shows itself follows at once.
-                if rule == "immediate_respawn" {
-                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 11, value: if now == "true" { 1.0 } else { 0.0 } }));
-                }
-                if rule == "limited_crafting" {
-                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 12, value: if now == "true" { 1.0 } else { 0.0 } }));
-                }
-                if rule == "advance_time" {
-                    server.players.broadcast_everywhere(server.time_frame());
-                }
-                vec![format!("Game rule {rule} is now set to: §a{now}§r")]
-            }
+        [rule, value] => match set_rule(server, rule, value) {
+            Ok((rule, now)) => vec![format!("Game rule {rule} is now set to: §a{now}§r")],
             Err(e) => vec![format!("! {e}")],
         },
         _ => vec!["! Usage: /gamerule [rule] [value]".to_owned()],

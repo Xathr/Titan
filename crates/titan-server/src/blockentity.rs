@@ -252,6 +252,8 @@ pub const POT_TYPE: i32 = 41;
 pub const STATUE_TYPE: i32 = 47;
 pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
+pub const STRUCTURE_TYPE: i32 = 21;
+pub const TEST_TYPE: i32 = 45;
 
 /// The number of a colour by its name (black by none, as most writing is).
 fn dye_of(name: &str) -> Option<u8> {
@@ -613,7 +615,7 @@ impl BlockEntities {
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
     /// item carries (`data`, as the game would save it with the block). False for other blocks.
     pub fn put(&self, pos: Pos, block: &str, data: Vec<(String, Tag)>) -> bool {
-        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | STATUE_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE)) else { return false };
+        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | STATUE_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE) || crate::mapmaker::is_ours(block)) else { return false };
         self.remove(pos);
         let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", KINDS[kind as usize]))), ("x".to_owned(), Tag::Int(pos.0)), ("y".to_owned(), Tag::Int(pos.1)), ("z".to_owned(), Tag::Int(pos.2))];
         tag.extend(data);
@@ -632,6 +634,17 @@ impl BlockEntities {
     /// What a banner, head or pot at `pos` shows.
     pub fn shown(&self, pos: Pos) -> Option<Shown> {
         self.shown_all().get(&pos).cloned()
+    }
+
+    /// Every block of one of these kinds, with what it shows.
+    pub fn shown_of(&self, kind: i32) -> Vec<(Pos, Shown)> {
+        self.shown_all().iter().filter(|(_, s)| s.kind == kind).map(|(p, s)| (*p, s.clone())).collect()
+    }
+
+    /// Has the block at `pos` show something else.
+    pub fn set_shown(&self, pos: Pos, shown: Shown) {
+        self.shown_all().insert(pos, shown);
+        self.changed(pos);
     }
 
     /// What kind of these the block at `pos` was when it was put down.
@@ -1120,6 +1133,10 @@ impl BlockEntities {
                     }
                     let data = keeps.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind, data });
+                }
+                n if crate::mapmaker::is_ours(n) => {
+                    let Some(kind) = kind_number(n) else { continue };
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
                 }
                 "beehive" => {
                     let bees = tag.get("bees").map(Occupant::list).unwrap_or_default();

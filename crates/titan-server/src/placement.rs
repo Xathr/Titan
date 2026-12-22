@@ -189,7 +189,15 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     if def.has("hanging") && click.face == 0 {
         changes.push(("hanging", "true"));
     }
-    if def.has("orientation") {
+    if def.has("orientation") && def.name == "jigsaw" {
+        // One points out of the side clicked, its top up, or (up or down) back at the player.
+        let front = face_name(click.face);
+        let top = if side { "up" } else { opposite(horizontal(click.yaw)) };
+        let orientation = format!("{front}_{top}");
+        if let Some(value) = def.values("orientation").and_then(|v| v.iter().find(|o| **o == orientation)) {
+            changes.push(("orientation", value));
+        }
+    } else if def.has("orientation") {
         // A crafter faces the player (its front where they look from), its top up,
         // or (facing up or down) towards where they look.
         let looking = horizontal(click.yaw);

@@ -19,6 +19,21 @@ pub struct How {
     pub whole: f32,
     /// What picks them (0: something else each time).
     pub seed: i64,
+    /// Without the entities it comes with.
+    pub alone: bool,
+}
+
+/// A part of the world to make a template of.
+pub struct Part {
+    /// Its lowest corner.
+    pub at: Cell,
+    pub size: Cell,
+    /// Whether the creatures and things in it go in.
+    pub entities: bool,
+    /// Whether air does.
+    pub air: bool,
+    /// Whether it is written down, or only known until the server stops.
+    pub disk: bool,
 }
 
 /// A block of a template: where, which of the palette's states, and what it holds.
@@ -53,12 +68,21 @@ impl Template {
         let raw = titan_worldgen::templates::raw(name)?;
         let states = |specs: &[String]| specs.iter().map(|s| state(s).unwrap_or(0)).collect::<Vec<u16>>();
         // (With more than one list, the first is one of those picked from.)
-        let palettes = std::iter::once(&raw.palette).chain(&raw.other_palettes).map(|p| states(p)).collect();
+        let mut palettes: Vec<Vec<u16>> = std::iter::once(&raw.palette).chain(&raw.other_palettes).map(|p| states(p)).collect();
         let nothing = Tag::Compound(Vec::new());
+        // Its connectors and notes are blocks like any other when it is put down by itself.
+        let marker = state("structure_block[mode=data]").unwrap_or(0);
+        let note = |text: &str| crate::nbt::compound([("mode", Tag::String("DATA".to_owned())), ("metadata", Tag::String(text.to_owned()))]);
+        let own = raw.jigsaws.iter().map(|j| (j.pos, jigsaw_state(j), jigsaw_data(j))).chain(raw.markers.iter().map(|(pos, text)| (*pos, marker, note(text))));
+        let mut more = Vec::new();
+        for (pos, state, data) in own {
+            more.push((pos, palettes[0].len(), Some(data)));
+            palettes.iter_mut().for_each(|p| p.push(state));
+        }
         Some(Self {
             size: raw.size,
             palettes,
-            blocks: raw.blocks.iter().map(|(pos, state, data)| (*pos, *state, data.then(|| nothing.clone()))).collect(),
+            blocks: raw.blocks.iter().map(|(pos, state, data)| (*pos, *state, data.then(|| nothing.clone()))).chain(more).collect(),
             loot: raw.loot.clone(),
             entities: raw.creatures.iter().map(|(pos, kind)| ((f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5), *pos, crate::nbt::compound([("id", Tag::String(full(kind)))]))).collect(),
         })
@@ -91,6 +115,9 @@ impl Template {
             return None;
         }
         let script = &src.shared.script;
+        if let Some(raw) = script.template(&id) {
+            return Self::read(&raw);
+        }
         let saved = script.world().and_then(|dir| ["structure", "structures"].iter().find_map(|k| std::fs::read(dir.join("generated").join(space).join(k).join(format!("{path}.nbt"))).ok()));
         if let Some(raw) = saved {
             return Self::read(&raw);
@@ -100,6 +127,113 @@ impl Template {
         }
         if space == "minecraft" { Self::own(path) } else { None }
     }
+}
+
+/// The block a connector of a template is.
+pub fn jigsaw_state(j: &titan_worldgen::templates::Jigsaw) -> u16 {
+    const SIDES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+    let side = |d: u8| SIDES[usize::from(d).min(5)];
+    state(&format!("jigsaw[orientation={}_{}]", side(j.front), side(j.top))).unwrap_or(0)
+}
+
+/// What that block holds.
+pub fn jigsaw_data(j: &titan_worldgen::templates::Jigsaw) -> Tag {
+    let named = |s: &str| Tag::String(if s.is_empty() { "minecraft:empty".to_owned() } else { full(s) });
+    crate::nbt::compound([
+        ("name", named(&j.name)),
+        ("target", named(&j.target)),
+        ("pool", named(&j.pool)),
+        ("final_state", Tag::String(full(&j.final_state))),
+        ("joint", Tag::String(if j.rollable { "rollable" } else { "aligned" }.to_owned())),
+        ("placement_priority", Tag::Int(j.placement_priority)),
+        ("selection_priority", Tag::Int(j.selection_priority)),
+    ])
+}
+
+/// How large the template of that name is, if there is one.
+pub fn size_of(src: &Source, name: &str) -> Option<Cell> {
+    Template::find(src, name).map(|t| t.size)
+}
+
+/// Forgets a template that was made but never written down.
+pub fn forget(src: &Source, name: &str) {
+    src.shared.script.keep_template(&full(name), None);
+}
+
+/// Makes a template of a part of the world (`StructureTemplate.fillFromWorld`). False if it could not be kept.
+pub fn save(src: &Source, name: &str, part: &Part) -> bool {
+    let shared = &src.shared;
+    let known = crate::anvil::States::get();
+    let ints = |c: Cell| Tag::List(vec![Tag::Int(c.0), Tag::Int(c.1), Tag::Int(c.2)]);
+    let (lo, size) = (part.at, part.size);
+    let from = |c: Cell| (c.0 - lo.0, c.1 - lo.1, c.2 - lo.2);
+    let (mut palette, mut numbers) = (Vec::new(), HashMap::new());
+    let (mut blocks, mut entities) = (Vec::new(), Vec::new());
+    if size.0 > 0 && size.1 > 0 && size.2 > 0 {
+        let hi = (lo.0 + size.0 - 1, lo.1 + size.1 - 1, lo.2 + size.2 - 1);
+        if super::land::all_loaded(src, lo, hi).is_err() {
+            return false;
+        }
+        let mut held = super::data::blocks_nbt(shared, lo, hi);
+        for c in super::land::cells(lo, hi) {
+            let state = shared.world.block_at(c.0, c.1, c.2).unwrap_or(0);
+            let name = known.name(state);
+            if name == "structure_void" || name == "air" && !part.air {
+                continue;
+            }
+            blocks.push((c, state, held.remove(&c)));
+        }
+        let first = |b: &(Cell, u16, Option<Tag>)| if b.2.is_some() { 2 } else { u8::from(!whole(b.1)) };
+        blocks.sort_by_key(|b| (first(b), b.0.1, b.0.0, b.0.2));
+        if part.entities {
+            for b in super::select::within(shared, lo, hi).iter().filter(|b| b.mount.is_none()) {
+                let Some(nbt) = super::data::being_nbt(src, b) else { continue };
+                let spot = (b.pos.0 - f64::from(lo.0), b.pos.1 - f64::from(lo.1), b.pos.2 - f64::from(lo.2));
+                let hung = nbt.get("block_pos").map(super::snbt::entries).filter(|_| b.kind == "painting").and_then(|p| Some(from((p.first()?.as_int()?, p.get(1)?.as_int()?, p.get(2)?.as_int()?))));
+                let block = hung.unwrap_or((spot.0.floor() as i32, spot.1.floor() as i32, spot.2.floor() as i32));
+                entities.push(crate::nbt::compound([("pos", Tag::List(vec![Tag::Double(spot.0), Tag::Double(spot.1), Tag::Double(spot.2)])), ("blockPos", ints(block)), ("nbt", nbt)]));
+            }
+        }
+    }
+    let blocks: Vec<Tag> = blocks
+        .into_iter()
+        .map(|(c, state, nbt)| {
+            let number = *numbers.entry(state).or_insert_with(|| {
+                palette.push(known.entry(state));
+                palette.len() as i32 - 1
+            });
+            let mut tag = vec![("pos".to_owned(), ints(from(c))), ("state".to_owned(), Tag::Int(number))];
+            if let Some(Tag::Compound(mut f)) = nbt {
+                f.retain(|(k, _)| !matches!(k.as_str(), "x" | "y" | "z"));
+                tag.push(("nbt".to_owned(), Tag::Compound(f)));
+            }
+            Tag::Compound(tag)
+        })
+        .collect();
+    let root = crate::nbt::compound([
+        ("DataVersion", Tag::Int(crate::anvil::DATA_VERSION)),
+        ("size", ints(size)),
+        ("palette", Tag::List(palette)),
+        ("blocks", Tag::List(blocks)),
+        ("entities", Tag::List(entities)),
+    ]);
+    let raw = crate::nbt::gzip(&crate::nbt::write_root(&root));
+    let id = full(name);
+    let folder = src.shared.script.world().filter(|_| part.disk);
+    let (Some(folder), Some((space, path))) = (folder, id.split_once(':')) else {
+        shared.script.keep_template(&id, Some(raw));
+        return true;
+    };
+    // (A name of dots would lead out of the folder.)
+    if id.contains("..") || path.starts_with('/') || path.ends_with('/') {
+        return false;
+    }
+    let file = folder.join("generated").join(space).join("structure").join(format!("{path}.nbt"));
+    let done = file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && std::fs::write(&file, &raw).is_ok();
+    if done {
+        shared.script.keep_template(&id, None);
+    }
+    done
 }
 
 /// The state written as `name[key=value,...]`.
@@ -251,7 +385,7 @@ pub fn left(src: &Source, at: Cell, note: &str) {
     let mut number = || parts.next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(0.0);
     let (turns, spot) = (number(), (number(), number(), number()));
     let Some(Ok(tag)) = parts.next().map(super::snbt::parse) else { return };
-    let how = How { rotation: turns as u8 % 4, mirror: 0, whole: 1.0, seed: 0 };
+    let how = How { rotation: turns as u8 % 4, mirror: 0, whole: 1.0, seed: 0, alone: false };
     let spot = moved_spot(spot, &how);
     come(src, &tag, at, (f64::from(at.0) + spot.0, f64::from(at.1) + spot.1, f64::from(at.2) + spot.2), &how);
 }
@@ -304,7 +438,7 @@ pub fn place(src: &Source, name: &str, at: Cell, how: &How) -> Res<()> {
             entities.set_chest(pos, super::loot::chest(shared, table, seed as u64, pos, items.len()));
         }
     }
-    for (spot, block, tag) in &template.entities {
+    for (spot, block, tag) in template.entities.iter().filter(|_| !how.alone) {
         let (spot, block) = (moved_spot(*spot, how), there(*block));
         let pos = (f64::from(at.0) + spot.0, f64::from(at.1) + spot.1, f64::from(at.2) + spot.2);
         come(src, tag, block, pos, how);

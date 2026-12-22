@@ -57,6 +57,17 @@ pub mod serverbound {
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
     pub const SET_COMMAND_BLOCK: i32 = 0x37;
+    pub const SET_COMMAND_MINECART: i32 = 0x38;
+    /// What operators set on the blocks of map makers.
+    pub const JIGSAW_GENERATE: i32 = 0x1B;
+    pub const SET_JIGSAW_BLOCK: i32 = 0x3B;
+    pub const SET_STRUCTURE_BLOCK: i32 = 0x3C;
+    pub const SET_TEST_BLOCK: i32 = 0x3D;
+    pub const TEST_INSTANCE_BLOCK_ACTION: i32 = 0x41;
+    /// The game rules changed on the client's own screen.
+    pub const SET_GAME_RULE: i32 = 0x3A;
+    /// A spectator clicked, on something or on nothing.
+    pub const SPECTATOR_ACTION: i32 = 0x3F;
     pub const ATTACK: i32 = 0x01;
     pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
@@ -3893,5 +3904,309 @@ impl Decode for SetCommandBlock {
         let mode = r.read_varint()?;
         let flags = r.read_u8()?;
         Ok(Self { pos, command, mode, track_output: flags & 1 != 0, conditional: flags & 2 != 0, automatic: flags & 4 != 0 })
+    }
+}
+
+/// Serverbound, Play state, ID 0x38 (Set Command Minecart): the screen of a minecart with a command block was closed with Done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCommandMinecart {
+    pub entity_id: i32,
+    pub command: String,
+    pub track_output: bool,
+}
+
+impl Packet for SetCommandMinecart {
+    const ID: i32 = serverbound::SET_COMMAND_MINECART;
+}
+
+impl Decode for SetCommandMinecart {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { entity_id: r.read_varint()?, command: r.read_string(32767)?, track_output: r.read_bool()? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x3C (Set Structure Block).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetStructureBlock {
+    pub pos: (i32, i32, i32),
+    /// 0 only the data, 1 save, 2 load, 3 find the size.
+    pub deed: i32,
+    /// 0 save, 1 load, 2 corner, 3 data.
+    pub mode: i32,
+    pub name: String,
+    pub offset: (i32, i32, i32),
+    pub size: (i32, i32, i32),
+    /// 0 none, 1 left for right, 2 front for back.
+    pub mirror: i32,
+    /// Quarter turns clockwise.
+    pub rotation: i32,
+    pub metadata: String,
+    pub integrity: f32,
+    pub seed: i64,
+    pub ignore_entities: bool,
+    pub show_air: bool,
+    pub show_box: bool,
+    pub strict: bool,
+}
+
+impl Packet for SetStructureBlock {
+    const ID: i32 = serverbound::SET_STRUCTURE_BLOCK;
+}
+
+impl Decode for SetStructureBlock {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let pos = unpack_position(r.read_i64()?);
+        let (deed, mode, name) = (r.read_varint()?, r.read_varint()?, r.read_string(32767)?);
+        let mut small = |low: i32| -> Result<i32> { Ok(i32::from(r.read_u8()? as i8).clamp(low, 48)) };
+        let offset = (small(-48)?, small(-48)?, small(-48)?);
+        let size = (small(0)?, small(0)?, small(0)?);
+        let (mirror, rotation, metadata) = (r.read_varint()?, r.read_varint()?, r.read_string(128)?);
+        let integrity = r.read_f32()?;
+        // A long of as many bytes as it needs, seven bits in each.
+        let mut seed = 0i64;
+        for i in 0..10 {
+            let byte = r.read_u8()?;
+            seed |= i64::from(byte & 0x7F).wrapping_shl(7 * i);
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        let flags = r.read_u8()?;
+        Ok(Self {
+            pos,
+            deed,
+            mode,
+            name,
+            offset,
+            size,
+            mirror,
+            rotation,
+            metadata,
+            integrity: if integrity.is_nan() { 1.0 } else { integrity.clamp(0.0, 1.0) },
+            seed,
+            ignore_entities: flags & 1 != 0,
+            show_air: flags & 2 != 0,
+            show_box: flags & 4 != 0,
+            strict: flags & 8 != 0,
+        })
+    }
+}
+
+/// Serverbound, Play state, ID 0x3B (Set Jigsaw Block).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetJigsawBlock {
+    pub pos: (i32, i32, i32),
+    pub name: String,
+    pub target: String,
+    pub pool: String,
+    pub final_state: String,
+    pub joint: String,
+    pub selection_priority: i32,
+    pub placement_priority: i32,
+}
+
+impl Packet for SetJigsawBlock {
+    const ID: i32 = serverbound::SET_JIGSAW_BLOCK;
+}
+
+impl Decode for SetJigsawBlock {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            pos: unpack_position(r.read_i64()?),
+            name: r.read_string(32767)?,
+            target: r.read_string(32767)?,
+            pool: r.read_string(32767)?,
+            final_state: r.read_string(32767)?,
+            joint: r.read_string(32767)?,
+            selection_priority: r.read_varint()?,
+            placement_priority: r.read_varint()?,
+        })
+    }
+}
+
+/// Serverbound, Play state, ID 0x1B (Jigsaw Generate): the button of a jigsaw block's screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JigsawGenerate {
+    pub pos: (i32, i32, i32),
+    pub levels: i32,
+    pub keep_jigsaws: bool,
+}
+
+impl Packet for JigsawGenerate {
+    const ID: i32 = serverbound::JIGSAW_GENERATE;
+}
+
+impl Decode for JigsawGenerate {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { pos: unpack_position(r.read_i64()?), levels: r.read_varint()?, keep_jigsaws: r.read_bool()? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x3D (Set Test Block).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTestBlock {
+    pub pos: (i32, i32, i32),
+    /// 0 start, 1 log, 2 fail, 3 accept.
+    pub mode: i32,
+    pub message: String,
+}
+
+impl Packet for SetTestBlock {
+    const ID: i32 = serverbound::SET_TEST_BLOCK;
+}
+
+impl Decode for SetTestBlock {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { pos: unpack_position(r.read_i64()?), mode: r.read_varint()?, message: r.read_string(32767)? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x41 (Test Instance Block Action). The error the client
+/// has for it comes last and is not read: the server knows its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestInstanceBlockAction {
+    pub pos: (i32, i32, i32),
+    /// 0 the screen opened, 1 what of this test, 2 set, 3 reset, 4 save, 5 export, 6 run.
+    pub action: i32,
+    pub test: Option<String>,
+    pub size: (i32, i32, i32),
+    pub rotation: i32,
+    pub ignore_entities: bool,
+    /// 0 cleared, 1 running, 2 finished.
+    pub status: i32,
+}
+
+impl Packet for TestInstanceBlockAction {
+    const ID: i32 = serverbound::TEST_INSTANCE_BLOCK_ACTION;
+}
+
+impl Decode for TestInstanceBlockAction {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let (pos, action) = (unpack_position(r.read_i64()?), r.read_varint()?);
+        let test = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
+        let size = (r.read_varint()?, r.read_varint()?, r.read_varint()?);
+        Ok(Self { pos, action, test, size, rotation: r.read_varint()?, ignore_entities: r.read_bool()?, status: r.read_varint()? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x82 (Test Instance Block Status): what a test is, and how
+/// large its structure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestInstanceBlockStatus {
+    /// The text, as network NBT.
+    pub status: Vec<u8>,
+    pub size: Option<(i32, i32, i32)>,
+}
+
+impl Packet for TestInstanceBlockStatus {
+    const ID: i32 = 0x82;
+}
+
+impl Encode for TestInstanceBlockStatus {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.status);
+        out.write_bool(self.size.is_some());
+        if let Some((x, y, z)) = self.size {
+            out.write_varint(x);
+            out.write_varint(y);
+            out.write_varint(z);
+        }
+    }
+}
+
+/// Serverbound, Play state, ID 0x3A (Set Game Rule): rules by name, and what each is to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetGameRule {
+    pub rules: Vec<(String, String)>,
+}
+
+impl Packet for SetGameRule {
+    const ID: i32 = serverbound::SET_GAME_RULE;
+}
+
+impl Decode for SetGameRule {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let count = r.read_varint()?.max(0);
+        let mut rules = Vec::new();
+        for _ in 0..count {
+            rules.push((r.read_string(32767)?, r.read_string(32767)?));
+        }
+        Ok(Self { rules })
+    }
+}
+
+/// Clientbound, Play state, ID 0x29 (Game Rule Values): every rule as it is, for the client's screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameRuleValues {
+    pub rules: Vec<(String, String)>,
+}
+
+impl Packet for GameRuleValues {
+    const ID: i32 = 0x29;
+}
+
+impl Encode for GameRuleValues {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.rules.len() as i32);
+        for (rule, value) in &self.rules {
+            out.write_string(rule);
+            out.write_string(value);
+        }
+    }
+}
+
+/// Serverbound, Play state, ID 0x3F (Spectator Action): what a spectator clicked on, if anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpectatorAction {
+    pub entity_id: Option<i32>,
+}
+
+impl Packet for SpectatorAction {
+    const ID: i32 = serverbound::SPECTATOR_ACTION;
+}
+
+impl Decode for SpectatorAction {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        // One more than the number; none at all is 0.
+        Ok(Self { entity_id: r.read_varint()?.checked_sub(1).filter(|id| *id >= 0) })
+    }
+}
+
+#[cfg(test)]
+mod map_maker_tests {
+    use super::*;
+
+    #[test]
+    fn a_structure_block_is_read_field_by_field() {
+        let mut out = Vec::new();
+        out.write_i64(0);
+        for n in [1, 0] {
+            out.write_varint(n);
+        }
+        out.write_string("me:hut");
+        out.extend_from_slice(&[0xFF, 2, 100, 5, 0xF0, 100]);
+        out.write_varint(2);
+        out.write_varint(3);
+        out.write_string("");
+        out.extend_from_slice(&0.5f32.to_be_bytes());
+        // -1, as long as they come.
+        out.extend_from_slice(&[0xFF; 9]);
+        out.push(1);
+        out.push(0b1001);
+        let mut r = Reader::new(&out);
+        let p = SetStructureBlock::decode(&mut r).unwrap();
+        assert_eq!(r.remaining(), 0);
+        assert_eq!((p.offset, p.size, p.mirror, p.rotation), ((-1, 2, 48), (5, 0, 48), 2, 3));
+        assert_eq!((p.integrity, p.seed, p.ignore_entities, p.show_box, p.strict), (0.5, -1, true, false, true));
+    }
+
+    #[test]
+    fn a_spectator_may_click_on_nothing() {
+        let read = |n: i32| {
+            let mut out = Vec::new();
+            out.write_varint(n);
+            SpectatorAction::decode(&mut Reader::new(&out)).unwrap().entity_id
+        };
+        assert_eq!((read(0), read(1), read(78)), (None, Some(0), Some(77)));
     }
 }

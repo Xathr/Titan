@@ -75,6 +75,8 @@ pub mod v1_8;
 #[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
+mod whole_chain_tests;
+#[cfg(test)]
 mod replay_bench;
 
 use crate::proto::version::{Version, BACKEND, KNOWN};
