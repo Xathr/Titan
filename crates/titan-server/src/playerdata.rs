@@ -32,6 +32,8 @@ pub struct PlayerData {
     pub bed: Option<(i32, i32, i32)>,
     /// Whether that spot was set by `/spawnpoint` (so no bed need be there).
     pub respawn_forced: bool,
+    /// Whether they have seen the credits, which roll the first time they leave the end.
+    pub seen_credits: bool,
     /// The dimension that spot is in.
     pub bed_dim: u8,
     /// Where they last died, and in which dimension.
@@ -100,7 +102,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], body: None })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, seen_credits: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], body: None })
     }
 
     /// The player as the game saves one.
@@ -138,6 +140,9 @@ impl PlayerData {
         if let (Some((dim, (x, y, z))), Tag::Compound(items)) = (self.died, &mut tag) {
             items.push(("LastDeathLocation".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(dim).into()))])));
         }
+        if let (true, Tag::Compound(items)) = (self.seen_credits, &mut tag) {
+            items.push(("seenCredits".to_owned(), Tag::Byte(1)));
+        }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
             items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(self.bed_dim).into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
@@ -168,7 +173,7 @@ impl PlayerData {
             Some(Tag::IntArray(p)) if p.len() == 3 => Some((crate::land::number_of(t.get("dimension")?.as_str()?)?, (p[0], p[1], p[2]))),
             _ => None,
         });
-        Some(Self { died, position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+        Some(Self { died, position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, seen_credits: tag.get("seenCredits").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0), respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
             Some(Tag::IntArray(p)) if p.len() == 3 && tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).is_none_or(|d| crate::land::number_of(d).is_some()) => Some((p[0], p[1], p[2])),
             _ => None,
         }, world_seed: match tag.get("TitanWorldSeed") {
@@ -315,7 +320,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900 }] }) }
+        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, seen_credits: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900 }] }) }
     }
 
     #[test]
@@ -358,6 +363,8 @@ mod tests {
         data.slots = vec![(36, build_stack(1, 1)), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]), (5, build_stack(1, 1)), (45, build_stack(2, 7))];
         // And a bed slept in, which is where the player comes back to.
         data.bed = Some((10, 64, -3));
+        // And the credits seen, which roll only once.
+        data.seen_credits = true;
         let tag = data.to_nbt(Uuid::from_u128(7));
         let item = &tag.get("Inventory").unwrap().as_list().unwrap()[0];
         assert_eq!(item.get("id").and_then(Tag::as_str), Some("minecraft:stone"));

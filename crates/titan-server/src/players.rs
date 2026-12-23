@@ -338,6 +338,7 @@ struct Member {
     bed: Option<(f64, f64, f64)>,
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
+    seen_credits: bool,
     /// The dimension that spot is in.
     bed_dim: u8,
     /// Where they last died.
@@ -458,7 +459,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -1498,6 +1499,7 @@ impl Players {
         let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
         let mut spawn_forced = false;
+        let mut seen_credits = false;
         let mut bed_dim = 0;
         let mut died = None;
         let mut saved_dim = 0;
@@ -1528,6 +1530,7 @@ impl Players {
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
+            seen_credits = data.seen_credits;
             bed_dim = data.bed_dim;
             died = data.died;
             saved_dim = data.dim;
@@ -1566,6 +1569,7 @@ impl Players {
                 slots_changed: Vec::new(),
                 bed,
                 spawn_forced,
+                seen_credits,
                 bed_dim,
                 died,
                 dig: None,
@@ -1907,6 +1911,17 @@ impl PlayerSlot<'_> {
     }
 
     /// Whether the spot they come back to was set by `/spawnpoint`, so no bed need be there.
+    /// Whether they have seen the credits.
+    pub fn seen_credits(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.seen_credits)
+    }
+
+    pub fn see_credits(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.seen_credits = true;
+        }
+    }
+
     pub fn spawn_forced(&self) -> bool {
         self.players.members().get(&self.uuid).is_some_and(|m| m.spawn_forced)
     }

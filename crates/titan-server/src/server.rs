@@ -221,13 +221,27 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
         }
     }
     let world = shared.clone();
+    let mut wrote = false;
     match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
             info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
+            wrote = true;
         }
         Ok(Ok(_)) => {}
         Ok(Err(err)) => error!(%err, "could not save the world; will try again"),
         Err(err) => error!(%err, "the save task failed"),
+    }
+    // With nobody here, what was only kept until it was saved can go now, and with it what
+    // the save itself brought into memory (it asks the generator what the land came with).
+    if wrote && shared.players.is_empty() {
+        let world = shared.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for dim in world.dimensions() {
+                dim.world.unload_far(&[], 0);
+                dim.world.trim_caches();
+            }
+        })
+        .await;
     }
 }
 

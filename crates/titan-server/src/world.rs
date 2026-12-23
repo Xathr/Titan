@@ -567,7 +567,7 @@ pub fn set_generation_threads(n: usize) {
     GENERATION_THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn generation_threads() -> usize {
+pub fn generation_threads() -> usize {
     match GENERATION_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
         // Three cores in four, and on a small machine one fewer than it has, so the tick
         // keeps a core of its own while players' chunks are made.

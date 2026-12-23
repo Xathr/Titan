@@ -32,8 +32,28 @@ const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
 const CHUNKS_PER_BATCH: usize = 8;
-/// How many chunks the background task makes at a time (side by side on all cores).
+/// The most chunks the background task makes at a time (side by side on all cores).
 const GENERATE_AHEAD: usize = 16;
+
+/// How many chunks are made at a time: one for each thread that makes them, so that a player
+/// on the move never waits long before what they now need most is started on.
+fn group_size() -> usize {
+    crate::world::generation_threads().clamp(4, GENERATE_AHEAD)
+}
+
+/// Puts the chunks still to send in the order they are wanted now: those already made first,
+/// then the nearest, with those ahead of the player a little before those behind. Returns how
+/// many of them are made.
+fn reorder(to_send: &mut std::collections::VecDeque<(i32, i32)>, made: &Made, center: (i32, i32), heading: (i32, i32)) -> usize {
+    let mut all: Vec<(i32, i32)> = to_send.drain(..).collect();
+    all.sort_by_key(|&(x, z)| {
+        let (dx, dz) = (i64::from(x - center.0), i64::from(z - center.1));
+        (!made.contains_key(&(x, z)), 4 * (dx * dx + dz * dz) - 3 * (dx * i64::from(heading.0) + dz * i64::from(heading.1)))
+    });
+    let ready = all.iter().take_while(|c| made.contains_key(c)).count();
+    to_send.extend(all);
+    ready
+}
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
@@ -405,7 +425,9 @@ where
     // Generation runs in the background, ahead of sending: `ready` counts the
     // chunks at the front of `to_send` that are made, `ahead` is the group being made.
     let mut ready = 0usize;
-    let mut ahead: Option<(usize, tokio::task::JoinHandle<Vec<_>>)> = None;
+    let mut ahead: Option<tokio::task::JoinHandle<Vec<_>>> = None;
+    // Which way the player last crossed into another chunk.
+    let mut heading = (0, 0);
     let mut made = Made::new();
     // Chunks a spectator goes without, where the rules keep them from having new ones made.
     let mut withheld: Vec<(i32, i32)> = Vec::new();
@@ -483,6 +505,8 @@ where
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
+    // The credits are rolling for them: they left the end for the first time.
+    let mut won = false;
 
     loop {
         tokio::select! {
@@ -497,14 +521,15 @@ where
                         continue;
                     }
                 }
-                let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
-                ahead = Some((group.len(), tokio::spawn(make(shared.clone(), group))));
+                let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(group_size()).copied().collect();
+                ahead = Some(tokio::spawn(make(shared.clone(), group)));
             }
-            list = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
-                let (count, _) = ahead.take().expect("guarded");
+            list = async { ahead.as_mut().expect("guarded").await }, if ahead.is_some() => {
+                ahead = None;
                 if let Ok(list) = list {
-                    ready += count;
-                    made.extend(list);
+                    // (The player may have moved on since: only what is still wanted is kept.)
+                    made.extend(list.into_iter().filter(|(c, _)| in_square(center, radius, *c) && to_send.contains(c)));
+                    ready = reorder(&mut to_send, &made, center, heading);
                 }
             }
             () = std::future::ready(()), if ready > 0 => {
@@ -807,9 +832,10 @@ where
                                 made.retain(|&c, _| in_square(center, radius, c));
                                 withheld.retain(|&c| in_square(center, radius, c));
                                 to_send.extend(fresh);
-                                // Whatever was made stays cached; start counting again.
-                                ready = 0;
-                                ahead = None;
+                                // What is being made goes on being made (most of it is still wanted);
+                                // what comes next is whatever is nearest now.
+                                heading = ((center.0 - old.0).signum(), (center.1 - old.1).signum());
+                                ready = reorder(&mut to_send, &made, center, heading);
                             }
                         }
                     }
@@ -1197,6 +1223,12 @@ where
                         if command.action == 2 && crate::access::is_op(name) {
                             let rules = crate::gamerules::RULES.iter().filter_map(|(rule, ..)| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
                             write_typed(w, &titan_protocol::packets::play::GameRuleValues { rules }).await?;
+                        }
+                        // The credits are over: home, as if through the portal.
+                        if command.action == 0 && won {
+                            won = false;
+                            slot.see_credits();
+                            travel = Some((0, None, 0));
                         }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
@@ -1605,8 +1637,8 @@ where
                     withheld.retain(|&c| in_square(center, radius, c));
                     made.retain(|&c, _| in_square(center, radius, c));
                     to_send.extend(fresh);
-                    ready = 0;
-                    ahead = None;
+                    heading = ((center.0 - old.0).signum(), (center.1 - old.1).signum());
+                    ready = reorder(&mut to_send, &made, center, heading);
                 }
                 let mut changed = false;
                 // What hurts the player this time round, the worst of it.
@@ -2021,6 +2053,13 @@ where
                     if out_of_portal {
                         travel = Some((2, None, 3));
                     }
+                } else if out_of_portal && shared.dim == 2 && !slot.seen_credits() {
+                    // The first time out of the end the credits roll (`ServerPlayer.showEndCredits`):
+                    // they go home when their game says they have seen them.
+                    if !won {
+                        won = true;
+                        write_typed(w, &GameEvent { event: 4, value: 0.0 }).await?;
+                    }
                 } else if out_of_portal {
                     // An end portal takes you at once: into the end, or out of it home.
                     travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
@@ -2117,7 +2156,7 @@ where
                 }
             }
             // The client threw its chunks away: send them all again.
-            if let Some((_, task)) = ahead.take() {
+            if let Some(task) = ahead.take() {
                 let _ = task.await;
             }
             to_send = square(center, radius).into();
@@ -2760,6 +2799,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn chunks_still_to_send_are_put_in_the_order_they_are_wanted() {
+        let made: Made = [((9, 0), std::sync::Arc::from(vec![0u8])), ((3, 3), std::sync::Arc::from(vec![0u8]))].into_iter().collect();
+        let mut to_send: std::collections::VecDeque<(i32, i32)> = [(9, 0), (0, 5), (-2, 0), (2, 0), (3, 3), (1, 0)].into_iter().collect();
+        // Flying east from (0, 0): what is made first, then the nearest, those ahead before those behind.
+        let ready = reorder(&mut to_send, &made, (0, 0), (1, 0));
+        assert_eq!(ready, 2);
+        assert_eq!(Vec::from(to_send.clone()), [(3, 3), (9, 0), (1, 0), (2, 0), (-2, 0), (0, 5)]);
+        // Standing still nothing is ahead: two as near come in the order they were in.
+        let mut to_send: std::collections::VecDeque<(i32, i32)> = [(-2, 0), (2, 0), (1, 1)].into_iter().collect();
+        assert_eq!(reorder(&mut to_send, &Made::new(), (0, 0), (0, 0)), 0);
+        assert_eq!(Vec::from(to_send), [(1, 1), (-2, 0), (2, 0)]);
+        assert!((4..=GENERATE_AHEAD).contains(&group_size()));
+    }
     use crate::net::testing::Dribble;
 
     #[test]

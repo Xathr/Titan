@@ -172,8 +172,40 @@ pub fn background_thread() {
     }
 }
 
-/// Hands memory the server has freed back to the operating system (on Linux
-/// with glibc, which keeps freed memory otherwise; elsewhere it already does).
+/// What the allocator has given out and what it holds freed but has not handed back to the
+/// system, in bytes (Linux with glibc only).
+pub fn heap() -> Option<(u64, u64)> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            arena: usize,
+            ordblks: usize,
+            smblks: usize,
+            hblks: usize,
+            hblkhd: usize,
+            usmblks: usize,
+            fsmblks: usize,
+            uordblks: usize,
+            fordblks: usize,
+            keepcost: usize,
+        }
+        unsafe extern "C" {
+            fn mallinfo2() -> Info;
+        }
+        // SAFETY: `mallinfo2` takes nothing and returns its counts by value.
+        let info = unsafe { mallinfo2() };
+        Some(((info.uordblks + info.hblkhd) as u64, info.fordblks as u64))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        None
+    }
+}
+
+/// Hands memory the server has freed back to the operating system: on Linux with glibc and
+/// on Windows, which both keep freed memory otherwise.
 pub fn give_back_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -183,6 +215,24 @@ pub fn give_back_memory() {
         // SAFETY: `malloc_trim` is glibc's documented, thread-safe call and takes no pointers.
         unsafe {
             malloc_trim(0);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeap() -> isize;
+            fn HeapCompact(heap: isize, flags: u32) -> usize;
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(process: isize, least: usize, most: usize) -> i32;
+        }
+        // SAFETY: both handles are pseudo-handles that are always valid and need no closing.
+        // `HeapCompact` joins the heap's free blocks and gives back the large ones; the two
+        // sizes of -1 have Windows take out of the working set every page not in use, which
+        // is what Task Manager shows. Pages still needed come back by themselves.
+        unsafe {
+            HeapCompact(GetProcessHeap(), 0);
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
     }
 }

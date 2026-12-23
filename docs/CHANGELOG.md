@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Memory goes back down when the server empties.** Chunks that were waiting to be saved when the last player left stayed in memory afterwards, along with the world generator the save had woken up. They are now let go as soon as that save is done: in a test where a player flew about and left, the server went from 103 MB to 44 MB. On Windows, freed memory is now handed back to the system as well, which it never was before. On Linux, `/memory` also says how much is really in use and how much is only being held for reuse.
+- **Chunks keep up when you move fast.** Each time a player crossed into another chunk the server dropped the batch of chunks it was making for them and put the new ones at the back of the queue, so flying left you waiting in empty space. The nearest chunks are now always made next, a little ahead of you first, and work under way is no longer thrown away. Flying at 30 blocks a second, a player used to be in a chunk that had not arrived four fifths of the time; now it is about one tick in a hundred.
+- **The ender dragon's wings.** They beat about twelve times too fast, because players' games were never told how fast the dragon was flying. Its flight itself was already the game's.
+- **The end credits.** They roll the first time you leave the end through the exit portal, and you come home when they are over.
 - **Thrown eyes of ender fly smoothly.** They used to jump about in the sky, because players' games were told where the eye was twenty times a second and never how fast it was going.
 - **Throwing is acknowledged.** The server now answers each use of an item the way it answers a click on a block, as the game does.
 - **The `/test` command.** Game tests from data packs can be run by name (`/test run *`), from the test blocks standing near you, or only those that failed last time. Tests are laid out in rows, run batch by batch in the weather, time, difficulty and game rules they ask for, and everything is put back afterwards. `/test create`, `locate`, `pos`, `verify`, `stop` and the reset and clear commands are there too.

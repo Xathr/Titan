@@ -1001,7 +1001,11 @@ fn format_bytes(bytes: u64) -> String {
 
 fn memory(ctx: &Context<'_>) -> Vec<String> {
     let mut lines = match crate::stats::process_memory() {
-        Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))],
+        Some((now, peak)) => {
+            let mut lines = vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))];
+            lines.extend(crate::stats::heap().map(|(used, free)| format!("Of that, holding something: §7{}§r; freed and waiting to be used again: §7{}§r", format_bytes(used), format_bytes(free))));
+            lines
+        }
         None => vec!["! Memory use cannot be read on this system.".to_owned()],
     };
     // What the world holds of it.
