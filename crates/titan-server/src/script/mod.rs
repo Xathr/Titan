@@ -333,8 +333,8 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 51] = [
-    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 52] = [
+    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
@@ -399,6 +399,7 @@ pub fn run(src: &Source, line: &str) -> Out {
         "clone" => land::clone(src, r),
         "fillbiome" => land::fill_biome(src, r),
         "place" => land::place(src, r),
+        "test" => crate::trials::test(src, r),
         "seed" => Ok((src.shared.world.seed() as i32, format!("Seed: §a{}§r (§7{} world§r)", src.shared.world.seed() as i64, src.shared.world.kind().name()))),
         "time" if r.rest().trim_start().starts_with("query") => {
             let ticks = match r.rest().trim_start().trim_start_matches("query").trim() {

@@ -635,8 +635,9 @@ fn serverbound_payload(p: &[u8]) -> Result<Option<Packet>> {
                 w.varint(r.i32()?).string(r.string()?).bool(r.bool()?);
                 SET_COMMAND_MINECART
             } else {
-                // (Only 1.8 has this for blocks, and knows no kinds of them.)
-                w.i64(old_position(&mut r)?).string(r.string()?).varint(2).u8(u8::from(r.bool()?));
+                // (Only 1.8 has this for blocks, and knows no kinds of them: 3 has the server
+                // leave the block the kind it is.)
+                w.i64(old_position(&mut r)?).string(r.string()?).varint(3).u8(u8::from(r.bool()?));
                 SET_COMMAND_BLOCK
             }
         }

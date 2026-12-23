@@ -34,7 +34,7 @@ and trees, thicker in forests. It is all derived from the seed, so the same
 seed gives the same world on any machine.
 
 ```toml
-world_type = "vanilla"    # or "amplified", "large_biomes", "terrain", or "flat" for an endless flat grass plain
+world_type = "vanilla"    # or "amplified", "large_biomes", "terrain", "flat" for a bare flat grass plain, or "superflat" for the game's flat world with villages
 seed = 0                  # 0 = pick one when the world is created
 ```
 

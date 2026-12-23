@@ -5,6 +5,7 @@
 //! The game has one test of its own, `always_pass`; data packs bring theirs (`test_instance`).
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -17,6 +18,11 @@ use crate::players::{PlayerSlot, frame};
 use crate::script::select::Who;
 use crate::script::{Cell, Source, bare, land, template};
 use crate::state::Shared;
+
+mod command;
+
+pub use command::test;
+use command::{Planned, Session};
 
 const BLOCK: &str = "test_instance_block";
 const TURNS: [&str; 4] = ["none", "clockwise_90", "180", "counterclockwise_90"];
@@ -135,7 +141,10 @@ struct Test {
     function: Option<String>,
     structure: String,
     environment: String,
+    /// Its surroundings, if it describes them itself and names none.
+    inline: Option<Value>,
     dimension: String,
+    manual: bool,
     most_ticks: i32,
     setup: i32,
     turns: usize,
@@ -163,6 +172,8 @@ impl Test {
             function: if bare(json["type"].as_str()?) == "function" { Some(named("function")?) } else { None },
             structure: named("structure")?,
             environment: named("environment").unwrap_or_else(|| "[unregistered]".to_owned()),
+            inline: json["environment"].is_object().then(|| json["environment"].clone()),
+            manual: json["manual_only"].as_bool().unwrap_or(false),
             dimension: named("dimension").unwrap_or_else(|| "minecraft:overworld".to_owned()),
             most_ticks: number("max_ticks", 1),
             setup: number("setup_ticks", 0),
@@ -215,6 +226,36 @@ struct Run {
     since: Instant,
     tries: i32,
     passes: i32,
+    /// The tests it was started with, which go on when it is over.
+    session: Option<Arc<Session>>,
+    retry: Retry,
+}
+
+/// How often a test is run again whatever its own tries (`RetryOptions`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Retry {
+    /// Below 1 for no end.
+    times: i32,
+    /// Whether one failure ends it.
+    halt: bool,
+}
+
+impl Retry {
+    const NONE: Self = Self { times: 1, halt: true };
+
+    fn any(self) -> bool {
+        self.times != 1
+    }
+
+    fn left(self, tries: i32, passes: i32) -> bool {
+        (self.times < 1 || tries < self.times) && (tries == passes || !self.halt)
+    }
+}
+
+/// Why a test could not be started.
+enum Fault {
+    NoTest,
+    NoStructure,
 }
 
 /// How a run ended: what went wrong, for the block and in words.
@@ -225,6 +266,10 @@ type End = Result<(), (Tag, String)>;
 pub struct Trials {
     running: Mutex<Vec<Run>>,
     triggered: Mutex<BTreeSet<Cell>>,
+    /// The tests started together that are under way (kept with the overworld).
+    session: Mutex<Option<Arc<Session>>>,
+    /// The tests that failed when tests were last run (kept with the overworld).
+    failed: Mutex<Vec<String>>,
 }
 
 impl Trials {
@@ -234,6 +279,14 @@ impl Trials {
 
     fn set_off(&self) -> MutexGuard<'_, BTreeSet<Cell>> {
         self.triggered.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn session(&self) -> MutexGuard<'_, Option<Arc<Session>>> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn failed(&self) -> MutexGuard<'_, Vec<String>> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A test block got power.
@@ -255,7 +308,7 @@ impl Trials {
         if runs.is_empty() {
             return;
         }
-        runs.retain_mut(|run| self.step(shared, run));
+        runs.retain_mut(|run| !run.session.as_ref().is_some_and(|s| s.stopped.load(Ordering::Relaxed)) && self.step(shared, run));
         self.running().extend(runs);
     }
 
@@ -334,39 +387,120 @@ impl Trials {
     /// Tells how it went, and starts it over if it may have another try. False once it is over.
     fn over(&self, shared: &Arc<Shared>, run: &mut Run, end: End) -> bool {
         let say = |code: char, line: String| shared.players.broadcast_everywhere(frame(&SystemChat::styled(format!("§{code}{line}"))));
-        let (id, flaky) = (run.test.id.clone(), run.test.tries > 1);
+        let (id, flaky, test) = (run.test.id.clone(), run.test.tries > 1, run.test.clone());
+        let passed = end.is_ok();
         run.tries += 1;
-        run.passes += i32::from(end.is_ok());
-        let again = match &end {
-            Ok(()) if flaky && run.passes < run.test.passes => {
-                say('a', format!("Flaky test {id} succeeded, attempt: {} successes: {}", run.tries, run.passes));
-                true
-            }
-            Err(_) if flaky && run.test.tries - run.tries + run.passes >= run.test.passes => {
-                say('e', format!("Flaky test {id} failed, attempt: {}/{}", run.tries, run.test.tries));
-                true
-            }
-            _ => false,
-        };
-        if end.is_ok() {
-            // What the test left lying about goes.
-            clear_beings(shared, wider(run.lo, run.hi, 1));
+        run.passes += i32::from(passed);
+        if let Some(session) = &run.session {
+            session.counted(shared, &test, passed);
         }
+        // Run again and again because whoever started it said so (`ReportGameListener.handleRetry`).
+        let retried = |run: &Run| {
+            let mut counts = format!("[Run: {:4}, Ok: {:4}, Fail: {:4}", run.tries, run.passes, run.tries - run.passes);
+            if run.retry.times >= 1 {
+                counts += &format!(", Left: {:4}", run.retry.times - run.tries);
+            }
+            let line = format!("{:<53}{id} {}! {}ms", counts + "]", if passed { "passed" } else { "failed" }, run.since.elapsed().as_millis());
+            say(if passed { 'a' } else { 'c' }, line);
+            run.retry.left(run.tries, run.passes)
+        };
+        let failed = |error: Tag, words: String| {
+            Instance::end(shared, run.at, 2, Some(error));
+            say(if test.required { 'c' } else { 'e' }, format!("{}{id} failed! {words}", if test.required { "" } else { "(optional) " }));
+        };
+        let again = match end {
+            Ok(()) => {
+                // What the test left lying about goes, and its walls with it.
+                clear_beings(shared, wider(run.lo, run.hi, 1));
+                barriers(shared, run.at, false);
+                Instance::end(shared, run.at, 2, None);
+                if run.retry.any() {
+                    retried(run)
+                } else if !flaky {
+                    say('a', format!("{id} passed! ({}ms / {}gameticks)", run.since.elapsed().as_millis(), run.tick));
+                    false
+                } else if run.passes >= test.passes {
+                    say('a', format!("{id} passed {} times of {} attempts.", run.passes, run.tries));
+                    false
+                } else {
+                    say('a', format!("Flaky test {id} succeeded, attempt: {} successes: {}", run.tries, run.passes));
+                    true
+                }
+            }
+            Err((error, words)) if !flaky => {
+                failed(error, words);
+                run.retry.any() && retried(run)
+            }
+            Err((error, _)) => {
+                let mut line = format!("Flaky test {id} failed, attempt: {}/{}", run.tries, test.tries);
+                if test.passes > 1 {
+                    line += &format!(", successes: {} ({} required)", run.passes, test.passes);
+                }
+                say('e', line);
+                let more = test.tries - run.tries + run.passes >= test.passes;
+                if !more {
+                    failed(error, format!("Not enough successes: {} out of {} attempts. Required successes: {}. max attempts: {}.", run.passes, run.tries, test.passes, test.tries));
+                }
+                more
+            }
+        };
         if again && set_down(shared, run.at).is_ok() {
-            run.tick = -(run.test.setup + 1);
+            barriers(shared, run.at, true);
+            run.tick = -(test.setup + 2);
             return true;
         }
-        match end {
-            Ok(()) => {
-                Instance::end(shared, run.at, 2, None);
-                say('a', if flaky { format!("{id} passed {} times of {} attempts.", run.passes, run.tries) } else { format!("{id} passed! ({}ms / {}gameticks)", run.since.elapsed().as_millis(), run.tick) });
-            }
-            Err((error, words)) => {
-                Instance::end(shared, run.at, 2, Some(error));
-                say(if run.test.required { 'c' } else { 'e' }, format!("{}{id} failed! {words}", if run.test.required { "" } else { "(optional) " }));
-            }
+        if let Some(session) = run.session.take() {
+            session.finished(shared, passed);
         }
         false
+    }
+}
+
+/// Starts the test of the block at `at`: its structure is set down and walled in.
+fn launch(shared: &Arc<Shared>, at: Cell) -> Result<Run, Fault> {
+    let mut this = Instance::at(shared, at).ok_or(Fault::NoTest)?;
+    let test = this.test().ok_or(Fault::NoTest)?;
+    set_down(shared, at).map_err(|()| Fault::NoStructure)?;
+    this.marks = None;
+    this.keep(shared, at);
+    barriers(shared, at, true);
+    let ground = this.ground(at, Some(&test));
+    Ok(Run { at, tick: -(test.setup + 2), test, lo: ground.lo, hi: ground.hi, since: Instant::now(), tries: 0, passes: 0, session: None, retry: Retry::NONE })
+}
+
+/// Puts up the barrier round the test of the block at `at`, or takes it away.
+fn barriers(shared: &Arc<Shared>, at: Cell, up: bool) {
+    let Some(this) = Instance::at(shared, at) else { return };
+    let test = this.test();
+    let ground = this.ground(at, test.as_ref());
+    let src = Source::server(shared, "Test");
+    if land::volume(ground.lo, ground.hi) == 0 || land::all_loaded(&src, ground.lo, ground.hi).is_err() {
+        return;
+    }
+    let cells = boundary(&ground, test.is_some_and(|t| t.sky));
+    if up { wall(&src, cells, "barrier", |n| n != BLOCK) } else { wall(&src, cells, "air", |n| n == "barrier") }
+}
+
+/// Sets the structure of the block at `at` down afresh (`resetTest`). The test's name if that worked.
+fn reset(shared: &Arc<Shared>, at: Cell) -> Option<String> {
+    let mut this = Instance::at(shared, at)?;
+    barriers(shared, at, false);
+    this.marks = None;
+    this.keep(shared, at);
+    let placed = set_down(shared, at).is_ok();
+    Instance::end(shared, at, 0, None);
+    placed.then(|| this.test.unwrap_or_else(|| "[invalid]".to_owned()))
+}
+
+/// Ends every test under way, in every dimension.
+pub fn stop(shared: &Arc<Shared>) {
+    let home = shared.dimension(0);
+    let held = home.trials.session().take();
+    if let Some(session) = held {
+        session.stop(shared);
+    }
+    for world in shared.dimensions() {
+        world.trials.running().clear();
     }
 }
 
@@ -447,21 +581,15 @@ pub fn act(shared: &Arc<Shared>, slot: &PlayerSlot<'_>, p: &TestInstanceBlockAct
         return;
     }
     let status = usize::try_from(p.status).ok().filter(|s| *s < STATUSES.len()).unwrap_or(0);
-    let mut now = Instance { test: name.clone(), size: limited(p.size), turns: p.rotation.rem_euclid(4) as usize, ignore_entities: p.ignore_entities, status, error: old.error.filter(|_| status == old.status), marks: old.marks };
+    let now = Instance { test: name.clone(), size: limited(p.size), turns: p.rotation.rem_euclid(4) as usize, ignore_entities: p.ignore_entities, status, error: old.error.filter(|_| status == old.status), marks: old.marks };
     now.keep(shared, p.pos);
     let ground = now.ground(p.pos, test.as_ref());
     let here = || vec![p.pos.0.to_string(), p.pos.1.to_string(), p.pos.2.to_string()];
     match p.action {
         3 => {
-            if land::volume(ground.lo, ground.hi) > 0 && land::all_loaded(&src, ground.lo, ground.hi).is_ok() {
-                wall(&src, boundary(&ground, test.as_ref().is_some_and(|t| t.sky)), "air", |n| n == "barrier");
+            if let Some(name) = reset(shared, p.pos) {
+                shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(format!("§aReset succeeded for test: {name}"))));
             }
-            now.marks = None;
-            now.keep(shared, p.pos);
-            if set_down(shared, p.pos).is_ok() {
-                shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(format!("§aReset succeeded for test: {}", now.test.as_deref().unwrap_or("[invalid]")))));
-            }
-            Instance::end(shared, p.pos, 0, None);
         }
         4 | 5 => {
             let Some(structure) = test.map(|t| t.structure).or(name) else {
@@ -482,16 +610,12 @@ pub fn act(shared: &Arc<Shared>, slot: &PlayerSlot<'_>, p: &TestInstanceBlockAct
                 tell(shared, slot, "test_instance_block.error.no_test_structure", here());
                 return;
             }
-            now.marks = None;
-            now.keep(shared, p.pos);
+            stop(shared);
+            shared.dimension(0).trials.failed().clear();
             tell(shared, slot, "test_instance_block.starting", vec![test.id.clone()]);
-            if land::volume(ground.lo, ground.hi) > 0 {
-                wall(&src, boundary(&ground, test.sky), "barrier", |n| n != BLOCK);
-            }
-            let mut running = shared.trials.running();
-            // One at a time, as when the game starts them this way.
-            running.clear();
-            running.push(Run { at: p.pos, tick: -(test.setup + 1), test, lo: ground.lo, hi: ground.hi, since: Instant::now(), tries: 0, passes: 0 });
+            // (What comes of it is the server's to hear, as in the game.)
+            let plan = Planned { test, dim: shared.dim, at: Some(p.pos), turns: now.turns };
+            Session::start(shared, command::Start { plans: vec![plan], ..command::Start::default() });
         }
         _ => {}
     }
@@ -516,7 +640,7 @@ mod tests {
             say(&shared, "setblock 4 99 1 test_block[mode=accept]{mode:\"accept\"}").unwrap();
             let ground = Instance::at(&shared, (0, 98, 0)).unwrap().ground((0, 98, 0), Some(&test));
             assert_eq!((ground.lo, ground.hi, ground.corner), ((0, 99, 1), (4, 99, 1), (0, 99, 1)));
-            shared.trials.running().push(Run { at: (0, 98, 0), test: test.clone(), lo: ground.lo, hi: ground.hi, tick: -1, since: Instant::now(), tries: 0, passes: 0 });
+            shared.trials.running().push(Run { at: (0, 98, 0), test: test.clone(), lo: ground.lo, hi: ground.hi, tick: -1, since: Instant::now(), tries: 0, passes: 0, session: None, retry: Retry::NONE });
             for _ in 0..12 {
                 let now = shared.advance_world();
                 shared.run_scheduled(now);

@@ -65,6 +65,10 @@ fn number(tag: &Tag) -> f64 {
 impl Template {
     /// One of the game's own.
     fn own(name: &str) -> Option<Self> {
+        if name == "empty" {
+            // One block of air: the game's own test has nothing to build.
+            return Some(Self { size: (1, 1, 1), palettes: vec![vec![0]], blocks: vec![((0, 0, 0), 0, None)], loot: HashMap::new(), entities: Vec::new() });
+        }
         let raw = titan_worldgen::templates::raw(name)?;
         let states = |specs: &[String]| specs.iter().map(|s| state(s).unwrap_or(0)).collect::<Vec<u16>>();
         // (With more than one list, the first is one of those picked from.)

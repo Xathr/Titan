@@ -3886,7 +3886,7 @@ impl Encode for ChunkBiomes {
 pub struct SetCommandBlock {
     pub pos: (i32, i32, i32),
     pub command: String,
-    /// 0 chain, 1 repeating, 2 impulse.
+    /// 0 chain, 1 repeating, 2 impulse; 3 from clients too old to know (1.8): as the block is.
     pub mode: i32,
     pub track_output: bool,
     pub conditional: bool,

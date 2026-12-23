@@ -195,6 +195,7 @@ pub fn set(shared: &Shared, slot: &PlayerSlot<'_>, p: &titan_protocol::packets::
     let (at, blocks) = (p.pos, shared.world.blocks());
     let Some((_, _, _)) = look(shared, at) else { return };
     let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return };
+    let p = &if p.mode == 3 { as_it_is(shared, state, p) } else { p.clone() };
     let name = match p.mode {
         0 => "chain_command_block",
         1 => "repeating_command_block",
@@ -226,6 +227,15 @@ pub fn set(shared: &Shared, slot: &PlayerSlot<'_>, p: &titan_protocol::packets::
     say(if command.is_empty() { "Command cleared".to_owned() } else { format!("Command set: {command}") });
 }
 
+/// What a 1.8 client means: it knows one kind of command block, so what it cannot say stays as
+/// the block has it.
+fn as_it_is(shared: &Shared, state: u16, p: &titan_protocol::packets::play::SetCommandBlock) -> titan_protocol::packets::play::SetCommandBlock {
+    let blocks = shared.world.blocks();
+    let mode = ["chain_command_block", "repeating_command_block"].iter().position(|n| *n == blocks.name_of(state)).map_or(2, |i| i as i32);
+    let automatic = shared.world.entities().with_command(p.pos, |c| c.auto).unwrap_or(false);
+    titan_protocol::packets::play::SetCommandBlock { mode, conditional: blocks.property(state, "conditional") == Some("true"), automatic, ..p.clone() }
+}
+
 /// Shows everyone near what a block holds, where that is seen (signs, banners, spawners).
 pub fn show(shared: &Shared, at: Cell) {
     let chunk = (at.0 >> 4, at.2 >> 4);
@@ -243,5 +253,25 @@ pub fn wake(shared: &Shared) {
         if shared.world.entities().command(at).is_some_and(|c| c.auto || c.powered) && look(shared, at).is_some_and(|l| l.0 == "repeating_command_block") {
             shared.schedule(1, at);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::tests::{flat, say};
+
+    #[test]
+    fn a_1_8_client_leaves_a_command_block_the_kind_it_is() {
+        let shared = flat(None);
+        say(&shared, "setblock 2 -60 0 chain_command_block[facing=east,conditional=true]{auto:1b,Command:\"say a\"}").unwrap();
+        say(&shared, "setblock 3 -60 0 command_block").unwrap();
+        let typed = |at: (i32, i32, i32)| {
+            let p = titan_protocol::packets::play::SetCommandBlock { pos: at, command: "say b".to_owned(), mode: 3, track_output: true, conditional: false, automatic: false };
+            let now = as_it_is(&shared, shared.world.block_at(at.0, at.1, at.2).unwrap(), &p);
+            (now.mode, now.conditional, now.automatic, now.track_output, now.command)
+        };
+        assert_eq!(typed((2, -60, 0)), (0, true, true, true, "say b".to_owned()));
+        assert_eq!(typed((3, -60, 0)), (2, false, false, true, "say b".to_owned()));
     }
 }

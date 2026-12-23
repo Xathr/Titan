@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The `/test` command.** Game tests from data packs can be run by name (`/test run *`), from the test blocks standing near you, or only those that failed last time. Tests are laid out in rows, run batch by batch in the weather, time, difficulty and game rules they ask for, and everything is put back afterwards. `/test create`, `locate`, `pos`, `verify`, `stop` and the reset and clear commands are there too.
+- **A flat world like the game's.** `world_type = "superflat"` makes the game's own flat world, with villages and strongholds. `"flat"` stays as it was, bare.
+- **Dungeons and outposts keep their details in saved chunks.** A spawner, banner or decorated pot that came with the land is now written into its chunk, so the world still has them when it is opened in the game or in Paper.
+- **Command blocks on 1.8.** Saving a repeating or chain command block from a 1.8 client no longer turns it into an ordinary one.
+- **Sea level in data packs.** Mineshafts and strongholds go by the sea level a pack sets, not the game's usual 63.
 - **Structure blocks.** Operators in creative can save, load and measure structures with the game's own screens, turned, mirrored or with only part of their blocks. Structures are saved in the world's `generated` folder, as in the game, and redstone sets the blocks off.
 - **Jigsaw blocks.** They keep their settings, point the way they are put down and build from their pool, in flat worlds too. `/place` now works in flat worlds as well.
 - **Test blocks.** Test blocks and test instance blocks work, and tests from data packs can be run from the block. The `/test` command is not there yet.

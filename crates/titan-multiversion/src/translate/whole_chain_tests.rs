@@ -167,7 +167,7 @@ fn old_screens_of_command_and_structure_blocks_reach_the_server() {
             place(&mut w);
             w.string("say hi").bool(true);
             let mut want = Writer::new();
-            want.raw(&at).string("say hi").varint(2).u8(1);
+            want.raw(&at).string("say hi").varint(3).u8(1);
             assert_eq!(send(w), (0x37, want.into_inner()), "{name}");
             continue;
         }

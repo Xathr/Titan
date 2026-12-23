@@ -254,6 +254,7 @@ pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
 pub const STRUCTURE_TYPE: i32 = 21;
 pub const TEST_TYPE: i32 = 45;
+pub const TEST_INSTANCE_TYPE: i32 = 46;
 
 /// The number of a colour by its name (black by none, as most writing is).
 fn dye_of(name: &str) -> Option<u8> {

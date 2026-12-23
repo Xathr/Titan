@@ -400,6 +400,7 @@ fn bare(name: &str) -> &str {
 
 pub struct Structures {
     seed: i64,
+    sea_level: i32,
     definitions: Vec<Definition>,
     sets: Vec<Set>,
     pools: HashMap<String, crate::jigsaw::Pool>,
@@ -593,7 +594,7 @@ impl Structures {
         let rings = Rings::new(data, seed, &definitions, biomes);
         let around: HashSet<&str> = data.structure_biomes("minecraft:tag/required_ocean_monument_surrounding").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
         let monument_surroundings = biomes.iter().enumerate().filter(|(_, b)| around.contains(bare(b))).map(|(i, _)| i as u16).collect();
-        Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()), set_starts: Mutex::new(HashMap::new()) }
+        Self { seed, sea_level, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()), set_starts: Mutex::new(HashMap::new()) }
     }
 
     /// The structures of a flat world (`ChunkGeneratorStructureState.createForFlat`): only those
@@ -959,7 +960,7 @@ impl Structures {
                 vec![piece]
             }
             Kind::Mineshaft => {
-                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, land.level().0, &|x, z| land.top_y(x, z) + 1);
+                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, (land.level().0, self.sea_level), &|x, z| land.top_y(x, z) + 1);
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
@@ -1072,7 +1073,7 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
                     return None;
                 }
-                crate::stronghold::layout(self.seed, chunk_x, chunk_z, land.level().0)
+                crate::stronghold::layout(self.seed, chunk_x, chunk_z, land.level().0, self.sea_level)
                     .into_iter()
                     .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None, fortress: None })
                     .collect()

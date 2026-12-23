@@ -365,7 +365,7 @@ fn flat_of(generator: &Value) -> Option<Flat> {
 
 /// Whether a world is layers, the same everywhere (which clients draw the sky of otherwise).
 pub fn is_flat(kind: Kind) -> bool {
-    kind.is_flat() || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
+    kind.is_flat() || kind == Kind::Superflat || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
 }
 
 /// The kind of a world a pack adds.
@@ -449,7 +449,7 @@ fn dim_of(kind: Kind) -> Option<u8> {
         Kind::Nether => Some(1),
         Kind::End => Some(2),
         Kind::Pack(n) | Kind::Layers(n) => Some(n),
-        Kind::Flat | Kind::Terrain => None,
+        Kind::Flat | Kind::Terrain | Kind::Superflat => None,
     }
 }
 
