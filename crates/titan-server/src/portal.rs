@@ -559,7 +559,12 @@ impl Eyes {
             vy += ((if e.pos.1 < e.target.1 { 1.0 } else { -1.0 }) - vy) * 0.015;
             e.vel = (angle.cos() * speed, vy, angle.sin() * speed);
             e.pos = (e.pos.0 + e.vel.0, e.pos.1 + e.vel.1, e.pos.2 + e.vel.2);
-            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: e.id, x: e.pos.0, y: e.pos.1, z: e.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
+            // Players' own games fly it on between these, as they do in the game (every fourth tick):
+            // told where it is every tick and never how fast, it jumped about in the sky.
+            if e.age % 4 == 1 {
+                shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: e.id, x: e.pos.0, y: e.pos.1, z: e.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
+                shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: e.id, velocity: e.vel }));
+            }
             if e.age >= 80 {
                 done.push(i);
             }
@@ -579,5 +584,96 @@ impl Eyes {
                 sound(shared, "entity.ender_eye.death", at);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use crate::script::tests::{flat, say};
+
+    #[test]
+    fn a_ring_of_frames_built_by_hand_opens_and_stays_open() {
+        let shared = flat(None);
+        let name = |x: i32, y: i32, z: i32| shared.world.blocks().name_of(shared.world.block_at(x, y, z).unwrap());
+        let mut frames = Vec::new();
+        for k in -1..=1 {
+            for (x, z, facing) in [(30 + k, 28, "south"), (30 + k, 32, "north"), (28, 30 + k, "east"), (32, 30 + k, "west")] {
+                say(&shared, &format!("setblock {x} -59 {z} end_portal_frame[facing={facing}]")).unwrap();
+                frames.push((x, -59, z));
+            }
+        }
+        for at in frames {
+            assert!(super::insert_eye(&shared, "ender_eye", at));
+        }
+        assert_eq!(name(30, -59, 30), "end_portal");
+        for _ in 0..60 {
+            let now = shared.advance_world();
+            shared.run_scheduled(now);
+            crate::redstone::tick(&shared, now);
+        }
+        assert_eq!((name(30, -59, 30), name(29, -59, 31), name(31, -59, 29)), ("end_portal", "end_portal", "end_portal"));
+    }
+
+    /// In a stronghold the game made: the frames that came without an eye get one, and the portal opens.
+    #[test]
+    fn a_strongholds_portal_opens() {
+        use titan_protocol::packets::play::{PlayerMove, UseItemOn};
+        let config = crate::config::Config { world_type: "vanilla".to_owned(), seed: 1, online_mode: false, plugins: false, default_gamemode: "survival".to_owned(), ..crate::config::Config::default() };
+        let shared = crate::state::Shared::new(config, Default::default()).unwrap();
+        let blocks = shared.world.blocks();
+        let mut frames = Vec::new();
+        for x in -7 * 16..-5 * 16 {
+            for z in -112 * 16..-111 * 16 {
+                for y in -60..60 {
+                    if shared.world.block_at(x, y, z).is_some_and(|s| blocks.name_of(s) == "end_portal_frame") {
+                        frames.push((x, y, z));
+                    }
+                }
+            }
+        }
+        assert_eq!(frames.len(), 12);
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(9), "Finder", shared.next_entity_id()).unwrap();
+        let hotbar = crate::building::Hotbar::default();
+        let middle = (frames.iter().map(|f| f.0).sum::<i32>() / 12, frames[0].1, frames.iter().map(|f| f.2).sum::<i32>() / 12);
+        for at in &frames {
+            slot.record_stack(36, &crate::drops::stack_of(crate::drops::item_named("ender_eye").unwrap(), 1));
+            slot.apply_move(&PlayerMove { position: Some((f64::from(at.0) + 0.5, f64::from(at.1) + 1.0, f64::from(at.2) + 0.5)), rotation: Some((0.0, 90.0)), on_ground: true });
+            crate::building::handle_use(&shared, &slot, &hotbar, &UseItemOn { off_hand: false, pos: *at, face: 1, cursor: [0.5; 3], inside: false, sequence: 1 });
+            let state = shared.world.block_at(at.0, at.1, at.2).unwrap();
+            assert_eq!(blocks.property(state, "eye"), Some("true"), "{at:?}");
+        }
+        assert_eq!(blocks.name_of(shared.world.block_at(middle.0, middle.1, middle.2).unwrap()), "end_portal", "{frames:?} round {middle:?}");
+    }
+
+    /// As a player does it: standing in the middle, a frame put down each way they turn, then an eye in each.
+    #[test]
+    fn a_player_builds_the_ring_and_fills_it() {
+        use titan_protocol::packets::play::{PlayerMove, UseItemOn};
+        let shared = flat(None);
+        let name = |x: i32, y: i32, z: i32| shared.world.blocks().name_of(shared.world.block_at(x, y, z).unwrap());
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(9), "Builder", shared.next_entity_id()).unwrap();
+        let hotbar = crate::building::Hotbar::default();
+        let hold = |item: &str| slot.record_stack(36, &crate::drops::stack_of(crate::drops::item_named(item).unwrap(), 12));
+        let click = |pos: (i32, i32, i32), face: u8| crate::building::handle_use(&shared, &slot, &hotbar, &UseItemOn { off_hand: false, pos, face, cursor: [0.5; 3], inside: false, sequence: 1 });
+        let mut ring = Vec::new();
+        for k in -1..=1 {
+            ring.extend([((30 + k, 28), 180.0f32), ((30 + k, 32), 0.0), ((28, 30 + k), 90.0), ((32, 30 + k), -90.0)]);
+        }
+        hold("end_portal_frame");
+        for ((x, z), yaw) in &ring {
+            slot.apply_move(&PlayerMove { position: Some((30.5, -60.0, 30.5)), rotation: Some((*yaw, 30.0)), on_ground: true });
+            click((*x, -61, *z), 1);
+            assert_eq!(name(*x, -60, *z), "end_portal_frame", "{x} {z}");
+            hold("end_portal_frame");
+        }
+        hold("ender_eye");
+        for ((x, z), yaw) in &ring {
+            slot.apply_move(&PlayerMove { position: Some((30.5, -60.0, 30.5)), rotation: Some((*yaw, 30.0)), on_ground: true });
+            click((*x, -60, *z), 1);
+            let state = shared.world.block_at(*x, -60, *z).unwrap();
+            assert_eq!(shared.world.blocks().property(state, "eye"), Some("true"), "{x} {z} {:?}", shared.world.blocks().property(state, "facing"));
+            hold("ender_eye");
+        }
+        assert_eq!(name(30, -60, 30), "end_portal");
     }
 }

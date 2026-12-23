@@ -853,6 +853,8 @@ where
                     }
                     serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
+                        // The player's game is told its guess was heard, as after a click on a block (`ackBlockChangesUpTo`).
+                        write_typed(w, &titan_protocol::packets::play::BlockChangedAck { sequence: used.sequence }).await?;
                         // From here on what they hold is what the hand they use holds.
                         let _hand = slot.using(used.off_hand);
                         let held_name = slot.held_item().and_then(crate::drops::item_name);

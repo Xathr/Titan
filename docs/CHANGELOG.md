@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Thrown eyes of ender fly smoothly.** They used to jump about in the sky, because players' games were told where the eye was twenty times a second and never how fast it was going.
+- **Throwing is acknowledged.** The server now answers each use of an item the way it answers a click on a block, as the game does.
 - **The `/test` command.** Game tests from data packs can be run by name (`/test run *`), from the test blocks standing near you, or only those that failed last time. Tests are laid out in rows, run batch by batch in the weather, time, difficulty and game rules they ask for, and everything is put back afterwards. `/test create`, `locate`, `pos`, `verify`, `stop` and the reset and clear commands are there too.
 - **A flat world like the game's.** `world_type = "superflat"` makes the game's own flat world, with villages and strongholds. `"flat"` stays as it was, bare.
 - **Dungeons and outposts keep their details in saved chunks.** A spawner, banner or decorated pot that came with the land is now written into its chunk, so the world still has them when it is opened in the game or in Paper.
