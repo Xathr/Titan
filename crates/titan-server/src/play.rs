@@ -744,6 +744,19 @@ where
                                         let swimming = in_water && slot.is_sprinting();
                                         let eye = if swimming || slot.is_gliding() { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
                                         let climbing = at_feet.is_some_and(|s| matches!(blocks.name_of(s), "ladder" | "vine" | "scaffolding" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant"));
+                                        // (A fall is told as from what was last climbed, until they stand on the ground again.)
+                                        if climbing {
+                                            vitals.climbed = at_feet.map(|s| match blocks.name_of(s) {
+                                                "ladder" => "ladder",
+                                                "vine" => "vines",
+                                                "scaffolding" => "scaffolding",
+                                                "twisting_vines" | "twisting_vines_plant" => "twisting_vines",
+                                                "weeping_vines" | "weeping_vines_plant" => "weeping_vines",
+                                                _ => "other_climbable",
+                                            });
+                                        } else if was_on_ground && mv.on_ground {
+                                            vitals.climbed = None;
+                                        }
                                         let (how, cm, tires) = if swimming {
                                             (custom::SWIM_ONE_CM, whole, 0.01)
                                         } else if water(y + eye) {
@@ -1740,6 +1753,11 @@ where
                 }
             }
             _ = heal_ticker.tick() => {
+                // (The villages' prices go by whether they are a hero just now.)
+                let hero = crate::effects::effect_id("hero_of_the_village").and_then(|id| vitals.effects.list().iter().find(|e| e.id == id).map(|e| e.amplifier));
+                if hero != slot.hero() {
+                    slot.set_hero(hero);
+                }
                 if !withheld.is_empty() {
                     withheld.retain(|&c| in_square(center, radius, c) && !to_send.contains(&c));
                     to_send.extend(withheld.drain(..));
@@ -2691,6 +2709,16 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
         }
     }
     *stood = Some((x, y, z));
+    // With their eyes inside a solid block there is no air: sand or gravel that fell on them, say.
+    let eyes = match slot.height() {
+        h if h > 1.7 => 1.62,
+        h if h > 1.0 => 1.27,
+        _ => 0.4,
+    };
+    let solid = |s: u16| blocks.dampening(s) >= 15 && [(0, 1, 0), (0, -1, 0), (0, 0, -1), (1, 0, 0)].into_iter().all(|side| crate::support::sturdy(s, side));
+    if !matches!(slot.game_mode(), 1 | 3) && slot.sleeping().is_none() && state_at(fx, cell(y + eyes), fz).is_some_and(solid) {
+        harm.feel(1.0, "in_wall");
+    }
     // Powder snow: up to seven seconds to freeze; then a point every two seconds.
     let in_snow = name_at(fx, fy, fz) == "powder_snow" || name_at(fx, cell(y + 1.62), fz) == "powder_snow";
     let leather = worn.iter().any(|w| w.starts_with("leather_"));
@@ -2770,8 +2798,33 @@ fn death_message_id(cause: &str) -> &'static str {
 /// that go into it (the game's `DamageSource.getLocalizedDeathMessage`): the player, and
 /// whoever killed them (a player by name, a creature by its kind, in the reader's
 /// language). A fall is "fell from a high place".
+#[cfg(test)]
 fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>) -> (String, Vec<titan_protocol::text::TextPart>) {
     death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
+}
+
+/// The same for a player, with what led up to it: whoever hurt them shortly before (`foe`:
+/// "drowned while trying to escape Zombie") and what they fell off ("fell off a ladder").
+fn death_message_after(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>, foe: Option<i32>, climbed: Option<&str>) -> (String, Vec<titan_protocol::text::TextPart>) {
+    use titan_protocol::text::TextPart;
+    let victim = TextPart::Plain(victim.to_owned());
+    // Who a creature or player is, as a message names them.
+    let named = |id: i32| shared.players.name_of(id).map(TextPart::Plain).or_else(|| shared.mobs.type_of(id).and_then(crate::mobs::entity_name_of).map(|kind| TextPart::Key(format!("entity.minecraft.{kind}"))));
+    let foe = foe.filter(|_| killer.is_none()).and_then(named);
+    if matches!(cause, "fall" | "ender_pearl") {
+        return match (foe, climbed) {
+            (Some(foe), _) => ("death.fell.assist".to_owned(), vec![victim, foe]),
+            (None, Some(what)) => (format!("death.fell.accident.{what}"), vec![victim]),
+            (None, None) => ("death.fell.accident.generic".to_owned(), vec![victim]),
+        };
+    }
+    // The causes the game has a "while fighting" message for.
+    const WITH_FOE: [&str; 30] = ["anvil", "cactus", "cramming", "dragonBreath", "drown", "dryout", "explosion", "fallingBlock", "fallingStalactite", "fireworks", "flyIntoWall", "freeze", "generic", "genericKill", "hotFloor", "inFire", "inWall", "lava", "lightningBolt", "magic", "onFire", "outOfWorld", "outsideBorder", "sonic_boom", "stalagmite", "starve", "sting", "sulfurCubeHot", "sweetBerryBush", "wither"];
+    let id = death_message_id(cause);
+    match foe {
+        Some(foe) if WITH_FOE.contains(&id) => (format!("death.attack.{id}.player"), vec![victim, foe]),
+        _ => death_message_of(shared, victim, cause, killer),
+    }
 }
 
 /// The same for any that dies: a tamed animal (by its name, or its kind), say.
@@ -2809,6 +2862,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
 ) -> Result<(), ConnectionError> {
     let cause = blow.cause;
     let hit_by = (blow.by != 0).then_some(blow.by);
+    if let Some(by) = hit_by.filter(|_| amount > 0.0) {
+        vitals.foe = Some((by, Instant::now()));
+    }
     // A plugin may spare them.
     if amount > 0.0 && shared.plugins.wants("on_damage") && shared.plugins.on_damage(shared, slot.name(), cause, amount) {
         return Ok(());
@@ -2900,7 +2956,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
         if hit_by.is_some() {
             crate::advancements::award(shared, slot.uuid(), "entity_killed_player", &Default::default());
         }
-        let (key, args) = death_message(shared, name, cause, hit_by);
+        // (Whoever hurt them in the last five seconds had a hand in it.)
+        let foe = vitals.foe.filter(|(_, when)| when.elapsed() < std::time::Duration::from_secs(5)).map(|(id, _)| id);
+        let (key, args) = death_message_after(shared, name, cause, hit_by, foe, vitals.climbed.take());
+        vitals.foe = None;
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
             shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
@@ -3019,6 +3078,19 @@ mod tests {
         assert_eq!(round(&mut frozen, &mut stood), None, "standing still");
         go(20.6, -60.0, 20.5);
         assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "sweet_berry_bush")));
+        // Sand on their head: no air. Glass does not smother, and nothing does in creative.
+        shared.players.set_game_mode_for_tests(slot.uuid(), 0);
+        go(40.5, -60.0, 40.5);
+        put((40, -59, 40), "glass");
+        assert_eq!(round(&mut frozen, &mut stood), None);
+        put((40, -59, 40), "sand");
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "in_wall")));
+        slot.set_sneaking(true);
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "in_wall")), "crouching, their eyes are still in it");
+        slot.set_sneaking(false);
+        shared.players.set_game_mode_for_tests(slot.uuid(), 1);
+        assert_eq!(round(&mut frozen, &mut stood), None);
+        shared.players.set_game_mode_for_tests(slot.uuid(), 0);
         // Powder snow: seven seconds (28 rounds) to freeze, then a point every two seconds.
         for y in [-60, -59] {
             put((30, y, 30), "powder_snow");
@@ -3281,7 +3353,7 @@ mod tests {
 }
 #[cfg(test)]
 mod death_messages {
-    use super::death_message;
+    use super::{death_message, death_message_after};
     use titan_protocol::text::TextPart;
 
     #[test]
@@ -3295,6 +3367,17 @@ mod death_messages {
         assert_eq!(death_message(&shared, "Steve", "sonic_boom", None).0, "death.attack.generic", "no warden to name");
         shared.mobs.summon(&shared, "zombie", (0.5, -60.0, 0.5));
         let zombie = shared.mobs.state_ids_for_tests()[0];
-        assert_eq!(death_message(&shared, "Steve", "mob_attack", Some(zombie)), ("death.attack.mob".into(), vec![steve, TextPart::Key("entity.minecraft.zombie".into())]));
+        assert_eq!(death_message(&shared, "Steve", "mob_attack", Some(zombie)), ("death.attack.mob".into(), vec![steve.clone(), TextPart::Key("entity.minecraft.zombie".into())]));
+        // With a zombie on their heels: drowned trying to escape it, was doomed to fall by it.
+        let it = TextPart::Key("entity.minecraft.zombie".into());
+        assert_eq!(death_message_after(&shared, "Steve", "drown", None, Some(zombie), None), ("death.attack.drown.player".into(), vec![steve.clone(), it.clone()]));
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, Some(zombie), Some("ladder")), ("death.fell.assist".into(), vec![steve.clone(), it.clone()]));
+        // Off a ladder, or vines; and killed outright, the one who did it is named once.
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, Some("ladder")), ("death.fell.accident.ladder".into(), vec![steve.clone()]));
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, Some("vines")).0, "death.fell.accident.vines");
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, None).0, "death.fell.accident.generic");
+        assert_eq!(death_message_after(&shared, "Steve", "mob_attack", Some(zombie), Some(zombie), None), ("death.attack.mob".into(), vec![steve.clone(), it]));
+        // Someone long gone is not named.
+        assert_eq!(death_message_after(&shared, "Steve", "lava", None, Some(-5), None), ("death.attack.lava".into(), vec![steve]));
     }
 }

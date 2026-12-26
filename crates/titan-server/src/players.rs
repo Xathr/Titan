@@ -341,6 +341,8 @@ struct Member {
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
     seen_credits: bool,
+    /// How much of a hero of the village they are now (the effect's level), if at all.
+    hero: Option<u8>,
     /// The key their game signs chat with, once it has said and it has been checked.
     chat_session: Option<Arc<titan_protocol::packets::play::ChatSession>>,
     /// Where they joined from.
@@ -1646,6 +1648,7 @@ impl Players {
                 bed,
                 spawn_forced,
                 seen_credits,
+                hero: None,
                 chat_session: None,
                 ip: None,
                 bed_dim,
@@ -1845,6 +1848,17 @@ impl PlayerSlot<'_> {
 
     pub fn on_ground(&self) -> bool {
         self.players.members().get(&self.uuid).is_none_or(|m| m.motion.on_ground)
+    }
+
+    /// Whether the villages count them a hero just now, and how much of one.
+    pub fn set_hero(&self, level: Option<u8>) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.hero = level;
+        }
+    }
+
+    pub fn hero(&self) -> Option<u8> {
+        self.players.members().get(&self.uuid).and_then(|m| m.hero)
     }
 
     /// Takes on what their effects lay on their attributes.

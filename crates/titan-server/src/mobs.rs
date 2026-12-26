@@ -11077,8 +11077,8 @@ pub(crate) mod tests {
         let villager = state.list.iter().find(|m| m.kind == Kind::Villager).expect("a villager again");
         let back = villager.trader.as_ref().unwrap();
         assert_eq!((back.profession, back.offers.len(), back.cured_by.clone()), (farmer, trader.offers.len(), vec![amy]));
-        let cheaper = back.for_player(amy);
-        let usual = back.for_player(Uuid::from_u128(2));
+        let cheaper = back.for_player(amy, None);
+        let usual = back.for_player(Uuid::from_u128(2), None);
         assert!(cheaper.offers.iter().zip(&usual.offers).all(|(c, u)| c.price().1 <= u.price().1));
         assert!(cheaper.offers.iter().zip(&usual.offers).any(|(c, u)| c.price().1 < u.price().1), "a discount for the one who cured it");
         assert_eq!(crate::trades::Trader::from_token(&back.to_token()).unwrap().cured_by, vec![amy]);

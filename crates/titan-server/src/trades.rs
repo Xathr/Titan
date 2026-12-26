@@ -162,7 +162,7 @@ fn own_offer(trade: &Trade, v: &Value, case: &Case<'_>) -> Option<Offer> {
     };
     let discount = if v["reputation_discount"].is_null() { 0.0 } else { loot::number(&v["reputation_discount"], case, false).max(0.0) as f32 };
     let trade = Trade { wants, also, max_uses: whole(&v["max_uses"], 4).max(1), xp: whole(&v["xp"], 1).max(0), discount, ..trade.clone() };
-    Some(Offer { trade, uses: 0, result, extra: 0 })
+    Some(Offer { trade, uses: 0, demand: 0, special: 0, result, extra: 0 })
 }
 
 /// What a villager's offers depend on besides chance: its kind, and the maps it can draw.
@@ -299,6 +299,10 @@ fn find(name: &str) -> Option<Trade> {
 pub struct Offer {
     pub trade: Trade,
     pub uses: i32,
+    /// How sought after it has been: what sells out goes up in price, what is left goes down again.
+    pub demand: i32,
+    /// What this buyer pays more or less than others (less, for a hero or whoever cured it).
+    pub special: i32,
     /// What it gives (enchanted, for some), and the emeralds its enchantment adds to the price.
     pub result: Stack,
     pub extra: i32,
@@ -328,9 +332,17 @@ impl Offer {
         self.result.clone()
     }
 
-    /// The first price: the trade's, raised by what the enchantment costs.
-    pub fn price(&self) -> (i32, i32) {
+    /// The first price as it starts out: the trade's, raised by what the enchantment costs.
+    pub fn base_price(&self) -> (i32, i32) {
         (self.trade.wants.0, (self.trade.wants.1 + self.extra).clamp(1, 64))
+    }
+
+    /// The first price now (`MerchantOffer.getModifiedCostCount`): more for what is in
+    /// demand, and more or less for this buyer.
+    pub fn price(&self) -> (i32, i32) {
+        let (item, base) = self.base_price();
+        let sought = ((base * self.demand) as f32 * self.trade.discount).floor().max(0.0) as i32;
+        (item, (base + sought + self.special).clamp(1, 64))
     }
 
     /// A new offer of a trade (`VillagerTrade.getOffer`), its item made now: enchanted, dyed,
@@ -366,7 +378,7 @@ impl Offer {
         } else {
             crate::enchant::for_trade(&mut RollDice(roll), &plain, spec)
         };
-        Some(Self { trade: trade.clone(), uses: 0, result, extra })
+        Some(Self { trade: trade.clone(), uses: 0, demand: 0, special: 0, result, extra })
     }
 
     /// Whether what it gives was made with data of its own (dyed, a potion, a map), kept whole when saved.
@@ -540,6 +552,8 @@ impl Trader {
             return;
         }
         for o in &mut self.offers {
+            // (What sold out is wanted more; what was left on the shelf, less.)
+            o.demand = o.demand + o.uses - (o.trade.max_uses - o.uses);
             o.uses = 0;
         }
     }
@@ -568,11 +582,19 @@ impl Trader {
 
     /// What it offers one player: those who cured it pay the game's curing price
     /// (its reputation with them, 125, times each trade's discount, off the price).
-    pub fn for_player(&self, player: uuid::Uuid) -> Self {
+    /// A hero of the village (`hero`: the effect's level) pays about a third less, and
+    /// never less than one off.
+    pub fn for_player(&self, player: uuid::Uuid, hero: Option<u8>) -> Self {
         let mut view = self.clone();
-        if self.cured_by.contains(&player) {
-            for o in &mut view.offers {
-                o.extra -= (125.0 * o.trade.discount).floor() as i32;
+        let cured = self.cured_by.contains(&player);
+        for o in &mut view.offers {
+            o.special = 0;
+            if cured {
+                o.special -= (125.0 * o.trade.discount).floor() as i32;
+            }
+            if let Some(level) = hero {
+                let part = f64::from(0.3f32 + 0.0625 * f32::from(level));
+                o.special -= ((part * f64::from(o.base_price().1)).floor() as i32).max(1);
             }
         }
         view
@@ -606,7 +628,7 @@ impl Trader {
             } else {
                 crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments)
             };
-            Some(Offer { trade, uses, result, extra })
+            Some(Offer { trade, uses, demand: 0, special: 0, result, extra })
         });
         let offers = offers.collect();
         let cured_by = parts.next().unwrap_or("").split(',').filter_map(|u| u.parse().ok()).collect();
@@ -643,7 +665,7 @@ impl Trader {
                     ("xp".to_owned(), Tag::Int(o.trade.xp)),
                     ("priceMultiplier".to_owned(), Tag::Float(o.trade.discount)),
                     ("specialPrice".to_owned(), Tag::Int(0)),
-                    ("demand".to_owned(), Tag::Int(0)),
+                    ("demand".to_owned(), Tag::Int(o.demand)),
                 ]);
                 Tag::Compound(fields)
             })
@@ -675,7 +697,7 @@ impl Trader {
                 trade.discount = recipe.get("priceMultiplier").and_then(crate::script::snbt::number).unwrap_or(0.0) as f32;
             }
             let extra = buy.1 - trade.wants.1;
-            made.push(Offer { trade, uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), result, extra });
+            made.push(Offer { trade, uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), demand: recipe.get("demand").and_then(Tag::as_int).unwrap_or(0), special: 0, result, extra });
         }
         Some(Self { profession, level: level.clamp(1, 5), xp, offers: made, cured_by: Vec::new() })
     }
@@ -693,7 +715,9 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
         .offers
         .iter()
         .map(|o| MerchantOffer {
-            cost_a: o.price(),
+            cost_a: o.base_price(),
+            special_price: o.special,
+            demand: o.demand,
             // A water bottle wanted is asked for as one: the potion it holds.
             cost_a_components: o.trade.asked(0),
             cost_b_components: o.trade.asked(1),
@@ -779,10 +803,37 @@ mod tests {
     }
 
     #[test]
+    fn what_sells_out_costs_more_and_heroes_pay_less() {
+        let emerald = crate::drops::item_named("emerald").unwrap();
+        let book = crate::drops::item_named("book").unwrap();
+        let offer = |price: i32, discount: f32| Offer { trade: Trade { name: "x".into(), wants: (emerald, price), gives: (book, 1), max_uses: 12, xp: 1, discount, ..Trade::default() }, uses: 0, demand: 0, special: 0, result: Stack::new(book, 1), extra: 0 };
+        let mut trader = Trader { profession: 1, level: 1, xp: 0, offers: vec![offer(10, 0.05), offer(1, 0.05)], cured_by: Vec::new() };
+        // Sold out, then restocked: twelve in demand, and 10 * 12 * 0.05 = 6 more to pay.
+        trader.offers[0].uses = 12;
+        trader.restock();
+        assert_eq!((trader.offers[0].demand, trader.offers[0].uses, trader.offers[0].price().1), (12, 0, 16));
+        // Nobody buys for a day: the demand falls away again, and the price never goes under what it started at.
+        trader.restock();
+        assert_eq!((trader.offers[0].demand, trader.offers[0].price().1), (0, 10));
+        trader.restock();
+        assert_eq!((trader.offers[0].demand, trader.offers[0].price().1), (-12, 10));
+        // A hero of the village pays three tenths less (rounded down), and at least one less; never under one.
+        let me = uuid::Uuid::from_u128(5);
+        let hero = trader.for_player(me, Some(0));
+        assert_eq!((hero.offers[0].special, hero.offers[0].price().1), (-3, 7));
+        assert_eq!((hero.offers[1].special, hero.offers[1].price().1), (-1, 1));
+        assert_eq!(trader.for_player(me, Some(4)).offers[0].price().1, 5, "a greater hero, a greater discount");
+        assert_eq!(trader.for_player(me, None).offers[0].price().1, 10);
+        // What the game is sent: the first price, with the demand and the discount beside it.
+        let sent = offers_packet(1, &hero);
+        assert_eq!((sent.offers[0].cost_a.1, sent.offers[0].special_price, sent.offers[0].demand), (10, -3, -12));
+    }
+
+    #[test]
     fn an_offer_is_paid_for_with_enough_of_the_right_items() {
         let emerald = crate::drops::item_named("emerald").unwrap();
         let bread = crate::drops::item_named("bread").unwrap();
-        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, ..Trade::default() }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
+        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, ..Trade::default() }, uses: 0, demand: 0, special: 0, result: Stack::new(bread, 6), extra: 0 };
         assert!(offer.paid_by(&Stack::new(emerald, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(bread, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(emerald, 3), &Stack::new(bread, 1)));

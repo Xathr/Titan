@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Suffocation.** A player whose head is inside a solid block (sand or gravel that fell on them, say) takes damage, as in the game.
+- **Fuller death messages.** Dying to the world with something on your heels names it ("drowned while trying to escape Zombie", "was doomed to fall by Skeleton"), and a fall from a ladder, vines or scaffolding says so.
+- **Villager prices move.** A trade that sells out costs more after the villager restocks and settles back when left alone, and a Hero of the Village pays about a third less. The trading screen shows the old price struck through.
 - **Many more advancements can be earned.** Planting seeds, waxing and scraping copper, making a sign glow, charging a respawn anchor, using a lodestone, opening vaults, looting bastions, brushing up sherds, building a beacon, enchanting, brewing, fishing, catching a fish or axolotl in a bucket, firing a crossbow, hitting something with an arrow or trident, brushing an armadillo, leashing frogs, entering an end gateway and being killed by a creature now count. 28 of the game's 51 kinds of event are reported, up from 15.
 - **Spawn protection.** `spawn_protection` in `titan.toml` is how many blocks round the spawn only operators may build in. Off (0) unless you set it.
 - **Hardcore.** `hardcore = true` draws hardcore hearts, and a player who dies comes back as a spectator.

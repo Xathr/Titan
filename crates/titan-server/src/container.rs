@@ -462,7 +462,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
-    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid(), slot.hero()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
@@ -509,7 +509,7 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     w.grid[0] = payments[0].to_raw();
     w.grid[1] = payments[1].to_raw();
     let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
-    menu.offers = trader.for_player(slot.uuid()).offers;
+    menu.offers = trader.for_player(slot.uuid(), slot.hero()).offers;
     menu.refresh_result();
     let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
     let at = player_stacks(slot);
@@ -1119,7 +1119,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
-            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid()))));
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid(), slot.hero()))));
         }
         let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
         // The villager gives the experience as orbs, by it.

@@ -2353,7 +2353,11 @@ pub struct MerchantOffer {
     pub uses: i32,
     pub max_uses: i32,
     pub xp: i32,
+    /// What this buyer pays more or less than the first price.
+    pub special_price: i32,
     pub price_multiplier: f32,
+    /// How sought after it is: the game adds to the price by it.
+    pub demand: i32,
 }
 
 /// Clientbound, Play state, ID 0x36 (Merchant Offers): what a villager trades.
@@ -2395,9 +2399,9 @@ impl Encode for MerchantOffers {
             out.write_i32(o.uses);
             out.write_i32(o.max_uses);
             out.write_i32(o.xp);
-            out.write_i32(0); // special price
+            out.write_i32(o.special_price);
             out.write_f32(o.price_multiplier);
-            out.write_i32(0); // demand
+            out.write_i32(o.demand);
         }
         out.write_varint(self.level);
         out.write_varint(self.xp);

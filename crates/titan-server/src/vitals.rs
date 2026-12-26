@@ -19,6 +19,10 @@ pub struct Vitals {
     exhaustion: f32,
     /// Starving has hurt the player this time round.
     starving: bool,
+    /// Who last hurt them (by entity id) and when: a death soon after is put down to them.
+    pub foe: Option<(i32, std::time::Instant)>,
+    /// What they last climbed and have not stood on the ground since: a fall is from that.
+    pub climbed: Option<&'static str>,
     /// False when the server has hunger turned off.
     pub hungry: bool,
     dead: bool,
@@ -39,7 +43,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
     }
 }
 
