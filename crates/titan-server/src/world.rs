@@ -822,7 +822,7 @@ impl World {
             match found {
                 Ok(found) => {
                     let mut chunks = self.write();
-                    for (key, sections) in found {
+                    for (key, sections, _pois) in found {
                         // a chunk already in memory is newer than the file
                         chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
                     }
@@ -1456,7 +1456,7 @@ impl World {
                     continue;
                 }
                 let (lx, lz) = (index & 15, (index >> 4) & 15);
-                out.push((kind.to_owned(), (key.0 * 16 + lx, base_y + (index >> 8) as i32, key.1 * 16 + lz)));
+                out.push((kind.to_owned(), (key.0 * 16 + lx as i32, base_y + ((index >> 8) as i32), key.1 * 16 + lz as i32)));
             }
         }
         out

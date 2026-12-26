@@ -1567,9 +1567,6 @@ impl Kind {
     }
 }
 
-/// What the game's `ServerEntity` keeps for a creature to tell players how it
-/// moves, and where its head points (the game's `LookControl`).
-#[derive(Default)]
 /// What a mannequin keeps in mind of itself.
 #[derive(Default, Clone, Copy)]
 struct Mannequin {
@@ -1579,6 +1576,9 @@ struct Mannequin {
     immovable: bool,
 }
 
+/// What the game's `ServerEntity` keeps for a creature to tell players how it
+/// moves, and where its head points (the game's `LookControl`).
+#[derive(Default)]
 struct View {
     /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
     quirk: quirks::Quirk,

@@ -146,7 +146,7 @@ impl Decode for PluginMessage {
 
 /// The serverbound kind of [`PluginMessage`], as it arrives from a client.
 /// The wire form is the same; the id differs.
-pub struct ServerboundPluginMessage(PluginMessage);
+pub struct ServerboundPluginMessage(pub PluginMessage);
 
 impl Packet for ServerboundPluginMessage {
     const ID: i32 = serverbound::PLUGIN_MESSAGE;

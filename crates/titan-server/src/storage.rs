@@ -190,7 +190,7 @@ pub fn decode_region(
                 other => return Err(FormatError(format!("unknown section kind {other}"))),
             });
         }
-        chunks.push(((x, z), sections));
+        chunks.push(((x, z), sections, Vec::new()));
     }
     if !r.0.is_empty() {
         return Err(FormatError(format!("{} unexpected bytes after the last chunk", r.0.len())));
@@ -253,7 +253,7 @@ impl Storage {
         let mca = self.dir.join("region").join(file_name((rx, rz)));
         if mca.exists() {
             return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, besides)) {
-                Ok(found) => Ok(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz)).collect()),
+                Ok(found) => Ok(found.into_iter().filter(|((x, z), _, _)| region_of(*x, *z) == (rx, rz)).collect()),
                 Err(err) => {
                     let aside = mca.with_extension("mca.corrupt");
                     warn!(file = %mca.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
@@ -268,8 +268,8 @@ impl Storage {
         }
         let loaded = fs::read(&legacy).map_err(|e| FormatError(e.to_string())).and_then(|bytes| {
             let chunks = decode_region(&bytes, state_count)?;
-            match chunks.iter().find(|((x, z), _)| region_of(*x, *z) != (rx, rz)) {
-                Some(((x, z), _)) => Err(FormatError(format!("chunk {x},{z} is in the wrong region"))),
+            match chunks.iter().find(|((x, z), _, _)| region_of(*x, *z) != (rx, rz)) {
+                Some(((x, z), _, _)) => Err(FormatError(format!("chunk {x},{z} is in the wrong region"))),
                 None => Ok(chunks),
             }
         });
