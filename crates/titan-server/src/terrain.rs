@@ -41,6 +41,9 @@ pub enum Kind {
     Superflat,
     /// The game's debug world: one chunk showing every block, then flat land.
     Debug,
+    /// Flat land in one biome, named after the colon: `single_biome:plains`.
+    /// (Leaked once at parse time, so `Kind` stays `Copy`.)
+    SingleBiome(&'static str),
 }
 
 impl Kind {
@@ -57,6 +60,7 @@ impl Kind {
             Self::Pack(_) => "data pack's",
             Self::Layers(_) => "data pack's flat",
             Self::Debug => "debug",
+            Self::SingleBiome(biome) => Box::leak(format!("single_biome:{biome}").into_boxed_str()),
         }
     }
 
@@ -72,7 +76,7 @@ impl Kind {
 
     /// The same layers everywhere.
     pub fn is_flat(self) -> bool {
-        matches!(self, Self::Flat | Self::Layers(_))
+        matches!(self, Self::Flat | Self::Layers(_) | Self::SingleBiome(_))
     }
 
     /// The game's noise settings for an overworld of this kind.
@@ -100,6 +104,9 @@ impl Kind {
             "amplified" => Some(Self::Amplified),
             "large_biomes" => Some(Self::LargeBiomes),
             "debug" => Some(Self::Debug),
+            text if text.starts_with("single_biome:") && text.len() > "single_biome:".len() => {
+                Some(Self::SingleBiome(Box::leak(text["single_biome:".len()..].to_owned().into_boxed_str())))
+            }
             _ => None,
         }
     }
@@ -836,7 +843,7 @@ impl Generator {
     /// sections, 4096 blocks layer by layer, then row by row (as 26.4 stores them).
     pub fn biomes(&self, cx: i32, cz: i32) -> Vec<Vec<i32>> {
         let columns: [i32; 256] = match self.kind {
-            Kind::Flat | Kind::Debug => [self.flat_biome; 256],
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => [self.flat_biome; 256],
             Kind::Layers(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
@@ -868,7 +875,7 @@ impl Generator {
 
     pub fn column_top(&self, x: i32, z: i32) -> u16 {
         match self.kind {
-            Kind::Flat | Kind::Debug => (FLOOR - low_y() + 4) as u16,
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (FLOOR - low_y() + 4) as u16,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
             Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
@@ -911,7 +918,7 @@ impl Generator {
 
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
-            Kind::Flat | Kind::Debug => (0.5, f64::from(FLOOR + 4), 0.5),
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (0.5, f64::from(FLOOR + 4), 0.5),
             Kind::Pack(_) | Kind::Superflat => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
             Kind::Layers(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
@@ -954,7 +961,7 @@ impl Generator {
     /// The blocks of the chunk at `(cx, cz)`, one section per 16 layers.
     pub fn chunk(&self, cx: i32, cz: i32) -> Vec<Section> {
         match self.kind {
-            Kind::Flat => self.flat(),
+            Kind::Flat | Kind::SingleBiome(_) => self.flat(),
             Kind::Debug => {
                 if cx == 0 && cz == 0 { self.debug_chunk() } else { self.flat() }
             }

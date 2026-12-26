@@ -449,7 +449,7 @@ fn dim_of(kind: Kind) -> Option<u8> {
         Kind::Nether => Some(1),
         Kind::End => Some(2),
         Kind::Pack(n) | Kind::Layers(n) => Some(n),
-        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug => None,
+        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) => None,
     }
 }
 
