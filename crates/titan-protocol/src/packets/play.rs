@@ -1663,7 +1663,9 @@ pub enum DataEntry {
 }
 
 impl DataEntry {
-    // Serializer type IDs, in the order the game registers its data types.
+    // Serializer type IDs, in the order the game registers its data types:
+    // 0 byte, 1 int, 3 float, 6 optional text, 8 boolean, 11 block position,
+    // 15 optional block state, 19 optional varint, 20 pose, 42 humanoid arm.
     const BYTE: i32 = 0;
     const POSE: i32 = 20;
     const HUMANOID_ARM: i32 = 42;
