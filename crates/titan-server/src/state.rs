@@ -586,6 +586,7 @@ impl Shared {
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, state);
             crate::conduit::placed(self, pos, state);
+            self.redstone.vibration_at(self, pos, old, state);
         }
         changed.len()
     }
@@ -738,6 +739,7 @@ impl Shared {
         if changed {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            self.redstone.vibration_at(self, pos, old, state);
             crate::support::changed(self, pos, state);
             crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
