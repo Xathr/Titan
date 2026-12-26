@@ -5271,6 +5271,18 @@ impl Mobs {
                                 m.view.attack_time = (least + (most - least) * far) as i32;
                             }
                         }
+                        // An illusioner makes itself invisible for three seconds,
+                        // then comes on again (its disguise spells are not kept).
+                        Style::Arrows(_) if m.kind == Kind::Illusioner => {
+                            if m.cooldown == 0 && !m.view.under.iter().any(|e| e.id == crate::effects::id::INVISIBILITY) {
+                                m.cooldown = 60;
+                                m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 60 });
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+                                if let Some(sound) = crate::sounds::id("entity.illusioner.cast_spell") {
+                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                }
+                            }
+                        }
                         // An archer without its weapon only comes nearer.
                         Style::Arrows(_) => {}
                         Style::Spell(damage, ..) if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) => guardian_beam(shared, m, id, p, damage),
@@ -6362,6 +6374,25 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     m.view.speed_mod = None;
     if m.panic > 0 {
         return;
+    }
+    // A panda with nothing to do sits, then gets up again after a while.
+    if m.kind == Kind::Panda && m.target.is_none() && m.love == 0 && m.view.flee.is_none() {
+        if m.view.pose.is_none() {
+            if (ticks + i64::from(m.id)).rem_euclid(200) == 0 && rng.next() % 2 == 0 {
+                m.view.pose = Some((5, 100 + (rng.next() % 100) as u8));
+                m.target = None;
+                m.path.clear();
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(5)] }), cell(m.pos.0), cell(m.pos.2));
+                return;
+            }
+        } else if let Some((_, left)) = m.view.pose {
+            if left > 1 {
+                m.view.pose = Some((5, left - 1));
+                return;
+            }
+            m.view.pose = None;
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
+        }
     }
     let pos = m.pos;
     let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
