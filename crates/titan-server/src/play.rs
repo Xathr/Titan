@@ -495,6 +495,8 @@ where
     let mut glide_ticks: u32 = 0;
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
     let mut air: i32 = 300;
+    // How fast they were gliding along the ground a move ago: a sudden stop is a wall.
+    let mut glide_speed: Option<f64> = None;
     let mut shown_air: i32 = 300;
     // Their food, armour, points and level as objectives last heard.
     let mut told = [i32::MIN; 4];
@@ -757,6 +759,16 @@ where
                                         } else if was_on_ground && mv.on_ground {
                                             vitals.climbed = None;
                                         }
+                                        // Gliding into a wall hurts, by how much speed is lost at once (`LivingEntity.travelFallFlying`).
+                                        let along = (dx * dx + dz * dz).sqrt();
+                                        if let Some(before) = glide_speed.filter(|_| slot.is_gliding()) {
+                                            let lost = before - along;
+                                            let hurts = (lost * 10.0 - 3.0) as f32;
+                                            if hurts > 0.0 && along < before * 0.4 && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                                                shared.players.strike(slot.uuid(), crate::players::Blow { amount: hurts, cause: "fly_into_wall", ..Default::default() });
+                                            }
+                                        }
+                                        glide_speed = slot.is_gliding().then_some(along);
                                         let (how, cm, tires) = if swimming {
                                             (custom::SWIM_ONE_CM, whole, 0.01)
                                         } else if water(y + eye) {
@@ -1657,6 +1669,22 @@ where
                             }
                         }
                     }
+                    // The F3+F4 switcher: for those who may use /gamemode, it is that command.
+                    serverbound::CHANGE_GAME_MODE => {
+                        let mode = titan_protocol::Reader::new(&packet.body).read_varint()?;
+                        if let Some(mode) = ["survival", "creative", "adventure", "spectator"].get(mode as usize) {
+                            let ctx = commands::Context { players: &shared.players, name, world: &shared.world, position: slot.position(), stats: Some(&shared.stats), latency: slot.latency(), server: Some(&*shared), op: crate::access::is_op(name), source: None };
+                            let lines = commands::run(&format!("gamemode {mode}"), &ctx);
+                            let mut out = Vec::new();
+                            for line in lines {
+                                match line.strip_prefix("! ") {
+                                    Some(error) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
+                                    None => encode_typed(&mut out, &SystemChat::styled(line))?,
+                                }
+                            }
+                            w.write_all(&out).await.map_err(ProtocolError::from)?;
+                        }
+                    }
                     serverbound::CHAT_ACK if signs => {
                         let ack: titan_protocol::packets::play::ChatAck = packet.decode()?;
                         if let Err(why) = heard.seen.move_on(ack.offset) {
@@ -1753,6 +1781,7 @@ where
                 }
             }
             _ = heal_ticker.tick() => {
+                slot.show_dig();
                 // (The villages' prices go by whether they are a hero just now.)
                 let hero = crate::effects::effect_id("hero_of_the_village").and_then(|id| vitals.effects.list().iter().find(|e| e.id == id).map(|e| e.amplifier));
                 if hero != slot.hero() {
@@ -2057,6 +2086,10 @@ where
                     // A bubble column gives air instead of taking it.
                     let bubbles = shared.world.block_at_resident(x.floor() as i32, (y + eye).floor() as i32, z.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s) == "bubble_column");
                     let under = water(y + eye) && !bubbles;
+                    // A turtle shell on the head holds ten seconds of breath, topped up whenever they surface.
+                    if !under && shared.world_ticks() % 100 < 5 && slot.inventory().and_then(|inv| inv.get(5).map(|s| crate::menu::Stack::from_raw(s))).and_then(|s| crate::drops::item_name(s.item)) == Some("turtle_helmet") {
+                        shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: 12, amplifier: 0, ticks: 200 });
+                    }
                     let full = vitals.effects.has(12) || vitals.effects.has(28);
                     // (On a nautilus no air is used, but none comes back either.)
                     let holds = vitals.effects.has(crate::effects::id::BREATH_OF_THE_NAUTILUS);

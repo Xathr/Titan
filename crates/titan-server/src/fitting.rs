@@ -117,6 +117,28 @@ pub fn fit(shared: &Shared, placement: &mut Placement, clicked: Pos, cursor: [f3
                 wall.map(|wall| on.with(on.default_state(), &[("facing", opposite(wall))]))
             }
         })?;
+    } else if name.ends_with("_coral_fan") {
+        // A coral fan lies on the ground, or grows out from the side of a block; never from under one.
+        let from = (pos.0 - clicked.0, pos.1 - clicked.1, pos.2 - clicked.2);
+        if from.1 < 0 {
+            return None;
+        }
+        if let Some(side) = ["north", "south", "west", "east"].into_iter().find(|s| way(s) == from) {
+            let wall = blocks.state_of(&name.replace("_coral_fan", "_coral_wall_fan"))?;
+            placement.state = blocks.changed(wall, &[("facing", side)]);
+        }
+    } else if name == "bell" {
+        // Hung under a block, stood on one, or fixed to the wall that was clicked (between two walls, to both).
+        let from = (pos.0 - clicked.0, pos.1 - clicked.1, pos.2 - clicked.2);
+        let holds = |d: Pos| crate::support::sturdy(state_at(shared, add(pos, d)), (-d.0, -d.1, -d.2));
+        placement.state = if from.1 != 0 || from == (0, 0, 0) {
+            blocks.changed(placement.state, &[("attachment", if from.1 < 0 { "ceiling" } else { "floor" }), ("facing", facing(yaw))])
+        } else {
+            let towards = (-from.0, 0, -from.2);
+            let side = ["north", "south", "west", "east"].into_iter().find(|s| way(s) == towards).unwrap_or("north");
+            let both = holds(towards) && holds(from);
+            blocks.changed(placement.state, &[("attachment", if both { "double_wall" } else { "single_wall" }), ("facing", side)])
+        };
     } else if blocks.property(placement.state, "thickness").is_some() && blocks.property(placement.state, "vertical_direction").is_some() {
         // It points away from what it hangs from or stands on: the way the player does not look, if it can.
         let first = if pitch < 0.0 { "down" } else { "up" };
@@ -582,6 +604,43 @@ mod tests {
         let blocks = hand.shared.world.blocks();
         let eggs = (34..=66).flat_map(|x| (14..=46).map(move |z| (x, z))).filter(|(x, z)| (-67..=-53).any(|y| blocks.name_of(state_at(&hand.shared, (*x, y, *z))) == "dragon_egg")).count();
         assert_eq!(eggs, 1, "it is somewhere near");
+    }
+
+    #[test]
+    fn bells_hang_coral_fans_grow_from_walls_and_cauldrons_wash() {
+        let hand = Hand::new();
+        // A bell under a block hangs from it; on the ground it stands; against a wall it is fixed to it, and between two, to both.
+        hand.set((30, -57, 30), "stone");
+        hand.put("bell", (30, -57, 30), 0, (0.0, -40.0));
+        assert_eq!(hand.at((30, -58, 30), &["attachment"]), "bell[attachment=ceiling]");
+        hand.put("bell", (34, -61, 30), 1, (0.0, 40.0));
+        assert_eq!(hand.at((34, -60, 30), &["attachment"]), "bell[attachment=floor]");
+        hand.set((40, -60, 29), "stone");
+        hand.put("bell", (40, -60, 29), 3, (180.0, 0.0));
+        assert_eq!(hand.at((40, -60, 30), &["attachment", "facing"]), "bell[attachment=single_wall,facing=north]");
+        hand.set((50, -60, 29), "stone");
+        hand.set((50, -60, 31), "stone");
+        hand.put("bell", (50, -60, 29), 3, (180.0, 0.0));
+        assert_eq!(hand.at((50, -60, 30), &["attachment", "facing"]), "bell[attachment=double_wall,facing=north]");
+        // A coral fan on the side of a block grows out from it.
+        hand.set((60, -60, 29), "stone");
+        hand.put("tube_coral_fan", (60, -60, 29), 3, (180.0, 0.0));
+        assert_eq!(hand.at((60, -60, 30), &["facing"]), "tube_coral_wall_fan[facing=south]");
+        hand.put("tube_coral_fan", (64, -61, 30), 1, (0.0, 40.0));
+        assert_eq!(hand.at((64, -60, 30), &[]), "tube_coral_fan");
+        // A coloured shulker box used on a cauldron of water takes a third of it; a stick takes none.
+        hand.set((70, -60, 30), "water_cauldron[level=3]");
+        hand.put("red_shulker_box", (70, -60, 30), 1, (0.0, 40.0));
+        assert_eq!(hand.at((70, -60, 30), &["level"]), "water_cauldron[level=2]");
+        hand.put("stick", (70, -60, 30), 1, (0.0, 40.0));
+        assert_eq!(hand.at((70, -60, 30), &["level"]), "water_cauldron[level=2]");
+        // A wall under a block stands tall.
+        hand.put("cobblestone_wall", (80, -61, 30), 1, (0.0, 40.0));
+        hand.put("cobblestone_wall", (80, -61, 31), 1, (0.0, 40.0));
+        hand.put("cobblestone_wall", (80, -61, 32), 1, (0.0, 40.0));
+        assert_eq!(hand.at((80, -60, 31), &["north", "south", "up"]), "cobblestone_wall[north=low,south=low,up=false]");
+        hand.put("stone", (80, -60, 31), 1, (0.0, 40.0));
+        assert_eq!(hand.at((80, -60, 31), &["north", "south", "up"]), "cobblestone_wall[north=tall,south=tall,up=false]");
     }
 
     #[test]

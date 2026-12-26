@@ -622,6 +622,10 @@ impl Menu {
             self.drag = Drag::default();
             return;
         }
+        // What is worn under a curse of binding stays on (outside creative).
+        if self.kind == MenuKind::Inventory && !self.creative && index.is_some_and(|i| (5..9).contains(&i) && crate::powers::has(&self.slots[i], "prevent_armor_change")) {
+            return;
+        }
         match mode {
             0 | 1 if button == 0 || button == 1 => {
                 let primary = button == 0;

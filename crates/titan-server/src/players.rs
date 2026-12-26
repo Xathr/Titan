@@ -353,6 +353,8 @@ struct Member {
     died: Option<(u8, (i32, i32, i32))>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
+    /// How many ticks that block takes to dig, and how far cracked the others were last shown it (0 to 9).
+    dig_shown: (u32, i8),
     /// The dimension they are in: 0 the overworld, 1 the nether.
     dim: u8,
     /// When they lay down in a bed.
@@ -1120,6 +1122,11 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, m.entity_id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
+    /// Up to `most` of those online, by name and id.
+    pub fn sample(&self, most: usize) -> Vec<(String, Uuid)> {
+        self.members().iter().filter(|(_, m)| m.announced && m.game_mode != 3).take(most).map(|(id, m)| (m.name.clone(), *id)).collect()
+    }
+
     /// The players running.
     pub fn sprinting(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sprinting && m.game_mode != 3).map(|(id, _)| *id).collect()
@@ -1659,6 +1666,7 @@ impl Players {
                 bed_dim,
                 died,
                 dig: None,
+                dig_shown: (0, -1),
                 dim: saved_dim,
                 fresh,
                 asleep_since: None,
@@ -2197,10 +2205,29 @@ impl PlayerSlot<'_> {
     }
 
     /// The player began digging the block at `pos`.
-    pub fn start_dig(&self, pos: (i32, i32, i32)) {
+    /// It will take them `ticks` ticks.
+    pub fn start_dig(&self, pos: (i32, i32, i32), ticks: u32) {
+        self.stop_dig();
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.dig = Some((pos, std::time::Instant::now()));
+            m.dig_shown = (ticks.max(1), -1);
         }
+    }
+
+    /// Shows everyone else how far the block they are digging has cracked, when it has cracked further.
+    pub fn show_dig(&self) {
+        let shown = {
+            let mut members = self.players.members();
+            let Some(m) = members.get_mut(&self.uuid) else { return };
+            let Some((pos, since)) = m.dig else { return };
+            let stage = ((since.elapsed().as_millis() as u64 * 10 / (u64::from(m.dig_shown.0) * 50)) as i8).min(9);
+            if stage == m.dig_shown.1 {
+                return;
+            }
+            m.dig_shown.1 = stage;
+            (pos, stage)
+        };
+        self.players.broadcast_except(frame(&titan_protocol::packets::play::BlockDestruction { entity_id: self.entity_id, pos: shown.0, stage: shown.1 }), self.entity_id);
     }
 
     /// How long the player has been digging the block at `pos`, if they started on it.
@@ -2211,8 +2238,10 @@ impl PlayerSlot<'_> {
     }
 
     pub fn stop_dig(&self) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.dig = None;
+        let was = self.players.members().get_mut(&self.uuid).and_then(|m| m.dig.take().filter(|_| m.dig_shown.1 >= 0).map(|d| d.0));
+        // The cracks the others saw go.
+        if let Some(pos) = was {
+            self.players.broadcast_except(frame(&titan_protocol::packets::play::BlockDestruction { entity_id: self.entity_id, pos, stage: -1 }), self.entity_id);
         }
     }
 

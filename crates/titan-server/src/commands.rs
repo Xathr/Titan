@@ -751,11 +751,12 @@ fn kick(command: &str, ctx: &Context<'_>) -> Vec<String> {
 fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban <player> [reason]".to_owned()] };
     let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
-    let reason = match rest_after(command, 2) {
+    let given = rest_after(command, 2);
+    let reason = match given {
         "" => crate::lang::tr("banned"),
         text => text.to_owned(),
     };
-    match crate::access::set(crate::access::List::Banned, &spelt, true) {
+    match crate::access::ban(crate::access::List::Banned, &spelt, given) {
         Ok(changed) => {
             ctx.players.kick(&spelt, &reason);
             vec![if changed { format!("Banned §f{spelt}§r: {reason}") } else { format!("! {spelt} is already banned") }]
@@ -768,11 +769,12 @@ fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
 fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(target) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban-ip <address|player> [reason]".to_owned()] };
     let Some(ip) = target.parse::<std::net::IpAddr>().ok().or_else(|| ctx.players.ip_of(target)) else { return vec!["! Invalid IP address or unknown player".to_owned()] };
-    let reason = match rest_after(command, 2) {
+    let given = rest_after(command, 2);
+    let reason = match given {
         "" => crate::lang::tr("banned"),
         text => text.to_owned(),
     };
-    match crate::access::set(crate::access::List::BannedIps, &ip.to_string(), true) {
+    match crate::access::ban(crate::access::List::BannedIps, &ip.to_string(), given) {
         Ok(true) => {
             let gone = ctx.players.joined_from(ip);
             for name in &gone {

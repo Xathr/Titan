@@ -62,6 +62,8 @@ pub struct Config {
     /// Set when the server is behind a proxy (Titan Proxy or Velocity): the
     /// secret both share. Players are then only taken through the proxy.
     pub forwarding_secret: String,
+    /// Whether a BungeeCord-style proxy stands in front and says who each player is.
+    pub bungeecord: bool,
     /// Only players listed in `whitelist.txt` may join.
     pub whitelist: bool,
     /// Whether players can hurt each other.
@@ -174,6 +176,7 @@ impl Default for Config {
             compress_local: false,
             online_mode: true,
             forwarding_secret: String::new(),
+            bungeecord: false,
             whitelist: false,
             pvp: true,
             default_gamemode: "survival".to_owned(),
@@ -310,6 +313,13 @@ online_mode = {online}
 # file. The proxy then checks accounts, whatever online_mode says, and players
 # can ONLY join through the proxy. Leave empty for a server on its own.
 forwarding_secret = {forwarding_secret}
+
+# true = this server is behind BungeeCord, Waterfall or another proxy using
+# the old "legacy" forwarding: the proxy says who each player is and where
+# they come from. This way has no secret, so ANYONE who can reach this
+# server's port directly can pose as any player: close the port to everything
+# but the proxy. Prefer forwarding_secret above where the proxy offers it.
+bungeecord = {bungeecord}
 
 # true = only names listed in whitelist.txt may join (one per line).
 # Names in banned.txt can never join. Restart after editing either file.
@@ -523,6 +533,7 @@ seed = {seed}
             compress_local = self.compress_local,
             online = self.online_mode,
             forwarding_secret = toml::Value::String(self.forwarding_secret.clone()),
+            bungeecord = self.bungeecord,
             whitelist = self.whitelist,
             pvp = self.pvp,
             default_gamemode = self.default_gamemode,

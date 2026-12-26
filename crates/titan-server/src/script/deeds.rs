@@ -369,10 +369,15 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], level.max(1), whom(&who))))
         }
         "clear" => {
-            let who = if done(r) { vec![src.me()?.clone()] } else { players(src, r)? };
+            let who: Vec<Being> = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect() };
             let id = if done(r) { 255 } else { known(word(r, "The effect")?)? };
             for b in &who {
-                src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                match b.who {
+                    Who::Player => {
+                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                    }
+                    _ => src.shared.dimension(b.dim).mobs.clear_effects(b.id, (id != 255).then_some(id)),
+                }
             }
             Ok(count(&who, format!("Took effects away from {}", whom(&who))))
         }

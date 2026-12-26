@@ -188,6 +188,22 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
                 }
+                // Water washes the dye out of leather, and the colour off a shulker box: a third of a cauldron each.
+                ("water_cauldron", _) => {
+                    let mut washed = slot.held_stack();
+                    let dye = crate::components::names().iter().position(|n| *n == "dyed_color").map(|i| i as u32);
+                    let mut patch = crate::components::Patch::of(&washed.data)?;
+                    if let Some(dye) = dye.filter(|d| patch.has(*d)) {
+                        patch.take(dye);
+                        washed.data = if patch.is_empty() { Vec::new() } else { patch.to_bytes() };
+                    } else if held.ends_with("_shulker_box") {
+                        washed.item = crate::drops::item_named("shulker_box")?;
+                    } else {
+                        return None;
+                    }
+                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    swap(washed.to_raw());
+                }
                 _ => return None,
             }
             Some(true)

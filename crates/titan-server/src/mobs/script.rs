@@ -206,6 +206,16 @@ impl Mobs {
         self.with(id, |m| m.health = (m.health + points).min(m.most_health()));
     }
 
+    /// Takes a potion effect off a creature, or all of them.
+    pub fn clear_effects(&self, id: i32, which: Option<u8>) {
+        self.with(id, |m| {
+            m.view.under.retain(|e| which.is_some_and(|w| e.id != w));
+            if which.is_none_or(|w| w == crate::effects::id::WEAKNESS) {
+                m.weak = 0;
+            }
+        });
+    }
+
     /// Puts a creature under a potion effect.
     pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
         use crate::effects::id as e;

@@ -75,14 +75,14 @@ fn write(path: &str, header: &str, list: &Names) -> Result<(), String> {
 
 impl Access {
     pub fn parse(whitelist_on: bool, allowed: &str, banned: &str) -> Self {
-        Self { whitelist_on, allowed: names(allowed), banned: names(banned), banned_ips: Names::new(), ops: Names::new() }
+        Self { whitelist_on, allowed: names(allowed), banned: operators(banned), banned_ips: Names::new(), ops: Names::new() }
     }
 
     /// `None` when the player may join, otherwise the reason they may not.
     pub fn refusal(&self, name: &str) -> Option<String> {
         let key = name.to_lowercase();
-        if self.banned.contains_key(&key) {
-            return Some(crate::lang::tr("banned"));
+        if let Some(line) = self.banned.get(&key) {
+            return Some(reason_on(line));
         }
         if self.whitelist_on && !self.allowed.contains_key(&key) && !self.ops.contains_key(&key) {
             return Some(crate::lang::tr("not_whitelisted"));
@@ -97,7 +97,7 @@ fn read_all(whitelist_on: bool) -> Result<Access, String> {
     let ops = read_or_create(Path::new(OPS), OPS_HEAD)?;
     let mut access = Access::parse(whitelist_on, &allowed, &banned);
     access.ops = operators(&ops);
-    access.banned_ips = names(&read_or_create(Path::new(BANNED_IPS), BANNED_IPS_HEAD)?);
+    access.banned_ips = operators(&read_or_create(Path::new(BANNED_IPS), BANNED_IPS_HEAD)?);
     Ok(access)
 }
 
@@ -153,7 +153,7 @@ pub fn op_level(name: &str) -> u8 {
 
 /// Why nobody may join from this address, if that is so.
 pub fn refusal_from(ip: std::net::IpAddr) -> Option<String> {
-    with(|a| a.banned_ips.contains_key(&ip.to_string())).unwrap_or(false).then(|| crate::lang::tr("banned"))
+    with(|a| a.banned_ips.get(&ip.to_string()).map(|line| reason_on(line))).flatten()
 }
 
 pub fn whitelist_on() -> bool {
@@ -208,6 +208,27 @@ pub fn set(list: List, name: &str, on: bool) -> Result<bool, String> {
     .unwrap_or(Err("the lists are not loaded".to_owned()))
 }
 
+/// The reason written after a banned name or address, or the usual words where there is none.
+fn reason_on(line: &str) -> String {
+    match line.split_once(char::is_whitespace).map(|(_, reason)| reason.trim()) {
+        Some(reason) if !reason.is_empty() => reason.to_owned(),
+        _ => crate::lang::tr("banned"),
+    }
+}
+
+/// Bans a name or an address, with why (kept after it in the file, and told to them when they try to join).
+pub fn ban(list: List, name: &str, reason: &str) -> Result<bool, String> {
+    change(|access| {
+        let names = list_of(access, list);
+        let line = if reason.is_empty() { name.to_owned() } else { format!("{name} {reason}") };
+        let changed = names.insert(name.to_lowercase(), line).is_none();
+        let (path, head) = list.file();
+        write(path, head, names)?;
+        Ok(changed)
+    })
+    .unwrap_or(Err("the lists are not loaded".to_owned()))
+}
+
 /// The names on a list, as written.
 pub fn names_on(list: List) -> Vec<String> {
     change(|access| list_of(access, list).values().cloned().collect()).unwrap_or_default()
@@ -221,6 +242,14 @@ pub fn set_whitelist(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ban_keeps_its_reason() {
+        let a = Access::parse(false, "", "Griefer broke the spawn\nQuiet");
+        assert_eq!(a.refusal("griefer").as_deref(), Some("broke the spawn"));
+        assert_eq!(a.refusal("Quiet"), Some(crate::lang::tr("banned")));
+        assert_eq!(a.refusal("Amy"), None);
+    }
 
     #[test]
     fn bans_and_whitelist_ignore_case_and_notes() {

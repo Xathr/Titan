@@ -138,6 +138,7 @@ they're added to your file without touching what you've set.
 | `hardcore` | `false` | A player who dies only watches from then on. |
 | `simulation_distance` | `10` | Chunks round each player where crops grow and creatures spawn. |
 | `tab_header`, `tab_footer` | none | Lines above and below the player list. |
+| `bungeecord` | `false` | Behind BungeeCord or Waterfall (old-style forwarding). Close the port to everything but the proxy. |
 | `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |
 
 The file has more than this, each with its own explanation.

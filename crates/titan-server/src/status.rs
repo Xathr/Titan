@@ -36,7 +36,8 @@ pub fn load_icon() {
     let _ = ICON.set(format!("data:image/png;base64,{}", base64(bytes)));
 }
 
-pub fn status_json(config: &Config, online: u32) -> String {
+/// `sample` is a few of those online, by name and id, for the list shown on hovering over the count.
+pub fn status_json(config: &Config, online: u32, sample: &[(String, uuid::Uuid)]) -> String {
     let icon = ICON.get_or_init(|| format!("data:image/png;base64,{}", base64(DEFAULT_ICON)));
     // The message may have colours (hex ones too), a second line, and the player counts.
     let motd = titan_protocol::text::ampersand(&config.motd).replace("{online}", &online.to_string()).replace("{max}", &config.max_players.to_string());
@@ -44,7 +45,7 @@ pub fn status_json(config: &Config, online: u32) -> String {
     json!({
         "favicon": icon,
         "version": { "name": GAME_VERSION, "protocol": PROTOCOL_VERSION },
-        "players": { "max": config.max_players, "online": online },
+        "players": { "max": config.max_players, "online": online, "sample": sample.iter().map(|(name, id)| json!({ "name": name, "id": id.to_string() })).collect::<Vec<_>>() },
         "description": description,
         "enforcesSecureChat": false,
     })
@@ -56,16 +57,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn some_of_those_online_are_named() {
+        let id = uuid::Uuid::from_u128(7);
+        let v: serde_json::Value = serde_json::from_str(&status_json(&Config::default(), 1, &[("Amy".to_owned(), id)])).unwrap();
+        assert_eq!(v["players"]["sample"][0]["name"], "Amy");
+        assert_eq!(v["players"]["sample"][0]["id"], id.to_string());
+    }
+
+    #[test]
     fn the_message_can_have_colours_lines_and_counts() {
         let config = Config { motd: "&#ff8800&lTitan\n&7{online}/{max} playing".into(), max_players: 20, ..Config::default() };
-        let v: serde_json::Value = serde_json::from_str(&status_json(&config, 3)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&status_json(&config, 3, &[])).unwrap();
         assert_eq!(v["description"]["extra"], json!([{ "text": "Titan\n", "color": "#ff8800", "bold": true }, { "text": "3/20 playing", "color": "gray" }]));
     }
 
     #[test]
     fn contains_expected_fields() {
         let config = Config { motd: "Hi \"there\"".into(), ..Config::default() };
-        let v: serde_json::Value = serde_json::from_str(&status_json(&config, 3)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&status_json(&config, 3, &[])).unwrap();
         assert_eq!(v["version"]["protocol"], PROTOCOL_VERSION);
         assert_eq!(v["players"]["online"], 3);
         assert_eq!(v["players"]["max"], 20);

@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **You see other players' mining.** The cracks on a block someone else is digging now show, growing as they dig.
+- **More blocks fit their place.** Bells hang from ceilings and fix to walls (to both, between two). Coral fans grow out from the side of a block. Walls stand tall under a block and get a post where something sits on them. Ice broken by hand leaves water. A cauldron of water washes the dye out of leather armour and the colour off a shulker box.
+- **Small survival fixes.** Gliding into a wall with an elytra hurts. Armour under a Curse of Binding can't be taken off through the inventory. A turtle shell gives ten seconds of water breathing. Conduit Power quickens digging.
+- **The server list names who's online.** Hovering over the player count shows up to twelve names.
+- **Bans keep their reason.** `/ban` and `/ban-ip` store the reason beside the name, and a banned player is told it when they try to join.
+- **BungeeCord forwarding.** `bungeecord = true` lets Titan sit behind BungeeCord, Waterfall and other proxies that use the old forwarding. It has no secret, so keep the port closed to everything but the proxy.
+- **The F3+F4 game mode switcher** works for those who may use `/gamemode`.
+- **`/effect clear` works on creatures.**
 - **Armadillos roll up.** One that is struck, or that sees a player running by or anything undead, curls into its shell, takes less than half the damage there, and peeps out again when it is quiet.
 - **Shulkers teleport.** Badly hurt, a shulker is suddenly somewhere else within eight blocks, on a floor, wall or ceiling.
 - **Goats ram.** Every so often a goat lowers its head at whoever is standing still a few blocks off and charges, knocking them flying. One that runs into a log or stone instead loses a horn, which you can pick up and blow.

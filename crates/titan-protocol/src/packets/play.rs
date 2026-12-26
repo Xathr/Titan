@@ -34,6 +34,8 @@ pub mod serverbound {
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// The game mode switcher (F3+F4): the mode asked for.
+    pub const CHANGE_GAME_MODE: i32 = 0x05;
     /// The game has seen more signed messages (and has sent none of its own since).
     pub const CHAT_ACK: i32 = 0x06;
     /// The key the game signs its chat with.
@@ -4161,6 +4163,27 @@ impl Encode for PlayerChat<'_> {
         if let Some(target) = self.target {
             named(out, target);
         }
+    }
+}
+
+/// Clientbound, Play state, ID 0x06 (Block Destruction): how far a block someone is digging
+/// has cracked, 0 to 9 (anything else takes the cracks away). `entity_id` is whose digging it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDestruction {
+    pub entity_id: i32,
+    pub pos: (i32, i32, i32),
+    pub stage: i8,
+}
+
+impl Packet for BlockDestruction {
+    const ID: i32 = 0x06;
+}
+
+impl Encode for BlockDestruction {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_u8(self.stage as u8);
     }
 }
 

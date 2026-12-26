@@ -173,7 +173,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         return;
     }
     // Survival digging takes the time the game says it does for this block and tool.
-    let (mut breaks_now, mut start_digging) = (false, false);
+    let (mut breaks_now, mut start_digging, mut dig_ticks) = (false, false, 0);
     if mode == 1 {
         breaks_now = action.action == BlockAction::StartDestroy
             // Swords and the like break nothing in creative.
@@ -197,7 +197,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             match action.action {
                 // Things that break at once (plants, torches) go on the first packet.
                 BlockAction::StartDestroy if ticks == 0 => breaks_now = true,
-                BlockAction::StartDestroy => start_digging = true,
+                BlockAction::StartDestroy => (start_digging, dig_ticks) = (true, ticks),
                 // The game accepts a break once seven tenths of the time has passed.
                 _ => {
                     let needed = std::time::Duration::from_millis(u64::from(ticks) * 50 * 7 / 10).saturating_sub(std::time::Duration::from_millis(100));
@@ -207,7 +207,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         }
     }
     if start_digging {
-        slot.start_dig(pos);
+        slot.start_dig(pos, dig_ticks);
         acknowledge(shared, slot, action.sequence);
         return;
     }
@@ -291,6 +291,16 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             if !allowed || shared.take_block(pos).is_err() {
                 resync(shared, slot, pos);
             } else {
+                // Ice broken without silk touch melts to water where something is under it to hold it (not in the nether).
+                if mode == 0 && old.is_some_and(|s| shared.world.blocks().name_of(s) == "ice") && crate::enchant::level(&slot.held_stack(), "silk_touch") == 0 && shared.like() != 1 {
+                    let blocks = shared.world.blocks();
+                    let under = shared.world.block_at(pos.0, pos.1 - 1, pos.2).unwrap_or(0);
+                    if blocks.liquid_of(under).is_some() || solid(blocks, under) {
+                        if let Some(water) = blocks.state_of("water") {
+                            let _ = shared.edit_block(pos, water);
+                        }
+                    }
+                }
                 connect::refresh(shared, pos);
                 crate::support::settle(shared);
                 // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.

@@ -125,7 +125,7 @@ where
             StatusRequest::ID if !answered_status => {
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
-                let json = status_json(&shared.config, shared.players.online());
+                let json = status_json(&shared.config, shared.players.online(), &shared.players.sample(12));
                 write_typed(w, &StatusResponse { json }).await?;
             }
             PingRequest::ID => {
@@ -187,6 +187,16 @@ where
                     peer = SocketAddr::new(ip, peer.port());
                 }
                 Some(Some(crate::login::Verified { uuid: player.uuid, name: player.name, properties: player.properties }))
+            }
+            None => {
+                write_typed(w, &LoginDisconnect::plain("This server only takes players through its proxy.")).await?;
+                return finish(r, w).await;
+            }
+        },
+        None if shared.config.bungeecord => match crate::login::bungee(&handshake.server_address, &start.name) {
+            Some((ip, player)) => {
+                peer = SocketAddr::new(ip, peer.port());
+                Some(Some(player))
             }
             None => {
                 write_typed(w, &LoginDisconnect::plain("This server only takes players through its proxy.")).await?;
