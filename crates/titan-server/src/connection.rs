@@ -195,6 +195,10 @@ where
         },
         other => other,
     };
+    if let Some(reason) = crate::access::refusal_from(peer.ip()) {
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
     let (uuid, name, mut properties) = match handed_over {
         Some(profile) => {
             let p = profile.unwrap_or(crate::login::Verified { uuid: start.uuid, name: start.name.clone(), properties: Vec::new() });
@@ -438,10 +442,43 @@ where
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
     let data = &shared.config_data;
+    // The server's resource pack is offered once the registries are across, and the player
+    // goes on when their game has it, or has said no.
+    let pack = &shared.config.resource_pack;
+    let last: &[u8] = if pack.is_empty() { &finish_frame } else { &[] };
     if response.packs.contains(&core) {
-        write_all_vectored(w, &[&data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[&data.frames, last]).await.map_err(ProtocolError::from)?;
     } else {
-        write_all_vectored(w, &[data.full_registries(), data.tags(), &finish_frame]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.full_registries(), data.tags(), last]).await.map_err(ProtocolError::from)?;
+    }
+    if !pack.is_empty() {
+        use titan_protocol::packets::configuration::{ConfigDisconnect, ConfigKeepAlive, ResourcePackPush, ResourcePackResponse};
+        let config = &shared.config;
+        // (The same pack has the same id, so a game that has it does not fetch it again.)
+        let half = |start: u64| pack.bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
+        let id = u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let prompt = Some(config.resource_pack_prompt.clone()).filter(|p| !p.is_empty());
+        write_typed(w, &ResourcePackPush { id, url: pack.clone(), hash: config.resource_pack_sha1.to_lowercase(), required: config.resource_pack_required, prompt }).await?;
+        // A big pack takes a while to fetch: the game is kept from thinking the server gone.
+        let began = std::time::Instant::now();
+        let answer = loop {
+            match timeout(std::time::Duration::from_secs(10), expect(r, ResourcePackResponse::ID, &mut info)).await {
+                Ok(packet) => {
+                    let answer: ResourcePackResponse = packet?.decode()?;
+                    if !answer.under_way() {
+                        break answer;
+                    }
+                }
+                Err(_) if began.elapsed() > std::time::Duration::from_secs(600) => return Err(ConnectionError::TimedOut),
+                Err(_) => write_typed(w, &ConfigKeepAlive { id: began.elapsed().as_millis() as i64 }).await?,
+            }
+        };
+        if answer.action != 0 && config.resource_pack_required {
+            tracing::info!("§c! §f{}§r did not take the resource pack and was sent away", slot.name());
+            write_typed(w, &ConfigDisconnect { reason: "This server requires its resource pack.".to_owned() }).await?;
+            return Ok(());
+        }
+        w.write_all(&finish_frame).await.map_err(ProtocolError::from)?;
     }
 
     expect(r, FinishConfigurationAck::ID, &mut info).await?.decode::<FinishConfigurationAck>()?;

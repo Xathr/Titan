@@ -101,7 +101,7 @@ impl Source {
         let shared = ctx.server?.arc()?;
         let mut source = Self::server(&shared, ctx.name);
         source.pos = ctx.position;
-        source.level = if ctx.op { 4 } else { 0 };
+        source.level = crate::commands::level(ctx);
         if let Some((uuid, _)) = ctx.players.uuid_of(ctx.name) {
             if let Some(being) = select::everyone(&shared).into_iter().find(|b| b.uuid == uuid) {
                 source.rot = being.rot;
@@ -350,7 +350,8 @@ pub fn run(src: &Source, line: &str) -> Out {
     let Ok(name) = word(&mut r, "The command") else { return Out::default() };
     let name = name.to_ascii_lowercase();
     let name = bare(&name);
-    if src.level < 4 && matches!(name, "op" | "deop" | "ops" | "kick" | "ban" | "pardon" | "unban" | "banlist" | "whitelist" | "stop" | "save-all" | "reload") {
+    // What manages players or the server itself is for those of the level it takes.
+    if crate::commands::needs(name) > 2 && src.level < crate::commands::needs(name) {
         return Out::failed(format!("! /{name} cannot be run from here"));
     }
     let r = &mut r;

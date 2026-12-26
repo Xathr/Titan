@@ -61,6 +61,12 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
         .map(|&name| match name {
             "op" | "deop" | "pardon" | "unban" => one_player(name),
             "kick" | "ban" => player_then_text(name, "reason"),
+            "ban-ip" => Spec::word_then(name, vec![Spec::arg_then("target", ArgType::Word, vec![Spec::arg("reason", ArgType::Text, vec![])])]),
+            "pardon-ip" => Spec::word_then(name, vec![Spec::arg("address", ArgType::Word, vec![])]),
+            "defaultgamemode" => Spec::word_then(name, ["survival", "creative", "adventure", "spectator"].into_iter().map(simple).collect()),
+            "setidletimeout" => Spec::word_then(name, vec![Spec::arg("minutes", ArgType::Integer, vec![])]),
+            "teammsg" | "tm" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
+            "transfer" => Spec::word_then(name, rest()),
             "msg" | "tell" | "w" => player_then_text(name, "message"),
             "r" | "broadcast" | "bc" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
             "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
@@ -230,10 +236,16 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 103] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test"];
+pub const NAMES: [&str; 112] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 82] = [
+const HELP: [(&str, &str, &str, &str); 88] = [
+    ("Admin", "/ban-ip <address|player> [reason]", "let nobody join from an address", "/pardon-ip <address>, /banlist ips"),
+    ("Admin", "/setidletimeout <minutes>", "kick players who do nothing for that long (0 = never)", ""),
+    ("Admin", "/transfer <host> [port] [player]", "send players on to another server", ""),
+    ("Server", "/defaultgamemode <mode>", "the game mode new players start in", ""),
+    ("Server", "/save-off", "stop the world being saved by itself, until /save-on", "/save-on"),
+    ("Chat", "/teammsg <message>", "say something to your team only", "/tm"),
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -448,7 +460,45 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "kick" => kick(command, ctx),
         "ban" => ban(command, ctx),
         "pardon" | "unban" => pardon(command),
+        "ban-ip" => ban_ip(command, ctx),
+        "pardon-ip" => {
+            let Some(ip) = command.split_whitespace().nth(1) else { return vec!["! Usage: /pardon-ip <address>".to_owned()] };
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                return vec!["! Invalid IP address".to_owned()];
+            }
+            match crate::access::set(crate::access::List::BannedIps, ip, false) {
+                Ok(true) => vec![format!("Unbanned IP §f{ip}")],
+                Ok(false) => vec!["! Nothing changed. That IP isn't banned".to_owned()],
+                Err(err) => vec![format!("! {err}")],
+            }
+        }
+        "defaultgamemode" => {
+            let modes = ["survival", "creative", "adventure", "spectator"];
+            let Some(mode) = command.split_whitespace().nth(1).and_then(|m| modes.iter().position(|n| n.eq_ignore_ascii_case(m))) else { return vec!["! Usage: /defaultgamemode <survival|creative|adventure|spectator>".to_owned()] };
+            ctx.players.set_default_game_mode(mode as i32);
+            vec![format!("The default game mode is now §a{}§r §8(until the server restarts; default_gamemode in titan.toml sets it for good)", modes[mode])]
+        }
+        "save-off" | "save-on" => {
+            let on = name == "save-on";
+            if crate::server::set_saving(on) == on {
+                return vec![format!("! Saving is already turned {}", if on { "on" } else { "off" })];
+            }
+            vec![format!("Automatic saving is now {}", if on { "enabled" } else { "disabled" })]
+        }
+        "setidletimeout" => match command.split_whitespace().nth(1).and_then(|m| m.parse::<u32>().ok()) {
+            Some(minutes) => {
+                crate::players::set_idle_minutes(minutes);
+                vec![if minutes > 0 { format!("The player idle timeout is now §a{minutes}§r minute(s)") } else { "Players are no longer kicked for being idle".to_owned() }]
+            }
+            None => vec!["! Usage: /setidletimeout <minutes>".to_owned()],
+        },
+        "teammsg" | "tm" => team_message(command, ctx),
+        "transfer" => transfer(command, ctx),
         "banlist" => {
+            if command.split_whitespace().nth(1).is_some_and(|w| w.eq_ignore_ascii_case("ips")) {
+                let banned = crate::access::names_on(crate::access::List::BannedIps);
+                return vec![if banned.is_empty() { "There are no banned addresses".to_owned() } else { format!("There {} §a{}§r banned address{}: §f{}", if banned.len() == 1 { "is" } else { "are" }, banned.len(), if banned.len() == 1 { "" } else { "es" }, banned.join("§r, §f")) }];
+            }
             let banned = crate::access::names_on(crate::access::List::Banned);
             if banned.is_empty() {
                 return vec!["There are no bans".to_owned()];
@@ -580,14 +630,39 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
 }
 
+/// The operator level a command takes, as in the game: 2 for most, 3 for those that manage
+/// players, 4 for those that manage the server itself.
+pub fn needs(name: &str) -> u8 {
+    match name {
+        "stop" | "save-all" | "save-off" | "save-on" => 4,
+        "ban" | "ban-ip" | "banlist" | "deop" | "kick" | "op" | "ops" | "pardon" | "pardon-ip" | "unban" | "whitelist" | "setidletimeout" | "transfer" | "tick" => 3,
+        _ => 2,
+    }
+}
+
+/// The operator level of whoever runs a command: 4 for the console, an operator's own, 0 for anyone else.
+pub fn level(ctx: &Context<'_>) -> u8 {
+    match ctx.source {
+        Some(source) => source.level,
+        None if !ctx.op => 0,
+        // (One let through as an operator without being on the list has the usual level.)
+        None if ctx.players.uuid_of(ctx.name).is_some() => match crate::access::op_level(ctx.name) {
+            0 => crate::access::usual_op_level(),
+            level => level,
+        },
+        None => 4,
+    }
+}
+
 /// Whether whoever ran a command may use it.
 fn allowed(name: &str, ctx: &Context<'_>) -> bool {
-    ctx.op || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+    level(ctx) >= needs(name) || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
 }
 
 /// The commands a player may use, the plugins' among them.
-pub fn tree_for(server: &crate::state::Shared, op: bool) -> Vec<Spec> {
-    let mut specs = tree(&|command| op || server.config.is_public(command));
+pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
+    let op = level >= 2;
+    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
     for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
         specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
     }
@@ -609,10 +684,10 @@ fn intern(name: &str) -> &'static str {
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
-    let op = crate::access::is_op(&spelt);
-    let tree = tree_for(server, op);
+    let level = crate::access::op_level(&spelt);
+    let tree = tree_for(server, level);
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
-    server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: if op { 28 } else { 24 } }));
+    server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: 24 + level }));
 }
 
 fn op(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -675,6 +750,63 @@ fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
         }
         Err(err) => vec![format!("! {err}")],
     }
+}
+
+/// `/ban-ip <address|player> [reason]`: nobody joins from there, and whoever is on from there goes.
+fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(target) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban-ip <address|player> [reason]".to_owned()] };
+    let Some(ip) = target.parse::<std::net::IpAddr>().ok().or_else(|| ctx.players.ip_of(target)) else { return vec!["! Invalid IP address or unknown player".to_owned()] };
+    let reason = match rest_after(command, 2) {
+        "" => crate::lang::tr("banned"),
+        text => text.to_owned(),
+    };
+    match crate::access::set(crate::access::List::BannedIps, &ip.to_string(), true) {
+        Ok(true) => {
+            let gone = ctx.players.from_ip(ip);
+            for name in &gone {
+                ctx.players.kick(name, &reason);
+            }
+            let mut lines = vec![format!("Banned IP §f{ip}§r: {reason}")];
+            if !gone.is_empty() {
+                lines.push(format!("This ban affects {} player(s): §f{}", gone.len(), gone.join("§r, §f")));
+            }
+            lines
+        }
+        Ok(false) => vec!["! Nothing changed. That IP is already banned".to_owned()],
+        Err(err) => vec![format!("! {err}")],
+    }
+}
+
+/// `/teammsg <message>`: to everyone on the sender's team.
+fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let text = rest_after(command, 1);
+    if text.is_empty() {
+        return vec!["! Usage: /teammsg <message>".to_owned()];
+    }
+    let Some(server) = ctx.server else { return needs_server() };
+    let Some((_, team)) = server.scoreboard.team_of(ctx.name) else { return vec!["! You must be on a team to message your team".to_owned()] };
+    let shown = team.display.clone();
+    for member in team.members.iter().filter(|m| !m.eq_ignore_ascii_case(ctx.name)) {
+        if let Some((id, _)) = ctx.players.entity_of(member) {
+            ctx.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("[{shown}] <{}> {text}", ctx.name))));
+        }
+    }
+    vec![format!("-> [{shown}] <{}> {text}", ctx.name)]
+}
+
+/// `/transfer <host> [port] [player]`: sends players on to another server (games from 1.20.5).
+fn transfer(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let Some(host) = words.first() else { return vec!["! Usage: /transfer <host> [port] [player]".to_owned()] };
+    let Some(port) = words.get(1).map_or(Some(25565), |p| p.parse::<u16>().ok().filter(|p| *p > 0)) else { return vec!["! The port is a number from 1 to 65535".to_owned()] };
+    let who = match words.get(2) {
+        Some(name) => name,
+        None if ctx.players.uuid_of(ctx.name).is_some() => ctx.name,
+        None => return vec!["! Say which player to transfer".to_owned()],
+    };
+    let Some((id, spelt)) = ctx.players.entity_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
+    ctx.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::Transfer { host: (*host).to_owned(), port: i32::from(port) }));
+    vec![format!("Transferring §f{spelt}§r to {host}:{port}")]
 }
 
 fn pardon(command: &str) -> Vec<String> {

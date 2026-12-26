@@ -282,13 +282,15 @@ impl Menu {
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
+            // A beacon is paid with an ingot or a gem.
+            MenuKind::Station(crate::station::Station::Beacon, ..) if i == 0 => crate::drops::item_name(stack.item).is_some_and(|n| crate::script::packs::in_tag("item", "beacon_payment_items", n)),
             MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
     }
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
-        let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting, ..)) && i == 0;
+        let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting | crate::station::Station::Beacon, ..)) && i == 0;
         if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 || matches!(self.rules, Rules::Mount { .. }) && i < 2 { 1 } else { stack.max() }
     }
 

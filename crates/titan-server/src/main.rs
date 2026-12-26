@@ -9,6 +9,7 @@ mod anvil;
 mod blockdef;
 mod blockentity;
 mod blockuse;
+mod beacon;
 mod books;
 mod building;
 mod clouds;
@@ -21,6 +22,7 @@ mod enchant;
 mod explosion;
 mod extras;
 mod container;
+mod conduit;
 mod connect;
 mod crafting;
 mod crossing;
@@ -71,6 +73,7 @@ mod particles;
 mod gamerules;
 mod players;
 mod redstone;
+mod remote;
 mod respawn;
 mod rockets;
 mod brewing;
@@ -170,6 +173,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    access::set_op_level(config.op_permission_level);
+    players::set_idle_minutes(config.player_idle_timeout);
     if let Err(err) = access::load(config.whitelist) {
         error!("{err}");
         return ExitCode::FAILURE;

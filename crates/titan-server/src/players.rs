@@ -339,6 +339,8 @@ struct Member {
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
     seen_credits: bool,
+    /// Where they joined from.
+    ip: Option<std::net::IpAddr>,
     /// The dimension that spot is in.
     bed_dim: u8,
     /// Where they last died.
@@ -375,6 +377,17 @@ struct Member {
 }
 
 /// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
+/// Minutes a player may do nothing before being kicked (0 = never): `/setidletimeout`.
+static IDLE_MINUTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_idle_minutes(minutes: u32) {
+    IDLE_MINUTES.store(minutes, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn idle_minutes() -> u32 {
+    IDLE_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
 
 /// A player as the locator bar knows them.
@@ -732,6 +745,22 @@ impl Players {
             }
             None => false,
         }
+    }
+
+    /// Where a player joined from.
+    pub fn ip_of(&self, name: &str) -> Option<std::net::IpAddr> {
+        self.members().values().find(|m| m.name.eq_ignore_ascii_case(name))?.ip
+    }
+
+    /// Everyone who joined from an address.
+    pub fn from_ip(&self, ip: std::net::IpAddr) -> Vec<String> {
+        self.members().values().filter(|m| m.ip == Some(ip)).map(|m| m.name.clone()).collect()
+    }
+
+    /// The effects given to a player that their connection has not taken on yet.
+    #[cfg(test)]
+    pub fn effects_waiting(&self, uuid: Uuid) -> Vec<crate::effects::Effect> {
+        self.members().get(&uuid).map(|m| m.effects_in.clone()).unwrap_or_default()
     }
 
     /// Gets everyone in this dimension out of bed. Returns each sleeper's
@@ -1570,6 +1599,7 @@ impl Players {
                 bed,
                 spawn_forced,
                 seen_credits,
+                ip: None,
                 bed_dim,
                 died,
                 dig: None,
@@ -1641,6 +1671,9 @@ impl PlayerSlot<'_> {
     /// Remembers where the player connected from, for the console.
     pub fn set_address(&self, address: std::net::SocketAddr) {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.ip = Some(address.ip());
+        }
     }
 
     /// Records how long the last keep-alive took to answer.

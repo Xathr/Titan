@@ -634,7 +634,7 @@ fn commands_packets_for_the_game_to_read() {
         hex(&p::NamedSound { name: "a:b".to_owned(), source: 4, pos: (1.5, 2.0, -3.0), volume: 1.0, pitch: 0.5 }),
         hex(&p::SetCamera { entity_id: 300 }),
         hex(&shared.world.biome_packet((3, -4))),
-        hex(&p::Commands { commands: crate::commands::tree_for(&shared, true) }),
+        hex(&p::Commands { commands: crate::commands::tree_for(&shared, 4) }),
         // (Its length comes first.)
         attributes[1..].iter().map(|b| format!("{b:02x}")).collect(),
     ];

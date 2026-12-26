@@ -58,6 +58,7 @@ pub mod serverbound {
     pub const SIGN_UPDATE: i32 = 0x3E;
     pub const SET_COMMAND_BLOCK: i32 = 0x37;
     pub const SET_COMMAND_MINECART: i32 = 0x38;
+    pub const SET_BEACON: i32 = 0x35;
     /// What operators set on the blocks of map makers.
     pub const JIGSAW_GENERATE: i32 = 0x1B;
     pub const SET_JIGSAW_BLOCK: i32 = 0x3B;
@@ -3904,6 +3905,43 @@ impl Decode for SetCommandBlock {
         let mode = r.read_varint()?;
         let flags = r.read_u8()?;
         Ok(Self { pos, command, mode, track_output: flags & 1 != 0, conditional: flags & 2 != 0, automatic: flags & 4 != 0 })
+    }
+}
+
+/// Clientbound, Play state, ID 0x85 (Transfer): the game is to join another server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    pub host: String,
+    pub port: i32,
+}
+
+impl Packet for Transfer {
+    const ID: i32 = 0x85;
+}
+
+impl Encode for Transfer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.host);
+        out.write_varint(self.port);
+    }
+}
+
+/// Serverbound, Play state, ID 0x35 (Set Beacon): the Done button of a beacon's window, with
+/// the two powers chosen (their numbers among the effects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBeacon {
+    pub primary: Option<i32>,
+    pub secondary: Option<i32>,
+}
+
+impl Packet for SetBeacon {
+    const ID: i32 = serverbound::SET_BEACON;
+}
+
+impl Decode for SetBeacon {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut one = || -> Result<Option<i32>> { Ok(if r.read_bool()? { Some(r.read_varint()?) } else { None }) };
+        Ok(Self { primary: one()?, secondary: one()? })
     }
 }
 

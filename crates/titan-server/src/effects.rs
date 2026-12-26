@@ -46,6 +46,7 @@ pub mod id {
     pub const LUCK: u8 = 25;
     pub const UNLUCK: u8 = 26;
     pub const SLOW_FALLING: u8 = 27;
+    pub const CONDUIT_POWER: u8 = 28;
     pub const BLINDNESS: u8 = 14;
     pub const INVISIBILITY: u8 = 13;
     pub const FREEZING: u8 = 40;

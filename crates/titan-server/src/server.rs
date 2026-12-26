@@ -79,6 +79,10 @@ impl Server {
             0 => None,
             seconds => Some(tokio::spawn(autosave(self.shared.clone(), Duration::from_secs(seconds)))),
         };
+        // The remote console and the query port, where they are asked for.
+        let config = &self.shared.config;
+        let rcon = (config.rcon_port != 0).then(|| tokio::spawn(crate::remote::rcon(self.shared.clone(), config.rcon_port, config.rcon_password.clone())));
+        let query = (config.query_port != 0).then(|| tokio::spawn(crate::remote::query(self.shared.clone(), config.query_port)));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -103,6 +107,9 @@ impl Server {
             }
         }
         ticker.stop().await;
+        for side in [rcon, query].into_iter().flatten() {
+            side.abort();
+        }
         if let Some(autosave) = autosave {
             autosave.abort();
         }
@@ -166,13 +173,23 @@ pub fn console_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
 }
 
 /// Saves the world every `every`, when anything has changed.
+/// Whether the world is saved by itself now and then (`/save-off` stops that).
+static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turns saving by itself on or off. Returns whether it was on.
+pub fn set_saving(on: bool) -> bool {
+    SAVING.swap(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 async fn autosave(shared: Arc<Shared>, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticker.tick().await; // the first tick is immediate
     loop {
         ticker.tick().await;
-        save_world(&shared, false).await;
+        if SAVING.load(std::sync::atomic::Ordering::Relaxed) {
+            save_world(&shared, false).await;
+        }
     }
 }
 

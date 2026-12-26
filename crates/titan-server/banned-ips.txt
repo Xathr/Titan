@@ -1,0 +1,2 @@
+# Addresses nobody may join from. One address per line.
+# "ban-ip <address or player>" and "pardon-ip <address>" change this file for you.

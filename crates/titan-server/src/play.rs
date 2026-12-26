@@ -299,9 +299,9 @@ where
         &PlayerAbilities::for_game_mode(game_mode),
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
-    let is_op = crate::access::is_op(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, is_op) })?;
-    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
+    let op_level = crate::access::op_level(name);
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level) })?;
+    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 24 + op_level })?;
     encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     // With them, the recipes this player knows.
@@ -507,6 +507,9 @@ where
     let mut travel: Option<Trip> = None;
     // The credits are rolling for them: they left the end for the first time.
     let mut won = false;
+    // When they last did anything, and where they stood and looked when that was last asked.
+    let mut last_active = Instant::now();
+    let mut idle_at = (slot.position(), slot.rotation());
 
     loop {
         tokio::select! {
@@ -578,6 +581,10 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                // (Moves are judged by where they lead, below; the rest of these the game sends by itself.)
+                if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | 0x0B | 0x0D | 0x26 | 0x2C | 0x2D) {
+                    last_active = Instant::now();
+                }
                 let mut steered: Option<&str> = None;
                 // A boat steered by its rider moves the rider too: from here on it
                 // is handled as the player moving there (chunks follow them).
@@ -1413,6 +1420,7 @@ where
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode()?),
                     serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
                     serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),
                     serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode()?),
@@ -2066,6 +2074,15 @@ where
                 }
             }
             _ = ticker.tick() => {
+                // Idle too long (`/setidletimeout`): standing still and looking the same way counts as doing nothing.
+                let here = (slot.position(), slot.rotation());
+                if here != idle_at {
+                    (idle_at, last_active) = (here, Instant::now());
+                }
+                let most = u64::from(crate::players::idle_minutes());
+                if most > 0 && last_active.elapsed() >= std::time::Duration::from_secs(most * 60) {
+                    return kick(w, name, "You have been idle for too long!").await;
+                }
                 if let Some((_, sent)) = pending {
                     if sent.elapsed() >= timing.keep_alive_timeout {
                         return kick(w, name, &crate::lang::tr("kick_timeout")).await;

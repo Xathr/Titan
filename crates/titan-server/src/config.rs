@@ -105,6 +105,21 @@ pub struct Config {
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
+    /// The level of an operator whose line in `ops.txt` gives none (1 to 4).
+    pub op_permission_level: u8,
+    /// Minutes a player may do nothing before being kicked (0 = never).
+    pub player_idle_timeout: u32,
+    /// A resource pack offered to everyone who joins: where to get it, its SHA-1, whether
+    /// those who refuse it are sent away, and what the offer says.
+    pub resource_pack: String,
+    pub resource_pack_sha1: String,
+    pub resource_pack_required: bool,
+    pub resource_pack_prompt: String,
+    /// The port of the remote console (0 = off) and its password.
+    pub rcon_port: u16,
+    pub rcon_password: String,
+    /// The port server lists ask for the players and settings on (0 = off).
+    pub query_port: u16,
     /// Warn in the console when the server falls this many milliseconds behind
     /// (0 turns the warning off).
     pub slow_tick_warning_ms: u64,
@@ -167,6 +182,15 @@ impl Default for Config {
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
             enforce_whitelist: true,
+            op_permission_level: 4,
+            player_idle_timeout: 0,
+            resource_pack: String::new(),
+            resource_pack_sha1: String::new(),
+            resource_pack_required: false,
+            resource_pack_prompt: String::new(),
+            rcon_port: 0,
+            rcon_password: String::new(),
+            query_port: 0,
             slow_tick_warning_ms: 2000,
             generated_cache_mb: 256,
             plugins: true,
@@ -354,6 +378,35 @@ log_commands = {log_commands}
 # who are online but not on it.
 enforce_whitelist = {enforce_whitelist}
 
+# What an operator may do when their line in ops.txt gives no level of its
+# own ("Name 2"): 2 = the game's commands, 3 = also kick, ban and make
+# operators, 4 = also stop the server and save. (1 does none of these.)
+op_permission_level = {op_permission_level}
+
+# Minutes a player may do nothing before they are kicked. 0 = never.
+player_idle_timeout = {player_idle_timeout}
+
+# A resource pack offered to everyone who joins. resource_pack is the link
+# to its .zip ("" = none); resource_pack_sha1 is the SHA-1 of that file (40
+# letters and digits), so games need not download it twice.
+# resource_pack_required = true sends away players who refuse it, and
+# resource_pack_prompt is what the offer says ("" = the game's own words).
+resource_pack = {resource_pack}
+resource_pack_sha1 = {resource_pack_sha1}
+resource_pack_required = {resource_pack_required}
+resource_pack_prompt = {resource_pack_prompt}
+
+# The remote console (RCON), which hosting panels use to run commands.
+# rcon_port = 0 turns it off. It only starts with a password set, and
+# whoever has the password can do anything the console can: keep the port
+# closed to the internet.
+rcon_port = {rcon_port}
+rcon_password = {rcon_password}
+
+# The port server lists ask for players and settings on (the game's
+# "query"). 0 = off.
+query_port = {query_port}
+
 # Warn in the console ("Can't keep up!") when the server falls this many
 # milliseconds behind. 0 = never warn.
 slow_tick_warning_ms = {slow_tick}
@@ -450,6 +503,15 @@ seed = {seed}
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
             enforce_whitelist = self.enforce_whitelist,
+            op_permission_level = self.op_permission_level,
+            player_idle_timeout = self.player_idle_timeout,
+            resource_pack = toml::Value::String(self.resource_pack.clone()),
+            resource_pack_sha1 = toml::Value::String(self.resource_pack_sha1.clone()),
+            resource_pack_required = self.resource_pack_required,
+            resource_pack_prompt = toml::Value::String(self.resource_pack_prompt.clone()),
+            rcon_port = self.rcon_port,
+            rcon_password = toml::Value::String(self.rcon_password.clone()),
+            query_port = self.query_port,
             slow_tick = self.slow_tick_warning_ms,
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
@@ -502,6 +564,12 @@ seed = {seed}
         }
         if !matches!(self.old_combat.as_str(), "off" | "1.8_players" | "everyone") {
             return Err(ConfigError::Invalid("old_combat must be \"off\", \"1.8_players\" or \"everyone\"".into()));
+        }
+        if !(1..=4).contains(&self.op_permission_level) {
+            return Err(ConfigError::Invalid("op_permission_level must be from 1 to 4".into()));
+        }
+        if !self.resource_pack_sha1.is_empty() && (self.resource_pack_sha1.len() != 40 || !self.resource_pack_sha1.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(ConfigError::Invalid("resource_pack_sha1 must be 40 letters and digits, or empty".into()));
         }
         if self.default_game_mode().is_none() {
             return Err(ConfigError::Invalid("default_gamemode must be \"survival\", \"creative\", \"adventure\" or \"spectator\"".into()));

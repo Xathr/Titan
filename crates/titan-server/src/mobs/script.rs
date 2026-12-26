@@ -77,6 +77,11 @@ impl Mobs {
     }
 
     /// One creature, if it is there and alive.
+    /// The monsters alive, with where they are.
+    pub fn monsters(&self) -> Vec<(i32, (f64, f64, f64))> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.kind.hostile()).map(|m| (m.id, m.pos)).collect()
+    }
+
     pub fn seen_one(&self, id: i32) -> Option<Seen> {
         let state = self.state();
         let m = state.list.iter().find(|m| m.id == id && m.dead == 0)?;

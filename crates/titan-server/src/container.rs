@@ -338,7 +338,40 @@ pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name:
     }
     let title = title_at(shared, &[at], title);
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
+    if name == "beacon" {
+        show_beacon(shared, slot, id, at);
+    }
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
+}
+
+/// Tells an open beacon window how high its pyramid is and which powers it gives (each as
+/// its number and one, 0 for none).
+fn show_beacon(shared: &Shared, slot: &PlayerSlot<'_>, window: i32, at: Pos) {
+    let (primary, secondary) = crate::beacon::chosen(shared, at);
+    let number = |p: Option<u8>| p.map_or(0, |p| i16::from(p) + 1);
+    for (property, value) in [crate::beacon::levels(shared, at) as i16, number(primary), number(secondary)].into_iter().enumerate() {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: property as i16, value }));
+    }
+}
+
+/// The Done button of a beacon's window: it gives these powers from now on, for the ingot or
+/// gem laid in it (`BeaconMenu.updateEffects`).
+pub fn set_beacon(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, chosen: &titan_protocol::packets::play::SetBeacon) {
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(window) = guard.as_mut() else { return };
+    let Kind::Bench { station: crate::station::Station::Beacon, at, .. } = window.kind else { return };
+    let power = |p: Option<i32>| p.and_then(|p| u8::try_from(p).ok());
+    let (primary, secondary) = (power(chosen.primary), power(chosen.secondary));
+    let paid = crate::container::item_of(&window.grid[0]).is_some();
+    let still = shared.world.block_at(at.0, at.1, at.2).is_some_and(|s| shared.world.blocks().name_of(s) == "beacon");
+    if !paid || !still || chosen.primary.is_some() != primary.is_some() || !crate::beacon::valid(primary, secondary, crate::beacon::levels(shared, at)) {
+        return;
+    }
+    crate::beacon::choose(shared, at, primary, secondary);
+    window.grid[0] = EMPTY.to_vec();
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: 0, stack: EMPTY.to_vec() }));
+    crate::sounds::play(shared, "block.beacon.power_select", sound_source::BLOCKS, (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5), 1.0, 1.0);
+    show_beacon(shared, slot, window.id, at);
 }
 
 /// `EnchantingTableBlock.isValidBookShelf`, counted: bookshelves two blocks

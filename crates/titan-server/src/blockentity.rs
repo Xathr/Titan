@@ -569,6 +569,19 @@ impl BlockEntities {
         self.labels().get(&pos)?.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     }
 
+    /// Gives the block at `pos` one thing to keep by name, or takes it away.
+    pub fn set_label(&self, pos: Pos, key: &str, value: Option<Tag>) {
+        let mut all = self.labels().get(&pos).cloned().unwrap_or_default();
+        all.retain(|(k, _)| k != key);
+        all.extend(value.map(|v| (key.to_owned(), v)));
+        self.set_labels(pos, all);
+    }
+
+    /// Where the blocks are that keep something by this name.
+    pub fn labelled(&self, key: &str) -> Vec<Pos> {
+        self.labels().iter().filter(|(_, all)| all.iter().any(|(k, _)| k == key)).map(|(pos, _)| *pos).collect()
+    }
+
     pub fn set_labels(&self, pos: Pos, all: Vec<(String, Tag)>) {
         if all.is_empty() {
             self.labels().remove(&pos);
@@ -591,6 +604,11 @@ impl BlockEntities {
         }
         let filled = self.chest(pos).unwrap_or_default().iter().enumerate().filter(|(_, s)| crate::container::item_of(s).is_some()).fold(0, |all, (i, _)| all | 1 << i);
         off & !filled
+    }
+
+    /// Where the blocks are that keep a number.
+    pub fn marked(&self) -> Vec<Pos> {
+        self.marks().keys().copied().collect()
     }
 
     pub fn set_mark(&self, pos: Pos, mark: i32) {
@@ -1046,7 +1064,7 @@ impl BlockEntities {
                 continue;
             }
             if matches!(id, "chest" | "trapped_chest" | "barrel" | "shulker_box" | "hopper" | "dispenser" | "dropper" | "crafter" | "furnace" | "blast_furnace" | "smoker" | "brewing_stand" | "beacon" | "enchanting_table") {
-                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
+                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components", "primary_effect", "secondary_effect"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
                 if !all.is_empty() {
                     self.labels().insert(pos, all);
                 }
@@ -1109,6 +1127,9 @@ impl BlockEntities {
                         Some(Tag::Compound(all)) => all.iter().filter_map(|(id, n)| Some((id.trim_start_matches("minecraft:").into(), u32::try_from(n.as_int()?).ok()?))).collect(),
                         _ => BTreeMap::new(),
                     } });
+                }
+                "conduit" => {
+                    self.marks().insert(pos, 0);
                 }
                 "mob_spawner" | "trial_spawner" => {
                     let Tag::Compound(all) = tag else { continue };

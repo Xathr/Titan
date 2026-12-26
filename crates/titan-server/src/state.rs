@@ -93,6 +93,7 @@ pub struct Shared {
     pub loose: crate::support::Loose,
     /// Game tests under way.
     pub trials: crate::trials::Trials,
+    pub conduits: crate::conduit::Conduits,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub hoppers: crate::hopper::Hoppers,
@@ -237,6 +238,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
             trials: Default::default(),
+            conduits: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -373,6 +375,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
             trials: Default::default(),
+            conduits: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -578,6 +581,7 @@ impl Shared {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, state);
+            crate::conduit::placed(self, pos, state);
         }
         changed.len()
     }
@@ -731,6 +735,7 @@ impl Shared {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, state);
+            crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
             crate::nature::changing::changed(self, pos, old, state);

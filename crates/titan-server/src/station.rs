@@ -24,6 +24,8 @@ pub enum Station {
     Merchant,
     /// An enchanting table: the item, and the lapis it takes.
     Enchanting,
+    /// A beacon: what it is paid with.
+    Beacon,
 }
 
 impl Station {
@@ -34,6 +36,7 @@ impl Station {
             "stonecutter" => Self::Stonecutter,
             "smithing_table" => Self::Smithing,
             "enchanting_table" => Self::Enchanting,
+            "beacon" => Self::Beacon,
             "loom" => Self::Loom,
             "cartography_table" => Self::Cartography,
             _ => Self::Plain,
@@ -41,7 +44,7 @@ impl Station {
     }
 
     pub fn makes_something(self) -> bool {
-        !matches!(self, Self::Plain | Self::Enchanting)
+        !matches!(self, Self::Plain | Self::Enchanting | Self::Beacon)
     }
 }
 
@@ -144,7 +147,7 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     match station {
         // A villager's window works out its result from the villager's offers.
         // What a cartography table makes goes by the map too ([`charted`]).
-        Station::Plain | Station::Merchant | Station::Enchanting | Station::Cartography => none,
+        Station::Plain | Station::Merchant | Station::Enchanting | Station::Beacon | Station::Cartography => none,
         Station::Loom => {
             let (banner, dye) = (slot(0), slot(1));
             let pattern = usize::try_from(pick).ok().and_then(|p| patterns_for(&slot(2)).get(p).copied());
@@ -322,7 +325,7 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         }
     };
     match station {
-        Station::Plain | Station::Merchant | Station::Enchanting => {}
+        Station::Plain | Station::Merchant | Station::Enchanting | Station::Beacon => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
         // (The pattern to go by is not used up.)
         Station::Loom | Station::Cartography => inputs.iter_mut().take(2).for_each(one_less),

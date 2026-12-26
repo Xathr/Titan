@@ -13,10 +13,12 @@ use std::sync::{OnceLock, RwLock};
 const WHITELIST: &str = "whitelist.txt";
 const BANNED: &str = "banned.txt";
 const OPS: &str = "ops.txt";
+const BANNED_IPS: &str = "banned-ips.txt";
 
 const WHITELIST_HEAD: &str = "# Players allowed to join while the whitelist is on (`whitelist = true` in titan.toml,\n# or \"whitelist on\" in the console). One name per line.\n# \"whitelist add <name>\" and \"whitelist remove <name>\" change this file for you.\n";
 const BANNED_HEAD: &str = "# Players who may not join. One name per line.\n# \"ban <name>\" and \"pardon <name>\" change this file for you.\n";
-const OPS_HEAD: &str = "# Operators: players who may use every command. One name per line.\n# \"op <name>\" and \"deop <name>\" in the console change this file for you.\n";
+const BANNED_IPS_HEAD: &str = "# Addresses nobody may join from. One address per line.\n# \"ban-ip <address or player>\" and \"pardon-ip <address>\" change this file for you.\n";
+const OPS_HEAD: &str = "# Operators: players who may use every command. One name per line.\n# A number after a name is that operator's level (1 to 4), if not the server's usual one:\n# 2 may use the game's commands, 3 may also kick, ban and make operators, 4 may also stop the server.\n# \"op <name>\" and \"deop <name>\" in the console change this file for you.\n";
 
 /// A list of names, by lower-case name, each kept as it was written.
 type Names = BTreeMap<String, String>;
@@ -26,7 +28,27 @@ pub struct Access {
     whitelist_on: bool,
     allowed: Names,
     banned: Names,
+    banned_ips: Names,
+    /// By name: the line as written, which may end in a level.
     ops: Names,
+}
+
+/// The level of an operator whose line in `ops.txt` gives none.
+static OP_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(4);
+
+/// Sets the level of operators whose line gives none (`op_permission_level`).
+pub fn set_op_level(level: u8) {
+    OP_LEVEL.store(level.clamp(1, 4), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The level of operators whose line gives none.
+pub fn usual_op_level() -> u8 {
+    OP_LEVEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Operators by name, from lines of a name and perhaps a level.
+fn operators(text: &str) -> Names {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|l| Some((l.split_whitespace().next()?.to_lowercase(), l.to_owned()))).collect()
 }
 
 static ACTIVE: OnceLock<RwLock<Access>> = OnceLock::new();
@@ -53,7 +75,7 @@ fn write(path: &str, header: &str, list: &Names) -> Result<(), String> {
 
 impl Access {
     pub fn parse(whitelist_on: bool, allowed: &str, banned: &str) -> Self {
-        Self { whitelist_on, allowed: names(allowed), banned: names(banned), ops: Names::new() }
+        Self { whitelist_on, allowed: names(allowed), banned: names(banned), banned_ips: Names::new(), ops: Names::new() }
     }
 
     /// `None` when the player may join, otherwise the reason they may not.
@@ -74,7 +96,8 @@ fn read_all(whitelist_on: bool) -> Result<Access, String> {
     let banned = read_or_create(Path::new(BANNED), BANNED_HEAD)?;
     let ops = read_or_create(Path::new(OPS), OPS_HEAD)?;
     let mut access = Access::parse(whitelist_on, &allowed, &banned);
-    access.ops = names(&ops);
+    access.ops = operators(&ops);
+    access.banned_ips = names(&read_or_create(Path::new(BANNED_IPS), BANNED_IPS_HEAD)?);
     Ok(access)
 }
 
@@ -117,6 +140,17 @@ pub fn is_op(name: &str) -> bool {
     with(|a| a.ops.contains_key(&name.to_lowercase())).unwrap_or(false)
 }
 
+/// An operator's level, 1 to 4; 0 for anyone else.
+pub fn op_level(name: &str) -> u8 {
+    let usual = OP_LEVEL.load(std::sync::atomic::Ordering::Relaxed);
+    with(|a| a.ops.get(&name.to_lowercase()).map(|line| line.split_whitespace().nth(1).and_then(|l| l.parse::<u8>().ok()).map_or(usual, |l| l.clamp(1, 4)))).flatten().unwrap_or(0)
+}
+
+/// Why nobody may join from this address, if that is so.
+pub fn refusal_from(ip: std::net::IpAddr) -> Option<String> {
+    with(|a| a.banned_ips.contains_key(&ip.to_string())).unwrap_or(false).then(|| crate::lang::tr("banned"))
+}
+
 pub fn whitelist_on() -> bool {
     with(|a| a.whitelist_on).unwrap_or(false)
 }
@@ -130,6 +164,7 @@ pub fn is_whitelisted(name: &str) -> bool {
 pub enum List {
     Ops,
     Banned,
+    BannedIps,
     Whitelist,
 }
 
@@ -138,6 +173,7 @@ impl List {
         match self {
             Self::Ops => (OPS, OPS_HEAD),
             Self::Banned => (BANNED, BANNED_HEAD),
+            Self::BannedIps => (BANNED_IPS, BANNED_IPS_HEAD),
             Self::Whitelist => (WHITELIST, WHITELIST_HEAD),
         }
     }
@@ -147,6 +183,7 @@ fn list_of(access: &mut Access, list: List) -> &mut Names {
     match list {
         List::Ops => &mut access.ops,
         List::Banned => &mut access.banned,
+        List::BannedIps => &mut access.banned_ips,
         List::Whitelist => &mut access.allowed,
     }
 }
@@ -196,5 +233,22 @@ mod tests {
         a.ops = names("# ops\nBoss");
         assert!(a.refusal("boss").is_none() && a.refusal("Other").is_some());
         assert_eq!(a.ops.get("boss").map(String::as_str), Some("Boss"));
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn operators_have_levels_and_addresses_can_be_banned() {
+        let ops = operators("# the staff\nAnn\nBob 2\ncarl 9\n");
+        assert_eq!(ops.keys().collect::<Vec<_>>(), ["ann", "bob", "carl"]);
+        let level = |name: &str| ops.get(name).map(|line| line.split_whitespace().nth(1).and_then(|l| l.parse::<u8>().ok()).map_or(4, |l| l.clamp(1, 4)));
+        assert_eq!((level("ann"), level("bob"), level("carl"), level("dan")), (Some(4), Some(2), Some(4), None));
+        // What each level may do.
+        assert_eq!((crate::commands::needs("give"), crate::commands::needs("ban-ip"), crate::commands::needs("stop")), (2, 3, 4));
+        let access = Access { banned_ips: names("10.0.0.7\n"), ..Access::default() };
+        assert!(access.banned_ips.contains_key("10.0.0.7") && !access.banned_ips.contains_key("10.0.0.8"));
     }
 }
