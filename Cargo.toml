@@ -13,6 +13,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-only"
 repository = "https://github.com/xathr/titan"
+homepage = "https://thetitanproject.dev"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }

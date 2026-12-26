@@ -14,6 +14,8 @@ basically nothing.
   <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-lightgrey">
 </p>
 
+Website, downloads and docs: **[thetitanproject.dev](https://thetitanproject.dev)**
+
 It's still early, so expect rough edges and missing bits, but it's playable.
 You can join, explore, build, fight mobs, trade with villagers, go to the
 Nether and the End, and kill the dragon.
@@ -61,7 +63,7 @@ cargo run --release
 ```
 
 If you'd rather not build it, published versions are on the
-[Releases page](https://github.com/xathr/titan/releases): one download for
+[download page](https://thetitanproject.dev/titan/download/): one download for
 Windows and one for Linux, each with the server and the proxy ready to run.
 
 Then add `localhost` as a server in Minecraft 26.4.1 (26.4 works too). [docs/INSTALL.md](docs/INSTALL.md) goes through the whole setup: the

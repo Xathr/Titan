@@ -1033,6 +1033,7 @@ fn version(ctx: &Context<'_>) -> Vec<String> {
     let mut lines = vec![
         format!("# Titan {}", crate::updates::VERSION),
         format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
+        "§7Website:§r thetitanproject.dev".to_owned(),
     ];
     if let Some(server) = ctx.server {
         let config = &server.config;

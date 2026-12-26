@@ -335,6 +335,8 @@ mod tests {
         shared.edit_many(&wall);
         assert!(light(&shared, (2, -58, 4)), "it clings to the wall");
         assert_eq!(blocks.property(shared.world.block_at(2, -58, 4).unwrap(), "south"), Some("true"));
+        // (One flame alone now and then dies before anything catches; three never all do.)
+        assert!(light(&shared, (0, -58, 4)) && light(&shared, (4, -58, 4)));
         assert!(light(&shared, (20, -60, 5)));
         for now in 1..20_000 {
             shared.advance_world();

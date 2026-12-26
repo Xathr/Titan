@@ -121,8 +121,11 @@ pub struct Config {
     pub bug_report_link: String,
 }
 
-/// Titan's own issue page, where bugs and crashes are reported.
-pub const ISSUES: &str = "https://github.com/Xathr/Titan/issues";
+/// Where bugs and crashes are reported: the page of Titan's website that says how.
+pub const ISSUES: &str = "https://thetitanproject.dev/titan/docs/troubleshooting/";
+/// Where that used to be: a page nobody but the author can open. A file that still has it is
+/// read as having the new one.
+const OLD_ISSUES: &str = "https://github.com/Xathr/Titan/issues";
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
 pub const PUBLIC_COMMANDS: [&str; 13] = ["help", "list", "me", "msg", "tell", "w", "r", "ping", "version", "plugins", "tps", "mspt", "uptime"];
@@ -187,8 +190,11 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: shown.clone(), source })?;
-        let config: Self =
+        let mut config: Self =
             toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown.clone(), source })?;
+        if config.bug_report_link == OLD_ISSUES {
+            config.bug_report_link = ISSUES.to_owned();
+        }
         config.validate()?;
         // Settings added in a newer version are written into the file, with the
         // values already there kept, so the file always shows every setting.
@@ -368,7 +374,7 @@ plugins = {plugins}
 # can send what it sees anywhere.
 plugin_network = {plugin_network}
 
-# true = at start-up, ask GitHub whether a newer Titan release is out, and say
+# true = at start-up, ask Titan's website whether a newer release is out, and say
 # so in the console. Nothing about the server is sent.
 update_check = {update_check}
 
@@ -551,6 +557,18 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("port = 30001") && text.contains("motd = \"Old\"") && text.contains("public_commands = ["), "{text}");
         assert!(config.missing_from(&text).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_old_bug_report_link_becomes_the_new_one() {
+        let dir = tempfile_dir("report");
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, format!("bug_report_link = \"{OLD_ISSUES}\"\n")).unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap().bug_report_link, ISSUES);
+        // One the owner chose is left alone, an empty one too.
+        std::fs::write(&path, "bug_report_link = \"https://example.com/bugs\"\n").unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap().bug_report_link, "https://example.com/bugs");
         let _ = std::fs::remove_dir_all(dir);
     }
 

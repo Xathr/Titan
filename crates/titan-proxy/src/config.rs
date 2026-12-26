@@ -324,7 +324,7 @@ health_check_seconds = 10
 usage_report_seconds = 60
 # Keep what the console shows in logs/latest.log as well (older logs are packed away).
 log_to_file = true
-# At start-up, ask GitHub whether a newer release is out and say so in the console.
+# At start-up, ask Titan's website whether a newer release is out and say so in the console.
 # Nothing about the proxy is sent.
 update_check = true
 debug = false

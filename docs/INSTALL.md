@@ -10,7 +10,7 @@ behind one address, set each one up as below and then read
 - Minecraft: Java Edition 26.4.1 to play on it. 26.4 works too, and older
   versions back to 1.8 can join if you turn on `multiversion`.
 - Either a download from the
-  [Releases page](https://github.com/xathr/titan/releases), or Rust if you
+  [download page](https://thetitanproject.dev/titan/download/), or Rust if you
   want to build it yourself.
 
 ## Getting the server

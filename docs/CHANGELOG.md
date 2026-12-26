@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Titan has a website: thetitanproject.dev.** The server and the proxy now ask it whether a newer release is out, and point there for downloads. The game's "Report Bug" button leads there too. Before, all three went to pages only the author could open. `/version` shows the address.
 - **Memory goes back down when the server empties.** Chunks that were waiting to be saved when the last player left stayed in memory afterwards, along with the world generator the save had woken up. They are now let go as soon as that save is done: in a test where a player flew about and left, the server went from 103 MB to 44 MB. On Windows, freed memory is now handed back to the system as well, which it never was before. On Linux, `/memory` also says how much is really in use and how much is only being held for reuse.
 - **Chunks keep up when you move fast.** Each time a player crossed into another chunk the server dropped the batch of chunks it was making for them and put the new ones at the back of the queue, so flying left you waiting in empty space. The nearest chunks are now always made next, a little ahead of you first, and work under way is no longer thrown away. Flying at 30 blocks a second, a player used to be in a chunk that had not arrived four fifths of the time; now it is about one tick in a hundred.
 - **The ender dragon's wings.** They beat about twelve times too fast, because players' games were never told how fast the dragon was flying. Its flight itself was already the game's.
