@@ -343,6 +343,24 @@ pub fn poi_tag(pois: &[(String, (i32, i32, i32))]) -> Option<Tag> {
     Some(Tag::Compound(vec![("Types".to_owned(), Tag::Compound(types))]))
 }
 
+/// The points of interest a saved chunk holds, by type and absolute
+/// position, from its `poi` tag's `Types` (each type a list of three ints).
+/// The shape is the one `poi_tag` writes; anything not that shape is skipped.
+fn pois_of(root: &Tag) -> Vec<(String, (i32, i32, i32))> {
+    let mut out = Vec::new();
+    let Some(types) = root.get("poi").and_then(|p| p.get("Types")) else { return out };
+    let Some(Tag::Compound(entries)) = types else { return out };
+    for (kind, list) in entries {
+        for position in list.as_list().unwrap_or(&[]) {
+            let parts: Vec<i32> = position.as_list().unwrap_or(&[]).iter().filter_map(Tag::as_int).collect();
+            if parts.len() == 3 {
+                out.push((kind.clone(), (parts[0], parts[1], parts[2])));
+            }
+        }
+    }
+    out
+}
+
 /// Reads the blocks of a saved chunk. `None` when the chunk was not finished
 /// (Titan generates those itself) or is not usable.
 pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
@@ -381,7 +399,7 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
             }
         };
     }
-    Some(((x, z), out))
+    Some(((x, z), out, pois_of(root)))
 }
 
 /// A chunk to save: coordinates, blocks, the biome of every block, the block entities, and the

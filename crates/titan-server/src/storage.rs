@@ -54,8 +54,9 @@ impl std::fmt::Display for FormatError {
     }
 }
 
-/// A chunk read from disk: its coordinates and its 24 sections.
-pub type LoadedChunk = ((i32, i32), Vec<Section>);
+/// A chunk read from disk: its coordinates and its 24 sections, and the
+/// points of interest saved with it, by type and absolute position.
+pub type LoadedChunk = ((i32, i32), Vec<Section>, Vec<(String, (i32, i32, i32))>);
 
 /// Titan's older region format, kept to test reading it.
 #[cfg(test)]
