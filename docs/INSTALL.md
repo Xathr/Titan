@@ -10,7 +10,7 @@ behind one address, set each one up as below and then read
 - Minecraft: Java Edition 26.4.1 to play on it. 26.4 works too, and older
   versions back to 1.8 can join if you turn on `multiversion`.
 - Either a download from the
-  [Releases page](https://github.com/xathr/titan/releases), or Rust if you
+  [download page](https://thetitanproject.dev/titan/download/), or Rust if you
   want to build it yourself.
 
 ## Getting the server
@@ -127,7 +127,7 @@ they're added to your file without touching what you've set.
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
 | `multiversion` | `false` | Let other Minecraft versions join. |
-| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. `amplified` and `large_biomes` are the game's other world types. |
+| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. `amplified` and `large_biomes` are the game's other world types, and `superflat` is its flat world with villages. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
 
 The file has more than this, each with its own explanation.

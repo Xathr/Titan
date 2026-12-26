@@ -123,6 +123,9 @@ pub struct Config {
 
 /// Titan's own issue page, where bugs and crashes are reported.
 pub const ISSUES: &str = "https://github.com/Xathr/Titan/issues";
+/// Where that was for a short while, before the repository was public. A file that still has
+/// it is read as having the issue page.
+const OLD_ISSUES: &str = "https://thetitanproject.dev/titan/docs/troubleshooting/";
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
 pub const PUBLIC_COMMANDS: [&str; 13] = ["help", "list", "me", "msg", "tell", "w", "r", "ping", "version", "plugins", "tps", "mspt", "uptime"];
@@ -187,8 +190,11 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: shown.clone(), source })?;
-        let config: Self =
+        let mut config: Self =
             toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown.clone(), source })?;
+        if config.bug_report_link == OLD_ISSUES {
+            config.bug_report_link = ISSUES.to_owned();
+        }
         config.validate()?;
         // Settings added in a newer version are written into the file, with the
         // values already there kept, so the file always shows every setting.
@@ -368,7 +374,7 @@ plugins = {plugins}
 # can send what it sees anywhere.
 plugin_network = {plugin_network}
 
-# true = at start-up, ask GitHub whether a newer Titan release is out, and say
+# true = at start-up, ask Titan's website whether a newer release is out, and say
 # so in the console. Nothing about the server is sent.
 update_check = {update_check}
 
@@ -396,7 +402,9 @@ autosave_seconds = {autosave}
 #   "large_biomes" = the game's large biomes world: every biome four times
 #                    as wide
 #   "terrain"      = Titan's own simpler hills, seas, caves and trees
-#   "flat"         = an endless flat grass plain
+#   "flat"         = an endless flat grass plain with nothing on it
+#   "superflat"    = the game's flat world: the same plain, with villages
+#                    and strongholds
 world_type = "{world_type}"
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -481,7 +489,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\" or \"flat\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\", \"flat\" or \"superflat\"".into()));
         }
         if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
             return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));
@@ -525,7 +533,7 @@ mod tests {
         assert_eq!((back.port, back.compression_threshold), (30000, 256));
         assert_eq!(back.world_dir, config.world_dir);
         assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&config).unwrap());
-        let dir = tempfile_dir();
+        let dir = tempfile_dir("written");
         let path = dir.join("titan.toml");
         let made = Config::load_or_create(&path).unwrap();
         assert_eq!(made.port, 25565);
@@ -533,16 +541,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn tempfile_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("titan-config-test-{}", std::process::id()));
+    fn tempfile_dir(whose: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("titan-config-test-{whose}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
     fn new_settings_are_added_to_an_old_file() {
-        let dir = tempfile_dir().join("upgrade");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile_dir("upgrade");
         let path = dir.join("titan.toml");
         std::fs::write(&path, "port = 30001\nmotd = \"Old\"\n").unwrap();
         let config = Config::load_or_create(&path).unwrap();
@@ -550,6 +557,18 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("port = 30001") && text.contains("motd = \"Old\"") && text.contains("public_commands = ["), "{text}");
         assert!(config.missing_from(&text).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_old_bug_report_link_becomes_the_new_one() {
+        let dir = tempfile_dir("report");
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, format!("bug_report_link = \"{OLD_ISSUES}\"\n")).unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap().bug_report_link, ISSUES);
+        // One the owner chose is left alone, an empty one too.
+        std::fs::write(&path, "bug_report_link = \"https://example.com/bugs\"\n").unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap().bug_report_link, "https://example.com/bugs");
         let _ = std::fs::remove_dir_all(dir);
     }
 

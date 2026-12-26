@@ -690,7 +690,7 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
 fn crafter_at(shared: &Shared, kind: &Kind) -> Option<i16> {
     let Kind::Box(pos) = kind else { return None };
     let crafter = shared.world.block_at_resident(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "crafter");
-    crafter.then(|| shared.world.entities().mark(*pos).unwrap_or(0) as i16)
+    crafter.then(|| shared.world.entities().switched_off(*pos) as i16)
 }
 
 /// A slot of a crafter is switched on or off (only an empty one).
@@ -900,7 +900,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if let Some(Kind::Box(pos)) = guard.as_ref().map(|w| &w.kind) {
         menu.rules = match shared.world.block_at_resident(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s)) {
             "brewing_stand" => crate::menu::Rules::Brewing,
-            "crafter" => crate::menu::Rules::Crafter(shared.world.entities().mark(*pos).unwrap_or(0) as u32),
+            "crafter" => crate::menu::Rules::Crafter(shared.world.entities().switched_off(*pos) as u32),
             n if n.ends_with("shulker_box") => crate::menu::Rules::ShulkerBox,
             _ => crate::menu::Rules::Anything,
         };

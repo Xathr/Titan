@@ -87,11 +87,6 @@ pub fn face_full(state: u16, side: (i32, i32, i32)) -> bool {
     !touching.is_empty() && (0..8).all(|u| (0..8).all(|v| touching.iter().any(|s| covers(s, u * 8, v * 8))))
 }
 
-/// Whether things can stand on, or hang from, that side of a block: a whole side, but not of leaves.
-pub fn sturdy(name: &str, state: u16, side: (i32, i32, i32)) -> bool {
-    !name.ends_with("_leaves") && face_full(state, side)
-}
-
 /// The box round all of a state's collision boxes, if it has any.
 pub fn bounds_of(state: u16) -> Option<Aabb> {
     let boxes = boxes_of(state);
@@ -635,6 +630,13 @@ pub fn move_among(world: &World<'_>, body: &mut Body, build: &Build, others: &[A
     body.vel.0 *= factor;
     body.vel.2 *= factor;
     landed
+}
+
+/// Whether something standing at `at`, `half` as wide to each side, is sunk in the top of a block:
+/// where it stood when that was farmland, a sixteenth lower (and it may have dropped a little since).
+pub fn in_top(at: (f64, f64, f64), half: f64, block: (i32, i32, i32)) -> bool {
+    let (x, y, z) = (f64::from(block.0), f64::from(block.1), f64::from(block.2));
+    at.0 + half > x && at.0 - half < x + 1.0 && at.2 + half > z && at.2 - half < z + 1.0 && at.1 > y + 0.7 && at.1 < y + 1.0
 }
 
 /// Adds `speed` towards where it faces (the game's `moveRelative`), with `forward` its `zza`.

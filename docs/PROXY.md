@@ -31,7 +31,7 @@ bars, its names in the player list and any title).
 ## Getting it
 
 It's in the same download as the server on the
-[Releases page](https://github.com/xathr/titan/releases), as `titan-proxy`.
+[download page](https://thetitanproject.dev/titan/download/), as `titan-proxy`.
 To build it yourself:
 
 ```bash

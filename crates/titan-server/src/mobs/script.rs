@@ -508,6 +508,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
             m.trader = k.trader;
         }
         m.pack = k.pack;
+        k.mind.put(m);
         (m.gear, m.saddled, m.sheared, m.owner, m.baby, m.name, m.collar) = (k.gear, k.saddled, k.sheared, k.owner, k.baby, k.name, k.collar);
         if k.lead != m.view.lead.as_ref().map(|l| l.to) {
             if k.lead.is_none() {

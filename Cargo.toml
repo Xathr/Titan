@@ -13,6 +13,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-only"
 repository = "https://github.com/xathr/titan"
+homepage = "https://thetitanproject.dev"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }
@@ -29,6 +30,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 titan-protocol = { path = "crates/titan-protocol" }
 titan-worldgen = { path = "crates/titan-worldgen" }
 titan-multiversion = { path = "crates/titan-multiversion" }
+
+# The world generator's tests make a great deal of land, which takes many minutes
+# unoptimised. This is for `cargo test` and `cargo check` only.
+[profile.dev.package.titan-worldgen]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

@@ -86,6 +86,9 @@ const OLD_PLACE_RECIPE: i32 = 18;
 const OLD_RECIPE_INFO: i32 = 23;
 const OLD_CREATIVE_ACTION: i32 = 27;
 // Serverbound packets of 1.13 that 1.12.2 sends over plugin channels.
+const SET_COMMAND_BLOCK: i32 = 0x22;
+const SET_COMMAND_MINECART: i32 = 0x23;
+const SET_STRUCTURE_BLOCK: i32 = 0x25;
 const EDIT_BOOK: i32 = 11;
 const PICK_ITEM: i32 = 21;
 const RENAME_ITEM: i32 = 28;
@@ -572,6 +575,17 @@ impl V1_13To1_12_2 {
     }
 }
 
+/// A block's place as three numbers, packed as 1.13 has it.
+fn old_position(r: &mut Reader) -> Result<i64> {
+    let (x, y, z) = (i64::from(r.i32()?), i64::from(r.i32()?), i64::from(r.i32()?));
+    Ok((x & 0x3FF_FFFF) << 38 | (y & 0xFFF) << 26 | (z & 0x3FF_FFFF))
+}
+
+/// Which of these names it is.
+fn nth(names: &[&str], name: &str) -> Result<i32> {
+    names.iter().position(|n| *n == name).map(|i| i as i32).ok_or_else(|| crate::proto::buf::DecodeError::Other("unknown name in a plugin message".to_owned()))
+}
+
 /// A plugin message from 1.12.2: its channel's 1.13 name, or the packet 1.13 has for it.
 fn serverbound_payload(p: &[u8]) -> Result<Option<Packet>> {
     let mut r = Reader::new(p);
@@ -606,6 +620,45 @@ fn serverbound_payload(p: &[u8]) -> Result<Option<Packet>> {
         "MC|PickItem" => {
             w.varint(r.varint()?);
             PICK_ITEM
+        }
+        // The screens of command blocks and structure blocks.
+        "MC|AutoCmd" => {
+            w.i64(old_position(&mut r)?).string(r.string()?);
+            let tracked = r.bool()?;
+            w.varint(nth(&["SEQUENCE", "AUTO", "REDSTONE"], r.string()?)?);
+            let (conditional, always) = (r.bool()?, r.bool()?);
+            w.u8(u8::from(tracked) | u8::from(conditional) << 1 | u8::from(always) << 2);
+            SET_COMMAND_BLOCK
+        }
+        "MC|AdvCmd" => {
+            if r.u8()? == 1 {
+                w.varint(r.i32()?).string(r.string()?).bool(r.bool()?);
+                SET_COMMAND_MINECART
+            } else {
+                // (Only 1.8 has this for blocks, and knows no kinds of them: 3 has the server
+                // leave the block the kind it is.)
+                w.i64(old_position(&mut r)?).string(r.string()?).varint(3).u8(u8::from(r.bool()?));
+                SET_COMMAND_BLOCK
+            }
+        }
+        "MC|Struct" => {
+            w.i64(old_position(&mut r)?);
+            // (1 updates, 2 saves, 3 loads, 4 measures; 1.13 counts from 0.)
+            w.varint(i32::from(r.u8()?) - 1);
+            w.varint(nth(&["SAVE", "LOAD", "CORNER", "DATA"], r.string()?)?).string(r.string()?);
+            for _ in 0..6 {
+                w.i8(r.i32()?.clamp(-48, 48) as i8);
+            }
+            w.varint(nth(&["NONE", "LEFT_RIGHT", "FRONT_BACK"], r.string()?)?);
+            w.varint(nth(&["NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"], r.string()?)?);
+            w.string(r.string()?);
+            let ignore_entities = r.bool()?;
+            // (1.9 ends here.)
+            let more = !r.is_empty();
+            let (air, bounds) = if more { (r.bool()?, r.bool()?) } else { (false, true) };
+            let (integrity, seed) = if more { (r.f32()?, r.varlong()?) } else { (1.0, 0) };
+            w.f32(integrity).varlong(seed).u8(u8::from(ignore_entities) | u8::from(air) << 1 | u8::from(bounds) << 2);
+            SET_STRUCTURE_BLOCK
         }
         name if name.contains(':') => {
             w.raw(p);

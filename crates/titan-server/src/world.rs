@@ -567,7 +567,7 @@ pub fn set_generation_threads(n: usize) {
     GENERATION_THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn generation_threads() -> usize {
+pub fn generation_threads() -> usize {
     match GENERATION_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
         // Three cores in four, and on a small machine one fewer than it has, so the tick
         // keeps a core of its own while players' chunks are made.
@@ -744,7 +744,7 @@ impl World {
                 // A world from the game or Paper carries its seed; use it.
                 let chosen = match crate::leveldat::read_seed(dir) {
                     // the game's world type too: amplified and large biomes are made the same way here
-                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld()).unwrap_or(Kind::Vanilla), found),
+                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld() || *k == Kind::Superflat).unwrap_or(Kind::Vanilla), found),
                     None if saved.is_empty() => (wanted, seed),
                     None => (Kind::Flat, 0),
                 };
@@ -758,14 +758,14 @@ impl World {
         if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, &crate::land::store_name(kind), seed);
         }
-        if kind.is_vanilla_overworld() {
+        if kind.is_vanilla_overworld() || kind == Kind::Superflat {
             // A world made before already knows its spawn: the generator is not
             // needed (nor built) until a chunk has to be made.
             if let Some(spawn) = crate::leveldat::read_spawn(dir) {
                 world.generator.set_spawn(spawn);
             }
             let (x, y, z) = world.spawn();
-            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), kind.overworld_settings()) {
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), if kind == Kind::Superflat { "flat" } else { kind.overworld_settings() }) {
                 tracing::warn!(%err, "could not write level.dat");
             }
         }
@@ -1372,7 +1372,28 @@ impl World {
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.
     fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
-        self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)))
+        use crate::nbt::Tag;
+        let mut out = self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)));
+        // What the land was made with and nobody has touched is not kept anywhere: the game
+        // would find a spawner without its creature, a banner without its pattern.
+        let place = |t: &Tag| Some((t.get("x")?.as_int()?, t.get("y")?.as_int()?, t.get("z")?.as_int()?));
+        let told: std::collections::HashSet<(i32, i32, i32)> = out.iter().filter_map(place).collect();
+        for (pos, name) in self.generator.creatures_in(key.0, key.1) {
+            if told.contains(&pos) {
+                continue;
+            }
+            if name.ends_with("_spawner") {
+                out.extend(self.generated_cage(pos));
+            } else if name.starts_with('=') {
+                let id = self.block_at(pos.0, pos.1, pos.2).map(|s| self.blocks.name_of(s)).filter(|n| *n == "decorated_pot" || n.ends_with("_banner")).and_then(crate::blockentity::id_of);
+                let Some(id) = id else { continue };
+                let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{id}")))];
+                tag.extend([("x", pos.0), ("y", pos.1), ("z", pos.2)].map(|(k, v)| (k.to_owned(), Tag::Int(v))));
+                tag.extend(look_of(&name));
+                out.push(Tag::Compound(tag));
+            }
+        }
+        out
     }
 
     pub fn blocks(&self) -> &WorldBlocks {
@@ -2778,6 +2799,18 @@ mod tests {
         assert_eq!(b.state_for_item(1_000_000), None);
         assert!(WorldBlocks::parse("states 5\nitem x 1\n").is_err());
         assert!(WorldBlocks::parse("air 0\n").is_err(), "state count is required");
+    }
+
+    #[test]
+    #[ignore = "slow: looks through many chunks for a dungeon"]
+    fn a_dungeon_spawner_is_saved_with_its_creature() {
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, 777);
+        let found = (-6..6).flat_map(|cx| (-6..6).map(move |cz| (cx, cz))).find_map(|(cx, cz)| w.generator.creatures_in(cx, cz).into_iter().find(|(p, n)| n.ends_with("_spawner") && w.block_at(p.0, p.1, p.2).is_some_and(|s| w.blocks.name_of(s) == "spawner")));
+        let (pos, name) = found.expect("a dungeon in 144 chunks");
+        let saved = w.block_entities_of((pos.0 >> 4, pos.2 >> 4));
+        let spawner = saved.iter().find(|t| t.get("x").and_then(crate::nbt::Tag::as_int) == Some(pos.0) && t.get("y").and_then(crate::nbt::Tag::as_int) == Some(pos.1)).expect("the spawner among what is saved");
+        assert_eq!(spawner.get("id").and_then(crate::nbt::Tag::as_str), Some("minecraft:mob_spawner"));
+        assert_eq!(spawner.get("SpawnData").and_then(|d| d.get("entity")?.get("id")?.as_str()), Some(format!("minecraft:{}", name.trim_end_matches("_spawner")).as_str()));
     }
 
     /// Times making and encoding terrain chunks.

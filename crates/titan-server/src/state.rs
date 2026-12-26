@@ -87,6 +87,12 @@ pub struct Shared {
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    /// Who is writing on which sign.
+    writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
+    /// Blocks that may have lost what held them.
+    pub loose: crate::support::Loose,
+    /// Game tests under way.
+    pub trials: crate::trials::Trials,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub hoppers: crate::hopper::Hoppers,
@@ -229,6 +235,9 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            loose: Default::default(),
+            trials: Default::default(),
+            writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
             splashes: Default::default(),
@@ -362,6 +371,9 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            loose: Default::default(),
+            trials: Default::default(),
+            writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
             splashes: Default::default(),
@@ -524,6 +536,10 @@ impl Shared {
         self.like
     }
 
+    pub fn writers(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<(i32, i32, i32), uuid::Uuid>> {
+        self.writers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Asks the server to save and stop.
     pub fn request_stop(&self) {
         self.stop_requested.notify_one();
@@ -561,6 +577,7 @@ impl Shared {
         for (&(pos, state), &old) in changed.iter().zip(&olds) {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            crate::support::changed(self, pos, state);
         }
         changed.len()
     }
@@ -646,6 +663,10 @@ impl Shared {
                 if let Some(shared) = self.arc() {
                     crate::script::blocks::tick(&shared, pos);
                 }
+            } else if blocks.name_of(state) == "structure_block" {
+                if let Some(shared) = self.arc() {
+                    crate::mapmaker::tick(&shared, pos);
+                }
             } else if crate::redstone::scheduled(self, pos) {
                 // A redstone part's time came.
             } else if crate::fire::burns(state) {
@@ -666,6 +687,7 @@ impl Shared {
             }
         }
         self.announce(&changed);
+        crate::support::settle(self);
     }
 
     #[cfg(test)]
@@ -708,6 +730,7 @@ impl Shared {
         if changed {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            crate::support::changed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
             crate::nature::changing::changed(self, pos, old, state);
@@ -752,7 +775,8 @@ impl Shared {
             if entities.jukebox(pos).is_some_and(|j| j.since.is_some()) && kind != Some("jukebox") {
                 self.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1011, pos, data: 0 }), pos.0, pos.2);
             }
-            if sign_gone || chest_gone || furnace_gone || shown_gone || fire_gone {
+            let bees_gone = !matches!(kind, Some("bee_nest" | "beehive")) && entities.bees_in(pos) > 0;
+            if bees_gone || sign_gone || chest_gone || furnace_gone || shown_gone || fire_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }

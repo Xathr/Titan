@@ -264,3 +264,31 @@ fn raids_and_ominous_trials_arm_theirs() {
     }
     assert!(worn > 5 && armed == 40, "{worn} {armed}");
 }
+
+#[test]
+fn a_fox_is_whisked_off_by_what_it_eats_and_a_totem_saves() {
+    let shared = crate::mobs::tests::flat_with_a_player();
+    let mut rng = Rng(5);
+    let mut fox = make(&shared, Kind::Fox, (0.5, -60.0, 0.5), None, &mut rng);
+    fox.on_ground = true;
+    let eat = |fox: &mut Mob, what: &'static str| {
+        fox.gear = vec![(MAIN, what).into()];
+        fox.view.eaten = 601;
+        fox_mouth(&shared, fox, true, &mut Rng(9));
+    };
+    eat(&mut fox, "rabbit_stew");
+    assert!(fox.holds("bowl") && fox.pos == (0.5, -60.0, 0.5));
+    eat(&mut fox, "golden_apple");
+    assert!(fox.held().is_none() && fox.view.under.iter().any(|e| e.id == crate::effects::id::REGENERATION));
+    eat(&mut fox, "chorus_fruit");
+    assert!(fox.held().is_none() && fox.pos != (0.5, -60.0, 0.5) && (-60.0..-59.0).contains(&fox.pos.1), "{:?}", fox.pos);
+
+    // A totem in its mouth saves it, but not from the void.
+    fox.gear = vec![(MAIN, "totem_of_undying").into()];
+    fox.health = -3.0;
+    assert!(!saved(&shared, &mut fox, "out_of_world"));
+    assert!(saved(&shared, &mut fox, "magic"));
+    assert!(fox.health == 1.0 && fox.held().is_none() && fox.view.under.iter().any(|e| e.id == crate::effects::id::ABSORPTION));
+    fox.health = 0.0;
+    assert!(!saved(&shared, &mut fox, "magic"));
+}

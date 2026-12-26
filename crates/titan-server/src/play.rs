@@ -32,8 +32,28 @@ const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
 const CHUNKS_PER_BATCH: usize = 8;
-/// How many chunks the background task makes at a time (side by side on all cores).
+/// The most chunks the background task makes at a time (side by side on all cores).
 const GENERATE_AHEAD: usize = 16;
+
+/// How many chunks are made at a time: one for each thread that makes them, so that a player
+/// on the move never waits long before what they now need most is started on.
+fn group_size() -> usize {
+    crate::world::generation_threads().clamp(4, GENERATE_AHEAD)
+}
+
+/// Puts the chunks still to send in the order they are wanted now: those already made first,
+/// then the nearest, with those ahead of the player a little before those behind. Returns how
+/// many of them are made.
+fn reorder(to_send: &mut std::collections::VecDeque<(i32, i32)>, made: &Made, center: (i32, i32), heading: (i32, i32)) -> usize {
+    let mut all: Vec<(i32, i32)> = to_send.drain(..).collect();
+    all.sort_by_key(|&(x, z)| {
+        let (dx, dz) = (i64::from(x - center.0), i64::from(z - center.1));
+        (!made.contains_key(&(x, z)), 4 * (dx * dx + dz * dz) - 3 * (dx * i64::from(heading.0) + dz * i64::from(heading.1)))
+    });
+    let ready = all.iter().take_while(|c| made.contains_key(c)).count();
+    to_send.extend(all);
+    ready
+}
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
@@ -405,7 +425,9 @@ where
     // Generation runs in the background, ahead of sending: `ready` counts the
     // chunks at the front of `to_send` that are made, `ahead` is the group being made.
     let mut ready = 0usize;
-    let mut ahead: Option<(usize, tokio::task::JoinHandle<Vec<_>>)> = None;
+    let mut ahead: Option<tokio::task::JoinHandle<Vec<_>>> = None;
+    // Which way the player last crossed into another chunk.
+    let mut heading = (0, 0);
     let mut made = Made::new();
     // Chunks a spectator goes without, where the rules keep them from having new ones made.
     let mut withheld: Vec<(i32, i32)> = Vec::new();
@@ -483,6 +505,8 @@ where
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
+    // The credits are rolling for them: they left the end for the first time.
+    let mut won = false;
 
     loop {
         tokio::select! {
@@ -497,14 +521,15 @@ where
                         continue;
                     }
                 }
-                let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
-                ahead = Some((group.len(), tokio::spawn(make(shared.clone(), group))));
+                let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(group_size()).copied().collect();
+                ahead = Some(tokio::spawn(make(shared.clone(), group)));
             }
-            list = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
-                let (count, _) = ahead.take().expect("guarded");
+            list = async { ahead.as_mut().expect("guarded").await }, if ahead.is_some() => {
+                ahead = None;
                 if let Ok(list) = list {
-                    ready += count;
-                    made.extend(list);
+                    // (The player may have moved on since: only what is still wanted is kept.)
+                    made.extend(list.into_iter().filter(|(c, _)| in_square(center, radius, *c) && to_send.contains(c)));
+                    ready = reorder(&mut to_send, &made, center, heading);
                 }
             }
             () = std::future::ready(()), if ready > 0 => {
@@ -723,12 +748,12 @@ where
                                     }
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
-                                // Jumping or falling onto farmland tramples it back to dirt, and what grew on it comes loose.
+                                // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
                                 if let Some(from) = slot.take_softened() {
                                     vitals.fall_from_at_most(from);
                                 }
                                 slot.set_fell(vitals.fallen(y));
-                                if mv.on_ground && vitals.fallen(y) > 0.6 {
+                                if mv.on_ground && slot.game_mode() != 3 && f64::from(crate::enchant::chance(1000)) < (vitals.fallen(y) - 0.5) * 1000.0 {
                                     crate::farming::trample(&shared, (bx, by, bz));
                                 }
                                 // Landing ends a glide; gliding itself is no fall.
@@ -807,9 +832,10 @@ where
                                 made.retain(|&c, _| in_square(center, radius, c));
                                 withheld.retain(|&c| in_square(center, radius, c));
                                 to_send.extend(fresh);
-                                // Whatever was made stays cached; start counting again.
-                                ready = 0;
-                                ahead = None;
+                                // What is being made goes on being made (most of it is still wanted);
+                                // what comes next is whatever is nearest now.
+                                heading = ((center.0 - old.0).signum(), (center.1 - old.1).signum());
+                                ready = reorder(&mut to_send, &made, center, heading);
                             }
                         }
                     }
@@ -853,6 +879,8 @@ where
                     }
                     serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
+                        // The player's game is told its guess was heard, as after a click on a block (`ackBlockChangesUpTo`).
+                        write_typed(w, &titan_protocol::packets::play::BlockChangedAck { sequence: used.sequence }).await?;
                         // From here on what they hold is what the hand they use holds.
                         let _hand = slot.using(used.off_hand);
                         let held_name = slot.held_item().and_then(crate::drops::item_name);
@@ -1155,13 +1183,14 @@ where
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let wanted = if packet.id == serverbound::PICK_ITEM_FROM_BLOCK {
                             let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
-                            slot.reaches(pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
+                            let all = r.read_bool()? && slot.game_mode() == 1;
+                            slot.reaches(pos).then(|| crate::pick::block(&shared, pos, all)).flatten()
                         } else {
                             let entity = r.read_varint()?;
-                            shared.props.picked(entity).or_else(|| shared.mobs.spawn_egg(entity))
+                            crate::pick::entity(&shared, entity)
                         };
                         if let Some(item) = wanted {
-                            for (index, stack) in slot.pick_item(item) {
+                            for (index, stack) in slot.pick_item(&item) {
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack }).await?;
                             }
                             let selected = slot.selected_hotbar();
@@ -1190,8 +1219,20 @@ where
                         if command.action == 1 {
                             write_typed(w, &titan_protocol::packets::play::AwardStats { entries: shared.statistics.all(slot.uuid()) }).await?;
                         }
+                        // And an operator's screen of game rules for those.
+                        if command.action == 2 && crate::access::is_op(name) {
+                            let rules = crate::gamerules::RULES.iter().filter_map(|(rule, ..)| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
+                            write_typed(w, &titan_protocol::packets::play::GameRuleValues { rules }).await?;
+                        }
+                        // The credits are over: home, as if through the portal.
+                        if command.action == 0 && won {
+                            won = false;
+                            slot.see_credits();
+                            travel = Some((0, None, 0));
+                        }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
+                            burning_until = None;
                             slot.lay_effects(Vec::new());
                             crate::attributes::refresh(&shared, slot.uuid());
                             vitals.set_most(slot.attribute("max_health") as f32);
@@ -1372,6 +1413,13 @@ where
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
+                    serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),
+                    serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode()?),
+                    serverbound::JIGSAW_GENERATE => crate::mapmaker::generate(&shared, slot, &packet.decode()?),
+                    serverbound::SET_TEST_BLOCK => crate::mapmaker::set_test(&shared, slot, &packet.decode()?),
+                    // (The error the client has comes last and is left unread.)
+                    serverbound::TEST_INSTANCE_BLOCK_ACTION => crate::trials::act(&shared, slot, &packet.decode_prefix()?),
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(&shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
                     }
@@ -1392,11 +1440,26 @@ where
                         slot.set_sneaking(input.sneaking());
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
+                            // (And a spectator back to their own eyes.)
+                            if slot.camera().is_some() {
+                                shared.players.look_through(slot.uuid(), None);
+                            }
                             if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid())) {
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
                             shared.vehicles.press(slot.uuid(), input.flags);
+                        }
+                    }
+                    // An operator changed game rules on the game's own screen.
+                    serverbound::SET_GAME_RULE if crate::access::is_op(name) => {
+                        for (rule, value) in packet.decode::<titan_protocol::packets::play::SetGameRule>()?.rules {
+                            commands::rule_chosen(&shared, name, &rule, &value);
+                        }
+                    }
+                    serverbound::SPECTATOR_ACTION if slot.game_mode() == 3 => {
+                        if let Some(id) = packet.decode::<titan_protocol::packets::play::SpectatorAction>()?.entity_id {
+                            crate::spectating::look_through(&shared, slot, id);
                         }
                     }
                     // An operator chose the difficulty, or locked it, on the game's options screen.
@@ -1551,6 +1614,13 @@ where
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
                     vitals.forget_fall();
                 }
+                // One who sees through another's eyes goes along too, until that one is gone.
+                if let Some(id) = slot.camera() {
+                    match crate::script::select::one_with(&shared, id).filter(|_| slot.game_mode() == 3) {
+                        Some(b) => slot.apply_move(&PlayerMove { position: Some(b.pos), rotation: None, on_ground: false }),
+                        None => shared.players.look_through(slot.uuid(), None),
+                    }
+                }
                 // Chunks follow a player who rides, or was sent elsewhere and has not moved since.
                 let at = slot.position();
                 let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
@@ -1567,8 +1637,8 @@ where
                     withheld.retain(|&c| in_square(center, radius, c));
                     made.retain(|&c, _| in_square(center, radius, c));
                     to_send.extend(fresh);
-                    ready = 0;
-                    ahead = None;
+                    heading = ((center.0 - old.0).signum(), (center.1 - old.1).signum());
+                    ready = reorder(&mut to_send, &made, center, heading);
                 }
                 let mut changed = false;
                 // What hurts the player this time round, the worst of it.
@@ -1983,6 +2053,13 @@ where
                     if out_of_portal {
                         travel = Some((2, None, 3));
                     }
+                } else if out_of_portal && shared.dim == 2 && !slot.seen_credits() {
+                    // The first time out of the end the credits roll (`ServerPlayer.showEndCredits`):
+                    // they go home when their game says they have seen them.
+                    if !won {
+                        won = true;
+                        write_typed(w, &GameEvent { event: 4, value: 0.0 }).await?;
+                    }
                 } else if out_of_portal {
                     // An end portal takes you at once: into the end, or out of it home.
                     travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
@@ -2052,6 +2129,10 @@ where
                 tracing::debug!("{name} travelled from {:?} in {} to {to:?} in {}", slot.position(), shared.dimension_name(), there.dimension_name());
             }
             shared = there;
+            // (Their game's new player is not on fire till told so again.)
+            if std::mem::take(&mut shown_burning) {
+                slot.set_burning(false);
+            }
             let peers = slot.change_dim(shared.dim, to);
             if !changed {
                 slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });
@@ -2075,7 +2156,7 @@ where
                 }
             }
             // The client threw its chunks away: send them all again.
-            if let Some((_, task)) = ahead.take() {
+            if let Some(task) = ahead.take() {
                 let _ = task.await;
             }
             to_send = square(center, radius).into();
@@ -2718,6 +2799,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn chunks_still_to_send_are_put_in_the_order_they_are_wanted() {
+        let made: Made = [((9, 0), std::sync::Arc::from(vec![0u8])), ((3, 3), std::sync::Arc::from(vec![0u8]))].into_iter().collect();
+        let mut to_send: std::collections::VecDeque<(i32, i32)> = [(9, 0), (0, 5), (-2, 0), (2, 0), (3, 3), (1, 0)].into_iter().collect();
+        // Flying east from (0, 0): what is made first, then the nearest, those ahead before those behind.
+        let ready = reorder(&mut to_send, &made, (0, 0), (1, 0));
+        assert_eq!(ready, 2);
+        assert_eq!(Vec::from(to_send.clone()), [(3, 3), (9, 0), (1, 0), (2, 0), (-2, 0), (0, 5)]);
+        // Standing still nothing is ahead: two as near come in the order they were in.
+        let mut to_send: std::collections::VecDeque<(i32, i32)> = [(-2, 0), (2, 0), (1, 1)].into_iter().collect();
+        assert_eq!(reorder(&mut to_send, &Made::new(), (0, 0), (0, 0)), 0);
+        assert_eq!(Vec::from(to_send), [(1, 1), (-2, 0), (2, 0)]);
+        assert!((4..=GENERATE_AHEAD).contains(&group_size()));
+    }
     use crate::net::testing::Dribble;
 
     #[test]

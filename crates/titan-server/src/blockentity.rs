@@ -252,6 +252,9 @@ pub const POT_TYPE: i32 = 41;
 pub const STATUE_TYPE: i32 = 47;
 pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
+pub const STRUCTURE_TYPE: i32 = 21;
+pub const TEST_TYPE: i32 = 45;
+pub const TEST_INSTANCE_TYPE: i32 = 46;
 
 /// The number of a colour by its name (black by none, as most writing is).
 fn dye_of(name: &str) -> Option<u8> {
@@ -406,6 +409,8 @@ pub struct BlockEntities {
     fresh: std::sync::atomic::AtomicBool,
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
+    /// The bees in hives and nests.
+    hives: Mutex<BTreeMap<Pos, Vec<Occupant>>>,
     /// What blocks that hold things (and a beacon, an enchanting table) are called, what opens
     /// them, and what else the item they were had, as the game saves it.
     labels: Mutex<BTreeMap<Pos, Vec<(String, Tag)>>>,
@@ -414,7 +419,66 @@ pub struct BlockEntities {
     touched: Mutex<std::collections::BTreeSet<(i32, i32)>>,
 }
 
+/// A bee in a hive: the creature as the game would save it, how long it has been in, and how
+/// long it stays at least.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Occupant {
+    pub bee: Tag,
+    pub ticks: i32,
+    pub least: i32,
+}
+
+impl Occupant {
+    /// One of those a nest comes with.
+    pub fn new(ticks: i32) -> Self {
+        Self { bee: crate::nbt::compound([("id", Tag::String("minecraft:bee".to_owned()))]), ticks, least: 600 }
+    }
+
+    /// The bees a hive's data (or a hive item's `bees`) lists, three at most.
+    pub fn list(bees: &Tag) -> Vec<Self> {
+        let whole = |t: &Tag, k: &str, or: i32| t.get(k).and_then(crate::script::snbt::number).map_or(or, |n| n as i32);
+        crate::script::snbt::entries(bees).iter().filter_map(|t| Some(Self { bee: t.get("entity_data")?.clone(), ticks: whole(t, "ticks_in_hive", 0), least: whole(t, "min_ticks_in_hive", 600) })).take(3).collect()
+    }
+
+    pub fn tag(all: &[Self]) -> Tag {
+        Tag::List(all.iter().map(|o| crate::nbt::compound([("entity_data", o.bee.clone()), ("ticks_in_hive", Tag::Int(o.ticks)), ("min_ticks_in_hive", Tag::Int(o.least))])).collect())
+    }
+}
+
 impl BlockEntities {
+    fn hives(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Vec<Occupant>>> {
+        self.hives.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The bees in the hive at `pos`.
+    pub fn bees(&self, pos: Pos) -> Vec<Occupant> {
+        self.hives().get(&pos).cloned().unwrap_or_default()
+    }
+
+    pub fn bees_in(&self, pos: Pos) -> usize {
+        self.hives().get(&pos).map_or(0, Vec::len)
+    }
+
+    pub fn set_bees(&self, pos: Pos, bees: Vec<Occupant>) {
+        if bees.is_empty() {
+            self.hives().remove(&pos);
+        } else {
+            self.hives().insert(pos, bees);
+        }
+        self.changed(pos);
+    }
+
+    /// Another tick for the bees in every hive `near` says is in memory: where those hives are,
+    /// and whether any of its bees has been in long enough.
+    pub fn tick_hives(&self, near: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
+        let mut out = Vec::new();
+        for (pos, bees) in self.hives().iter_mut().filter(|(p, _)| near(**p)) {
+            bees.iter_mut().for_each(|b| b.ticks = b.ticks.saturating_add(1));
+            out.push((*pos, bees.iter().any(|b| b.ticks > b.least)));
+        }
+        out
+    }
+
     /// Notes that what is at `pos` changed: the file is written again, and its chunk is
     /// saved with the world.
     fn changed(&self, pos: Pos) {
@@ -519,6 +583,16 @@ impl BlockEntities {
         self.marks().get(&pos).copied()
     }
 
+    /// The slots switched off in a crafter, by bit: only empty ones can be.
+    pub fn switched_off(&self, pos: Pos) -> i32 {
+        let off = self.mark(pos).unwrap_or(0);
+        if off == 0 {
+            return 0;
+        }
+        let filled = self.chest(pos).unwrap_or_default().iter().enumerate().filter(|(_, s)| crate::container::item_of(s).is_some()).fold(0, |all, (i, _)| all | 1 << i);
+        off & !filled
+    }
+
     pub fn set_mark(&self, pos: Pos, mark: i32) {
         self.marks().insert(pos, mark);
         self.changed(pos);
@@ -536,13 +610,13 @@ impl BlockEntities {
 
     /// Whether anything is kept for the block at `pos`.
     pub fn knows(&self, pos: Pos) -> bool {
-        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos)
+        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos) || self.hives().contains_key(&pos)
     }
 
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
     /// item carries (`data`, as the game would save it with the block). False for other blocks.
     pub fn put(&self, pos: Pos, block: &str, data: Vec<(String, Tag)>) -> bool {
-        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | STATUE_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE)) else { return false };
+        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | STATUE_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE) || crate::mapmaker::is_ours(block)) else { return false };
         self.remove(pos);
         let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", KINDS[kind as usize]))), ("x".to_owned(), Tag::Int(pos.0)), ("y".to_owned(), Tag::Int(pos.1)), ("z".to_owned(), Tag::Int(pos.2))];
         tag.extend(data);
@@ -561,6 +635,17 @@ impl BlockEntities {
     /// What a banner, head or pot at `pos` shows.
     pub fn shown(&self, pos: Pos) -> Option<Shown> {
         self.shown_all().get(&pos).cloned()
+    }
+
+    /// Every block of one of these kinds, with what it shows.
+    pub fn shown_of(&self, kind: i32) -> Vec<(Pos, Shown)> {
+        self.shown_all().iter().filter(|(_, s)| s.kind == kind).map(|(p, s)| (*p, s.clone())).collect()
+    }
+
+    /// Has the block at `pos` show something else.
+    pub fn set_shown(&self, pos: Pos, shown: Shown) {
+        self.shown_all().insert(pos, shown);
+        self.changed(pos);
     }
 
     /// What kind of these the block at `pos` was when it was put down.
@@ -797,7 +882,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some() | self.labels().remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some() | self.labels().remove(&pos).is_some() | self.hives().remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -870,6 +955,7 @@ impl BlockEntities {
             tag.push(("Items".to_owned(), items(stacks)));
             let mark = self.mark(*pos).unwrap_or(0);
             if id == "crafter" {
+                let mark = stacks.iter().enumerate().filter(|(_, s)| crate::container::item_of(s).is_some()).fold(mark, |all, (i, _)| all & !(1 << i));
                 tag.push(("disabled_slots".to_owned(), Tag::IntArray((0..9).filter(|i| mark & 1 << i != 0).collect())));
             } else if id == "brewing_stand" {
                 let stand = crate::brewing::Stand::from_mark(mark);
@@ -901,6 +987,11 @@ impl BlockEntities {
             if shown.kind == POT_TYPE {
                 tag.extend(lone(pos).map(|i| ("item".to_owned(), i)));
             }
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, bees) in self.hives().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head("beehive", *pos);
+            tag.push(("bees".to_owned(), Occupant::tag(bees)));
             out.push(Tag::Compound(tag));
         }
         for (pos, fire) in self.campfires().iter().filter(|(p, _)| inside(p)) {
@@ -1044,6 +1135,17 @@ impl BlockEntities {
                     let data = keeps.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind, data });
                 }
+                n if crate::mapmaker::is_ours(n) => {
+                    let Some(kind) = kind_number(n) else { continue };
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
+                }
+                "beehive" => {
+                    let bees = tag.get("bees").map(Occupant::list).unwrap_or_default();
+                    if bees.is_empty() {
+                        continue;
+                    }
+                    self.hives().insert(pos, bees);
+                }
                 "campfire" => {
                     let items: [Vec<u8>; 4] = stacks(4).try_into().unwrap_or_default();
                     let times = |k: &str| -> [i32; 4] {
@@ -1149,6 +1251,11 @@ impl BlockEntities {
                 this.campfires().insert(pos, Campfire { items: std::array::from_fn(|i| from_hex(entry[3][i].as_str().unwrap_or(""))), cooked: std::array::from_fn(|i| time(4, i)), takes: std::array::from_fn(|i| time(5, i)) });
             }
         }
+        for entry in root.get("hives").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(pos), Some(Ok(bees))) = (place(entry), entry[3].as_str().map(crate::script::snbt::parse)) {
+                this.hives().insert(pos, Occupant::list(&bees));
+            }
+        }
         for entry in root.get("marks").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(pos), Some(mark)) = (place(entry), entry[3].as_i64()) {
                 this.marks().insert(pos, mark as i32);
@@ -1191,8 +1298,9 @@ impl BlockEntities {
         let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
+        let hives: Vec<Value> = self.hives().iter().map(|((x, y, z), bees)| json!([x, y, z, crate::script::snbt::print(&Occupant::tag(bees))])).collect();
         let marks: Vec<Value> = self.marks().iter().map(|((x, y, z), m)| json!([x, y, z, m])).collect();
-        let text = serde_json::to_string(&json!({ "marks": marks, "labels": self.labels().iter().map(|((x, y, z), all)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(all.clone()))])).collect::<Vec<_>>(), "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "marks": marks, "hives": hives, "labels": self.labels().iter().map(|((x, y, z), all)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(all.clone()))])).collect::<Vec<_>>(), "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

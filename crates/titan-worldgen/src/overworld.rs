@@ -1874,6 +1874,24 @@ mod tests {
         let palette = world.palette();
         let frames = world.finished_chunk(-7, -112).iter().chain(world.finished_chunk(-6, -112).iter()).filter(|id| palette.name(**id).starts_with("end_portal_frame")).count();
         assert_eq!(frames, 12, "the portal room's frame is whole");
+        // Each frame looks in at the middle of the ring, or eyes would never open it.
+        let mut placed = Vec::new();
+        for cx in [-7, -6] {
+            for (i, id) in world.finished_chunk(cx, -112).iter().enumerate() {
+                let name = palette.name(*id);
+                if name.starts_with("end_portal_frame") {
+                    let (x, z) = (cx * 16 + (i as i32 / tall()) % 16, -112 * 16 + i as i32 / tall() / 16);
+                    let facing = name.split("facing=").nth(1).and_then(|f| f.split([',', ']']).next()).unwrap_or("").to_owned();
+                    placed.push((x, z, facing));
+                }
+            }
+        }
+        let middle = (placed.iter().map(|p| p.0).sum::<i32>() as f32 / 12.0, placed.iter().map(|p| p.1).sum::<i32>() as f32 / 12.0);
+        for (x, z, facing) in &placed {
+            let (dx, dz) = (middle.0 - *x as f32, middle.1 - *z as f32);
+            let inward = if dx.abs() > dz.abs() { if dx > 0.0 { "east" } else { "west" } } else if dz > 0.0 { "south" } else { "north" };
+            assert_eq!(facing, inward, "the frame at {x} {z} of the ring round {middle:?}: {placed:?}");
+        }
     }
 
     /// Mineshafts are laid out as the game lays them out, and dug through the stone.

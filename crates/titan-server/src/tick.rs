@@ -199,6 +199,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
+        shared.trials.tick(shared);
         lap.mark("redstone");
         shared.keep.load(shared);
         shared.vehicles.tick(shared);

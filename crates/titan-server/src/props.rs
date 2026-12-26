@@ -1675,10 +1675,15 @@ impl Props {
     }
 
     /// What a middle click on one picks.
-    pub fn picked(&self, id: i32) -> Option<i32> {
+    pub fn picked(&self, id: i32) -> Option<crate::menu::Stack> {
         let list = self.list();
         let p = list.all.get(&id)?;
-        crate::container::item_of(&stack_of(get(&p.nbt, "Item").or_else(|| get(&p.nbt, "item")))).or_else(|| crate::drops::item_named(p.kind.name()))
+        let shown = crate::menu::Stack::from_raw(&stack_of(get(&p.nbt, "Item").or_else(|| get(&p.nbt, "item"))));
+        if !shown.is_empty() {
+            return Some(shown);
+        }
+        // (A knot gives its lead.)
+        crate::drops::item_named(p.kind.name()).or_else(|| (p.kind.name() == "leash_knot").then(|| crate::drops::item_named("lead")).flatten()).map(|item| crate::menu::Stack::new(item, 1))
     }
 
     // ---- time ----

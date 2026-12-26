@@ -357,7 +357,7 @@ impl Builder<'_> {
 }
 
 /// The pieces of a stronghold starting in a chunk, moved down under the sea.
-pub fn layout(seed: i64, chunk_x: i32, chunk_z: i32, bottom: i32) -> Vec<Laid> {
+pub fn layout(seed: i64, chunk_x: i32, chunk_z: i32, bottom: i32, sea_level: i32) -> Vec<Laid> {
     let mut tries = 0i64;
     loop {
         let mut random = crate::structure::large_feature_random(seed.wrapping_add(tries), chunk_x, chunk_z);
@@ -392,7 +392,7 @@ pub fn layout(seed: i64, chunk_x: i32, chunk_z: i32, bottom: i32) -> Vec<Laid> {
                 whole[i + 3] = whole[i + 3].max(piece.bounds[i + 3]);
             }
         }
-        let highest = 63 - 10;
+        let highest = sea_level - 10;
         let mut top = whole[4] - whole[1] + 1 + bottom + 1;
         if top < highest {
             top += builder.random.next_int_bounded(highest - top);

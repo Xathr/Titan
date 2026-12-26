@@ -65,7 +65,7 @@ fn near(p: Pos, d: Pos) -> Pos {
 
 /// Whether fire at `pos` would have something to stand on.
 fn has_floor(shared: &Shared, pos: Pos) -> bool {
-    at(shared, near(pos, (0, -1, 0))).is_some_and(|s| crate::physics::sturdy(shared.world.blocks().name_of(s), s, (0, 1, 0)))
+    at(shared, near(pos, (0, -1, 0))).is_some_and(|s| crate::support::sturdy(s, (0, 1, 0)))
 }
 
 /// Whether something next to `pos` would burn.
@@ -335,6 +335,8 @@ mod tests {
         shared.edit_many(&wall);
         assert!(light(&shared, (2, -58, 4)), "it clings to the wall");
         assert_eq!(blocks.property(shared.world.block_at(2, -58, 4).unwrap(), "south"), Some("true"));
+        // (One flame alone now and then dies before anything catches; three never all do.)
+        assert!(light(&shared, (0, -58, 4)) && light(&shared, (4, -58, 4)));
         assert!(light(&shared, (20, -60, 5)));
         for now in 1..20_000 {
             shared.advance_world();

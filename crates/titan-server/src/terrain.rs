@@ -37,12 +37,15 @@ pub enum Kind {
     Pack(u8),
     /// A data pack's flat world of this number.
     Layers(u8),
+    /// The game's own flat world: grass on dirt on bedrock, with villages and strongholds.
+    Superflat,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Flat => "flat",
+            Self::Superflat => "superflat",
             Self::Terrain => "terrain",
             Self::Vanilla => "vanilla",
             Self::Nether => "nether",
@@ -61,7 +64,7 @@ impl Kind {
 
     /// Made by the game's own generator: its overworlds, the nether and the end.
     pub fn is_generated(self) -> bool {
-        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End | Self::Pack(_))
+        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End | Self::Pack(_) | Self::Superflat)
     }
 
     /// The same layers everywhere.
@@ -86,6 +89,7 @@ impl Kind {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "flat" => Some(Self::Flat),
+            "superflat" => Some(Self::Superflat),
             "terrain" => Some(Self::Terrain),
             "vanilla" => Some(Self::Vanilla),
             "nether" => Some(Self::Nether),
@@ -210,13 +214,13 @@ pub struct Made {
     pub blocks: Vec<((i32, i32, i32), u16)>,
     pub loot: Vec<((i32, i32, i32), String)>,
     pub creatures: Vec<((i32, i32, i32), String)>,
+    /// The connectors of the pieces put together, which are no longer among the blocks.
+    pub jigsaws: Vec<titan_worldgen::templates::Jigsaw>,
 }
 
 /// Why nothing could be placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unplaced {
-    /// The world is not made by the game's generator.
-    NoWorld,
     /// There is nothing of that name.
     Unknown,
     /// It does not go there.
@@ -227,12 +231,60 @@ pub enum Unplaced {
 /// A chunk's blocks in the generator's numbers, with its biomes and heights.
 type Land = (Vec<u16>, std::sync::Arc<Vec<[u16; 64]>>, titan_worldgen::feature::Heights);
 
+/// The ground of a world the game's generator did not make, for what is built on it.
+struct Ground<'a> {
+    made: &'a titan_worldgen::overworld::Overworld,
+    /// The highest block of a column.
+    top: &'a dyn Fn(i32, i32) -> i32,
+}
+
+impl titan_worldgen::structure::Land for Ground<'_> {
+    fn top_y(&self, x: i32, z: i32) -> i32 {
+        (self.top)(x, z)
+    }
+
+    fn floor_y(&self, x: i32, z: i32) -> i32 {
+        (self.top)(x, z)
+    }
+
+    fn heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        std::array::from_fn(|i| (self.top)(chunk_x * 16 + (i as i32 & 15), chunk_z * 16 + (i as i32 >> 4)))
+    }
+
+    fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        self.heights(chunk_x, chunk_z)
+    }
+
+    fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32 {
+        (self.top)(x, z).min(y)
+    }
+
+    fn bare_column(&self, x: i32, z: i32) -> Vec<u8> {
+        let (top, (low, high)) = ((self.top)(x, z), self.level());
+        (low..high).map(|y| if y <= top { 2 } else { 0 }).collect()
+    }
+
+    fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.made.biome(x, y, z)
+    }
+
+    fn noise_biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.made.noise_biome(x, y, z)
+    }
+
+    fn level(&self) -> (i32, i32) {
+        self.made.level()
+    }
+}
+
 impl Vanilla {
     /// Places a feature, a structure or a template in the world as it is (`sections` gives
     /// a chunk's blocks, where it is loaded).
-    fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
+    fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>, top: Option<&dyn Fn(i32, i32) -> i32>) -> Result<Made, Unplaced> {
         use titan_worldgen::feature::{ChunkInput, Region};
         let made = &self.overworld;
+        let own = top.map(|top| Ground { made, top });
+        let ground: &dyn titan_worldgen::structure::Land = own.as_ref().map_or(&**made, |g| g);
         let decorator = made.decorator();
         let flags = decorator.flags();
         let palette = made.palette();
@@ -322,8 +374,8 @@ impl Vanilla {
                 out.blocks = put.into_iter().collect();
                 return Ok(out);
             }
-            Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, &**made),
-            Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, &**made),
+            Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, ground),
+            Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, ground),
         };
         let start = start.map_err(|_| Unplaced::Unknown)?.ok_or(Unplaced::NoRoom)?;
         let edge = |i: usize, most: bool| { let all = start.pieces.iter().map(|p| p.bounds[i]); if most { all.max() } else { all.min() }.unwrap_or(0) >> 4 };
@@ -340,6 +392,9 @@ impl Vanilla {
             }
         }
         out.blocks = put.into_iter().collect();
+        if matches!(what, Request::Jigsaw { .. }) {
+            out.jigsaws = start.pieces.iter().filter_map(|p| p.pool.as_ref()).flat_map(|p| p.element.connectors(p.position, p.rotation)).collect();
+        }
         Ok(out)
     }
 }
@@ -433,6 +488,12 @@ impl Vanilla {
         let usual = |data: &titan_worldgen::density::Data| match kind {
             Kind::Nether => titan_worldgen::overworld::Overworld::nether(data, seed as i64),
             Kind::End => titan_worldgen::overworld::Overworld::end(data, seed as i64),
+            Kind::Superflat => {
+                // (`FlatLevelGeneratorSettings.getDefault`.)
+                let named = |all: &[&str]| all.iter().map(|n| format!("minecraft:{n}")).collect::<Vec<_>>();
+                let flat = titan_worldgen::overworld::Flat { layers: named(&["bedrock", "dirt", "grass_block"]).into_iter().zip([1, 2, 1]).collect(), biome: "plains".to_owned(), structures: Some(named(&["strongholds", "villages"])), features: false, lakes: false };
+                titan_worldgen::overworld::Overworld::flat(data, seed as i64, &flat, (-64, 319))
+            }
             _ => titan_worldgen::overworld::Overworld::with_settings(data, seed as i64, std::sync::Arc::new(titan_worldgen::biome::BiomeTable::load()), kind.settings()),
         };
         let overworld = Box::new(crate::land::generator(kind, &data, seed as i64).unwrap_or_else(|| usual(&data)));
@@ -751,7 +812,13 @@ impl Generator {
 
     /// What `/place` would put at a spot (see [`Vanilla::place`]).
     pub fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
-        self.vanilla().ok_or(Unplaced::NoWorld)?.place(what, at, seed, sections)
+        if let Some(made) = self.vanilla() {
+            return made.place(what, at, seed, sections, None);
+        }
+        // A flat world has no use for the game's generator but this: it is made for the
+        // occasion and kept no longer.
+        let made = Vanilla::new(self.seed, &WorldBlocks::load(), Kind::Vanilla);
+        made.place(what, at, seed, sections, Some(&|x, z| low_y() + i32::from(self.column_top(x, z)) - 1))
     }
 
     /// The biome of every block of a chunk, as registry IDs: for each of the 24
@@ -761,7 +828,7 @@ impl Generator {
             Kind::Flat => [self.flat_biome; 256],
             Kind::Layers(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
@@ -776,7 +843,7 @@ impl Generator {
             Kind::Flat => (FLOOR - low_y() + 4) as u16,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
             Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 let ground = vanilla.overworld.surface_estimate(x, z);
                 (ground.max(vanilla.overworld.sea_level() - 1) - low_y() + 1).clamp(1, tall()) as u16
@@ -817,7 +884,7 @@ impl Generator {
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat => (0.5, f64::from(FLOOR + 4), 0.5),
-            Kind::Pack(_) => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
+            Kind::Pack(_) | Kind::Superflat => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
             Kind::Layers(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
@@ -862,7 +929,7 @@ impl Generator {
             Kind::Flat => self.flat(),
             Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => self.vanilla().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
     }
 
@@ -1306,6 +1373,24 @@ mod tests {
         let (surface, above) = top_blocks(snowy.expect("a snowy place exists"));
         assert_eq!(surface, g.p.grass_snowy, "snowy grass");
         assert_eq!(above, g.p.snow_layer, "with a layer of snow on it");
+    }
+
+    #[test]
+    fn the_games_flat_world_has_its_layers_and_its_villages() {
+        let blocks = WorldBlocks::load();
+        let g = Generator::new(Kind::Superflat, 7, &blocks, 0);
+        let name = |sections: &[Section], y: i32| blocks.name_of(sections[((y - low_y()) >> 4) as usize].get((((y & 15) << 8) | (5 << 4) | 5) as usize));
+        let plain = g.chunk(0, 0);
+        assert_eq!([-64, -63, -62, -61].map(|y| name(&plain, y)), ["bedrock", "dirt", "dirt", "grass_block"]);
+        assert_eq!(g.spawn_point().1, -60.0);
+        assert!(crate::land::is_flat(Kind::Superflat) && Kind::parse("superflat") == Some(Kind::Superflat));
+        // Somewhere near there is a village, which stands on the grass.
+        let (x, z) = g.vanilla().unwrap().overworld.nearest_structure("village", 0, 0, 1600).expect("a village");
+        let built = (-2..=2).flat_map(|dx| (-2..=2).map(move |dz| (dx, dz))).any(|(dx, dz)| {
+            let sections = g.chunk((x >> 4) + dx, (z >> 4) + dz);
+            (0..SECTION_VOLUME).any(|i| sections[0].get(i) != 0 && i >> 8 > 4)
+        });
+        assert!(built, "nothing stands at the village at {x} {z}");
     }
 
     #[test]

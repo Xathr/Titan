@@ -17,6 +17,8 @@ pub const SIZE: (f64, f64) = (0.98, 0.7);
 const SHOWN: u8 = 11;
 const OFFSET: u8 = 12;
 const OWN: u8 = 13;
+/// The number of a text with looks among the game's data types.
+const COMPONENT: i32 = 5;
 const USUAL_OFFSET: i32 = 6;
 
 type Step = (i32, i32, i32);
@@ -331,6 +333,37 @@ impl Vehicle {
         }
     }
 
+    // ---- a command block ----
+
+    /// Sets the command it runs, from the screen their game opens for it.
+    pub(super) fn command(&mut self, shared: &Shared, command: &str, track: bool) {
+        self.cart.command = command.to_owned();
+        crate::script::snbt::put(&mut self.cart.own, "TrackOutput", Tag::Byte(i8::from(track)));
+        if !track {
+            self.cart.own.retain(|(k, _)| k != "LastOutput");
+        }
+        self.show_command(shared);
+    }
+
+    /// What its command came to: how often it worked, and what it had to say.
+    pub(super) fn commanded(&mut self, shared: &Shared, success: i32, said: Option<Tag>) {
+        self.cart.success = success;
+        let tracks = self.cart.own.iter().find(|(k, _)| k == "TrackOutput").is_none_or(|(_, v)| v.as_int() != Some(0));
+        if let Some(said) = said.filter(|_| tracks) {
+            crate::script::snbt::put(&mut self.cart.own, "LastOutput", said);
+            self.show_command(shared);
+        }
+    }
+
+    fn show_command(&self, shared: &Shared) {
+        let mut out = Vec::new();
+        self.looks_running(&mut out);
+        if self.cart.command.is_empty() {
+            out.push(DataEntry::Raw(OWN, things::serial::TEXT, vec![0]));
+        }
+        self.tell_data(shared, out);
+    }
+
     // ---- a furnace ----
 
     fn burn(&mut self, shared: &Shared) {
@@ -423,6 +456,8 @@ impl Vehicle {
             let mut text = Vec::new();
             titan_protocol::WriteExt::write_string(&mut text, &self.cart.command);
             out.push(DataEntry::Raw(OWN, things::serial::TEXT, text));
+            let said = self.cart.own.iter().find(|(k, _)| k == "LastOutput").map_or_else(|| Tag::String(String::new()), |(_, v)| v.clone());
+            out.push(DataEntry::Raw(OWN + 1, COMPONENT, crate::nbt::write_network(&said)));
         }
     }
 

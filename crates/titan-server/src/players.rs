@@ -291,6 +291,8 @@ impl Look {
 
 struct Member {
     name: String,
+    /// Whose eyes a spectator sees through, by entity id.
+    camera: Option<i32>,
     game_mode: i32,
     entity_id: i32,
     /// True once the player is in the world and visible to others.
@@ -336,6 +338,7 @@ struct Member {
     bed: Option<(f64, f64, f64)>,
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
+    seen_credits: bool,
     /// The dimension that spot is in.
     bed_dim: u8,
     /// Where they last died.
@@ -456,7 +459,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -1079,6 +1082,22 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
+    /// Whose eyes somebody sees through, if not their own.
+    pub fn camera_of(&self, uuid: Uuid) -> Option<i32> {
+        self.members().get(&uuid)?.camera
+    }
+
+    /// Has a spectator see through somebody's eyes, or their own again.
+    pub fn look_through(&self, uuid: Uuid, whose: Option<i32>) {
+        let own = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            m.camera = whose;
+            m.entity_id
+        };
+        self.send_to(own, frame(&titan_protocol::packets::play::SetCamera { entity_id: whose.unwrap_or(own) }));
+    }
+
     /// Gives a player experience points; their connection tells them. (What they have that
     /// mends with it takes its share first: `powers::award_xp`.)
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
@@ -1338,6 +1357,22 @@ impl Players {
         Some(real)
     }
 
+    /// Lifts those sunk in the top of a block that has grown a little on to it, still moving as they were.
+    pub fn lift_onto(&self, block: (i32, i32, i32)) {
+        let mut lifted = Vec::new();
+        for m in self.members().values_mut().filter(|m| self.sees(m) && m.announced && m.game_mode != 3) {
+            if crate::physics::in_top((m.motion.x, m.motion.y, m.motion.z), 0.3, block) {
+                let by = f64::from(block.1 + 1) - m.motion.y;
+                m.motion.y += by;
+                m.put = true;
+                lifted.push((m.entity_id, by));
+            }
+        }
+        for (id, by) in lifted {
+            self.send_to(id, frame(&titan_protocol::packets::play::NudgePlayer { teleport_id: 901, up: by }));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.members().is_empty()
     }
@@ -1464,6 +1499,7 @@ impl Players {
         let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
         let mut spawn_forced = false;
+        let mut seen_credits = false;
         let mut bed_dim = 0;
         let mut died = None;
         let mut saved_dim = 0;
@@ -1494,6 +1530,7 @@ impl Players {
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
+            seen_credits = data.seen_credits;
             bed_dim = data.bed_dim;
             died = data.died;
             saved_dim = data.dim;
@@ -1504,6 +1541,7 @@ impl Players {
         members.insert(
             uuid,
             Member {
+                camera: None,
                 name: name.to_owned(),
                 game_mode,
                 entity_id,
@@ -1531,6 +1569,7 @@ impl Players {
                 slots_changed: Vec::new(),
                 bed,
                 spawn_forced,
+                seen_credits,
                 bed_dim,
                 died,
                 dig: None,
@@ -1713,6 +1752,11 @@ impl PlayerSlot<'_> {
         self.players.attribute(self.uuid, name)
     }
 
+    /// Whose eyes they see through, if not their own.
+    pub fn camera(&self) -> Option<i32> {
+        self.players.camera_of(self.uuid)
+    }
+
     /// Whether a block is in their reach.
     pub fn reaches(&self, block: (i32, i32, i32)) -> bool {
         crate::building::within_reach(self.position(), block, self.attribute("block_interaction_range") - 4.5)
@@ -1867,6 +1911,17 @@ impl PlayerSlot<'_> {
     }
 
     /// Whether the spot they come back to was set by `/spawnpoint`, so no bed need be there.
+    /// Whether they have seen the credits.
+    pub fn seen_credits(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.seen_credits)
+    }
+
+    pub fn see_credits(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.seen_credits = true;
+        }
+    }
+
     pub fn spawn_forced(&self) -> bool {
         self.players.members().get(&self.uuid).is_some_and(|m| m.spawn_forced)
     }
@@ -1996,36 +2051,49 @@ impl PlayerSlot<'_> {
         self.record_stack(45, &a);
     }
 
-    /// A middle click on something that gives `item`: selects it if it is in the
-    /// hotbar, brings it there from the bag, or (in creative) makes one. Returns
+    /// A middle click on something that gives `wanted`: selects a stack just like it if it is in
+    /// the hotbar, brings it there from the bag, or (in creative) makes one. Returns
     /// the inventory slots that changed (0 to 8 the hotbar, 9 to 35 the bag) with
     /// their new stacks, for the client.
-    pub fn pick_item(&self, item: i32) -> Vec<(u8, Vec<u8>)> {
-        let inventory = self.inventory().unwrap_or_else(|| vec![vec![0]; 46]);
-        let holds = |slot: usize| crate::container::item_of(&inventory[slot]) == Some(item);
+    pub fn pick_item(&self, wanted: &crate::menu::Stack) -> Vec<(u8, Vec<u8>)> {
+        let inventory: Vec<_> = self.inventory().unwrap_or_else(|| vec![vec![0]; 46]).iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
+        let like = wanted.data.iter().all(|b| *b == 0);
+        let holds = |slot: usize| !inventory[slot].is_empty() && inventory[slot].item == wanted.item && (inventory[slot].data == wanted.data || like && inventory[slot].data.iter().all(|b| *b == 0));
         let selected = self.selected_hotbar();
         if let Some(found) = (36..=44).find(|s| holds(*s)) {
             self.select_hotbar((found - 36) as u8);
             return Vec::new();
         }
-        // Where it goes: the hand if it is empty, else the first empty hotbar slot, else the hand.
-        let empty = |slot: usize| crate::container::item_of(&inventory[slot]).is_none();
-        let target = if empty(36 + usize::from(selected)) { selected } else { (0..9u8).find(|i| empty(36 + usize::from(*i))).unwrap_or(selected) };
-        let hand = 36 + usize::from(target);
+        // Where it goes: the first empty hotbar slot from the hand on, else the first with
+        // nothing enchanted in it.
+        let from_hand = || (0..9u8).map(|i| (selected + i) % 9);
+        let at = |i: u8| &inventory[36 + usize::from(i)];
+        let target = from_hand().find(|i| at(*i).is_empty()).or_else(|| from_hand().find(|i| crate::enchant::on(at(*i)).is_empty())).unwrap_or(selected);
+        let there = at(target).to_raw();
+        let hand = 36 + i16::from(target);
         if let Some(found) = (9..=35).find(|s| holds(*s)) {
-            let (a, b) = (inventory[found].clone(), inventory[hand].clone());
-            self.record_stack(hand as i16, &a);
-            self.record_stack(found as i16, &b);
+            let brought = inventory[found].to_raw();
+            self.record_stack(hand, &brought);
+            self.record_stack(found as i16, &there);
             self.select_hotbar(target);
-            return vec![(target, a), (found as u8, b)];
+            return vec![(target, brought), (found as u8, there)];
         }
         if self.game_mode() != 1 {
             return Vec::new();
         }
-        let stack = crate::drops::stack_of(item, 1);
-        self.record_stack(hand as i16, &stack);
+        let mut changed = Vec::new();
+        // What was in the way goes in the bag, if there is room.
+        if !at(target).is_empty()
+            && let Some(free) = (9..=35).find(|s| inventory[*s].is_empty())
+        {
+            self.record_stack(free as i16, &there);
+            changed.push((free as u8, there));
+        }
+        let made = wanted.to_raw();
+        self.record_stack(hand, &made);
         self.select_hotbar(target);
-        vec![(target, stack)]
+        changed.push((target, made));
+        changed
     }
 
     /// The player began digging the block at `pos`.
@@ -2076,13 +2144,22 @@ impl PlayerSlot<'_> {
     /// Sets the player alight (or puts them out), for everyone to see, themselves included.
     pub fn set_burning(&self, burning: bool) {
         self.update_look(|look| look.burning = burning);
-        self.send_own_look();
+        // (Their own game shows the flames over the screen by this.)
+        self.send_own_flags();
+    }
+
+    /// Tells the player's own game whether they burn, are unseen, glow and so on.
+    fn send_own_flags(&self) {
+        let flags = self.players.members().get(&self.uuid).filter(|m| m.announced).map(|m| m.look.flags());
+        if let Some(flags) = flags {
+            self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries: vec![DataEntry::Flags(flags)] }));
+        }
     }
 
     /// Whether an effect hides the player, or outlines them, for everyone to see.
     pub fn set_veiled(&self, veiled: bool, glowing: bool) {
         self.update_look(|look| (look.veiled, look.glowing) = (veiled, glowing));
-        self.send_own_look();
+        self.send_own_flags();
     }
 
     /// The player's settings say which skin layers to show and which hand is main.
@@ -2384,6 +2461,22 @@ mod tests {
     }
 
     #[test]
+    fn a_burning_player_hears_of_it_themselves() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 7).unwrap();
+        a.announce();
+        let mut heard = players.subscribe();
+        for (burning, flags) in [(true, entity_data::ON_FIRE), (false, 0)] {
+            a.set_burning(burning);
+            let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
+            assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(flags)] }));
+        }
+        a.set_veiled(true, true);
+        let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
+        assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(entity_data::INVISIBLE | entity_data::GLOWING)] }));
+    }
+
+    #[test]
     fn dropping_and_swapping_hands_keep_the_inventory_in_step() {
         let players = Players::new(2);
         let a = players.reserve(id(1), "A", 1).unwrap();
@@ -2409,13 +2502,14 @@ mod tests {
         a.record_stack(38, &stack(7, 3)); // third hotbar slot
         a.record_stack(20, &stack(9, 5)); // in the bag
         // In the hotbar already: just select it.
-        assert!(a.pick_item(7).is_empty());
+        let pick = |item| a.pick_item(&crate::menu::Stack::new(item, 1));
+        assert!(pick(7).is_empty());
         assert_eq!(a.selected_hotbar(), 2);
-        // In the bag: it comes to the first empty hotbar slot, which becomes the hand.
-        assert_eq!(a.pick_item(9), vec![(0, stack(9, 5)), (20, vec![0])]);
-        assert_eq!((a.selected_hotbar(), a.held_item()), (0, Some(9)));
+        // In the bag: it comes to the next empty hotbar slot, which becomes the hand.
+        assert_eq!(pick(9), vec![(3, stack(9, 5)), (20, vec![0])]);
+        assert_eq!((a.selected_hotbar(), a.held_item()), (3, Some(9)));
         // Not there at all: creative (the default mode here) makes one.
-        assert_eq!(a.pick_item(11), vec![(1, stack(11, 1))]);
+        assert_eq!(pick(11), vec![(4, stack(11, 1))]);
         assert_eq!(a.held_item(), Some(11));
     }
 

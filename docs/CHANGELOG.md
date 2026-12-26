@@ -2,6 +2,41 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Titan has a website: thetitanproject.dev.** The server and the proxy now ask it whether a newer release is out, and point there for downloads. Before, both went to pages only the author could open. The repository is public now as well, so the game's "Report Bug" button and the plugin library work for everyone. `/version` shows the address.
+- **Memory goes back down when the server empties.** Chunks that were waiting to be saved when the last player left stayed in memory afterwards, along with the world generator the save had woken up. They are now let go as soon as that save is done: in a test where a player flew about and left, the server went from 103 MB to 44 MB. On Windows, freed memory is now handed back to the system as well, which it never was before. On Linux, `/memory` also says how much is really in use and how much is only being held for reuse.
+- **Chunks keep up when you move fast.** Each time a player crossed into another chunk the server dropped the batch of chunks it was making for them and put the new ones at the back of the queue, so flying left you waiting in empty space. The nearest chunks are now always made next, a little ahead of you first, and work under way is no longer thrown away. Flying at 30 blocks a second, a player used to be in a chunk that had not arrived four fifths of the time; now it is about one tick in a hundred.
+- **The ender dragon's wings.** They beat about twelve times too fast, because players' games were never told how fast the dragon was flying. Its flight itself was already the game's.
+- **The end credits.** They roll the first time you leave the end through the exit portal, and you come home when they are over.
+- **Thrown eyes of ender fly smoothly.** They used to jump about in the sky, because players' games were told where the eye was twenty times a second and never how fast it was going.
+- **Throwing is acknowledged.** The server now answers each use of an item the way it answers a click on a block, as the game does.
+- **The `/test` command.** Game tests from data packs can be run by name (`/test run *`), from the test blocks standing near you, or only those that failed last time. Tests are laid out in rows, run batch by batch in the weather, time, difficulty and game rules they ask for, and everything is put back afterwards. `/test create`, `locate`, `pos`, `verify`, `stop` and the reset and clear commands are there too.
+- **A flat world like the game's.** `world_type = "superflat"` makes the game's own flat world, with villages and strongholds. `"flat"` stays as it was, bare.
+- **Dungeons and outposts keep their details in saved chunks.** A spawner, banner or decorated pot that came with the land is now written into its chunk, so the world still has them when it is opened in the game or in Paper.
+- **Command blocks on 1.8.** Saving a repeating or chain command block from a 1.8 client no longer turns it into an ordinary one.
+- **Sea level in data packs.** Mineshafts and strongholds go by the sea level a pack sets, not the game's usual 63.
+- **Structure blocks.** Operators in creative can save, load and measure structures with the game's own screens, turned, mirrored or with only part of their blocks. Structures are saved in the world's `generated` folder, as in the game, and redstone sets the blocks off.
+- **Jigsaw blocks.** They keep their settings, point the way they are put down and build from their pool, in flat worlds too. `/place` now works in flat worlds as well.
+- **Test blocks.** Test blocks and test instance blocks work, and tests from data packs can be run from the block. The `/test` command is not there yet.
+- **Minecarts with a command block** can be edited on their own screen, which also shows what the last command said.
+- **Game rules on the game's own screen.** Operators can see and change them there.
+- **Spectators** can click on a creature or player to see through its eyes, go along with it, and sneak to stop.
+- **Command blocks and structure blocks from older versions.** Players on 1.12.2 and older can now edit command blocks, minecarts with a command block and (from 1.9) structure blocks. What they typed was thrown away before.
+- **Command blocks carry redstone power** on to what is next to them, as other solid blocks do.
+- **What holds blocks up.** Every block that needs something to stand on or hang from now follows the game's own rules for what will hold it, and drops when that goes, whatever took it: a player, an explosion, a piston or a command. This covers torches, rails, doors, plants, bells, signs, lanterns, carpets and the rest. Vines and lichen lose only the side that has nothing behind it.
+- **Scaffolding.** It reaches six blocks out from what holds it up, and falls when it is further than that.
+- **Pale hanging moss and other growths.** Hanging moss, kelp, the vines of the Nether and dripleaf change shape at the end when they are cut or grow.
+- **Middle-click.** Picking a block or a creature gives the item the game gives, and holding Ctrl in creative takes what is inside it along.
+- **Copper golem statues keep their names**, and a crafter's switched-off slots are kept to slots that are empty.
+- **One writer to a sign.** A sign somebody is writing on can't be opened by anyone else until they are done.
+- **Doors and tall plants in creative** no longer leave an item behind when their upper half is broken.
+- **Bees belong to their hive.** Bees inside a hive or nest used to be forgotten when the server stopped. They are now kept with the hive, go along in its item when it is taken with silk touch, and come back out when it is put down. Nests start with their bees inside, bees without a hive look for one, robbing or breaking a hive sends its bees after you (not over a campfire), and fire drives them out.
+- **Creatures move as they do in the game.** Swimming and flying speeds were checked against the game for fish, guardians, axolotls, drowned, nautiluses, vexes, bats, ghasts and bees. Levitation lifts creatures and slow falling lets them down gently, and rabbits raid carrot fields.
+- **Totems and fox snacks.** A creature holding a totem of undying is saved by it. Foxes get the effects of what they eat, and chorus fruit whisks them away.
+- **Creatures remember more after a restart.** Effects, the note block an allay listens to, fed dolphins, and a bee's nectar, sting and hive are all kept.
+- **Lecterns with a book.** A lectern item that holds a book shows it when it is put down.
+- **Flames stay on your screen.** While you burn, your own game now shows the fire for as long as it lasts. The same goes for being invisible or glowing.
+- **Rabbits hop.** They ran flat out at several times the game's speed; now they hop and rest as they should. Frogs, axolotls and turtles on land, wardens, cats, camels, slimes and others also go at the game's own speeds.
+- **No more falling through trampled farmland.** Whoever stands on farmland that turns to dirt is lifted with it. As in the game, a short fall only sometimes tramples it, and heavier creatures can do it too.
 - **Parrots.** A tamed parrot flies after you and rides on your shoulder, one on each side, until you jump, swim, fly, sleep or are hurt. They are saved with you, and all parrots repeat the monsters they hear.
 - **Blocks that hurt.** Cactus, campfires, berry bushes and wither roses hurt creatures too, and wither roses now wither players.
 - **Shots that hit blocks.** Bells ring, big dripleaves tip and amethyst chimes when hit. Snowballs, eggs and ender pearls set off target blocks, and a trident breaks dripstone and icicles.

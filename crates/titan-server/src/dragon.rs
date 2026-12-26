@@ -386,6 +386,9 @@ impl Fight {
             }
         }
         shared.players.broadcast(frame(&EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw, pitch: 0.0, head_yaw: d.yaw, on_ground: false }));
+        // How fast it goes sets how fast its wings beat in players' games: never told, they beat
+        // as if it stood still, a dozen times too fast.
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: d.id, velocity: d.vel }));
         if d.fading > 0 {
             // It breaks up in bursts of light: big ones at the end.
             if d.fading % 10 == 0 {

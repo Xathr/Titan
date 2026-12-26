@@ -243,6 +243,12 @@ struct Expected {
 }
 
 impl Vehicles {
+    /// What a middle click on one picks.
+    pub fn picked(&self, id: i32) -> Option<i32> {
+        let kind = self.list().iter().find(|v| v.id == id)?.kind;
+        crate::drops::item_named(kind).or_else(|| crate::drops::item_named(item_of(kind)))
+    }
+
     pub fn list(&self) -> MutexGuard<'_, Vec<Vehicle>> {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -381,6 +387,14 @@ impl Vehicles {
     /// what is above it and items lying by it).
     pub fn hopper_carts(&self) -> Vec<HopperCart> {
         self.list().iter().filter(|v| v.kind == "hopper_minecart" && !v.cart.off).filter_map(|v| Some((v.pos, store_pos(v.store?)))).collect()
+    }
+
+    /// Sets the command of a minecart with a command block. False if it is none.
+    pub fn command(&self, shared: &Shared, id: i32, command: &str, track: bool) -> bool {
+        let mut list = self.list();
+        let Some(v) = list.iter_mut().find(|v| v.id == id && v.kind == "command_block_minecart") else { return false };
+        v.command(shared, command, track);
+        true
     }
 
     /// Whether a minecart is on a detector rail there; and what a comparator reads from it.
@@ -865,9 +879,9 @@ impl Vehicles {
             things::remove(shared, id);
         }
         for (id, at, yaw, command) in after.commands {
-            let success = crate::script::blocks::perform_cart(shared, at, yaw, &command);
+            let (success, said) = crate::script::blocks::perform_cart(shared, at, yaw, &command);
             if let Some(v) = self.list().iter_mut().find(|v| v.id == id) {
-                v.cart.success = success;
+                v.commanded(shared, success, said.map(crate::nbt::Tag::String));
             }
         }
     }

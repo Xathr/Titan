@@ -213,6 +213,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "advancement" => Spec::word_then(name, ["grant", "revoke"].into_iter().map(then).collect()),
             "recipe" => Spec::word_then(name, ["give", "take"].into_iter().map(then).collect()),
             "place" => Spec::word_then(name, ["feature", "jigsaw", "structure", "template"].into_iter().map(then).collect()),
+            "test" => Spec::word_then(
+                name,
+                ["run", "runmultiple", "verify", "locate", "create"].into_iter().map(then).chain(["runthese", "runclosest", "runthat", "runfailed", "clearall"].into_iter().map(|w| Spec::word(w, rest()))).chain(["resetclosest", "resetthese", "resetthat", "clearthat", "clearthese", "stop"].into_iter().map(simple)).chain([Spec::word("pos", vec![Spec::arg("var", ArgType::Word, vec![])])]).collect(),
+            ),
             "stopwatch" => Spec::word_then(name, ["create", "query", "restart", "remove"].into_iter().map(then).collect()),
             "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
             "item" => Spec::word_then(name, vec![then("replace")]),
@@ -226,10 +230,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 102] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience"];
+pub const NAMES: [&str; 103] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 81] = [
+const HELP: [(&str, &str, &str, &str); 82] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -268,6 +272,7 @@ const HELP: [(&str, &str, &str, &str); 81] = [
     ("World", "/clone <from> <to> <destination> [masked|filtered <block>] [force|move]", "copy a box of blocks, with what they hold", ""),
     ("World", "/fillbiome <from> <to> <biome> [replace <biome>]", "change the biome of a box", ""),
     ("World", "/place <feature|structure|jigsaw|template> <name> [x y z]", "put down a tree, a village... e.g. /place structure igloo", ""),
+    ("World", "/test <run|runthese|runclosest|runthat|runfailed|verify|locate|create|stop|...> [tests]", "run a data pack's game tests, e.g. /test run *", "/test clearall, /test resetthese, /test pos"),
     ("World", "/forceload <add|remove|query> [x z] [x z]", "keep chunks loaded with nobody near", ""),
     ("World", "/loot <give|insert|spawn|replace> ... <loot|kill|mine|fish> ...", "drop or give what a loot table gives", ""),
     ("Player", "/tag <targets> <add|remove|list> [tag]", "mark players and creatures, for selectors (@e[tag=...])", ""),
@@ -836,6 +841,38 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
 }
 
+/// Sets a game rule, and what goes with it. Gives its name and what it is now.
+pub fn set_rule<'a>(server: &crate::state::Shared, rule: &'a str, value: &str) -> Result<(&'a str, String), String> {
+    let now = server.rules.set(rule, value)?;
+    let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
+    // What the client shows itself follows at once.
+    let on = if now == "true" { 1.0 } else { 0.0 };
+    let event = |event: u8| server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event, value: on }));
+    match rule {
+        "immediate_respawn" => event(11),
+        "limited_crafting" => event(12),
+        "advance_time" => server.players.broadcast_everywhere(server.time_frame()),
+        _ => {}
+    }
+    Ok((rule, now))
+}
+
+/// An operator set a rule on the game's own screen: every operator is told.
+pub fn rule_chosen(server: &crate::state::Shared, by: &str, rule: &str, value: &str) {
+    match set_rule(server, rule, value) {
+        Ok((rule, now)) => {
+            tracing::info!("§7[{by}: set the game rule {rule} to {now}]");
+            let said = crate::players::frame(&titan_protocol::packets::play::SystemChatTranslated { key: "commands.gamerule.set".to_owned(), args: vec![titan_protocol::text::TextPart::Plain(rule.to_owned()), titan_protocol::text::TextPart::Plain(now)] });
+            for player in server.players.names().into_iter().filter(|n| crate::access::is_op(n)) {
+                if let Some((id, _)) = server.players.entity_of(&player) {
+                    server.players.send_to(id, said.clone());
+                }
+            }
+        }
+        Err(e) => tracing::warn!("{by} chose a game rule that cannot be: {e}"),
+    }
+}
+
 /// `/gamerule`: every rule and its value; `/gamerule <rule>`: one;
 /// `/gamerule <rule> <value>`: sets it.
 fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -862,21 +899,8 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 None => vec![format!("! No game rule called {rule}")],
             }
         }
-        [rule, value] => match rules.set(rule, value) {
-            Ok(now) => {
-                let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
-                // What the client shows itself follows at once.
-                if rule == "immediate_respawn" {
-                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 11, value: if now == "true" { 1.0 } else { 0.0 } }));
-                }
-                if rule == "limited_crafting" {
-                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 12, value: if now == "true" { 1.0 } else { 0.0 } }));
-                }
-                if rule == "advance_time" {
-                    server.players.broadcast_everywhere(server.time_frame());
-                }
-                vec![format!("Game rule {rule} is now set to: §a{now}§r")]
-            }
+        [rule, value] => match set_rule(server, rule, value) {
+            Ok((rule, now)) => vec![format!("Game rule {rule} is now set to: §a{now}§r")],
             Err(e) => vec![format!("! {e}")],
         },
         _ => vec!["! Usage: /gamerule [rule] [value]".to_owned()],
@@ -977,7 +1001,11 @@ fn format_bytes(bytes: u64) -> String {
 
 fn memory(ctx: &Context<'_>) -> Vec<String> {
     let mut lines = match crate::stats::process_memory() {
-        Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))],
+        Some((now, peak)) => {
+            let mut lines = vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))];
+            lines.extend(crate::stats::heap().map(|(used, free)| format!("Of that, holding something: §7{}§r; freed and waiting to be used again: §7{}§r", format_bytes(used), format_bytes(free))));
+            lines
+        }
         None => vec!["! Memory use cannot be read on this system.".to_owned()],
     };
     // What the world holds of it.
@@ -1005,6 +1033,7 @@ fn version(ctx: &Context<'_>) -> Vec<String> {
     let mut lines = vec![
         format!("# Titan {}", crate::updates::VERSION),
         format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
+        "§7Website:§r thetitanproject.dev".to_owned(),
     ];
     if let Some(server) = ctx.server {
         let config = &server.config;

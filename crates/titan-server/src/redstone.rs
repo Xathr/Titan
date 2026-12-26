@@ -69,6 +69,8 @@ enum Role {
     None,
     /// A whole solid block: it carries strong power on.
     Conductor,
+    /// A structure block or a test block: whole and solid too, but power does something to it.
+    MapMaker,
     Wire,
     Torch,
     WallTorch,
@@ -155,6 +157,7 @@ impl Role {
             "target" => Role::Target,
             n if n.ends_with("lightning_rod") => Role::Rod,
             n if crate::script::blocks::is_command_block(n) => Role::Command,
+            "structure_block" | "test_block" => Role::MapMaker,
             "sculk_sensor" | "calibrated_sculk_sensor" => Role::Sensor,
             // Whole, solid blocks carry power; light ones like glass and glowstone do not.
             _ if blocks.dampening(state) >= 15 && !matches!(name, "piston_head" | "moving_piston") => Role::Conductor,
@@ -276,7 +279,7 @@ impl<'a> View<'a> {
     }
 
     fn conductor(&self, p: Pos) -> bool {
-        matches!(self.role(p), Role::Conductor | Role::Jukebox)
+        matches!(self.role(p), Role::Conductor | Role::Jukebox | Role::Command | Role::MapMaker)
     }
 
     fn set(&self, p: Pos, changes: &[(&str, &str)]) -> bool {
@@ -374,7 +377,7 @@ impl<'a> View<'a> {
     /// The power reaching `p` from the block a step `d` from it.
     fn power_from(&self, p: Pos, d: Dir, wires: bool) -> u8 {
         let q = add(p, d);
-        if self.role(q) == Role::Jukebox && crate::blockuse::playing(self.shared, q) {
+        if self.role(q) == Role::Jukebox && crate::blockuse::playing(self.shared, q) || self.role(q) == Role::MapMaker && crate::mapmaker::gives_power(self.shared, q) {
             15
         } else if self.conductor(q) {
             self.strong_into(q, wires)
@@ -545,6 +548,7 @@ fn update(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     match v.role(p) {
         Role::Command => crate::script::blocks::power(shared, p, v.input(p) > 0),
+        Role::MapMaker => crate::mapmaker::power(shared, p, v.input(p) > 0),
         Role::Wire => {
             let (power, shape) = v.wire_wanted(p);
             let power = power.to_string();
@@ -926,7 +930,7 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
     };
     // A crafter tells how many of its slots are filled or switched off.
     if v.role(p) == Role::Crafter {
-        let off = entities.mark(p).unwrap_or(0);
+        let off = entities.switched_off(p);
         return Some(stacks.iter().enumerate().filter(|(i, s)| off & 1 << i != 0 || crate::container::item_of(s).is_some()).count() as u8);
     }
     Some(fullness(&stacks))
@@ -950,7 +954,7 @@ pub fn fullness(stacks: &[Vec<u8>]) -> u8 {
 /// Whether a block carries power on, as a whole solid one does.
 pub fn conducts(shared: &Shared, p: Pos) -> bool {
     let blocks = shared.world.blocks();
-    shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| matches!(Role::of(blocks, s), Role::Conductor | Role::Jukebox))
+    shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| matches!(Role::of(blocks, s), Role::Conductor | Role::Jukebox | Role::Command | Role::MapMaker))
 }
 
 /// What a block's state tells a comparator (`getAnalogOutputSignal`): a
@@ -1620,7 +1624,9 @@ mod tests {
         run(&shared, 3);
         assert_eq!(name(&shared, (1, U, 0)), "slime_block", "pulled back");
         assert_eq!(name(&shared, (1, U + 1, 0)), "stone");
-        // Two hooks with string between them.
+        // Two hooks with string between them, each on a block.
+        put(&shared, (9, Y, 0), "stone");
+        put(&shared, (15, Y, 0), "stone");
         put(&shared, (10, Y, 0), "tripwire_hook[attached=false,facing=east,powered=false]");
         for x in 11..14 {
             put(&shared, (x, Y, 0), "tripwire[attached=false,disarmed=false,east=false,north=false,powered=false,south=false,west=false]");

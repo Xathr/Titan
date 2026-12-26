@@ -267,7 +267,7 @@ impl Builder<'_> {
 /// in a chunk, and the height (of the chunk's middle, at the north edge) its
 /// biome is judged at. `surface` gives the first free height of the bare land
 /// in a column, which the badlands kind rises toward.
-pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool, bottom: i32, surface: &dyn Fn(i32, i32) -> i32) -> (Vec<Laid>, i32) {
+pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool, (bottom, sea_level): (i32, i32), surface: &dyn Fn(i32, i32) -> i32) -> (Vec<Laid>, i32) {
     random.next_double();
     let (west, north) = (chunk_x * 16 + 2, chunk_z * 16 + 2);
     let east = west + 7 + random.next_int_bounded(6);
@@ -283,15 +283,14 @@ pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool,
             whole[i + 3] = whole[i + 3].max(piece.bounds[i + 3]);
         }
     }
-    const SEA_LEVEL: i32 = 63;
     let dy = if mesa {
         let middle = (whole[0] + (whole[3] - whole[0] + 1) / 2, whole[1] + (whole[4] - whole[1] + 1) / 2, whole[2] + (whole[5] - whole[2] + 1) / 2);
         let height = surface(middle.0, middle.2);
-        let target = if height <= SEA_LEVEL { SEA_LEVEL } else { SEA_LEVEL + builder.random.next_int_bounded(height - SEA_LEVEL + 1) };
+        let target = if height <= sea_level { sea_level } else { sea_level + builder.random.next_int_bounded(height - sea_level + 1) };
         target - middle.1
     } else {
         // `moveBelowSeaLevel`: its top somewhere below ten under the sea, above the bottom of the world.
-        let highest = SEA_LEVEL - 10;
+        let highest = sea_level - 10;
         let mut top = whole[4] - whole[1] + 1 + bottom + 1;
         if top < highest {
             top += builder.random.next_int_bounded(highest - top);

@@ -2,7 +2,7 @@
 //! waxes copper and signs, dyes and ink colour a sign's writing, a compass follows a
 //! lodestone, a candle goes on a cake, a statue of a copper golem changes its pose.
 
-use titan_protocol::packets::play::{LevelEvent, OpenSignEditor, Sound, SystemChat, UseItemOn, sound_source};
+use titan_protocol::packets::play::{LevelEvent, Sound, SystemChat, UseItemOn, sound_source};
 
 use crate::blockentity::Sign;
 use crate::books::{hand_over, show_hand, take_one};
@@ -179,7 +179,8 @@ fn sign_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u
     let front = before_sign(shared, at, state, slot.position());
     let side = usize::from(!front);
     let written = if front { &sign.front } else { &sign.back }.iter().any(|l| !l.is_empty());
-    if slot.game_mode() < 2 && !sign.waxed {
+    let busy = crate::building::being_written(shared, slot, at);
+    if slot.game_mode() < 2 && !sign.waxed && !busy {
         let (change, sound): (Change, &str) = match held {
             "honeycomb" => (Box::new(|s| !std::mem::replace(&mut s.waxed, true)), "item.honeycomb.wax_on"),
             "glow_ink_sac" if written => (Box::new(move |s| !std::mem::replace(&mut s.glowing[side], true)), "item.glow_ink_sac.use"),
@@ -211,7 +212,9 @@ fn sign_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u
     if slot.game_mode() >= 2 {
         return false;
     }
-    shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: at, front }));
+    if !busy {
+        crate::building::write_on(shared, slot, at, front);
+    }
     true
 }
 

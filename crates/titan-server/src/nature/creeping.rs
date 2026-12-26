@@ -532,7 +532,7 @@ pub fn died(shared: &Shared, effects: &[crate::effects::Effect], at: Spot, heigh
             let p = add(cell(at), (chance(3) as i32 - 1, chance(3) as i32 - 1, chance(3) as i32 - 1));
             let under = add(p, SIDES[0]);
             let open = here.state(p).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some() || crate::building::replaceable(blocks.name_of(s)));
-            let firm = here.state(under).is_some_and(|s| !blocks.is_air(s) && crate::physics::sturdy(blocks.name_of(s), s, SIDES[1]));
+            let firm = here.state(under).is_some_and(|s| crate::support::sturdy(s, SIDES[1]));
             if left > 0 && open && firm {
                 here.set(p, here.plain("cobweb"));
                 event(shared, 3018, p, 0);

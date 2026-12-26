@@ -83,7 +83,7 @@ impl<'s> Store<'s> {
         }
         if let Some(slots) = kept.chest(pos) {
             let kind = match name {
-                "crafter" => Kind::Crafter(kept.mark(pos).unwrap_or(0) as u32),
+                "crafter" => Kind::Crafter(kept.switched_off(pos) as u32),
                 "brewing_stand" => Kind::BrewingStand,
                 "chiseled_bookshelf" => Kind::Bookshelf,
                 "jukebox" => Kind::Jukebox,

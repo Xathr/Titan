@@ -10,7 +10,7 @@
 //!           [--chat "hello"] [--count 1] [--idle] [--seconds N]
 //!
 //! `--chat "/sethome;/home"` sends several commands, two seconds apart.
-//!           [--sneak] [--sprint] [--swing] [--skin 7F] [--left]
+//!           [--sneak] [--sprint] [--swing] [--skin 7F] [--left] [--fly 40]
 //! ```
 //!
 //! With `--count 50` fifty bots (Bot1 to Bot50) join from one process;
@@ -49,6 +49,7 @@ const PLAY_START_CONFIGURATION: i32 = 0x79;
 /// A line of chat from the server, and the server moving us.
 const PLAY_SYSTEM_CHAT: i32 = 125;
 const PLAY_PLAYER_POSITION: i32 = 74;
+const PLAY_LEVEL_CHUNK: i32 = 47;
 const ACCEPT_TELEPORTATION: i32 = 0;
 const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
 const CONFIG_FINISH: i32 = 0x03;
@@ -73,6 +74,8 @@ struct Options {
     swing: bool,
     skin: u8,
     left: bool,
+    /// Blocks a second to fly east at, counting the chunks that arrive too late.
+    fly: Option<f64>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -90,6 +93,7 @@ fn parse_args() -> Result<Options, String> {
         swing: false,
         skin: 0x7F,
         left: false,
+        fly: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -107,13 +111,14 @@ fn parse_args() -> Result<Options, String> {
             "--sprint" => o.sprint = true,
             "--swing" => o.swing = true,
             "--left" => o.left = true,
+            "--fly" => o.fly = Some(value()?.parse().map_err(|_| "bad --fly")?),
             "--skin" => {
                 let digits = value()?;
                 let digits = digits.trim_start_matches("0x");
                 o.skin = u8::from_str_radix(digits, 16).map_err(|_| "bad --skin (hex, like 7F)")?;
             }
             "--help" | "-h" => {
-                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT] [--count N] [--idle] [--seconds S] [--sneak] [--sprint] [--swing] [--skin HEX] [--left]".into());
+                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT] [--count N] [--idle] [--seconds S] [--sneak] [--sprint] [--swing] [--skin HEX] [--left] [--fly BLOCKS_A_SECOND]".into());
             }
             other => return Err(format!("unknown option {other}")),
         }
@@ -298,6 +303,11 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         // How far out from the centre it has walked: it walks out to its circle first, since
         // the server puts back a player who goes too far in one move.
         let mut out = 0.0f64;
+        // For `--fly`: the chunks that have come, how far it has flown, and how often the
+        // chunk it was in, or one of those next to it, had not come yet.
+        let mut here: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+        let (mut flown, mut ticks, mut in_nothing, mut near_nothing, mut worst) = (0.0f64, 0u32, 0u32, 0u32, 0u32);
+        let (mut from, mut put_back) = ((centre_x, 200.0, centre_z), 0u32);
         let mut chatted = o.chat.is_none();
         let mut in_world = false;
 
@@ -343,12 +353,19 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                             let mut r = Reader::new(&packet.body);
                             let id = r.read_varint()?;
                             let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
-                            if o.count == 1 {
+                            if o.fly.is_some() {
+                                // It flies on from wherever the server has it.
+                                (from, flown, put_back) = ((x, y, z), 0.0, put_back + 1);
+                            } else if o.count == 1 {
                                 println!("{} was moved to {x:.1} {y:.1} {z:.1}", o.name);
                             }
                             let mut body = Vec::new();
                             body.write_varint(id);
                             send_raw(&mut w, ACCEPT_TELEPORTATION, &body).await?;
+                        }
+                        PLAY_LEVEL_CHUNK => {
+                            let mut r = Reader::new(&packet.body);
+                            here.insert((r.read_i32()?, r.read_i32()?));
                         }
                         PLAY_DISCONNECT => {
                             println!("kicked from the server");
@@ -378,6 +395,33 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                             let mut body = Vec::new();
                             body.write_string(o.chat.as_deref().unwrap_or_default().trim_start_matches('/'));
                             send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                        }
+                        continue;
+                    }
+                    if let Some(speed) = o.fly {
+                        // Up above the land first, then straight east, as a player flying in creative mode does.
+                        if from.1 < 200.0 {
+                            from.1 += 2.0;
+                        } else {
+                            flown += speed / 20.0;
+                        }
+                        let (x, y, z) = (from.0 + flown, from.1, from.2);
+                        let mut body = Vec::new();
+                        body.write_f64(x);
+                        body.write_f64(y);
+                        body.write_f64(z);
+                        body.write_f32(-90.0);
+                        body.write_f32(0.0);
+                        body.write_u8(0);
+                        send_raw(&mut w, serverbound::MOVE_PLAYER_POS_ROT, &body).await?;
+                        let chunk = ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
+                        ticks += 1;
+                        in_nothing += u32::from(!here.contains(&chunk));
+                        let missing = (-2..=2).flat_map(|dx| (-2..=2).map(move |dz| (chunk.0 + dx, chunk.1 + dz))).filter(|c| !here.contains(c)).count() as u32;
+                        near_nothing += u32::from(missing > 0);
+                        worst = worst.max(missing);
+                        if ticks % 100 == 0 {
+                            println!("{} flew {flown:.0} blocks: in a chunk that had not come {in_nothing} ticks of {ticks}, something within 2 chunks missing {near_nothing} ticks, at worst {worst} of 25 missing, {} chunks had, put back {put_back} times", o.name, here.len());
                         }
                         continue;
                     }

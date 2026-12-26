@@ -54,6 +54,20 @@ pub fn level_tag(name: &str, game_type: i32, spawn: (i32, i32, i32)) -> Tag {
 
 /// The world generation settings: the seed and the three standard dimensions, the
 /// overworld made with the named noise settings (`overworld`, `amplified` or `large_biomes`).
+/// The game's own flat overworld (`FlatLevelGeneratorSettings.getDefault`).
+fn flat() -> Tag {
+    let layer = |block: &str, height: i32| compound([("block", Tag::String(format!("minecraft:{block}"))), ("height", Tag::Int(height))]);
+    let settings = compound([
+        ("biome", Tag::String("minecraft:plains".into())),
+        ("features", Tag::Byte(0)),
+        ("lakes", Tag::Byte(0)),
+        ("layers", Tag::List(vec![layer("bedrock", 1), layer("dirt", 2), layer("grass_block", 1)])),
+        ("structure_overrides", Tag::List(vec![Tag::String("minecraft:strongholds".into()), Tag::String("minecraft:villages".into())])),
+    ]);
+    compound([("type", Tag::String("minecraft:overworld".into())), ("generator", compound([("type", Tag::String("minecraft:flat".into())), ("settings", settings)]))])
+}
+
+/// `overworld` names the noise settings of the overworld, or is "flat" for the game's flat world.
 pub fn settings_tag(seed: i64, overworld: &str) -> Tag {
     compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -66,7 +80,7 @@ pub fn settings_tag(seed: i64, overworld: &str) -> Tag {
                 (
                     "dimensions",
                     compound([
-                        ("minecraft:overworld", dimension("overworld", overworld, preset("overworld"))),
+                        ("minecraft:overworld", if overworld == "flat" { flat() } else { dimension("overworld", overworld, preset("overworld")) }),
                         ("minecraft:the_nether", dimension("the_nether", "nether", preset("nether"))),
                         ("minecraft:the_end", dimension("the_end", "end", compound([("type", Tag::String("minecraft:the_end".into()))]))),
                     ]),
@@ -136,17 +150,34 @@ pub fn read_seed(dir: &Path) -> Option<u64> {
 }
 
 /// The noise settings the game made a world's overworld with (`overworld`, `amplified`,
-/// `large_biomes`, ...), if its settings file says.
+/// `large_biomes`, ...), if its settings file says; `superflat` for a flat world.
 pub fn read_overworld_settings(dir: &Path) -> Option<String> {
     let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
     let tag = nbt::read_root(&nbt::ungzip(&bytes).ok()?).ok()?;
-    let name = tag.get("data")?.get("dimensions")?.get("minecraft:overworld")?.get("generator")?.get("settings")?.as_str()?.to_owned();
+    let generator = tag.get("data")?.get("dimensions")?.get("minecraft:overworld")?.get("generator")?;
+    if generator.get("type").and_then(Tag::as_str) == Some("minecraft:flat") {
+        return Some("superflat".to_owned());
+    }
+    let name = generator.get("settings")?.as_str()?.to_owned();
     Some(name.strip_prefix("minecraft:").unwrap_or(&name).to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_world_says_so_to_the_game() {
+        let dir = std::env::temp_dir().join(format!("titan-leveldat-flat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_missing(&dir, 5, (0, -60, 0), "flat").unwrap();
+        assert_eq!(read_overworld_settings(&dir).as_deref(), Some("superflat"));
+        assert_eq!(read_seed(&dir), Some(5));
+        let tag = settings_tag(5, "flat");
+        let settings = tag.get("data").and_then(|d| d.get("dimensions")?.get("minecraft:overworld")?.get("generator")?.get("settings")).unwrap();
+        assert_eq!(settings.get("layers").and_then(Tag::as_list).map(<[Tag]>::len), Some(3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_seed_survives_a_round_trip_and_existing_files_are_kept() {

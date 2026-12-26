@@ -449,6 +449,34 @@ pub(super) fn puts_on(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     }
 }
 
+/// Saves a creature that has just lost the last of its health, if it holds what does that (a
+/// totem of undying): it is used up, and the creature gets what it gives.
+pub(super) fn saved(shared: &Shared, m: &mut Mob, cause: &str) -> bool {
+    if m.health > 0.0 || crate::powers::harm_is(shared, cause, "bypasses_invulnerability") {
+        return false;
+    }
+    let Some((at, stack, how)) = [MAIN, OFF].into_iter().find_map(|hand| {
+        let at = m.gear.iter().position(|p| p.0 == hand)?;
+        let stack = m.gear[at].stack();
+        let how = crate::uses::says(&stack, "death_protection")?;
+        Some((at, stack, how))
+    }) else {
+        return false;
+    };
+    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 35 }), cell(m.pos.0), cell(m.pos.2));
+    let old = m.gear.remove(at);
+    let hand = old.0;
+    m.gear.extend(Piece::of(hand, Stack { count: stack.count - 1, ..stack }, old.chance()));
+    script::show_gear(shared, m, &[hand]);
+    m.health = 1.0;
+    let kind = m.kind.name();
+    if let Some(to) = crate::uses::does_to_one(shared, m.pos, how.get("death_effects"), &mut m.view.under, kind) {
+        m.pos = to;
+        m.dirty = true;
+    }
+    true
+}
+
 /// What a fox does about its mouth (`Fox.aiStep`, `FoxSearchForItemsGoal`): goes to what lies
 /// near when it has nothing in it, takes up what it comes on (food rather than anything else),
 /// and eats food half a minute later. `idle` where it is after nobody and running from nothing.
@@ -460,7 +488,23 @@ pub(super) fn fox_mouth(shared: &Shared, m: &mut Mob, idle: bool, rng: &mut Rng)
         if m.view.eaten > 600 {
             m.gear.retain(|p| p.0 != MAIN);
             m.view.eaten = 0;
+            if let Some(eaten) = held {
+                // What it does to a player it does to a fox; a bowl or bottle stays in its mouth.
+                if let Some(left) = crate::uses::says(&eaten, "use_remainder").and_then(|t| crate::playerdata::item_from_tag(&crate::uses::whole(t))) {
+                    m.gear.extend(Piece::of(MAIN, Stack::from_raw(&left), KEPT));
+                }
+                let kind = m.kind.name();
+                let to = crate::uses::does_to_one(shared, m.pos, crate::uses::says(&eaten, "consumable").as_ref().and_then(|t| t.get("on_consume_effects")), &mut m.view.under, kind);
+                if let Some(to) = to {
+                    crate::uses::whisked(shared, "entity.fox.teleport", sound_source::NEUTRAL, m.pos, to);
+                    (m.pos, m.vel, m.fall, m.target) = (to, (0.0, 0.0, 0.0), 0.0, None);
+                    m.path.clear();
+                    m.on_ground = false;
+                    m.dirty = true;
+                }
+            }
             script::show_gear(shared, m, &[MAIN]);
+            return;
         } else if m.view.eaten > 560 && rng.unit() < 0.1 {
             if let Some(sound) = crate::sounds::id("entity.fox.eat") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
