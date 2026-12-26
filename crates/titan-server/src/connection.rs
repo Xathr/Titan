@@ -471,7 +471,9 @@ where
     let core = KnownPack::core(GAME_VERSION);
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
-    encode_typed(&mut out, &FeatureFlags { flags: vec!["minecraft:vanilla".to_owned()] })?;
+    let mut flags = vec!["minecraft:vanilla".to_owned()];
+    flags.extend(shared.script.packs().feature_flags.iter().filter(|f| !flags.contains(f)).cloned());
+    encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {
         let links = titan_protocol::packets::configuration::ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, report.clone())] };
