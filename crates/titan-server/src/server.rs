@@ -81,6 +81,11 @@ impl Server {
         };
         // The remote console and the query port, where they are asked for.
         let config = &self.shared.config;
+        // Signed chat needs the account service's keys: they are asked for now, not when the
+        // first player speaks.
+        if config.signed_chat {
+            crate::signed::service_keys();
+        }
         let rcon = (config.rcon_port != 0).then(|| tokio::spawn(crate::remote::rcon(self.shared.clone(), config.rcon_port, config.rcon_password.clone())));
         let query = (config.query_port != 0).then(|| tokio::spawn(crate::remote::query(self.shared.clone(), config.query_port)));
         tokio::pin!(shutdown);
@@ -721,6 +726,172 @@ mod tests {
         body.write_bytes(&[0, 0, 0]); // last seen: acknowledged bits
         body.write_u8(0); // last seen: checksum
         (titan_protocol::packets::play::serverbound::CHAT, body)
+    }
+
+    /// Reads on until the server tells of a player's chat key.
+    async fn next_key(s: &mut TcpStream) -> (uuid::Uuid, titan_protocol::packets::play::ChatSession) {
+        loop {
+            let body = next_with_id(s, <titan_protocol::packets::play::PlayerChatSessions as Packet>::ID).await;
+            if let Some(key) = keys_in(&body).pop() {
+                return key;
+            }
+        }
+    }
+
+    /// The chat keys in a Player Info Update, if that is what it holds.
+    fn keys_in(body: &[u8]) -> Vec<(uuid::Uuid, titan_protocol::packets::play::ChatSession)> {
+        let mut r = titan_protocol::Reader::new(body);
+        if r.read_u8().unwrap() != 0b10 {
+            return Vec::new();
+        }
+        (0..r.read_varint().unwrap())
+            .map(|_| {
+                let player = r.read_uuid().unwrap();
+                assert!(r.read_bool().unwrap());
+                let id = r.read_uuid().unwrap();
+                let expires_millis = r.read_i64().unwrap();
+                let long = r.read_varint().unwrap() as usize;
+                let key = r.read_bytes(long).unwrap().to_vec();
+                let long = r.read_varint().unwrap() as usize;
+                let key_signature = r.read_bytes(long).unwrap().to_vec();
+                (player, titan_protocol::packets::play::ChatSession { id, expires_millis, key, key_signature })
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn signed_chat_goes_on_as_the_games_signed_it() {
+        use crate::signed::tests::Game;
+        use titan_protocol::packets::play::{serverbound, PlayerChat, PlayerChatSessions};
+        use titan_protocol::WriteExt;
+
+        let server = Server::bind_with_timing(Config { signed_chat: true, ..test_config() }, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_shutdown, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let chat = <PlayerChat as Packet>::ID;
+        let mut keys = std::collections::HashMap::new();
+        let session = |game: &Game| {
+            let mut out = Vec::new();
+            out.write_uuid(game.session.id);
+            out.write_i64(game.session.expires_millis);
+            out.write_varint(game.session.key.len() as i32);
+            out.write_bytes(&game.session.key);
+            out.write_varint(game.session.key_signature.len() as i32);
+            out.write_bytes(&game.session.key_signature);
+            out
+        };
+
+        // Alice and Bob's games each say what key they sign with, and everyone is told.
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        let mut a = Game::new(crate::login::offline_uuid("Alice"));
+        let mut b = Game::new(crate::login::offline_uuid("Bob"));
+        write_packet(&mut alice, serverbound::CHAT_SESSION_UPDATE, &session(&a)).await.unwrap();
+        let (who, key) = next_key(&mut bob).await;
+        assert_eq!((who, &key), (a.player, &a.session));
+        keys.insert(who, key);
+        next_key(&mut alice).await;
+        write_packet(&mut bob, serverbound::CHAT_SESSION_UPDATE, &session(&b)).await.unwrap();
+        let (who, key) = next_key(&mut alice).await;
+        keys.insert(who, key);
+        next_key(&mut bob).await;
+
+        // What each says reaches both, signed, and holds by the game's own checks: the
+        // first in full, and later ones naming those before by their place.
+        write_packet(&mut alice, serverbound::CHAT, &a.say("hello")).await.unwrap();
+        a.hear(&next_with_id(&mut alice, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        write_packet(&mut bob, serverbound::CHAT, &b.say("hi Alice")).await.unwrap();
+        a.hear(&next_with_id(&mut alice, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        write_packet(&mut alice, serverbound::CHAT, &a.say("a third")).await.unwrap();
+        let third = next_with_id(&mut alice, chat).await;
+        assert!(third.len() < 256 + 120, "the two before are named by place, not sent again: {} bytes", third.len());
+        a.hear(&third, &|u| keys.get(&u).cloned()).unwrap();
+        b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+
+        // Carol joins later and is told both keys as she does. Her game has no key: what
+        // she says goes out plainly, and what the others sign reaches her and holds.
+        let (mut carol, burst) = login_and_join_with_burst(addr, "Carol").await;
+        let told: Vec<_> = burst.iter().filter(|p| p.id == <PlayerChatSessions as Packet>::ID).flat_map(|p| keys_in(&p.body)).collect();
+        assert_eq!(told.len(), 2, "both keys in the join burst");
+        let mut c = Game::new(crate::login::offline_uuid("Carol"));
+        write_packet(&mut carol, serverbound::CHAT, &c.say_unsigned("no key here")).await.unwrap();
+        for s in [&mut alice, &mut bob, &mut carol] {
+            wait_for_chat(s, "<Carol> no key here").await;
+        }
+        // A crowd, each saying a few lines in turn (nobody may flood): long enough for the
+        // window of twenty to roll over in every game.
+        let mut crowd = Vec::new();
+        for n in 0..6 {
+            let name = format!("Extra{n}");
+            let mut stream = login_and_join(addr, &name).await;
+            let game = Game::new(crate::login::offline_uuid(&name));
+            write_packet(&mut stream, serverbound::CHAT_SESSION_UPDATE, &session(&game)).await.unwrap();
+            let (who, key) = next_key(&mut alice).await;
+            keys.insert(who, key);
+            crowd.push((stream, game));
+        }
+        for round in 0..5 {
+            for n in 0..crowd.len() {
+                let said = crowd[n].1.say(&format!("line {round} of {n}"));
+                write_packet(&mut crowd[n].0, serverbound::CHAT, &said).await.unwrap();
+                a.hear(&next_with_id(&mut alice, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+                b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+                c.hear(&next_with_id(&mut carol, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+                for (stream, game) in &mut crowd {
+                    game.hear(&next_with_id(stream, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+                }
+            }
+        }
+        assert_eq!(c.read.len(), 30);
+        assert_eq!(a.read.len(), 33);
+        assert_eq!(a.read[32], (crowd[5].1.player, "line 4 of 5".to_owned()));
+        // Carol's game, which has only listened, says how far it has read, then speaks.
+        let mut ack = Vec::new();
+        ack.write_varint(c.ack());
+        write_packet(&mut carol, serverbound::CHAT_ACK, &ack).await.unwrap();
+        write_packet(&mut carol, serverbound::CHAT, &c.say_unsigned("still here")).await.unwrap();
+        wait_for_chat(&mut carol, "<Carol> still here").await;
+
+        // Other words under Alice's signature are not passed on, and she is told. Her chain
+        // is broken from then on.
+        write_packet(&mut alice, serverbound::CHAT, &a.forge("what I signed", "what was sent")).await.unwrap();
+        wait_for_chat(&mut alice, "invalid signature").await;
+        write_packet(&mut alice, serverbound::CHAT, &a.say("after")).await.unwrap();
+        wait_for_chat(&mut alice, "broken chain").await;
+        // Bob is still heard by everyone, Alice too.
+        write_packet(&mut bob, serverbound::CHAT, &b.say("only me now")).await.unwrap();
+        a.hear(&next_with_id(&mut alice, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        c.hear(&next_with_id(&mut carol, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        assert_eq!(c.read.last().unwrap().1, "only me now");
+
+        // A game that says it has seen a message it was never sent is taken off.
+        let mut lie = Vec::new();
+        lie.write_string("x");
+        lie.write_i64(0);
+        lie.write_i64(0);
+        lie.write_bool(false);
+        lie.write_varint(0);
+        lie.write_bytes(&[0, 0, 0b1000]);
+        lie.write_u8(0);
+        let mut dave = login_and_join(addr, "Dave").await;
+        write_packet(&mut dave, serverbound::CHAT, &lie).await.unwrap();
+        let kicked = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match read_packet(&mut dave).await {
+                    Ok(p) if p.id == PlayDisconnect::ID => return String::from_utf8_lossy(&p.body).into_owned(),
+                    Ok(_) => {}
+                    Err(_) => return String::new(),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(kicked.contains("validation failure"), "{kicked}");
     }
 
     #[tokio::test]

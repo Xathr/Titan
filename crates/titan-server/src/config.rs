@@ -102,6 +102,8 @@ pub struct Config {
     pub public_commands: Vec<String>,
     /// Whether the commands players run are written to the console.
     pub log_commands: bool,
+    /// Whether what players say is passed on as their own games signed it.
+    pub signed_chat: bool,
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
@@ -181,6 +183,7 @@ impl Default for Config {
             session_server: "https://sessionserver.mojang.com".to_owned(),
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
+            signed_chat: false,
             enforce_whitelist: true,
             op_permission_level: 4,
             player_idle_timeout: 0,
@@ -374,6 +377,13 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
+# true = chat is passed on as each player's own game signed it, so other
+# players' games show it as theirs and unaltered (and it can be reported, as
+# on the game's own server). false = chat goes out as plain messages from the
+# server. Players whose key the account service has not signed (an offline
+# server's, or an older game's) are heard either way, unsigned.
+signed_chat = {signed_chat}
+
 # true = turning the whitelist on with "/whitelist on" sends away players
 # who are online but not on it.
 enforce_whitelist = {enforce_whitelist}
@@ -502,6 +512,7 @@ seed = {seed}
             gen_threads = self.generation_threads,
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
+            signed_chat = self.signed_chat,
             enforce_whitelist = self.enforce_whitelist,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,

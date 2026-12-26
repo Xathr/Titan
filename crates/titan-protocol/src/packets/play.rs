@@ -34,6 +34,10 @@ pub mod serverbound {
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// The game has seen more signed messages (and has sent none of its own since).
+    pub const CHAT_ACK: i32 = 0x06;
+    /// The key the game signs its chat with.
+    pub const CHAT_SESSION_UPDATE: i32 = 0x0A;
     /// Writing in a book, or signing it.
     pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
@@ -1319,8 +1323,31 @@ pub struct ChatMessage {
     pub message: String,
     pub timestamp_millis: i64,
     pub salt: i64,
-    /// Present when the client signs its messages; Titan does not verify it.
+    /// Whether the client signed the message.
     pub signed: bool,
+    /// The signature, when it did (256 bytes).
+    pub signature: Option<Vec<u8>>,
+    /// Which signed messages the game had seen when it sent this.
+    pub seen: SeenUpdate,
+}
+
+/// What a game says of the signed messages it has been sent: how many more have left the
+/// window of the last twenty since it last said, which of the twenty it has shown, and a sum
+/// over their signatures (0 = not given).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeenUpdate {
+    pub offset: i32,
+    pub shown: u32,
+    pub checksum: u8,
+}
+
+impl Decode for SeenUpdate {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let offset = r.read_varint()?;
+        let bits = r.read_bytes(3)?;
+        let shown = u32::from(bits[0]) | u32::from(bits[1]) << 8 | u32::from(bits[2]) << 16;
+        Ok(Self { offset, shown, checksum: r.read_u8()? })
+    }
 }
 
 impl Packet for ChatMessage {
@@ -1333,13 +1360,9 @@ impl Decode for ChatMessage {
         let timestamp_millis = r.read_i64()?;
         let salt = r.read_i64()?;
         let signed = r.read_bool()?;
-        if signed {
-            r.read_bytes(256)?; // message signature
-        }
-        r.read_varint()?; // last seen messages: offset
-        r.read_bytes(3)?; // acknowledged messages, a fixed 20-bit set
-        r.read_u8()?; // checksum
-        Ok(Self { message, timestamp_millis, salt, signed })
+        let signature = if signed { Some(r.read_bytes(256)?.to_vec()) } else { None };
+        let seen = SeenUpdate::decode(r)?;
+        Ok(Self { message, timestamp_millis, salt, signed, signature, seen })
     }
 }
 
@@ -1365,6 +1388,10 @@ impl Decode for ChatCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedChatCommand {
     pub command: String,
+    pub timestamp_millis: i64,
+    /// How many of its arguments the game signed (each is one more link of its chain).
+    pub signatures: usize,
+    pub seen: SeenUpdate,
 }
 
 impl Packet for SignedChatCommand {
@@ -1374,8 +1401,20 @@ impl Packet for SignedChatCommand {
 impl Decode for SignedChatCommand {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let command = r.read_string(32767)?;
+        let rest = |r: &mut Reader<'_>| -> Result<(i64, usize, SeenUpdate)> {
+            let timestamp_millis = r.read_i64()?;
+            r.read_i64()?; // salt
+            let signatures = r.read_varint()?.clamp(0, 8) as usize;
+            for _ in 0..signatures {
+                r.read_string(16)?; // the argument's name
+                r.read_bytes(256)?;
+            }
+            Ok((timestamp_millis, signatures, SeenUpdate::decode(r)?))
+        };
+        // An older game's command, as the translator hands it on, need not carry the rest.
+        let (timestamp_millis, signatures, seen) = rest(r).unwrap_or_default();
         r.read_bytes(r.remaining())?;
-        Ok(Self { command })
+        Ok(Self { command, timestamp_millis, signatures, seen })
     }
 }
 
@@ -3960,6 +3999,151 @@ impl Encode for CommandSuggestions {
             out.write_string(word);
             out.write_bool(false); // nothing to say about it
         }
+    }
+}
+
+/// Serverbound, Play state, ID 0x06 (Chat Ack): see [`serverbound::CHAT_ACK`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatAck {
+    pub offset: i32,
+}
+
+impl Packet for ChatAck {
+    const ID: i32 = serverbound::CHAT_ACK;
+}
+
+impl Decode for ChatAck {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { offset: r.read_varint()? })
+    }
+}
+
+/// A player's chat session: the key their game signs with, until when it holds, and the
+/// account service's signature saying the key is theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSession {
+    pub id: Uuid,
+    pub expires_millis: i64,
+    /// DER SubjectPublicKeyInfo.
+    pub key: Vec<u8>,
+    pub key_signature: Vec<u8>,
+}
+
+/// Serverbound, Play state, ID 0x0A (Chat Session Update).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSessionUpdate {
+    pub session: ChatSession,
+}
+
+impl Packet for ChatSessionUpdate {
+    const ID: i32 = serverbound::CHAT_SESSION_UPDATE;
+}
+
+impl Decode for ChatSessionUpdate {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.read_uuid()?;
+        let expires_millis = r.read_i64()?;
+        let mut bytes = |most: i32| -> Result<Vec<u8>> {
+            let long = r.read_varint()?;
+            if !(0..=most).contains(&long) {
+                return Err(crate::ProtocolError::StringTooLong { len: long.max(0) as usize, max: most as usize });
+            }
+            Ok(r.read_bytes(long as usize)?.to_vec())
+        };
+        let key = bytes(512)?;
+        let key_signature = bytes(4096)?;
+        Ok(Self { session: ChatSession { id, expires_millis, key, key_signature } })
+    }
+}
+
+/// Clientbound, Play state, ID 0x48 (Player Info Update) with the one action Initialize
+/// Chat: the chat sessions of players already in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerChatSessions {
+    pub players: Vec<(Uuid, ChatSession)>,
+}
+
+impl Packet for PlayerChatSessions {
+    const ID: i32 = 0x48;
+}
+
+impl Encode for PlayerChatSessions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(0b10);
+        out.write_varint(self.players.len() as i32);
+        for (uuid, session) in &self.players {
+            out.write_uuid(*uuid);
+            out.write_bool(true);
+            out.write_uuid(session.id);
+            out.write_i64(session.expires_millis);
+            out.write_varint(session.key.len() as i32);
+            out.write_bytes(&session.key);
+            out.write_varint(session.key_signature.len() as i32);
+            out.write_bytes(&session.key_signature);
+        }
+    }
+}
+
+/// A signature a game was sent before, by its place among those it keeps, or in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenSignature<'a> {
+    Kept(i32),
+    Full(&'a [u8]),
+}
+
+/// Clientbound, Play state, ID 0x43 (Player Chat): what a player said, as their game
+/// signed it. Each game it goes to is sent its own (`global_index` counts what that game has
+/// been sent, and `seen` is packed against what that game keeps).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerChat<'a> {
+    pub global_index: i32,
+    pub sender: Uuid,
+    /// The message's place in its sender's chain.
+    pub index: i32,
+    pub signature: &'a [u8],
+    pub text: &'a str,
+    pub timestamp_millis: i64,
+    pub salt: i64,
+    pub seen: Vec<SeenSignature<'a>>,
+    /// The chat type's number in the registry.
+    pub chat_type: i32,
+    /// The sender's name as it is shown (with `§` codes for a team's colours).
+    pub name: &'a str,
+}
+
+impl Packet for PlayerChat<'_> {
+    const ID: i32 = 0x43;
+}
+
+impl Encode for PlayerChat<'_> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.global_index);
+        out.write_uuid(self.sender);
+        out.write_varint(self.index);
+        out.write_bool(true);
+        out.write_bytes(self.signature);
+        out.write_string(self.text);
+        out.write_i64(self.timestamp_millis);
+        out.write_i64(self.salt);
+        out.write_varint(self.seen.len() as i32);
+        for seen in &self.seen {
+            match seen {
+                SeenSignature::Kept(place) => out.write_varint(place + 1),
+                SeenSignature::Full(signature) => {
+                    out.write_varint(0);
+                    out.write_bytes(signature);
+                }
+            }
+        }
+        out.write_bool(false); // nothing unsigned put in its place
+        out.write_varint(0); // nothing filtered out
+        out.write_varint(self.chat_type + 1);
+        if self.name.contains('\u{a7}') {
+            crate::text::write_styled_nbt(out, self.name);
+        } else {
+            crate::text::write_plain_nbt(out, self.name);
+        }
+        out.write_bool(false); // said to nobody in particular
     }
 }
 

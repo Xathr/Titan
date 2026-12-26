@@ -344,6 +344,12 @@ where
         out.extend_from_slice(&weather);
     }
 
+    // Signed chat (see `signed`): only this version's own game takes it. What this game has
+    // been sent of it, and the chain of what its player signs.
+    let signs = shared.config.signed_chat && slot.game_protocol() == titan_protocol::PROTOCOL_VERSION;
+    let mut heard = crate::signed::Heard::default();
+    let mut chain: Option<crate::signed::Chain> = None;
+    let chat_type = crate::config_data::registry_entry_id("chat_type", "chat").unwrap_or(0);
     // Listen before announcing, so our own join message reaches us too, then
     // learn who is already here.
     let mut broadcasts = shared.players.subscribe();
@@ -352,6 +358,11 @@ where
     if !others.is_empty() {
         let players = others.iter().map(|p| p.entry.clone()).collect();
         encode_typed(&mut out, &PlayerInfoUpdate { players })?;
+        // The keys of those whose games sign what they say.
+        let sessions = if signs { shared.players.chat_sessions() } else { Vec::new() };
+        if !sessions.is_empty() {
+            encode_typed(&mut out, &titan_protocol::packets::play::PlayerChatSessions { players: sessions })?;
+        }
         for peer in others.iter().filter(|p| p.here) {
             encode_typed(&mut out, &peer.spawn)?;
             encode_typed(&mut out, &peer.data)?;
@@ -560,7 +571,18 @@ where
                             let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1)
                                 && message.not_near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) > radius);
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
-                                scratch.extend_from_slice(&message.frame);
+                                match message.chat.as_deref() {
+                                    None => scratch.extend_from_slice(&message.frame),
+                                    // A key, or signed words: for games that check them.
+                                    Some(crate::signed::Said::Key) if !signs => {}
+                                    Some(crate::signed::Said::Line(line)) if signs => {
+                                        heard.hear(line, chat_type, &mut scratch)?;
+                                        if heard.seen.len() > crate::signed::MOST_UNSEEN {
+                                            return kick(w, name, "Too many unacknowledged chat messages").await;
+                                        }
+                                    }
+                                    Some(_) => scratch.extend_from_slice(&message.frame),
+                                }
                             }
                         }
                         Err(RecvError::Lagged(_)) => {
@@ -1546,6 +1568,28 @@ where
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
+                        // What the game says it has seen is always taken in, and its
+                        // signature always takes its place in the chain, said or not.
+                        let seen = if signs {
+                            match heard.seen.update(chat.seen) {
+                                Ok(seen) => seen,
+                                Err(why) => {
+                                    info!("{name}'s game {why}");
+                                    return kick(w, name, "Chat message validation failure").await;
+                                }
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        let mut place = Ok(None);
+                        if let (true, Some(signature), Some(chain)) = (signs, &chat.signature, chain.as_mut()) {
+                            crate::signed::trust(chain, &shared.players, slot.uuid());
+                            if chain.trusted {
+                                place = chain.take(signature, &chat.message, chat.timestamp_millis, chat.salt, &seen, crate::signed::now_millis()).map(Some);
+                            } else {
+                                chain.pass(chat.timestamp_millis);
+                            }
+                        }
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
@@ -1554,14 +1598,57 @@ where
                             }
                             ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
+                        let place = match place {
+                            Ok(place) => place,
+                            // The player is told why they are not heard, as the game's server tells them.
+                            Err(broken) => {
+                                info!("{name}'s chat was not passed on: {}", broken.words());
+                                send_notice(w, broken.words()).await?;
+                                continue;
+                            }
+                        };
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             // A player on a team speaks under the team's colour, prefix and suffix.
-                            match shared.scoreboard.team_of(name) {
-                                Some((_, team)) => shared.players.broadcast_everywhere(frame(&SystemChat::styled(format!("<{}> {}", team.styled(name), text.replace('§', ""))))),
-                                None => shared.players.broadcast_everywhere(frame(&SystemChat::new(format!("<{name}> {text}")))),
+                            let team = shared.scoreboard.team_of(name);
+                            let plain = match &team {
+                                Some((_, team)) => frame(&SystemChat::styled(format!("<{}> {}", team.styled(name), text.replace('§', "")))),
+                                None => frame(&SystemChat::new(format!("<{name}> {text}"))),
+                            };
+                            match (place, chat.signature) {
+                                // Signed, and the very words that were signed: they go on so.
+                                (Some(index), Some(signature)) if text == chat.message => shared.players.broadcast_signed(
+                                    plain,
+                                    crate::signed::Line {
+                                        sender: slot.uuid(),
+                                        index,
+                                        signature: signature.into(),
+                                        text,
+                                        stamp: chat.timestamp_millis,
+                                        salt: chat.salt,
+                                        seen,
+                                        name: team.map_or_else(|| name.to_owned(), |(_, team)| team.styled(name)),
+                                    },
+                                ),
+                                _ => shared.players.broadcast_everywhere(plain),
                             }
+                        }
+                    }
+                    serverbound::CHAT_ACK if signs => {
+                        let ack: titan_protocol::packets::play::ChatAck = packet.decode()?;
+                        if let Err(why) = heard.seen.move_on(ack.offset) {
+                            info!("{name}'s game {why}");
+                            return kick(w, name, "Chat message validation failure").await;
+                        }
+                    }
+                    // The key the game signs with. The same key again changes nothing.
+                    serverbound::CHAT_SESSION_UPDATE if signs => {
+                        let update: titan_protocol::packets::play::ChatSessionUpdate = packet.decode()?;
+                        let same = chain.as_ref().is_some_and(|c| c.session.key == update.session.key && c.session.expires_millis == update.session.expires_millis && c.session.key_signature == update.session.key_signature);
+                        if !same {
+                            let chain = chain.insert(crate::signed::Chain::new(slot.uuid(), update.session));
+                            crate::signed::trust(chain, &shared.players, slot.uuid());
                         }
                     }
                     // older games' commands come signed (the translator sends them so); only the
@@ -1571,6 +1658,18 @@ where
                             packet.decode()?
                         } else {
                             let signed: SignedChatCommand = packet.decode()?;
+                            if signs {
+                                if let Err(why) = heard.seen.update(signed.seen) {
+                                    info!("{name}'s game {why}");
+                                    return kick(w, name, "Chat message validation failure").await;
+                                }
+                                // Each argument the game signed is a link of its chain.
+                                if let Some(chain) = chain.as_mut() {
+                                    for _ in 0..signed.signatures {
+                                        chain.pass(signed.timestamp_millis);
+                                    }
+                                }
+                            }
                             ChatCommand { command: signed.command }
                         };
                         match chat_limit.check(Instant::now()) {

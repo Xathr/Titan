@@ -134,6 +134,7 @@ they're added to your file without touching what you've set.
 | `rcon_port`, `rcon_password` | off | The remote console hosting panels use. Keep the port closed to the internet. |
 | `query_port` | off | Lets server lists ask who is online. |
 | `player_idle_timeout` | `0` | Minutes of doing nothing before a player is kicked. |
+| `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |
 
 The file has more than this, each with its own explanation.
 
