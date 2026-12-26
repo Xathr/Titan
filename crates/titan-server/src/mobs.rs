@@ -2963,6 +2963,11 @@ impl Mobs {
     /// Returns whether the egg was used.
     pub fn use_egg(&self, shared: &Shared, egg: &str, clicked: (i32, i32, i32), beside: (i32, i32, i32)) -> bool {
         let Some(creature) = egg.strip_suffix("_spawn_egg") else { return false };
+        // The dragon is no ordinary creature: its egg starts the end's fight
+        // (in the end only, as in the game).
+        if creature == "ender_dragon" {
+            return shared.fight.summon(shared);
+        }
         let Some(kind) = Kind::of_structure(creature) else { return false };
         let blocks = shared.world.blocks();
         let mut state = self.state();
@@ -4885,9 +4890,12 @@ impl Mobs {
                         m.timer += 1;
                         if m.timer > 9600 && m.on_ground && matches!(block_here(shared, cell(m.pos.0), cell(m.pos.1 - 0.5), cell(m.pos.2)), "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots") {
                             m.timer = 0;
-                            let seed = if rng.next() % 2 == 0 { "torchflower_seeds" } else { "pitcher_pod" };
-                            if let Some(item) = crate::drops::item_named(seed) {
-                                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.5, m.pos.2), crate::drops::stack_of(item, 1));
+                            // What it digs up comes from the game's own table.
+                            let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
+                            if let Some(stacks) = crate::script::loot::named("gameplay/sniffer_digging", &crate::script::loot::Case::at(shared, at)) {
+                                for stack in stacks {
+                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+                                }
                             }
                             if let Some(sound) = crate::sounds::id("entity.sniffer.drop_seed") {
                             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
