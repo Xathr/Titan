@@ -113,6 +113,20 @@ fn direction(name: &str) -> u8 {
 /// How many unpacked templates are kept at once.
 const KEPT: usize = 96;
 
+/// How big each template read so far is. Unlike the templates themselves these are all
+/// kept: fitting a village's pieces together asks the size of every piece that might go
+/// in each place, over and over, and reading a template again only for that is slow.
+static SIZES: Mutex<Option<HashMap<String, (i32, i32, i32)>>> = Mutex::new(None);
+
+/// A template's size, without reading it again if it has been read before.
+pub fn size(name: &str) -> Option<(i32, i32, i32)> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if let Some(known) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(name) {
+        return Some(*known);
+    }
+    raw(name).map(|t| t.size)
+}
+
 /// A template by name (`village/plains/houses/plains_small_house_1`).
 pub fn raw(name: &str) -> Option<Arc<Raw>> {
     static KEEP: Mutex<Option<HashMap<String, Arc<Raw>>>> = Mutex::new(None);
@@ -200,6 +214,10 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
     }
     raw.jigsaws.sort_by_key(|j| (j.pos.1, j.pos.0, j.pos.2));
     let raw = Arc::new(raw);
+    // (A data pack's templates may change with the pack, so only the game's own are kept.)
+    if extra.is_none() {
+        SIZES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(name.to_owned(), raw.size);
+    }
     let mut keep = KEEP.lock().unwrap_or_else(|e| e.into_inner());
     let keep = keep.get_or_insert_with(HashMap::new);
     if keep.len() >= KEPT {

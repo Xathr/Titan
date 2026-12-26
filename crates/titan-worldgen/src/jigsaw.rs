@@ -40,7 +40,7 @@ impl Element {
 
     fn size(&self) -> Pos {
         match self {
-            Self::Template { location, .. } => templates::raw(location).map_or((0, 0, 0), |t| t.size),
+            Self::Template { location, .. } => templates::size(location).unwrap_or((0, 0, 0)),
             Self::List { elements, .. } => elements.iter().map(|e| e.size()).fold((0, 0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1), a.2.max(b.2))),
             _ => (0, 0, 0),
         }

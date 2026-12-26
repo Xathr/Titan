@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Villages are fitted together with less work.** The size of each piece that might go in a place was read from its template again and again; sizes are now kept.
 - **Signed chat.** With `signed_chat = true` in `titan.toml`, what players say is passed on as their own games signed it, so other players' games show it as theirs and unaltered, as on the game's own server. It follows the game's rules to the letter (checked against the game's own code), and players without a signed key (an offline server's, or older versions) are still heard, unsigned. Whispers (`/msg`), `/say`, `/me` and `/teammsg` go on signed too. Off unless you turn it on.
 - **A little less work for each new chunk.** How high the land round a new chunk reaches was reckoned afresh for every chunk beside it; it is now kept. Making a chunk takes about 6% less.
 - **Tab completes what commands take.** Item, block and creature names, effects, enchantments, game rules, sounds, particles, biomes, functions and players' names are now offered as you type them, in the right place of each command and after `/execute ... run`. Before, only the command's own words were.
