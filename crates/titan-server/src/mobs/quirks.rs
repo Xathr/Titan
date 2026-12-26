@@ -438,18 +438,8 @@ fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], 
         return false;
     }
     says(shared, m, "entity.llama.spit");
-    // The spit is seen on its way.
-    if let Some(particle) = crate::particles::id("spit") {
-        let steps = (far * 2.0).ceil().max(1.0) as i32;
-        for i in 1..=steps {
-            let t = f64::from(i) / f64::from(steps);
-            crate::particles::show_with(shared, particle, Vec::new(), (mouth.0 + (to.0 - mouth.0) * t, mouth.1 + (to.1 - mouth.1) * t, mouth.2 + (to.2 - mouth.2) * t), (0.0, 0.0, 0.0), 0.0, 1);
-        }
-    }
-    match at {
-        Foe::Player(who) => shared.players.strike(who, crate::players::Blow { amount: 1.0, cause: "spit", by: m.id, push: Some((to.0 - mouth.0, to.2 - mouth.2)).map(|(x, z)| (x / far.max(0.01), z / far.max(0.01))), ..Default::default() }),
-        Foe::Creature(id) => blows.push((id, 1.0, m.pos, ("spit", Some(m.id)))),
-    }
+    // A real llama_spit entity flies at it, as in the game.
+    shared.shots.fire(shared, crate::shots::Kind::Spit, m.id, mouth, to, None);
     false
 }
 
