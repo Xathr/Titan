@@ -1753,7 +1753,7 @@ impl Encode for SetEquipment {
     }
 }
 
-/// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
+/// Clientbound, Play state, ID 0x66 (Set Entity Metadata).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetEntityData {
     pub entity_id: i32,
