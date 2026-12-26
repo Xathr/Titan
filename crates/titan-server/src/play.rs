@@ -497,6 +497,11 @@ where
     let mut air: i32 = 300;
     // How fast they were gliding along the ground a move ago: a sudden stop is a wall.
     let mut glide_speed: Option<f64> = None;
+    // For advancements: the effects they were last known to be under, where they began to
+    // float up from, and where (in the overworld's measure) they went into the nether.
+    let mut effects_known: Vec<u8> = Vec::new();
+    let mut floating_from: Option<f64> = None;
+    let mut nether_from: Option<(f64, f64)> = None;
     let mut shown_air: i32 = 300;
     // Their food, armour, points and level as objectives last heard.
     let mut told = [i32::MIN; 4];
@@ -834,6 +839,10 @@ where
                                 let safe = slot.attribute("safe_fall_distance") - if spike { 2.5 } else { 0.0 };
                                 let multiplier = multiplier * slot.attribute("fall_damage_multiplier");
                                 let fell = vitals.fallen(y);
+                                // From the top of the world to the bottom of it, and alive to tell of it.
+                                if mv.on_ground && fell >= 379.0 && y + fell >= 319.0 && y <= -59.0 {
+                                    crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
+                                }
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
                                 // and those round about hear it (the player's own game makes the sounds for them).
@@ -1787,6 +1796,23 @@ where
                 if hero != slot.hero() {
                     slot.set_hero(hero);
                 }
+                // Under another set of effects than before: some advancements ask for many at once.
+                let mut under: Vec<u8> = vitals.effects.list().iter().map(|e| e.id).collect();
+                under.sort_unstable();
+                if under != effects_known {
+                    let names: Vec<&str> = under.iter().filter_map(|id| crate::effects::EFFECTS.get(usize::from(*id)).copied()).collect();
+                    crate::advancements::award(&shared, slot.uuid(), "effects_changed", &crate::advancements::Event { inventory: &names, ..Default::default() });
+                    effects_known = under;
+                }
+                // Floating up under levitation: fifty blocks of it is an advancement.
+                if vitals.effects.has(crate::effects::id::LEVITATION) {
+                    let from = *floating_from.get_or_insert(slot.position().1);
+                    if slot.position().1 - from >= 50.0 {
+                        crate::advancements::award(&shared, slot.uuid(), "levitation", &crate::advancements::Event { amount: Some(slot.position().1 - from), ..Default::default() });
+                    }
+                } else {
+                    floating_from = None;
+                }
                 if !withheld.is_empty() {
                     withheld.retain(|&c| in_square(center, radius, c) && !to_send.contains(&c));
                     to_send.extend(withheld.drain(..));
@@ -1919,6 +1945,13 @@ where
                             sound(guard.sound(true), 0.8);
                         }
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(shield.item), 1);
+                        // An arrow (or the like) turned aside.
+                        if b.direct.is_some() {
+                            crate::advancements::award(&shared, slot.uuid(), "entity_hurt_player", &Default::default());
+                        }
+                        if let Some(stat) = crate::statistics::custom_id("damage_blocked_by_shield") {
+                            shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (taken * 10.0).round() as i32);
+                        }
                         if slot.spends() && crate::wear::change(&shared, slot.uuid(), key, guard.wears(taken)) == crate::wear::Wear::Broken {
                             blocking = None;
                             show_shield(&shared, slot, None);
@@ -2358,6 +2391,16 @@ where
             if changed {
                 let dimension = shared.dimension_name().trim_start_matches("minecraft:");
                 crate::advancements::award(&shared, slot.uuid(), "changed_dimension", &crate::advancements::Event { dimension: Some(dimension), ..Default::default() });
+                // Through the nether and out again far from where they went in.
+                match shared.dim {
+                    1 => nether_from = Some((to.0 * 8.0, to.2 * 8.0)),
+                    0 => {
+                        if let Some(from) = nether_from.take() {
+                            crate::advancements::award(&shared, slot.uuid(), "nether_travel", &crate::advancements::Event { amount: Some((to.0 - from.0).hypot(to.2 - from.1)), ..Default::default() });
+                        }
+                    }
+                    _ => {}
+                }
                 if shared.plugins.wants("on_world_change") {
                     shared.plugins.on_world_change(&shared, slot.name(), dimension);
                 }
@@ -2905,8 +2948,15 @@ async fn hurt<W: AsyncWrite + Unpin>(
         return Ok(());
     }
     // Resistance softens most harm (not starving or falling out of the world).
+    let unsoftened = amount;
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
+    // What resistance and absorption kept off them is counted.
+    for (name, kept) in [("damage_resisted", unsoftened - amount), ("damage_absorbed", amount.min(vitals.absorption()))] {
+        if let Some(stat) = crate::statistics::custom_id(name).filter(|_| kept > 0.0) {
+            shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
+        }
+    }
     let mut died = vitals.hurt(amount);
     // A totem in either hand saves them.
     if died {

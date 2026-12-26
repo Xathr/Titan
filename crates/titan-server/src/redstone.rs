@@ -796,10 +796,11 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
 
 /// An arrow (or other shot) struck the block at `cell`, at `hit`: a target
 /// gives a signal by how near the middle of its face it was hit (`TargetBlock`).
-pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) {
+/// Returns the signal it gives (0 if it is no target).
+pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) -> i32 {
     let v = View::new(shared);
     if v.role(cell) != Role::Target {
-        return;
+        return 0;
     }
     let rel = (hit.0 - f64::from(cell.0) - 0.5, hit.1 - f64::from(cell.1) - 0.5, hit.2 - f64::from(cell.2) - 0.5);
     // The axis it came in on is the one it got furthest along; the other two say how far off the middle.
@@ -808,6 +809,7 @@ pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) {
     let power = ((15.0 * ((0.5 - off) / 0.5).clamp(0.0, 1.0)).ceil() as i32).clamp(1, 15);
     v.set(cell, &[("power", &power.to_string())]);
     shared.schedule(20, cell);
+    power
 }
 
 /// A part whose time came (from the world's schedule). Returns whether `pos`

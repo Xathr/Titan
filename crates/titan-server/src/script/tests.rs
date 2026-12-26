@@ -754,3 +754,15 @@ fn effects_are_given_to_creatures_as_to_players() {
     assert_eq!(say(&shared, "effect give @e speed 10 2"), Ok(2));
     assert!(say(&shared, "effect give @e[type=cow] no_such_effect").is_err());
 }
+
+#[test]
+fn kick_takes_a_selector() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    player(&shared, "Bob", (3.5, -60.0, 0.5));
+    let ctx = crate::commands::Context { players: &shared.players, name: crate::commands::CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    let lines = crate::commands::run("kick @a[name=!Anna] off you go", &ctx);
+    assert!(lines.len() == 1 && lines[0].contains("Bob") && lines[0].contains("off you go"), "{lines:?}");
+    assert!(crate::commands::run("kick @a[name=Nobody]", &ctx)[0].contains("@a[name=Nobody]"));
+    assert_eq!(crate::commands::run("kick @a", &ctx).len(), 2);
+}

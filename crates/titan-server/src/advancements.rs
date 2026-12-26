@@ -38,6 +38,9 @@ struct Criterion {
     /// The least a number may be (a beacon's levels).
     #[serde(default)]
     at_least: Option<f64>,
+    /// The effects they must all be under at once.
+    #[serde(default)]
+    effects: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -110,7 +113,7 @@ impl Advancement {
                 }),
                 _ => false,
             };
-            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, exact })
+            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), exact })
         }).collect();
         let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
         Self {
@@ -324,7 +327,8 @@ pub struct Event<'a> {
     pub variant: Option<&'a str>,
     /// The recipe learnt or made.
     pub recipe: Option<&'a str>,
-    /// What the player carries (for `inventory_changed`), or made something with.
+    /// What the player carries (for `inventory_changed`), or made something with; for
+    /// `effects_changed`, the effects they are under.
     pub inventory: &'a [&'a str],
     /// The block it happened to, as it was then.
     pub block: Option<(&'a crate::world::WorldBlocks, u16)>,
@@ -379,6 +383,9 @@ impl Criterion {
             return false;
         }
         let any = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| matches(w, g)));
+        if trigger == "effects_changed" {
+            return !self.effects.is_empty() && self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
+        }
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
         }
@@ -878,10 +885,26 @@ mod tests {
             adv.trigger(p, trigger, &e);
             assert!(has(&adv, id), "{id}");
         }
-        // What the server cannot tell is never granted by itself.
+        // Every potion's effect at once, and not one short of it.
+        let potions = ["fire_resistance", "freezing", "infested", "invisibility", "jump_boost", "night_vision", "oozing", "poison", "regeneration", "resistance", "slow_falling", "slowness", "speed", "strength", "water_breathing", "weakness", "weaving", "wind_charged"];
         adv.trigger(p, "effects_changed", &Event::default());
+        adv.trigger(p, "effects_changed", &Event { inventory: &potions[1..], ..Default::default() });
+        assert!(!has(&adv, "nether/all_potions"));
+        adv.trigger(p, "effects_changed", &Event { inventory: &potions, ..Default::default() });
+        assert!(has(&adv, "nether/all_potions") && !has(&adv, "nether/all_effects"));
+        // Those that go by how far or how much.
+        for (trigger, short, enough, id) in [("target_hit", 14.0, 15.0, "adventure/bullseye"), ("levitation", 49.0, 50.0, "end/levitate"), ("nether_travel", 6999.0, 7000.0, "nether/fast_travel"), ("fall_from_height", 300.0, 379.0, "adventure/fall_from_world_height")] {
+            adv.trigger(p, trigger, &Event { amount: Some(short), ..Default::default() });
+            assert!(!has(&adv, id), "{id} too soon");
+            adv.trigger(p, trigger, &Event { amount: Some(enough), ..Default::default() });
+            assert!(has(&adv, id), "{id}");
+        }
+        adv.trigger(p, "entity_hurt_player", &Event::default());
+        adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
+        assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
+        // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
-        assert!(!has(&adv, "nether/all_effects") && !has(&adv, "adventure/spyglass_at_parrot"));
+        assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));
     }
 
     #[test]

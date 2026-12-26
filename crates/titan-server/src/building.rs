@@ -459,9 +459,14 @@ pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), at: (f64, f64, f
     let blocks = shared.world.blocks();
     match blocks.name_of(state) {
         "target" => {
-            crate::redstone::hit_target(shared, pos, at);
+            let signal = crate::redstone::hit_target(shared, pos, at);
             if let Some(who) = by {
                 shared.statistics.one(who, "target_hit");
+                // A bullseye from thirty blocks off or more is something to be proud of.
+                let far = shared.players.friend(who).is_some_and(|p| (p.0 - at.0).hypot(p.2 - at.2) >= 30.0);
+                if far {
+                    crate::advancements::award(shared, who, "target_hit", &crate::advancements::Event { amount: Some(f64::from(signal)), ..Default::default() });
+                }
             }
         }
         "bell" => {
@@ -560,6 +565,9 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     // The stick a pig or strider follows, used while riding it, gives it a burst of speed.
     if matches!(slot.held_item().and_then(crate::drops::item_name), Some("carrot_on_a_stick" | "warped_fungus_on_a_stick")) && shared.mobs.boost(shared, slot.uuid()) {
         // A carrot on a stick wears by seven uses each time, a warped fungus on a stick by one.
+        if slot.held_item().and_then(crate::drops::item_name) == Some("warped_fungus_on_a_stick") {
+            crate::advancements::award(shared, slot.uuid(), "item_durability_changed", &crate::advancements::Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
+        }
         if slot.spends() {
             wear_held_tool(shared, slot, |held| if crate::drops::item_name(held.item) == Some("carrot_on_a_stick") { 7 } else { 1 });
         }

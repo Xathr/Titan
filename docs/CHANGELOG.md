@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **`/kick` and `/ban` take selectors,** so `/kick @a[gamemode=spectator]` works.
+- **Eight more advancements can be earned:** having every potion effect (or every effect) at once, deflecting an arrow with a shield, a bullseye from thirty blocks, riding a strider with a warped fungus, travelling far through the nether, floating fifty blocks up under levitation, and surviving the fall from the top of the world to the bottom. 91 of 127 in all.
+- **Fishing treasure needs open water,** as in the game: a bobber in a small hole brings up fish instead.
+- **Three more statistics are kept:** damage resisted, damage absorbed, and damage blocked by a shield.
 - **Charged creepers take heads.** A zombie, skeleton, creeper, wither skeleton or piglin killed by a charged creeper's blast drops its head, one a blast.
 - **Cats bring gifts.** A tamed cat near where its owner slept leaves them something most mornings.
 - **Wool muffles sculk sensors.** Wool between a sound and a sensor stops it, and what happens on wool or a carpet makes no sound at all.

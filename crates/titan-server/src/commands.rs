@@ -736,20 +736,55 @@ fn rest_after(command: &str, skip: usize) -> &str {
     rest.trim()
 }
 
+/// The players a word of a command means: the one of that name, or those a selector
+/// picks (`@a`, `@a[gamemode=survival]`). A selector that picks nobody means nobody.
+fn meant(ctx: &Context<'_>, word: &str) -> Vec<String> {
+    if !word.starts_with('@') {
+        return vec![word.to_owned()];
+    }
+    let own;
+    let src = match ctx.source {
+        Some(src) => src,
+        None => match crate::script::Source::of(ctx) {
+            Some(src) => {
+                own = src;
+                &own
+            }
+            None => return Vec::new(),
+        },
+    };
+    let picked = crate::script::select::read(src, &mut crate::script::Reader::new(word)).unwrap_or_default();
+    picked.into_iter().filter(|b| matches!(b.who, crate::script::Who::Player)).map(|b| b.name).collect()
+}
+
 fn kick(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /kick <player> [reason]".to_owned()] };
     let reason = match rest_after(command, 2) {
         "" => "Kicked by an operator",
         text => text,
     };
-    match ctx.players.kick(who, reason) {
-        Some(spelt) => vec![format!("Kicked §f{spelt}§r: {reason}")],
-        None => vec![crate::lang::tr_with("no_player", &[("name", who)])],
+    let all = meant(ctx, who);
+    if all.is_empty() {
+        return vec![crate::lang::tr_with("no_player", &[("name", who)])];
     }
+    all.iter()
+        .map(|who| match ctx.players.kick(who, reason) {
+            Some(spelt) => format!("Kicked §f{spelt}§r: {reason}"),
+            None => crate::lang::tr_with("no_player", &[("name", who)]),
+        })
+        .collect()
 }
 
 fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban <player> [reason]".to_owned()] };
+    // (A selector bans everyone it picks, one after another.)
+    if who.starts_with('@') {
+        let all = meant(ctx, who);
+        if all.is_empty() {
+            return vec![crate::lang::tr_with("no_player", &[("name", who)])];
+        }
+        return all.iter().flat_map(|name| ban(&command.replacen(who, name, 1), ctx)).collect();
+    }
     let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
     let given = rest_after(command, 2);
     let reason = match given {

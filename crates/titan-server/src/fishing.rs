@@ -195,14 +195,39 @@ impl Fishing {
     }
 }
 
+/// Whether a bobber floats in open water (`FishingHook.calculateOpenWater`): for two blocks
+/// every way round it, the layer under it is all water, and from there up each layer is all
+/// water or all air (lily pads count as air), with no water over air.
+fn open_water(shared: &Shared, at: (i32, i32, i32)) -> bool {
+    let blocks = shared.world.blocks();
+    // 0 air, 1 water, 2 neither or mixed.
+    let kind = |x: i32, y: i32, z: i32| match shared.world.block_at_resident(x, y, z) {
+        Some(s) if blocks.is_air(s) || blocks.name_of(s) == "lily_pad" => 0,
+        Some(s) if blocks.name_of(s) == "water" && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water && f.1 == 0) => 1,
+        _ => 2,
+    };
+    let mut below = 2;
+    for y in at.1 - 1..=at.1 + 2 {
+        let first = kind(at.0 - 2, y, at.2 - 2);
+        let layer = if (-2..=2).all(|dx| (-2..=2).all(|dz| kind(at.0 + dx, y, at.2 + dz) == first)) { first } else { 2 };
+        if layer == 2 || layer == 0 && below == 2 || layer == 1 && below == 0 {
+            return false;
+        }
+        below = layer;
+    }
+    true
+}
+
 /// A fish (or junk, or treasure) is landed: it flies to the fisher. Returns its experience.
 fn catch(shared: &Shared, b: &Bobber, to: (f64, f64, f64)) -> u32 {
     // The game's weights, moved by luck of the sea: junk 10, treasure 5, fish 85.
     let (junk, treasure, fish) = ((10.0 - 2.0 * b.luck).floor().max(0.0), (5.0 + 2.0 * b.luck).floor().max(0.0), (85.0 - b.luck).floor().max(0.0));
     let pick = roll() * (junk + treasure + fish);
+    let cell = (b.pos.0.floor() as i32, b.pos.1.floor() as i32, b.pos.2.floor() as i32);
     let table = if pick < junk {
         "gameplay/fishing/junk"
-    } else if pick < junk + treasure {
+    // (Treasure only comes out of open water: a puddle in a hole gives fish in its place.)
+    } else if pick < junk + treasure && open_water(shared, cell) {
         "gameplay/fishing/treasure"
     } else {
         "gameplay/fishing/fish"
@@ -227,6 +252,27 @@ fn sound(shared: &Shared, name: &str, at: (f64, f64, f64)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn treasure_wants_open_water() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let water = shared.world.blocks().state_of("water").unwrap();
+        // A pond five by five and two deep, open to the sky: the bobber floats in its top layer.
+        for x in 28..=32 {
+            for z in 28..=32 {
+                for y in [-62, -61] {
+                    shared.edit_block((x, y, z), water).unwrap();
+                }
+            }
+        }
+        assert!(super::open_water(&shared, (30, -61, 30)));
+        assert!(!super::open_water(&shared, (31, -61, 30)), "too near the bank");
+        // A lily pad on it does no harm; a block in it does.
+        shared.edit_block((31, -60, 31), shared.world.blocks().state_of("lily_pad").unwrap()).unwrap();
+        assert!(super::open_water(&shared, (30, -61, 30)));
+        shared.edit_block((29, -61, 29), shared.world.blocks().state_of("stone").unwrap()).unwrap();
+        assert!(!super::open_water(&shared, (30, -61, 30)));
+    }
+
     #[test]
     fn a_creature_is_hooked_and_pulled_in() {
         let shared = crate::mobs::tests::flat_with_a_player();
