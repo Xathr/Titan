@@ -705,6 +705,14 @@ pub fn send_permissions(server: &crate::state::Shared, name: &str) {
 fn op(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let making = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("op"));
     let Some(who) = command.split_whitespace().nth(1) else { return vec![format!("! Usage: /{} <player>", if making { "op" } else { "deop" })] };
+    // A selector makes or takes operators one after another, as /kick and /ban do.
+    if who.starts_with('@') {
+        let all = meant(ctx, who);
+        if all.is_empty() {
+            return vec![crate::lang::tr_with("no_player", &[("name", who)])];
+        }
+        return all.iter().flat_map(|name| op(&command.replacen(who, name, 1), ctx)).collect();
+    }
     // The name as the player spells it, when they are online.
     let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
     match crate::access::set(crate::access::List::Ops, &spelt, making) {
