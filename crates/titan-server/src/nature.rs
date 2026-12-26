@@ -19,8 +19,6 @@ pub use meal::feed_water;
 
 type Pos = (i32, i32, i32);
 
-/// How many chunks each way round a player the land lives, if the view is as wide.
-const REACH: i32 = 10;
 
 fn roll(shared: &Shared, a: u64, b: u64) -> u64 {
     let mut x = (shared.world_ticks() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ a.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ b.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -345,7 +343,7 @@ pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
 
 /// The chunks near players, where the land lives: each once, however many are near it.
 fn living(shared: &Shared) -> std::sync::Arc<Vec<(i32, i32)>> {
-    let reach = i32::from(shared.config.view_distance).min(REACH);
+    let reach = i32::from(shared.config.view_distance).min(i32::from(shared.config.simulation_distance));
     let chunks = shared.world.chunks_near(&shared.players.positions(), reach);
     let forced = shared.script.forced(shared.dim);
     if forced.is_empty() {

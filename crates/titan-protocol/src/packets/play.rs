@@ -4160,6 +4160,25 @@ impl Encode for PlayerChat<'_> {
     }
 }
 
+/// Clientbound, Play state, ID 0x7E (Tab List): the lines above and below the list of
+/// players, with `§` codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabList {
+    pub header: String,
+    pub footer: String,
+}
+
+impl Packet for TabList {
+    const ID: i32 = 0x7E;
+}
+
+impl Encode for TabList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.header);
+        text::write_styled_nbt(out, &self.footer);
+    }
+}
+
 /// Clientbound, Play state, ID 0x90 (Show Dialog): one of the screens the game knows by
 /// number, or one written out in full (as network NBT).
 #[derive(Debug, Clone, PartialEq, Eq)]

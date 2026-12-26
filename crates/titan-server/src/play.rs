@@ -278,11 +278,11 @@ where
         &mut out,
         &LoginPlay {
             entity_id: slot.entity_id(),
-            hardcore: false,
+            hardcore: shared.config.hardcore,
             dimension_names: home.dimensions().iter().map(|d| d.dimension_name().to_owned()).collect(),
             max_players: shared.config.max_players as i32,
             view_distance: radius,
-            simulation_distance: radius,
+            simulation_distance: radius.min(i32::from(shared.config.simulation_distance)),
             reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
             show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
             limited_crafting: shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING),
@@ -349,6 +349,10 @@ where
     let signs = shared.config.signed_chat && slot.game_protocol() == titan_protocol::PROTOCOL_VERSION;
     let mut heard = crate::signed::Heard::default();
     let mut chain: Option<crate::signed::Chain> = None;
+    if !shared.config.tab_header.is_empty() || !shared.config.tab_footer.is_empty() {
+        let lines = |text: &str| text.replace("\\n", "\n").replace('&', "\u{a7}");
+        encode_typed(&mut out, &titan_protocol::packets::play::TabList { header: lines(&shared.config.tab_header), footer: lines(&shared.config.tab_footer) })?;
+    }
     // Listen before announcing, so our own join message reaches us too, then
     // learn who is already here.
     let mut broadcasts = shared.players.subscribe();
@@ -1270,6 +1274,10 @@ where
                             let (dim, to) = come_back(home, slot, true).await;
                             travel = Some((dim, Some(to), 0));
                             hotbar.leave();
+                            // In hardcore there is no coming back to life: only watching.
+                            if shared.config.hardcore && slot.game_mode() != 3 {
+                                shared.players.set_game_mode(name, 3);
+                            }
                         }
                     }
                     serverbound::CONTAINER_CLICK => {

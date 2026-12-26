@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Spawn protection.** `spawn_protection` in `titan.toml` is how many blocks round the spawn only operators may build in. Off (0) unless you set it.
+- **Hardcore.** `hardcore = true` draws hardcore hearts, and a player who dies comes back as a spectator.
+- **Simulation distance.** `simulation_distance` sets how far from players crops grow and creatures spawn, apart from how far they can see. Lowering it saves CPU.
+- **A header and footer for the player list.** `tab_header` and `tab_footer` put your own lines above and below the list shown while Tab is held.
 - **Rails curve and climb.** A rail put down by hand turns to meet the rails beside it, makes corners and runs up slopes, and turns its neighbours to meet it, by the game's own rules. Powered, detector and activator rails stay straight.
 - **Double doors.** A door hinges away from a door beside it, so the two open as a pair; otherwise towards the more solid side, or the side you clicked.
 - **Beds break whole.** Breaking either half of a bed takes the other half with it.

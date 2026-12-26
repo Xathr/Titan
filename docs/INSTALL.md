@@ -134,6 +134,10 @@ they're added to your file without touching what you've set.
 | `rcon_port`, `rcon_password` | off | The remote console hosting panels use. Keep the port closed to the internet. |
 | `query_port` | off | Lets server lists ask who is online. |
 | `player_idle_timeout` | `0` | Minutes of doing nothing before a player is kicked. |
+| `spawn_protection` | `0` | Blocks round the spawn that only operators may build in. |
+| `hardcore` | `false` | A player who dies only watches from then on. |
+| `simulation_distance` | `10` | Chunks round each player where crops grow and creatures spawn. |
+| `tab_header`, `tab_footer` | none | Lines above and below the player list. |
 | `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |
 
 The file has more than this, each with its own explanation.

@@ -8507,7 +8507,7 @@ fn block_here(shared: &Shared, x: i32, y: i32, z: i32) -> &'static str {
 fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, ticks: i64, list: &mut Vec<Mob>, rng: &mut Rng) {
     let chunk_of = |p: &(f64, f64, f64)| (cell(p.0) >> 4, cell(p.2) >> 4);
     // The chunks in memory within eight of a player.
-    let loaded = shared.world.residents(&shared.world.chunks_near(players, 8));
+    let loaded = shared.world.residents(&shared.world.chunks_near(players, 8.min(i32::from(shared.config.simulation_distance))));
     if loaded.is_empty() {
         return;
     }

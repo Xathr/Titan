@@ -108,6 +108,22 @@ fn resync(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
     }
 }
 
+/// Whether a block is in the protected square round the world's spawn and this player is
+/// not an operator (`spawn_protection`; as in the game, only once there is an operator).
+fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
+    let reach = i64::from(shared.config.spawn_protection);
+    if reach == 0 || shared.dim != 0 || crate::access::is_op(slot.name()) || !crate::access::any_ops() {
+        return false;
+    }
+    near_spawn(shared.world.spawn(), pos, reach)
+}
+
+/// Whether a block is within `reach` blocks of the spawn point, east-west and north-south.
+fn near_spawn(spawn: (f64, f64, f64), pos: (i32, i32, i32), reach: i64) -> bool {
+    let (dx, dz) = (i64::from(pos.0) - spawn.0.floor() as i64, i64::from(pos.2) - spawn.2.floor() as i64);
+    dx.abs().max(dz.abs()) <= reach
+}
+
 fn acknowledge(shared: &Shared, slot: &PlayerSlot<'_>, sequence: i32) {
     shared.players.send_to(slot.entity_id(), frame(&BlockChangedAck { sequence }));
 }
@@ -120,6 +136,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     let pos = action.pos;
     // In adventure mode a block breaks only if what is in hand says it may.
     let mode = if mode == 2 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) && slot.reaches(pos) && crate::uses::allows(shared, &slot.held_stack(), "can_break", pos) { 0 } else { mode };
+    // Round the spawn only operators break blocks.
+    if matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) && guarded(shared, slot, pos) {
+        resync(shared, slot, pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
+    }
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
@@ -716,8 +738,13 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    if !click.off_hand && shared.plugins.on_interact(shared, slot.name(), click.pos, clicked) {
+    if (!click.off_hand && shared.plugins.on_interact(shared, slot.name(), click.pos, clicked)) || guarded(shared, slot, click.pos) {
         resync(shared, slot, click.pos);
+        if let Some((dx, dy, dz)) = face_offset(click.face) {
+            resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
+        }
+        // (Their game took one from the stack in hand: it is shown again as it is.)
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: slot.held_stack().to_raw() }));
         acknowledge(shared, slot, click.sequence);
         return;
     }
@@ -1454,6 +1481,18 @@ mod tests {
         assert!(rings(blocks, bell("floor"), 2, 0.5) && !rings(blocks, bell("floor"), 4, 0.5) && !rings(blocks, bell("floor"), 2, 0.9));
         assert!(rings(blocks, bell("single_wall"), 5, 0.5) && !rings(blocks, bell("single_wall"), 3, 0.5));
         assert!(rings(blocks, bell("ceiling"), 5, 0.5) && !rings(blocks, bell("ceiling"), 1, 0.5));
+    }
+
+    #[test]
+    fn the_protected_square_is_measured_from_the_spawn() {
+        let spawn = (8.5, 70.0, -3.5);
+        assert!(near_spawn(spawn, (8, 0, -4), 16) && near_spawn(spawn, (24, 300, -20), 16) && near_spawn(spawn, (-8, 64, 12), 16));
+        assert!(!near_spawn(spawn, (25, 64, -4), 16) && !near_spawn(spawn, (8, 64, 13), 16));
+        // With no operators, or for one, or with the setting at 0, nothing is protected.
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(88), "Nobody", shared.next_entity_id()).unwrap();
+        let spawn = shared.world.spawn();
+        assert!(!guarded(&shared, &slot, (spawn.0 as i32, 0, spawn.2 as i32)));
     }
 
     #[test]

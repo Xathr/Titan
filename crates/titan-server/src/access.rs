@@ -141,6 +141,11 @@ pub fn is_op(name: &str) -> bool {
 }
 
 /// An operator's level, 1 to 4; 0 for anyone else.
+/// Whether the server has any operators at all.
+pub fn any_ops() -> bool {
+    with(|a| !a.ops.is_empty()).unwrap_or(false)
+}
+
 pub fn op_level(name: &str) -> u8 {
     let usual = OP_LEVEL.load(std::sync::atomic::Ordering::Relaxed);
     with(|a| a.ops.get(&name.to_lowercase()).map(|line| line.split_whitespace().nth(1).and_then(|l| l.parse::<u8>().ok()).map_or(usual, |l| l.clamp(1, 4)))).flatten().unwrap_or(0)

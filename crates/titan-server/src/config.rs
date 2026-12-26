@@ -111,6 +111,15 @@ pub struct Config {
     pub op_permission_level: u8,
     /// Minutes a player may do nothing before being kicked (0 = never).
     pub player_idle_timeout: u32,
+    /// How many blocks round the world's spawn only operators may build in (0 = none).
+    pub spawn_protection: u32,
+    /// Whether a player who dies may only watch from then on.
+    pub hardcore: bool,
+    /// How many chunks round each player the world lives in: plants grow, creatures spawn.
+    pub simulation_distance: u8,
+    /// Lines shown above and below the player list (Tab); `\n` starts a new line.
+    pub tab_header: String,
+    pub tab_footer: String,
     /// A resource pack offered to everyone who joins: where to get it, its SHA-1, whether
     /// those who refuse it are sent away, and what the offer says.
     pub resource_pack: String,
@@ -187,6 +196,11 @@ impl Default for Config {
             enforce_whitelist: true,
             op_permission_level: 4,
             player_idle_timeout: 0,
+            spawn_protection: 0,
+            hardcore: false,
+            simulation_distance: 10,
+            tab_header: String::new(),
+            tab_footer: String::new(),
             resource_pack: String::new(),
             resource_pack_sha1: String::new(),
             resource_pack_required: false,
@@ -396,6 +410,26 @@ op_permission_level = {op_permission_level}
 # Minutes a player may do nothing before they are kicked. 0 = never.
 player_idle_timeout = {player_idle_timeout}
 
+# How many blocks out from the world's spawn point only operators may place,
+# break and use blocks (the game's own server uses 16). 0 = no protection.
+# As in the game, it only applies once the server has an operator.
+spawn_protection = {spawn_protection}
+
+# true = hardcore: a player who dies cannot come back to life, and may only
+# watch as a spectator. Hearts are drawn the hardcore way. The game's own
+# hardcore worlds are also locked to difficulty = "hard"; set that yourself.
+hardcore = {hardcore}
+
+# How many chunks round each player the world is alive in: crops grow,
+# water flows on, creatures spawn. Chunks further off (out to view_distance)
+# are shown but stand still. Lower it to save CPU. 2 to 32.
+simulation_distance = {simulation_distance}
+
+# Text above and below the list of players shown while Tab is held. Colour
+# codes work, and \\n starts a new line. "" = nothing.
+tab_header = {tab_header}
+tab_footer = {tab_footer}
+
 # A resource pack offered to everyone who joins. resource_pack is the link
 # to its .zip ("" = none); resource_pack_sha1 is the SHA-1 of that file (40
 # letters and digits), so games need not download it twice.
@@ -516,6 +550,11 @@ seed = {seed}
             enforce_whitelist = self.enforce_whitelist,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
+            spawn_protection = self.spawn_protection,
+            hardcore = self.hardcore,
+            simulation_distance = self.simulation_distance,
+            tab_header = toml::Value::String(self.tab_header.clone()),
+            tab_footer = toml::Value::String(self.tab_footer.clone()),
             resource_pack = toml::Value::String(self.resource_pack.clone()),
             resource_pack_sha1 = toml::Value::String(self.resource_pack_sha1.clone()),
             resource_pack_required = self.resource_pack_required,
@@ -569,6 +608,9 @@ seed = {seed}
         }
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));
+        }
+        if !(2..=32).contains(&self.simulation_distance) {
+            return Err(ConfigError::Invalid("simulation_distance must be between 2 and 32".into()));
         }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
