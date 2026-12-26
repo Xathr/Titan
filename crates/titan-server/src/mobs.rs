@@ -3305,7 +3305,8 @@ impl Mobs {
         }
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Sheep && m.baby == 0 && !m.sheared) else { return false };
         m.sheared = true;
-        let wool = format!("{}_wool", COLOURS[(m.look & 15) as usize]);
+        let colour = COLOURS[(m.look & 15) as usize];
+        let wool = format!("{colour}_wool");
         shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
         if let Some(sound) = crate::sounds::id("entity.sheep.shear") {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -3313,8 +3314,24 @@ impl Mobs {
         let count = 1 + (rng.next() % 3) as u32;
         let at = (m.pos.0, m.pos.1 + 1.0, m.pos.2);
         drop(state);
-        if let Some(wool) = crate::drops::item_named(&wool) {
-            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(wool, count));
+        // What the game's table for a sheep of that colour gives (one to three of its wool,
+        // unless a data pack says otherwise).
+        let shorn = crate::script::loot::gift(shared, &format!("shearing/sheep/{colour}"), at);
+        if shorn.is_empty() {
+            if let Some(wool) = crate::drops::item_named(&wool) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(wool, count));
+            }
+        }
+        // (Wool of one kind falls as one stack, as it would be within a moment anyway.)
+        let mut stacks: Vec<crate::menu::Stack> = Vec::new();
+        for stack in shorn.iter().map(|s| crate::menu::Stack::from_raw(s)) {
+            match stacks.iter_mut().find(|have| have.item == stack.item && have.data == stack.data) {
+                Some(have) => have.count += stack.count,
+                None => stacks.push(stack),
+            }
+        }
+        for stack in stacks {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack.to_raw());
         }
         true
     }

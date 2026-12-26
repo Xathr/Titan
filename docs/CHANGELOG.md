@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Shearing, carving and honeycomb use the game's loot tables.** What a shorn sheep, a carved pumpkin and a sheared hive drop now comes from the game's own tables, so a data pack can change it.
+- **`/effect give` works on creatures,** not only players.
 - **Suffocation.** A player whose head is inside a solid block (sand or gravel that fell on them, say) takes damage, as in the game.
 - **Fuller death messages.** Dying to the world with something on your heels names it ("drowned while trying to escape Zombie", "was doomed to fall by Skeleton"), and a fall from a ladder, vines or scaffolding says so.
 - **Villager prices move.** A trade that sells out costs more after the villager restocks and settles back when left alone, and a Hero of the Village pays about a third less. The trading screen shows the old price struck through.

@@ -739,3 +739,18 @@ fn dialogs_are_shown_by_name_or_written_out_and_cleared() {
     assert_eq!(say(&shared, "dialog clear @a"), Ok(1));
     assert!(say(&shared, "dialog dance @a").is_err());
 }
+
+#[test]
+fn effects_are_given_to_creatures_as_to_players() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    shared.mobs.summon(&shared, "cow", (3.5, -60.0, 3.5));
+    let cow = shared.mobs.state_ids_for_tests()[0];
+    let health = |shared: &crate::state::Shared| shared.mobs.seen_health(cow).unwrap();
+    let before = health(&shared);
+    // Instant damage takes six points from a cow at once; the player is counted too.
+    assert_eq!(say(&shared, "effect give @e[type=cow] instant_damage"), Ok(1));
+    assert!((before - health(&shared) - 6.0).abs() < 0.01, "{} then {}", before, health(&shared));
+    assert_eq!(say(&shared, "effect give @e speed 10 2"), Ok(2));
+    assert!(say(&shared, "effect give @e[type=cow] no_such_effect").is_err());
+}

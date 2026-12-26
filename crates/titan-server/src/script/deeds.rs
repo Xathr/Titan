@@ -346,7 +346,11 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
     let known = |name: &str| crate::effects::effect_id(bare(name)).ok_or_else(|| format!("! No effect called {name}"));
     match word(r, "give or clear")? {
         "give" => {
-            let who = players(src, r)?;
+            // Players and creatures alike.
+            let who: Vec<Being> = beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect();
+            if who.is_empty() {
+                return Err("! Nothing there can be given an effect".to_owned());
+            }
             let id = known(word(r, "The effect")?)?;
             let ticks = if take(r, "infinite") { -1 } else {
                 let seconds: i32 = maybe(r, "The seconds", 30)?;
@@ -354,7 +358,13 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             };
             let level: u8 = maybe(r, "The level", 1)?;
             for b in &who {
-                src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks });
+                let effect = crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks };
+                match b.who {
+                    Who::Player => {
+                        src.shared.players.give_effect(b.uuid, effect);
+                    }
+                    _ => src.shared.dimension(b.dim).mobs.give_effect(&src.shared.dimension(b.dim), b.id, effect),
+                }
             }
             Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], level.max(1), whom(&who))))
         }

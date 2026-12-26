@@ -271,8 +271,9 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
     if matches!(name, "bee_nest" | "beehive") && blocks.property(state, "honey_level") == Some("5") && matches!(held, "shears" | "glass_bottle") {
         let _ = shared.edit_block(click.pos, blocks.changed(state, &[("honey_level", "0")]));
         if held == "shears" {
-            if let Some(comb) = crate::drops::item_named("honeycomb") {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
+            // (What the game's table for it gives: three honeycomb, unless a data pack says otherwise.)
+            for comb in crate::script::loot::harvest(shared, "harvest/beehive", click.pos, state) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), comb);
             }
             play(shared, "block.beehive.shear", click.pos);
             if slot.spends() {
@@ -302,10 +303,11 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
         if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
             if shared.edit_block(click.pos, carved).is_ok() {
                 play(shared, "block.pumpkin.carve", click.pos);
-                if let Some(seeds) = crate::drops::item_named("pumpkin_seeds") {
+                // (What the game's table for it gives: four seeds, unless a data pack says otherwise.)
+                for seeds in crate::script::loot::harvest(shared, "carve/pumpkin", click.pos, state) {
                     let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
                     let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, seeds);
                 }
                 if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
