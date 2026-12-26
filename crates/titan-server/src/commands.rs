@@ -237,7 +237,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 118] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
+pub const NAMES: [&str; 119] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "publish", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
 const HELP: [(&str, &str, &str, &str); 89] = [
@@ -584,6 +584,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "mspt" => mspt(ctx),
         "lag" => lag(ctx),
         "perf" => perf(ctx),
+        "publish" => publish(command, ctx),
         "debug" => debug(command, ctx),
         "jfr" => jfr(command, ctx),
         "fetchprofile" => fetchprofile(ctx),
@@ -1317,6 +1318,23 @@ fn perf(ctx: &Context<'_>) -> Vec<String> {
         });
     }
     lines
+}
+
+/// `/publish` (vanilla's LAN announcement): records the address the server is
+/// bound to, so players on the same network can find it. Titan has no
+/// broadcast thread, so this names the address rather than shouting it out.
+fn publish(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return needs_server() };
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let Some(addr) = server.published.lock().unwrap_or_else(|e| e.into_inner()).map(|a| a.to_string()) else {
+        return vec!["! The server has no address to publish.".to_owned()];
+    };
+    let motd = if words.is_empty() { server.config.motd.clone() } else { words.join(" ") };
+    vec![
+        format!("§aServer published as §f{addr}§r"),
+        format!("§7Join address:§r §f{addr}§r"),
+        format!("§7MOTD:§r {motd}"),
+    ]
 }
 
 /// `/debug` (vanilla's diagnostic probe): the server's own diagnostics.

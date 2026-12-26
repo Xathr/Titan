@@ -146,6 +146,8 @@ pub struct Shared {
     pub skies: Arc<crate::weather::Skies>,
     next_entity_id: Arc<AtomicI32>,
     pub stats: Arc<crate::stats::Stats>,
+    /// The address the server is published on, once `/publish` names it.
+    pub published: std::sync::Mutex<Option<std::net::SocketAddr>>,
     /// Present when `online_mode` is on.
     #[cfg(feature = "online")]
     pub auth: Option<crate::online::Authenticator>,
@@ -329,6 +331,7 @@ impl Shared {
             primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
+            published: Default::default(),
             next_entity_id: next_id.clone(),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
@@ -461,6 +464,7 @@ impl Shared {
             primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
+            published: Default::default(),
             next_entity_id: self.next_entity_id.clone(),
             plugins: self.plugins.clone(),
             border: self.border.clone(),
