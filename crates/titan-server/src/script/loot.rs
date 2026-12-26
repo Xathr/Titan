@@ -60,6 +60,8 @@ pub struct Case<'a> {
     /// What the enchantments put on a trader's ware add to its price.
     pub price: std::cell::Cell<i32>,
     pub deep: RefCell<u8>,
+    /// Whether a fishing hook asking about open water floats in it.
+    pub open_water: bool,
 }
 
 impl<'a> Case<'a> {
@@ -68,7 +70,7 @@ impl<'a> Case<'a> {
     }
 
     pub fn at(shared: &'a Shared, pos: super::V3) -> Self {
-        Self { shared, src: None, me: None, pos, was: None, killer: None, direct: None, level: 0, active: false, tool: None, state: None, kept: None, blast: None, cause: None, luck: 0.0, seed: None, whole: false, price: Default::default(), deep: RefCell::new(0) }
+        Self { shared, src: None, me: None, pos, was: None, killer: None, direct: None, level: 0, active: false, tool: None, state: None, kept: None, blast: None, cause: None, luck: 0.0, seed: None, whole: false, price: Default::default(), deep: RefCell::new(0), open_water: false }
     }
 
     fn shared(&self) -> &'a Shared {
@@ -593,6 +595,7 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
         "type_specific/player" => player(v),
         "type_specific" if v["type"].as_str().map(bare) == Some("player") => player(v),
         "type_specific/sheep" => v["sheared"].as_bool().is_none_or(|s| s == has("Sheared").is_some_and(|n| n > 0.0)),
+        "type_specific/fishing_hook" => v["in_open_water"].as_bool().is_none_or(|want| want == case.open_water),
         "type_specific/raider" => v["is_captain"].as_bool().is_none_or(|s| s == has("PatrolLeader").is_some_and(|n| n > 0.0)),
         "type_specific/cube_mob" => within(&v["size"], has("Size").unwrap_or(0.0) + 1.0),
         _ => false,
