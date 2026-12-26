@@ -220,6 +220,8 @@ enum Kind {
     WanderingTrader,
     TraderLlama,
     Giant,
+    /// A player-shaped stand that wears equipment; only by command.
+    Mannequin,
 }
 
 /// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
@@ -346,7 +348,7 @@ struct Attr {
 fn attrs() -> &'static [Attr] {
     static TABLE: std::sync::OnceLock<Vec<Attr>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, step: 0.6, jump: 0.42, gravity: 0.08, ..Default::default() }; 128];
+        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, step: 0.6, jump: 0.42, gravity: 0.08, ..Default::default() }; 129];
         for line in include_str!("../data/mob_attributes.txt").lines().filter(|l| !l.starts_with('#')) {
             let p: Vec<&str> = line.split_whitespace().collect();
             let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
@@ -1002,6 +1004,7 @@ impl Kind {
             Kind::WanderingTrader => "wandering_trader",
             Kind::TraderLlama => "trader_llama",
             Kind::Giant => "giant",
+            Kind::Mannequin => "mannequin",
         }
     }
 
@@ -1148,6 +1151,7 @@ impl Kind {
             "wandering_trader" => Kind::WanderingTrader,
             "trader_llama" => Kind::TraderLlama,
             "giant" => Kind::Giant,
+            "mannequin" => Kind::Mannequin,
             _ => return None,
         })
     }
@@ -1342,6 +1346,7 @@ impl Kind {
             Kind::WanderingTrader => 147,
             Kind::TraderLlama => 140,
             Kind::Giant => 61,
+            Kind::Mannequin => 86,
         }
     }
 
@@ -1455,6 +1460,7 @@ impl Kind {
             Kind::WanderingTrader => "entity.wandering_trader.ambient",
             Kind::TraderLlama => "entity.llama.ambient",
             Kind::Giant => "entity.zombie.ambient",
+            Kind::Mannequin => "entity.generic.ambient",
         }
     }
 
@@ -1539,6 +1545,7 @@ impl Kind {
             Kind::Zoglin => 4e+01,
             Kind::SnowGolem => 4e+00,
             Kind::Tadpole => 6e+00,
+            Kind::Mannequin => 20.0,
             Kind::Sniffer => 1e+01,
             Kind::HappyGhast => 2e+01,
             Kind::CopperGolem => 1e+01,
@@ -1563,6 +1570,15 @@ impl Kind {
 /// What the game's `ServerEntity` keeps for a creature to tell players how it
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
+/// What a mannequin keeps in mind of itself.
+#[derive(Default, Clone, Copy)]
+struct Mannequin {
+    pose: i32,
+    hidden: u8,
+    description: bool,
+    immovable: bool,
+}
+
 struct View {
     /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
     quirk: quirks::Quirk,
@@ -1649,6 +1665,11 @@ struct View {
     sent_vel: (f64, f64, f64),
     last: (f64, f64, f64),
     started: bool,
+    /// A mannequin's own state: its pose (0 standing, 1 crouching, 2 swimming,
+    /// 3 fall_flying, 4 sleeping), which skin layers are hidden (a bit for each:
+    /// cape, jacket, left sleeve, right sleeve, left leg, right leg, hat), whether
+    /// it has a description, and whether it may be moved.
+    mannequin: Mannequin,
     /// It walked into something last tick, for how many ticks running, and
     /// the ticks before it may jump again.
     bumped: bool,
@@ -9636,6 +9657,24 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
     entries
 }
 
+/// What a mannequin is shown as: its pose, description, hidden layers and
+/// whether it may be moved (the game's own places and kinds of data).
+pub(super) fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
+    let mm = &m.view.mannequin;
+    let mut out = vec![
+        DataEntry::Int(16, mm.pose),
+        DataEntry::Byte(18, mm.hidden),
+        DataEntry::Bool(19, mm.immovable),
+    ];
+    if mm.description {
+        let mut text = Vec::new();
+        titan_protocol::WriteExt::write_u8(&mut text, 1); // present
+        titan_protocol::text::write_component_nbt(&mut text, "NPC", None);
+        out.push(DataEntry::Raw(17, 6, text));
+    }
+    out
+}
+
 /// Which variety a creature is, as its data.
 fn variety_only(m: &Mob) -> Vec<DataEntry> {
     // The numbers of the game's data types for each list of varieties.
@@ -9718,6 +9757,9 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     }
     if let Some(scale) = m.marks.scale {
         out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+    }
+    if m.kind == Kind::Mannequin {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: mannequin_data(m) })?;
     }
     // Rolled up, a horn short, or sitting against a wall.
     let quirk = quirks::data(m);
