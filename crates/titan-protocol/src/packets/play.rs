@@ -14,8 +14,21 @@ pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
 
 /// Splits a packed block position into `(x, y, z)`.
 pub fn unpack_position(packed: i64) -> (i32, i32, i32) {
-    // Each field is sign-extended by shifting it to the top of the word first.
-    ((packed >> 38) as i32, ((packed << 52) >> 52) as i32, ((packed << 26) >> 38) as i32)
+    // The x field sits at the top, so the shift sign-extends it. y and z are
+    // low fields: shift them down and mask, or the bits above them leak in.
+    let mut x = (packed >> 38) as i32;
+    if x >= 0x200_0000 {
+        x -= 0x400_0000;
+    }
+    let mut y = (packed & 0xFFF) as i32;
+    if y >= 0x800 {
+        y -= 0x1000;
+    }
+    let mut z = ((packed >> 12) & 0x3FF_FFFF) as i32;
+    if z >= 0x200_0000 {
+        z -= 0x400_0000;
+    }
+    (x, y, z)
 }
 
 /// Converts degrees to the protocol's one-byte angle (256 steps per turn).
