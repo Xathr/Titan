@@ -2623,6 +2623,11 @@ pub struct Turn {
     pub took: std::time::Duration,
     pub at: (i32, i32, i32),
     pub chunks_made: u32,
+    /// How long the turns of that tick waited for locks other threads held, the longest
+    /// such wait and what it was for; and how long they spent searching out paths.
+    pub waited: std::time::Duration,
+    pub longest_wait: (std::time::Duration, &'static str),
+    pub searching: std::time::Duration,
 }
 
 /// How long natural spawning may take a tick.
@@ -4457,6 +4462,7 @@ impl Mobs {
         // (Whose turn takes longest is kept, for the warning when a tick runs late.)
         let mut worst_turn = Turn::default();
         let made_before = crate::world::made_on_this_thread();
+        let _ = (crate::stats::take_waits(), crate::stats::take_searched());
         if ticks % 20 == 0 {
             let started = std::time::Instant::now();
             villages(shared, list, beds, ticks, rng);
@@ -5567,6 +5573,10 @@ impl Mobs {
             }
         }
         worst_turn.chunks_made = crate::world::made_on_this_thread() - made_before;
+        let (waited, longest, which) = crate::stats::take_waits();
+        worst_turn.waited = waited;
+        worst_turn.longest_wait = (longest, which);
+        worst_turn.searching = crate::stats::take_searched();
         *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner()) = worst_turn;
         part("their turns");
         hive::tick(shared, list, ticks, rng);

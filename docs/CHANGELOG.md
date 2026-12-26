@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **No more stalls on Windows after exploring.** A few seconds after new land stopped being made, the server tidied its memory in a way that, on Windows, kept every other thread waiting and had the next tick fetch all its memory back: a tick of fifty milliseconds or more, blamed on whichever creature was having its turn. With players in the world Windows is now left alone; the memory goes back when the server empties.
+- **Slow tick warnings tell waiting from working.** They add how long the creatures waited for locks other threads held (and the longest wait, with what it was for) and how long they spent finding paths.
+- **Opened screens are read back by the game too.** The test player now opens some forty-five kinds of block (chests, furnaces, anvils, signs and more) and trades with villagers, and every packet of that goes through the game's own reading code.
+- **Dropped blocks wait half a second to be picked up again**, as in the game.
 - **Every packet of a play session is read back by the game.** A recorded session (every kind of entity summoned, items with data, effects, scoreboards, titles and more) is put through the game's own reading code, and each piece of a creature's data is checked to sit in a place of the right kind. It found an armadillo's rolled-up state in the wrong place, which disconnected players near one; a goat's lost horn was one place off as well.
 - **Merged changes gone over.** Goats no longer leap every few seconds, a hurt zombie villager no longer calls four more beside it, a mannequin's data sits where the game reads it, a sitting panda is shown sitting, a death message names only a weapon that was given a name, flat level presets are found where the game keeps them, and chunks are no longer searched block by block on every save for a list nothing read.
 - **Pull requests are built and tested.** A check builds each pull request for Linux and Windows and runs the tests before it can be merged.

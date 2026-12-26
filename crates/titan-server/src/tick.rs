@@ -156,7 +156,7 @@ async fn run(shared: Arc<Shared>) {
                 let (within, within_took) = shared.mobs.slowest_part();
                 let turn = shared.mobs.slowest_turn();
                 // (Short, so the whole of it fits a narrow window.)
-                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}", turn.whose, turn.at, turn.took, turn.chunks_made);
+                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}; waited {:.0?} (longest {:.0?} for {}); paths {:.0?}", turn.whose, turn.at, turn.took, turn.chunks_made, turn.waited, turn.longest_wait.0, if turn.longest_wait.1.is_empty() { "nothing" } else { turn.longest_wait.1 }, turn.searching);
             } else {
                 warn!(?took, slowest, ?part, "tick took longer than its budget");
             }

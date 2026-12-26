@@ -724,7 +724,7 @@ impl Generator {
         let made = slot.get_or_insert_with(|| {
             let made = std::sync::Arc::new(Vanilla::new(self.seed, &WorldBlocks::load(), self.kind));
             // What was only needed while building it goes back to the system.
-            crate::stats::give_back_memory();
+            crate::stats::give_back_memory_while_playing();
             made
         });
         Some(made.clone())

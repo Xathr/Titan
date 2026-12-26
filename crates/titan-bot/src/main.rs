@@ -326,12 +326,30 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         let (mut from, mut put_back) = ((centre_x, 200.0, centre_z), 0u32);
         let mut chatted = o.chat.is_none();
         let mut in_world = false;
+        // For reading back what the server sends when things are opened: the blocks named in
+        // the file `TITAN_BOT_USE` (a line each, `x y z`) are used one after another, and with
+        // `TITAN_BOT_INTERACT` set every entity that appears is used once as well. Whatever
+        // opens is closed before the next.
+        let mut to_do: std::collections::VecDeque<Result<(i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| text.lines().filter_map(|l| { let mut n = l.split_whitespace().filter_map(|w| w.parse().ok()); Some(Ok((n.next()?, n.next()?, n.next()?))) }).collect())
+            .unwrap_or_default();
+        let interacts = std::env::var_os("TITAN_BOT_INTERACT").is_some();
+        let mut open: Option<i32> = None;
 
         loop {
             tokio::select! {
                 packet = r.next_packet() => {
                     let packet = packet?;
                     record('P', &packet);
+                    if packet.id == 1 && interacts {
+                        if let Ok(id) = Reader::new(&packet.body).read_varint() {
+                            to_do.push_back(Err(id));
+                        }
+                    }
+                    if packet.id == 61 {
+                        open = Reader::new(&packet.body).read_varint().ok();
+                    }
                     match packet.id {
                         PLAY_START_CONFIGURATION => {
                             send_raw(&mut w, CONFIGURATION_ACKNOWLEDGED, &[]).await?;
@@ -393,6 +411,35 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                 }
                 _ = ticker.tick(), if in_world => {
                     steps += 1;
+                    if steps > 300 && steps % 12 == 0 {
+                        if let Some(window) = open.take() {
+                            let mut body = Vec::new();
+                            body.write_varint(window);
+                            send_raw(&mut w, serverbound::CONTAINER_CLOSE, &body).await?;
+                        } else if let Some(next) = to_do.pop_front() {
+                            let mut body = Vec::new();
+                            match next {
+                                Ok((x, y, z)) => {
+                                    body.write_varint(0);
+                                    body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+                                    body.write_varint(1);
+                                    for part in [0.5f32, 1.0, 0.5] {
+                                        body.write_f32(part);
+                                    }
+                                    body.write_bool(false);
+                                    body.write_bool(false);
+                                    body.write_varint(steps as i32);
+                                    send_raw(&mut w, serverbound::USE_ITEM_ON, &body).await?;
+                                }
+                                Err(entity) => {
+                                    body.write_varint(entity);
+                                    body.write_varint(0);
+                                    body.write_u8(0);
+                                    send_raw(&mut w, serverbound::INTERACT, &body).await?;
+                                }
+                            }
+                        }
+                    }
                     if o.swing && steps % 20 == 0 {
                         send_raw(&mut w, serverbound::PUNCH, &[]).await?;
                     }

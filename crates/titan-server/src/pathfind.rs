@@ -521,6 +521,13 @@ pub type Found = (Vec<(i32, i32, i32)>, bool);
 /// to walk through, last first (so the next is at the end), and whether it gets
 /// there or only as near as it could. `None` when it cannot start.
 pub fn find(shared: &crate::state::Shared, walker: &Walker, target: (i32, i32, i32), reach: i32) -> Option<Found> {
+    let started = std::time::Instant::now();
+    let found = find_now(shared, walker, target, reach);
+    crate::stats::searched(started);
+    found
+}
+
+fn find_now(shared: &crate::state::Shared, walker: &Walker, target: (i32, i32, i32), reach: i32) -> Option<Found> {
     let cells = ((walker.width + 1.0).floor() as i32, (walker.height + 1.0).floor() as i32);
     let mob_block = (walker.pos.0.floor() as i32, walker.pos.1.floor() as i32, walker.pos.2.floor() as i32);
     let mut s = Search { world: physics::World { shared, on_lava: walker.on_lava }, sight: shared.world.sight(), walker, nodes: Vec::new(), at: HashMap::default(), types: HashMap::default(), cells_types: Default::default(), cells, mob_block };

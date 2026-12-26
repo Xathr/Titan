@@ -674,7 +674,7 @@ impl Players {
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
         // A panic elsewhere must not take the whole player list down with it.
-        self.inner.members.lock().unwrap_or_else(|e| e.into_inner())
+        crate::stats::locked("the players", &self.inner.members)
     }
 
     /// Players in the world, as shown in the server list.
