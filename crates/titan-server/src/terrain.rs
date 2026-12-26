@@ -115,7 +115,7 @@ impl Kind {
             text if text.starts_with("flat_level_preset:") && text.len() > "flat_level_preset:".len() => {
                 Some(Self::FlatPreset(Box::leak(text["flat_level_preset:".len()..].to_owned().into_boxed_str())))
             }
-            text if text.starts_with("world_preset:") && text.len() > "world_preset:".len() => crate::land::preset_of(text["world_preset:".len()..]),
+            text if text.starts_with("world_preset:") && text.len() > "world_preset:".len() => crate::land::preset_of(&text["world_preset:".len()..]),
             _ => None,
         }
     }
@@ -988,7 +988,7 @@ impl Generator {
         let states: Vec<u16> = crate::anvil::States::get().names().filter_map(|name| blocks.state_of(name)).collect();
         // Just above the flat ground (bedrock, dirt, grass), the grid starts.
         let show = FLOOR + 4;
-        let section = (show - low_y()) >> 4;
+        let section = ((show - low_y()) >> 4) as usize;
         let mut dense = sections[section].to_dense();
         let mut at = 0usize;
         for y in show..show + 16 {

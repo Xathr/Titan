@@ -310,7 +310,7 @@ impl Mobs {
 
 /// A mannequin's own state, from its NBT (`pose`, `hidden_layers`,
 /// `description`, `immovable`), told to everyone near.
-fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
+pub(super) fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
     let Some(tag) = nbt else { return };
     let num = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
     let mm = &mut m.view.mannequin;
