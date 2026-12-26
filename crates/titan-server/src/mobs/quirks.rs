@@ -27,6 +27,10 @@ pub(super) struct Quirk {
     home: Option<(i32, i32, i32)>,
     egg: bool,
     digging: u16,
+    /// An axolotl: ticks more it plays dead.
+    limp: u16,
+    /// A villager: ticks until it may next throw a hero a gift.
+    gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
     face: u8,
 }
@@ -58,6 +62,8 @@ const UNROLLING: u8 = 3;
 const ARMADILLO_STATE: (u8, i32) = (17, 36);
 const SHULKER_FACE: (u8, i32) = (16, 12);
 const GOAT_LEFT_HORN: u8 = 18;
+/// Where an axolotl's entity data says it is playing dead (after its colour).
+const AXOLOTL_LIMP: u8 = 19;
 
 fn says(shared: &Shared, m: &Mob, name: &str) {
     if let Some(sound) = crate::sounds::id(name) {
@@ -81,6 +87,7 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
     let q = &m.view.quirk;
     match m.kind {
         Kind::Armadillo if q.state != IDLE => vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![q.state])],
+        Kind::Axolotl if q.limp > 0 => vec![DataEntry::Bool(AXOLOTL_LIMP, true)],
         Kind::Shulker if q.face != 0 => vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![q.face])],
         Kind::Goat if q.horns_lost != 0 => (0..2).filter(|side| q.horns_lost >> side & 1 == 1).map(|side| DataEntry::Bool(GOAT_LEFT_HORN + side, false)).collect(),
         _ => Vec::new(),
@@ -95,6 +102,22 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64)
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
+        Kind::Villager => {
+            gift(shared, m, ticks, rng);
+            false
+        }
+        // Playing dead: ten seconds limp, mending a point every two and a half.
+        Kind::Axolotl if m.view.quirk.limp > 0 => {
+            m.view.quirk.limp -= 1;
+            if m.view.quirk.limp % 50 == 0 {
+                m.health = (m.health + 1.0).min(m.most_health());
+            }
+            if m.view.quirk.limp == 0 {
+                shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, false)]);
+            }
+            stands_still(m);
+            true
+        }
         _ => false,
     }
 }
@@ -120,6 +143,12 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
             teleport(shared, m, rng);
+        }
+        // Hurt in the water, one time in three an axolotl goes limp and mends (`Axolotl.hurtServer`).
+        Kind::Axolotl if m.view.quirk.limp == 0 && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() => {
+            m.view.quirk.limp = 200;
+            m.panic = 0;
+            shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
         }
         Kind::Llama | Kind::TraderLlama if foe.is_some() => {
             m.view.quirk.spit_at = foe;
@@ -411,6 +440,34 @@ fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], 
     false
 }
 
+// ---- Villagers (`GiveGiftToHero`) ----
+
+/// A villager within five blocks of a hero of the village throws them something of its
+/// trade, then not again for half a minute to five and a half.
+fn gift(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
+    m.view.quirk.gift_in = m.view.quirk.gift_in.saturating_sub(1);
+    if m.view.quirk.gift_in > 0 || (ticks + i64::from(m.id)).rem_euclid(20) != 0 {
+        return;
+    }
+    let near = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < 25.0;
+    let Some(hero) = shared.players.heroes().into_iter().find(near) else { return };
+    let job = m.trader.as_ref().map_or("none", |t| crate::trades::PROFESSIONS.get(usize::from(t.profession)).copied().unwrap_or("none"));
+    let table = match job {
+        _ if m.baby > 0 => "baby".to_owned(),
+        "none" => "unemployed".to_owned(),
+        // (A nitwit has nothing to give.)
+        "nitwit" | "wandering_trader" => return,
+        job => job.to_owned(),
+    };
+    m.view.quirk.gift_in = 600 + (rng.next() % 6001) as u32;
+    let from = (m.pos.0, m.pos.1 + m.kind.attr().eye - 0.3, m.pos.2);
+    let (dx, dy, dz) = (hero.0 - from.0, hero.1 + 1.0 - from.1, hero.2 - from.2);
+    let far = (dx * dx + dy * dy + dz * dz).sqrt().max(0.01);
+    for stack in crate::script::loot::gift(shared, &format!("gameplay/hero_of_the_village/{table}_gift"), m.pos) {
+        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), from, (dx / far * 0.3, dy / far * 0.3 + 0.1, dz / far * 0.3), stack, 10);
+    }
+}
+
 // ---- Turtles (`Turtle.TurtleLayEggGoal`) ----
 
 /// One of a pair of turtles that have mated carries the eggs.
@@ -640,6 +697,22 @@ mod tests {
         crate::explosion::explode(&shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER * 2.0, crate::explosion::By::Monster);
         let dead = near.iter().filter(|(id, ..)| shared.mobs.state().list.iter().all(|m| m.id != *id || m.dead > 0)).count();
         assert!(dead >= 3, "the blast kills what stands beside it: {dead}");
+    }
+
+    #[test]
+    fn a_villager_throws_a_hero_a_gift_now_and_then() {
+        let shared = world();
+        shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);
+        shared.mobs.summon(&shared, "villager", (14.5, -60.0, 12.5));
+        run(&shared, 1, 60);
+        assert!(shared.drops.swept().is_empty(), "nobody is a hero yet");
+        shared.players.set_hero_for_tests(Uuid::from_u128(1), Some(0));
+        with(&shared, Kind::Villager, |m| m.pos = (13.5, -60.0, 12.5));
+        run(&shared, 61, 40);
+        assert_eq!(shared.drops.swept().len(), 1, "one gift");
+        assert!(with(&shared, Kind::Villager, |m| m.view.quirk.gift_in) >= 500);
+        run(&shared, 101, 100);
+        assert!(shared.drops.swept().is_empty(), "and no more for a while");
     }
 
     #[test]

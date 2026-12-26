@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **`/locate poi`** finds the nearest bell, bed, villager workplace, lodestone, beehive or nether portal in the land around you, by kind or by tag (`#village`).
+- **Heroes get gifts.** A villager near a Hero of the Village throws them something of its trade every so often.
+- **Axolotls play dead.** Hurt in the water, one time in three an axolotl goes limp for ten seconds and mends.
 - **`/kick` and `/ban` take selectors,** so `/kick @a[gamemode=spectator]` works.
 - **Eight more advancements can be earned:** having every potion effect (or every effect) at once, deflecting an arrow with a shield, a bullseye from thirty blocks, riding a strider with a warped fungus, travelling far through the nether, floating fifty blocks up under levitation, and surviving the fall from the top of the world to the bottom. 91 of 127 in all.
 - **Fishing treasure needs open water,** as in the game: a bobber in a small hole brings up fish instead.

@@ -1127,6 +1127,18 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && m.game_mode != 3).take(most).map(|(id, m)| (m.name.clone(), *id)).collect()
     }
 
+    #[cfg(test)]
+    pub fn set_hero_for_tests(&self, uuid: Uuid, level: Option<u8>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.hero = level;
+        }
+    }
+
+    /// Where the heroes of the village stand: those under that effect.
+    pub fn heroes(&self) -> Vec<(f64, f64, f64)> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.hero.is_some() && m.game_mode != 3).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+    }
+
     /// The players running.
     pub fn sprinting(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sprinting && m.game_mode != 3).map(|(id, _)| *id).collect()

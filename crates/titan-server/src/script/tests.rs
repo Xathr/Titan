@@ -766,3 +766,21 @@ fn kick_takes_a_selector() {
     assert!(crate::commands::run("kick @a[name=Nobody]", &ctx)[0].contains("@a[name=Nobody]"));
     assert_eq!(crate::commands::run("kick @a", &ctx).len(), 2);
 }
+
+#[test]
+fn locate_finds_points_of_interest() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    let ctx = crate::commands::Context { players: &shared.players, name: "Anna", world: &shared.world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    let run = |line: &str| crate::commands::run(line, &ctx).join(" ");
+    assert!(run("locate poi meeting").contains("Could not find"));
+    let blocks = shared.world.blocks();
+    shared.edit_block((20, -60, 5), blocks.state_of("bell").unwrap()).unwrap();
+    shared.edit_block((6, -60, 0), blocks.state_of("composter").unwrap()).unwrap();
+    assert!(run("locate poi meeting").contains("20 -60 5"), "{}", run("locate poi meeting"));
+    assert!(run("locate poi minecraft:farmer").contains("6 -60 0"));
+    // A tag takes whichever of its kinds is nearest.
+    assert!(run("locate poi #village").contains("6 -60 0"));
+    assert!(run("locate poi #acquirable_job_site").contains("6 -60 0"));
+    assert!(run("locate poi nonsense").contains("no point of interest"));
+}
