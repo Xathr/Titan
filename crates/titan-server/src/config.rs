@@ -115,6 +115,8 @@ pub struct Config {
     pub player_idle_timeout: u32,
     /// How many blocks round the world's spawn only operators may build in (0 = none).
     pub spawn_protection: u32,
+    /// Whether a new world starts with a chest of tools and food by the spawn.
+    pub bonus_chest: bool,
     /// Whether a player who dies may only watch from then on.
     pub hardcore: bool,
     /// How many chunks round each player the world lives in: plants grow, creatures spawn.
@@ -200,6 +202,7 @@ impl Default for Config {
             op_permission_level: 4,
             player_idle_timeout: 0,
             spawn_protection: 0,
+            bonus_chest: false,
             hardcore: false,
             simulation_distance: 10,
             tab_header: String::new(),
@@ -425,6 +428,11 @@ player_idle_timeout = {player_idle_timeout}
 # As in the game, it only applies once the server has an operator.
 spawn_protection = {spawn_protection}
 
+# true = when a NEW world is made, a chest with a few tools, some wood and
+# food stands by the spawn, with torches round it (the game's "bonus chest").
+# It does nothing for a world that already exists.
+bonus_chest = {bonus_chest}
+
 # true = hardcore: a player who dies cannot come back to life, and may only
 # watch as a spectator. Hearts are drawn the hardcore way. The game's own
 # hardcore worlds are also locked to difficulty = "hard"; set that yourself.
@@ -562,6 +570,7 @@ seed = {seed}
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
             spawn_protection = self.spawn_protection,
+            bonus_chest = self.bonus_chest,
             hardcore = self.hardcore,
             simulation_distance = self.simulation_distance,
             tab_header = toml::Value::String(self.tab_header.clone()),

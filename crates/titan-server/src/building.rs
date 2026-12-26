@@ -124,6 +124,32 @@ fn near_spawn(spawn: (f64, f64, f64), pos: (i32, i32, i32), reach: i64) -> bool 
     dx.abs().max(dz.abs()) <= reach
 }
 
+/// A new world's bonus chest: by the spawn, filled from the game's table for it, a torch
+/// on each side where one can stand. Returns where it was put.
+pub fn bonus_chest(shared: &Shared) -> Option<(i32, i32, i32)> {
+    let blocks = shared.world.blocks();
+    let spawn = shared.world.spawn();
+    let (sx, sz) = (spawn.0.floor() as i32, spawn.2.floor() as i32);
+    let open = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s) || replaceable(blocks.name_of(s)));
+    let stands = |p: (i32, i32, i32)| open(p) && shared.world.block_at(p.0, p.1 - 1, p.2).is_some_and(|s| crate::support::sturdy(s, (0, 1, 0)));
+    // The first place near the spawn (not on it) with ground under it and air in it.
+    let around = (2..=6).flat_map(|r| [(r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)]);
+    let at = around.flat_map(|(dx, dz)| (-3..=3).map(move |dy| (sx + dx, spawn.1.floor() as i32 + dy, sz + dz))).find(|p| stands(*p))?;
+    shared.edit_block(at, blocks.state_of("chest")?).ok()?;
+    shared.world.entities().create_chest(at);
+    shared.world.entities().set_chest(at, crate::script::loot::chest(shared, "chests/spawn_bonus_chest", shared.world.seed(), at, crate::blockentity::CHEST_SLOTS));
+    if let Some(torch) = blocks.state_of("torch") {
+        for side in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let beside = (at.0 + side.0, at.1, at.2 + side.1);
+            if stands(beside) {
+                let _ = shared.edit_block(beside, torch);
+            }
+        }
+    }
+    tracing::info!("A bonus chest stands at {} {} {}", at.0, at.1, at.2);
+    Some(at)
+}
+
 /// A player is about to look into a container nobody has opened since a structure put it
 /// there: the loot it is filled with now is their doing (`player_generates_container_loot`).
 pub fn looted(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
@@ -1528,6 +1554,20 @@ mod tests {
         assert!(rings(blocks, bell("floor"), 2, 0.5) && !rings(blocks, bell("floor"), 4, 0.5) && !rings(blocks, bell("floor"), 2, 0.9));
         assert!(rings(blocks, bell("single_wall"), 5, 0.5) && !rings(blocks, bell("single_wall"), 3, 0.5));
         assert!(rings(blocks, bell("ceiling"), 5, 0.5) && !rings(blocks, bell("ceiling"), 1, 0.5));
+    }
+
+    #[test]
+    fn a_new_world_may_start_with_a_bonus_chest() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let at = bonus_chest(&shared).expect("there is room by the spawn");
+        let blocks = shared.world.blocks();
+        let name = |p: (i32, i32, i32)| blocks.name_of(shared.world.block_at(p.0, p.1, p.2).unwrap());
+        assert_eq!(name(at), "chest");
+        let spawn = shared.world.spawn();
+        assert!((f64::from(at.0) - spawn.0).abs() <= 7.0 && (f64::from(at.2) - spawn.2).abs() <= 7.0);
+        assert_eq!([(1, 0), (-1, 0), (0, 1), (0, -1)].iter().filter(|d| name((at.0 + d.0, at.1, at.2 + d.1)) == "torch").count(), 4);
+        let inside = shared.world.entities().chest(at).expect("it holds something");
+        assert!(inside.iter().any(|s| s.first().is_some_and(|c| *c != 0)), "tools and food");
     }
 
     #[test]

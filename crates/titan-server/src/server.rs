@@ -27,7 +27,12 @@ impl Server {
     pub async fn bind_with_timing(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let addr = SocketAddr::new(config.address, config.port);
         let listener = TcpListener::bind(addr).await?;
+        // (A world with no level.dat yet is a new one.)
+        let fresh = !config.world_dir.as_os_str().is_empty() && !config.world_dir.join("level.dat").exists();
         let shared = Shared::new(config, timing)?.with_nether()?;
+        if fresh && shared.config.bonus_chest {
+            crate::building::bonus_chest(&shared);
+        }
         // Starting up reads and builds a lot that is then let go of: give it back.
         crate::stats::give_back_memory();
         Ok(Self { shared, listener })

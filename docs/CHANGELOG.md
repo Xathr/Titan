@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Bonus chest.** `bonus_chest = true` in `titan.toml` gives a new world a chest of tools, wood and food by the spawn, with torches round it.
 - **`/locate poi`** finds the nearest bell, bed, villager workplace, lodestone, beehive or nether portal in the land around you, by kind or by tag (`#village`).
 - **Heroes get gifts.** A villager near a Hero of the Village throws them something of its trade every so often.
 - **Axolotls play dead.** Hurt in the water, one time in three an axolotl goes limp for ten seconds and mends.
