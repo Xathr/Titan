@@ -3213,7 +3213,9 @@ impl Packet for EntityEvent {
 
 impl Encode for EntityEvent {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.write_i32(self.entity_id);
+        // The id is a VarInt, as in every play packet: a fixed i32 desyncs the
+        // stream for ids of 128 or more, and the permission event is lost.
+        out.write_varint(self.entity_id);
         out.write_u8(self.event);
     }
 }
