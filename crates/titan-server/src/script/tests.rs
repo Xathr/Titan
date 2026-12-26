@@ -726,3 +726,16 @@ fn paper_round_a_map_makes_one_that_shows_more() {
     let id = crate::maps::id_of(&map.to_raw()).unwrap();
     assert!(crate::crafting::craft(&grid, 3, &shared.maps.full([id].into_iter())).is_none());
 }
+
+#[test]
+fn dialogs_are_shown_by_name_or_written_out_and_cleared() {
+    let shared = flat(None);
+    assert!(say(&shared, "dialog show @a server_links").is_err(), "nobody is here");
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    assert_eq!(say(&shared, "dialog show @a minecraft:server_links"), Ok(1));
+    assert_eq!(say(&shared, "dialog show Anna {type:\"minecraft:notice\",title:\"Hello\"}"), Ok(1));
+    assert!(say(&shared, "dialog show @a no_such_dialog").unwrap_err().contains("no dialog"));
+    assert!(say(&shared, "dialog show @a {type:").is_err());
+    assert_eq!(say(&shared, "dialog clear @a"), Ok(1));
+    assert!(say(&shared, "dialog dance @a").is_err());
+}

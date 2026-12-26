@@ -592,6 +592,42 @@ pub fn stop_sound(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok(count(&who, name.map_or_else(|| "Stopped sounds".to_owned(), |n| format!("Stopped sound '{n}'"))))
 }
 
+/// `/dialog show <targets> <dialog>` and `/dialog clear <targets>`: one of the game's own
+/// screens (or a pack's, or one written out in full) put before players, or taken away.
+pub fn dialog(src: &Source, r: &mut Reader<'_>) -> Deed {
+    use titan_protocol::packets::play::{ClearDialog, ShowDialog};
+    let what = word(r, "show or clear")?;
+    let who = players(src, r)?;
+    let said = |one: &str, many: &str| if let [only] = &who[..] { format!("{one} {}", only.name) } else { format!("{many} {} players", who.len()) };
+    match what {
+        "show" => {
+            r.space();
+            let text = r.rest().trim();
+            // Written out in full, or one there is by name.
+            let dialog = if text.starts_with('{') {
+                let tag = super::snbt::parse(text).map_err(|e| format!("! {e}"))?;
+                ShowDialog { known: None, written: crate::nbt::write_network(&tag) }
+            } else {
+                let name = bare(text);
+                let id = crate::config_data::registry_entry_id("dialog", name).ok_or_else(|| format!("! There is no dialog called {text}"))?;
+                ShowDialog { known: Some(id), written: Vec::new() }
+            };
+            for b in &who {
+                src.shared.players.send_to(b.id, frame(&dialog));
+            }
+            Ok(count(&who, said("Displayed dialog to", "Displayed dialog to")))
+        }
+        "clear" => {
+            end(r)?;
+            for b in &who {
+                src.shared.players.send_to(b.id, frame(&ClearDialog));
+            }
+            Ok(count(&who, said("Cleared dialog for", "Cleared dialog for")))
+        }
+        other => Err(format!("! {other}? Use show or clear")),
+    }
+}
+
 /// `/swing [targets] [mainhand|offhand]`.
 pub fn swing(src: &Source, r: &mut Reader<'_>) -> Deed {
     let who = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)? };

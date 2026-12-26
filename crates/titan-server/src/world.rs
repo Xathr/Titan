@@ -1577,8 +1577,7 @@ impl World {
         let mut kept = kept.into_iter();
         std::array::from_fn(|i| {
             kept.next().flatten().unwrap_or_else(|| {
-                let (bx, bz) = ((x + AROUND[i].0) * 16, (z + AROUND[i].1) * 16);
-                Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+                Near::Heights(Box::new(*self.generator.chunk_tops(x + AROUND[i].0, z + AROUND[i].1)))
             })
         })
     }

@@ -30,6 +30,7 @@ pub mod serverbound {
     pub const ENTITY_TAG_QUERY: i32 = 0x19;
     pub const TELEPORT_TO_ENTITY: i32 = 0x40;
     pub const CHAT_COMMAND: i32 = 0x07;
+    pub const COMMAND_SUGGESTION: i32 = 0x0F;
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
@@ -1230,9 +1231,14 @@ impl Commands {
     const LITERAL: u8 = 0b01;
     const ARGUMENT: u8 = 0b10;
     const EXECUTABLE: u8 = 0b100;
+    const ASKS: u8 = 0b1_0000;
 
     fn write_node(spec: &Spec, nodes: &mut Vec<Node>) -> usize {
         let mut flags = if spec.arg.is_some() { Self::ARGUMENT } else { Self::LITERAL };
+        // What is typed freely is the server's to complete.
+        if matches!(spec.arg, Some(ArgType::Word | ArgType::Text)) {
+            flags |= Self::ASKS;
+        }
         if spec.run {
             flags |= Self::EXECUTABLE;
         }
@@ -1298,6 +1304,9 @@ impl Encode for Commands {
                     }
                     ArgType::BlockState => out.write_varint(3),
                 }
+            }
+            if node.flags & Self::ASKS != 0 {
+                out.write_string("minecraft:ask_server");
             }
         }
         out.write_varint(0); // root index
@@ -3906,6 +3915,88 @@ impl Decode for SetCommandBlock {
         let flags = r.read_u8()?;
         Ok(Self { pos, command, mode, track_output: flags & 1 != 0, conditional: flags & 2 != 0, automatic: flags & 4 != 0 })
     }
+}
+
+/// Serverbound, Play state, ID 0x0F (Command Suggestion): what fits where the player is typing?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSuggestion {
+    /// The asker's own number, said back with the answer.
+    pub id: i32,
+    /// The line as it stands, slash and all.
+    pub typed: String,
+}
+
+impl Packet for CommandSuggestion {
+    const ID: i32 = serverbound::COMMAND_SUGGESTION;
+}
+
+impl Decode for CommandSuggestion {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { id: r.read_varint()?, typed: r.read_string(32500)? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x10 (Command Suggestions): the words that fit, and the part
+/// of the line they stand in for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSuggestions {
+    pub id: i32,
+    pub start: i32,
+    pub length: i32,
+    pub fit: Vec<String>,
+}
+
+impl Packet for CommandSuggestions {
+    const ID: i32 = 0x10;
+}
+
+impl Encode for CommandSuggestions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.id);
+        out.write_varint(self.start);
+        out.write_varint(self.length);
+        out.write_varint(self.fit.len() as i32);
+        for word in &self.fit {
+            out.write_string(word);
+            out.write_bool(false); // nothing to say about it
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x90 (Show Dialog): one of the screens the game knows by
+/// number, or one written out in full (as network NBT).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShowDialog {
+    pub known: Option<i32>,
+    pub written: Vec<u8>,
+}
+
+impl Packet for ShowDialog {
+    const ID: i32 = 0x90;
+}
+
+impl Encode for ShowDialog {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self.known {
+            Some(id) => out.write_varint(id + 1),
+            None => {
+                out.write_varint(0);
+                out.extend_from_slice(&self.written);
+            }
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x8F (Clear Dialog): the screen is taken away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearDialog;
+
+impl Packet for ClearDialog {
+    const ID: i32 = 0x8F;
+}
+
+impl Encode for ClearDialog {
+    fn encode(&self, _out: &mut Vec<u8>) {}
 }
 
 /// Clientbound, Play state, ID 0x85 (Transfer): the game is to join another server.

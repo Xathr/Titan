@@ -333,8 +333,8 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 52] = [
-    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 53] = [
+    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
@@ -378,6 +378,7 @@ pub fn run(src: &Source, line: &str) -> Out {
         "random" => deeds::random(src, r),
         "playsound" => deeds::play_sound(src, r),
         "stopsound" => deeds::stop_sound(src, r),
+        "dialog" => deeds::dialog(src, r),
         "swing" => deeds::swing(src, r),
         "spectate" => deeds::spectate(src, r),
         "advancement" => deeds::advancement(src, r),

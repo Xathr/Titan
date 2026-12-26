@@ -103,6 +103,7 @@ mod server;
 mod smelting;
 mod sounds;
 mod state;
+mod suggest;
 mod support;
 mod store;
 mod station;

@@ -41,6 +41,11 @@ pub enum Kind {
     Interaction,
 }
 
+/// The names of every kind of thing that stands or hangs.
+pub fn kind_names() -> Vec<&'static str> {
+    KINDS.iter().map(|k| k.1).collect()
+}
+
 /// Each kind's name and its number among the game's entity types.
 const KINDS: [(Kind, &str, i32); 8] = [
     (Kind::Frame, "item_frame", 76),

@@ -77,6 +77,11 @@ impl States {
     }
 
     /// The state a block is in when nothing has been set on it.
+    /// Every block's name.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().map(|b| b.name.as_str())
+    }
+
     pub fn default_of(&self, name: &str) -> Option<u16> {
         self.by_name.get(name).map(|&i| self.blocks[i].default as u16)
     }

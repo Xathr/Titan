@@ -1420,6 +1420,15 @@ where
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::COMMAND_SUGGESTION => {
+                        let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
+                        // (Only for commands they may use: the rest tell them nothing.)
+                        let first = asked.typed.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first);
+                        if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
+                            write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
+                        }
+                    }
                     serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode()?),
                     serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
                     serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),

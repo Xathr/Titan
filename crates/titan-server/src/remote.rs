@@ -216,7 +216,7 @@ mod tests {
         assert!(text.contains("\0SMP\0") && text.contains(&format!("\0{}\0", shared.config.max_players)), "{text:?}");
         let full = answer(&shared, 25565, &ask(4242, true), Some(4242), 0).unwrap();
         let text = String::from_utf8_lossy(&full[5..]).into_owned();
-        assert!(text.starts_with("splitnum\0") && text.contains("game_id\0MINECRAFT\0") && text.contains("numplayers\00\0") && text.contains("player_\0\0"), "{text:?}");
+        assert!(text.starts_with("splitnum\0") && text.contains("game_id\0MINECRAFT\0") && text.contains("numplayers\x000\x00") && text.contains("player_\0\0"), "{text:?}");
         assert_eq!(answer(&shared, 25565, &[1, 2, 3], None, 0), None);
     }
 }

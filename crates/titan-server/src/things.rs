@@ -335,6 +335,11 @@ pub fn type_id(kind: &str) -> i32 {
     KINDS.iter().find(|k| k.0 == kind).map_or(0, |k| k.1)
 }
 
+/// The names of every kind there is.
+pub fn kind_names() -> Vec<&'static str> {
+    KINDS.iter().map(|k| k.0).collect()
+}
+
 /// Every kind there is, as the game names them, and its number among entity types.
 const KINDS: &[(&str, i32)] = &[
     ("item", 74), ("experience_orb", 50), ("tnt", 138), ("falling_block", 52), ("arrow", 6), ("spectral_arrow", 128), ("trident", 141), ("snowball", 125), ("ice_ball", 70), ("egg", 40), ("ender_pearl", 45),

@@ -129,6 +129,11 @@ they're added to your file without touching what you've set.
 | `multiversion` | `false` | Let other Minecraft versions join. |
 | `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. `amplified` and `large_biomes` are the game's other world types, and `superflat` is its flat world with villages. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
+| `op_permission_level` | `4` | What `/op` lets an operator do: 2 the game's commands, 3 also kick and ban, 4 also stop the server. A level after a name in `ops.txt` (`Alex 2`) overrides it. |
+| `resource_pack`, `resource_pack_sha1`, `resource_pack_required`, `resource_pack_prompt` | none | A resource pack offered to everyone who joins. |
+| `rcon_port`, `rcon_password` | off | The remote console hosting panels use. Keep the port closed to the internet. |
+| `query_port` | off | Lets server lists ask who is online. |
+| `player_idle_timeout` | `0` | Minutes of doing nothing before a player is kicked. |
 
 The file has more than this, each with its own explanation.
 

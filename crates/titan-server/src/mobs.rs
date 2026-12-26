@@ -312,6 +312,11 @@ enum Category {
 }
 
 /// Every kind of creature (for looking them up by their entity type).
+/// The names of every kind of creature.
+pub fn kind_names() -> Vec<&'static str> {
+    ALL_KINDS.iter().map(|k| k.name()).collect()
+}
+
 const ALL_KINDS: [Kind; 90] = [Kind::PiglinBrute, Kind::Endermite, Kind::Zoglin, Kind::SnowGolem, Kind::Tadpole, Kind::Sniffer, Kind::HappyGhast, Kind::CopperGolem, Kind::CamelHusk, Kind::WanderingTrader, Kind::TraderLlama, Kind::Giant, Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken, Kind::Zombie, Kind::Spider, Kind::Creeper, Kind::Skeleton, Kind::Villager, Kind::IronGolem, Kind::Cat, Kind::Horse, Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay, Kind::CaveSpider, Kind::Silverfish, Kind::ZombifiedPiglin, Kind::Piglin, Kind::Hoglin, Kind::Ghast, Kind::MagmaCube, Kind::Blaze, Kind::WitherSkeleton, Kind::Enderman, Kind::Phantom, Kind::Strider, Kind::Shulker, Kind::ZombieVillager, Kind::Husk, Kind::Frostbite, Kind::Stray, Kind::Bogged, Kind::Parched, Kind::Slime, Kind::SulfurCube, Kind::ZombieNautilus, Kind::ZombieHorse, Kind::SkeletonHorse, Kind::Rabbit, Kind::Wolf, Kind::Fox, Kind::Donkey, Kind::Mule, Kind::Llama, Kind::Goat, Kind::PolarBear, Kind::Parrot, Kind::Panda, Kind::Ocelot, Kind::Frog, Kind::Turtle, Kind::Mooshroom, Kind::Camel, Kind::Armadillo, Kind::Axolotl, Kind::Squid, Kind::GlowSquid, Kind::Cod, Kind::Salmon, Kind::TropicalFish, Kind::Pufferfish, Kind::Dolphin, Kind::Nautilus, Kind::Bat, Kind::Breeze, Kind::Wither, Kind::Warden, Kind::Bee, Kind::Ravager, Kind::Vex, Kind::Illusioner, Kind::Creaking];
 
 /// What the game gives each kind of creature to start with (`data/mob_attributes.txt`,

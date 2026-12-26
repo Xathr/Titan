@@ -194,6 +194,9 @@ pub struct Generator {
     flat_biome: i32,
     /// The layers of a data pack's flat world.
     layers: Option<crate::land::Layers>,
+    /// How high the columns of chunks not made yet are reckoned to reach: each is asked for
+    /// by all eight chunks round it, and reckoning it is slow.
+    tops: std::sync::Mutex<std::collections::HashMap<(i32, i32), std::sync::Arc<[u16; 256]>>>,
 }
 
 /// The game's own generator, with what is needed to turn its blocks and
@@ -679,7 +682,7 @@ impl Generator {
             ores,
         };
         let _ = blocks;
-        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind) }
+        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind), tops: Default::default() }
     }
 
     pub fn kind(&self) -> Kind {
@@ -730,6 +733,7 @@ impl Generator {
     /// is built again if a chunk nobody has seen is needed.
     pub fn release(&self) {
         *self.vanilla.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.tops.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// The structure whose piece holds the block at a spot, if one does.
@@ -838,6 +842,23 @@ impl Generator {
 
     /// The first layer above the highest block in a column, counted from the
     /// bottom of the world, ignoring trees. For lighting the next chunk over.
+    /// [`column_top`](Self::column_top) for every column of a chunk, row by row, kept for the
+    /// next chunk beside it that asks.
+    pub fn chunk_tops(&self, cx: i32, cz: i32) -> std::sync::Arc<[u16; 256]> {
+        if let Some(known) = self.tops.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
+            return known.clone();
+        }
+        // (Reckoned with nothing held: two askers at once only do the same work twice.)
+        let tops: std::sync::Arc<[u16; 256]> = std::sync::Arc::new(std::array::from_fn(|i| self.column_top(cx * 16 + (i & 15) as i32, cz * 16 + (i >> 4) as i32)));
+        let mut kept = self.tops.lock().unwrap_or_else(|e| e.into_inner());
+        // Half a megabyte at the most: what a player flying on has left behind goes.
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert((cx, cz), tops.clone());
+        tops
+    }
+
     pub fn column_top(&self, x: i32, z: i32) -> u16 {
         match self.kind {
             Kind::Flat => (FLOOR - low_y() + 4) as u16,

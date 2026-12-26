@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **A little less work for each new chunk.** How high the land round a new chunk reaches was reckoned afresh for every chunk beside it; it is now kept. Making a chunk takes about 6% less.
+- **Tab completes what commands take.** Item, block and creature names, effects, enchantments, game rules, sounds, particles, biomes, functions and players' names are now offered as you type them, in the right place of each command and after `/execute ... run`. Before, only the command's own words were.
+- **Dialogs.** `/dialog show` puts one of the game's screens (or a data pack's, or one written out in the command) before players, and `/dialog clear` takes it away.
 - **Beacons.** A beacon on its pyramid, with nothing solid between it and the sky, gives the players round it the powers chosen in its window, paid for with an ingot or a gem: speed, haste, resistance, jump boost, strength, and regeneration from a full pyramid. Before, the block only opened an empty window.
 - **Conduits.** In water, inside a prismarine frame, a conduit gives conduit power to players in the water or the rain, and a whole frame strikes at monsters that swim near.
 - **Resource packs.** `resource_pack` in `titan.toml` offers a pack to everyone who joins, with its SHA-1, a prompt of your own and `resource_pack_required` to send away those who refuse.
