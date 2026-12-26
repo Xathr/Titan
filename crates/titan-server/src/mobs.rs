@@ -6435,6 +6435,15 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
         if let Some(&(id, at, _)) = found {
             m.target = Some((at.0, at.2));
             m.hunting = true;
+            // A fox pounces on what it is about to catch: close in, on the
+            // ground, not already mid-jump, it leaps at its prey.
+            if m.kind == Kind::Fox && m.on_ground && d2(at) < 3.0 * 3.0 {
+                let away = ((at.0 - pos.0), (at.2 - pos.2));
+                let far = (away.0 * away.0 + away.1 * away.1).sqrt().max(0.01);
+                m.vel = (away.0 / far * 0.6, 0.55, away.1 / far * 0.6);
+                m.on_ground = false;
+                m.yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
+            }
             // A frog's tongue reaches a little way; the rest must come up close.
             let reach = if frog { 3.0 } else { reach_of(m) + 0.4 };
             if d2(at) < reach * reach && m.cooldown == 0 {
