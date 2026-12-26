@@ -619,11 +619,24 @@ impl Mobs {
             return Some(Used::Done);
         }
         let led = m.view.lead.as_ref().is_some_and(|l| matches!(l.to, End::Being(id) if shared.players.entity_id_of(id).is_some()));
+        let kind = m.kind;
         if held == Some("lead") && !led && reaches(m, at, 1.8) {
             take_off(shared, m, true);
             put_on(shared, m, me, entity);
-            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(m.kind.name()), variety: super::variety_name(m), item: Some("lead") });
+            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead") });
             hears(shared, "item.lead.tied", pos);
+            drop(m);
+            // A led llama gathers the unled ones near it into a caravan,
+            // each tied to the one ahead of it.
+            if kind == Kind::Llama || kind == Kind::TraderLlama {
+                let mut tail = (this, target, pos);
+                loop {
+                    let Some(next) = list.iter().enumerate().find(|(_, o)| o.dead == 0 && o.id != target && (o.kind == Kind::Llama || o.kind == Kind::TraderLlama) && o.view.lead.is_none() && (o.pos.0 - tail.2.0).powi(2) + (o.pos.2 - tail.2.2).powi(2) < 100.0).map(|(i, o)| (i, o.uuid, o.id, o.pos)) else { break };
+                    let (i, uuid, id, pos) = next;
+                    put_on(shared, &mut list[i], tail.0, tail.1);
+                    tail = (End::Being(uuid), id, pos);
+                }
+            }
             return Some(Used::Lead);
         }
         None
