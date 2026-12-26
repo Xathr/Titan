@@ -4517,12 +4517,14 @@ impl Decode for TestInstanceBlockAction {
         let (pos, action) = (unpack_position(r.read_i64()?), r.read_varint()?);
         let test = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
         let size = (r.read_varint()?, r.read_varint()?, r.read_varint()?);
+        let rotation = r.read_varint()?;
+        let ignore_entities = r.read_bool()?;
         let status = r.read_varint()?;
         // The client's own error text, if it has one, comes last and is not
         // used: the server knows its own. Discard it rather than refuse the
         // packet for carrying it.
         let _error = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
-        Ok(Self { pos, action, test, size, rotation: r.read_varint()?, ignore_entities: r.read_bool()?, status })
+        Ok(Self { pos, action, test, size, rotation, ignore_entities, status })
     }
 }
 
