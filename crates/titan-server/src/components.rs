@@ -199,9 +199,9 @@ fn blocks() -> &'static [String] {
 /// How a kind of data is written, if Titan knows.
 fn shape(kind: &str) -> Option<&'static Shape> {
     Some(match kind {
-        "map_decorations" | "dispense_behavior" | "custom_data" | "container_loot" | "lock" | "recipes" | "debug_stick_state" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
+        "map_decorations" | "dispense_behavior" | "intangible_projectile" | "custom_data" | "container_loot" | "lock" | "recipes" | "debug_stick_state" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
         "max_stack_size" | "max_damage" | "damage" | "repair_cost" | "map_id" | "ominous_bottle_amplifier" => &Var,
-        "waxed" | "unbreakable" | "glider" | "intangible_projectile" => &Unit,
+        "waxed" | "unbreakable" | "glider" => &Unit,
         "item_model" | "note_block_sound" | "tooltip_style" => &Str,
         "lore" => &List(&Nbt),
         "rarity" => &Word(&["common", "uncommon", "rare", "epic"]),
@@ -997,6 +997,7 @@ pub fn charged(bow: &crate::menu::Stack) -> (Vec<(crate::menu::Stack, bool)>, cr
     let mut r = In { bytes: &bytes, at: 0 };
     let mut out = Vec::new();
     for _ in 0..r.count().unwrap_or(0) {
+        // (What first, then how many: the game's `ItemStackTemplate`, which is not how a whole stack goes.)
         let (Some(item), Some(count)) = (r.var(), r.var()) else { break };
         let Some(long) = patch_length(&bytes[r.at..]) else { break };
         let data = bytes[r.at..r.at + long].to_vec();
@@ -1018,7 +1019,8 @@ pub fn charge(bow: &crate::menu::Stack, with: &[(crate::menu::Stack, bool)]) -> 
         put_var(&mut bytes, stack.count);
         let mut own = Patch::of(&stack.data).unwrap_or_default();
         if !real {
-            own.set(ghost, Vec::new());
+            // (The game has no short form for this one: it goes as a tag, an empty one.)
+            own.set(ghost, vec![0x0A, 0x00]);
         }
         bytes.extend(own.to_bytes());
     }
