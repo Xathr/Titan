@@ -105,6 +105,7 @@ impl Packet for PluginMessage {
 impl Encode for PluginMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_string(&self.channel);
+        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
         out.write_bytes(&self.data);
     }
 }

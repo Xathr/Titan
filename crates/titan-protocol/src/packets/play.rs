@@ -113,6 +113,7 @@ impl Packet for PluginMessage {
 impl Encode for PluginMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_string(&self.channel);
+        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
         out.write_bytes(&self.data);
     }
 }
@@ -120,8 +121,12 @@ impl Encode for PluginMessage {
 impl Decode for PluginMessage {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let channel = r.read_string(32767)?;
-        // The rest of the body is the message, byte for byte.
-        let data = r.read_bytes(r.remaining())?.to_vec();
+        let len = r.read_varint()?;
+        let len = usize::try_from(len).map_err(|_| ProtocolError::InvalidValue { what: "plugin message length", value: len })?;
+        if len > r.remaining() {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let data = r.read_bytes(len)?.to_vec();
         Ok(Self { channel, data })
     }
 }
