@@ -329,6 +329,24 @@ impl Fight {
         true
     }
 
+    /// An ender dragon spawn egg used in the end: the fight starts at once,
+    /// as it would when a player first arrives. False when one is already
+    /// running (or waiting to be called back by four crystals).
+    pub fn summon(&self, shared: &Shared) -> bool {
+        if shared.dim != 2 {
+            return false;
+        }
+        let mut state = self.state();
+        self.load(&mut state);
+        if state.dragon.is_some() || state.respawn > 0 {
+            return false;
+        }
+        state.killed = false;
+        begin(shared, &mut state);
+        self.save(&state);
+        true
+    }
+
     /// One tick of the fight (in the end only).
     pub fn tick(&self, shared: &Shared, ticks: i64) {
         if shared.dim != 2 {
