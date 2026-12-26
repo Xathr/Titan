@@ -101,6 +101,9 @@ impl Kind {
     }
 }
 
+/// How high each column of a chunk reaches, by chunk.
+type Tops = std::collections::HashMap<(i32, i32), std::sync::Arc<[u16; 256]>>;
+
 /// What a place looks like: decides surface blocks, trees and the colours the
 /// client paints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,7 +199,7 @@ pub struct Generator {
     layers: Option<crate::land::Layers>,
     /// How high the columns of chunks not made yet are reckoned to reach: each is asked for
     /// by all eight chunks round it, and reckoning it is slow.
-    tops: std::sync::Mutex<std::collections::HashMap<(i32, i32), std::sync::Arc<[u16; 256]>>>,
+    tops: std::sync::Mutex<Tops>,
 }
 
 /// The game's own generator, with what is needed to turn its blocks and

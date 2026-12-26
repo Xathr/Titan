@@ -145,7 +145,7 @@ mod tests {
     fn what_is_typed_is_completed_by_where_it_stands() {
         let shared = flat(None);
         player(&shared, "Anna", (0.5, -60.0, 0.5));
-        let fit = |typed: &str| of(&shared, typed).map(|(start, long, all)| (start, long, all));
+        let fit = |typed: &str| of(&shared, typed);
         // An item after the player, counted from the slash.
         let (start, long, all) = fit("/give Anna diamond_s").unwrap();
         assert_eq!((start, long), (11, 9));

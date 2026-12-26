@@ -764,7 +764,7 @@ fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
     };
     match crate::access::set(crate::access::List::BannedIps, &ip.to_string(), true) {
         Ok(true) => {
-            let gone = ctx.players.from_ip(ip);
+            let gone = ctx.players.joined_from(ip);
             for name in &gone {
                 ctx.players.kick(name, &reason);
             }

@@ -753,7 +753,7 @@ impl Players {
     }
 
     /// Everyone who joined from an address.
-    pub fn from_ip(&self, ip: std::net::IpAddr) -> Vec<String> {
+    pub fn joined_from(&self, ip: std::net::IpAddr) -> Vec<String> {
         self.members().values().filter(|m| m.ip == Some(ip)).map(|m| m.name.clone()).collect()
     }
 
