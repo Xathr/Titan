@@ -297,20 +297,29 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
     let (x, z) = (root.get("xPos")?.as_int()?, root.get("zPos")?.as_int()?);
     let mut out = vec![Section::Uniform(0); section_count()];
     for section in root.get("sections")?.as_list()? {
-        let y = section.get("Y")?.as_int()? - lowest_section();
+        // One bad section must not lose the rest of the chunk: an imported world
+        // can carry a section with no Y, no palette, or a packed index past its
+        // palette, and the sections around it are still good. Skip only that one.
+        let Some(y) = section.get("Y").and_then(Tag::as_int).map(|y| y - lowest_section()) else { continue };
         let Some(slot) = usize::try_from(y).ok().filter(|y| *y < section_count()) else { continue };
         let Some(blocks) = section.get("block_states") else { continue };
-        let palette: Vec<u16> = blocks.get("palette")?.as_list()?.iter().map(|e| states.lookup(e)).collect();
+        let Some(palette) = blocks.get("palette").and_then(Tag::as_list) else { continue };
+        let palette: Vec<u16> = palette.iter().map(|e| states.lookup(e)).collect();
         out[slot] = match palette.as_slice() {
             [] => continue,
             [only] => Section::Uniform(*only),
             _ => {
                 let bits = bits_for(palette.len()).max(4);
-                let indices = unpack(blocks.get("data")?.as_longs()?, bits, SECTION_VOLUME)?;
+                let Some(indices) = blocks.get("data").and_then(Tag::as_longs).and_then(|data| unpack(data, bits, SECTION_VOLUME)) else { continue };
                 let mut dense = Box::new([0u16; SECTION_VOLUME]);
+                let mut ok = true;
                 for (d, i) in dense.iter_mut().zip(indices) {
-                    *d = *palette.get(i as usize)?;
+                    match palette.get(i as usize) {
+                        Some(state) => *d = *state,
+                        None => { ok = false; break }
+                    }
                 }
+                if !ok { continue }
                 Section::from_states(&dense)
             }
         };
@@ -475,6 +484,22 @@ mod tests {
             assert_eq!(*x.to_dense(), *y.to_dense());
         }
         assert_eq!(*back[1].1[0].to_dense(), *b[0].to_dense());
+    }
+
+    #[test]
+    fn one_bad_section_does_not_lose_the_chunk() {
+        let mut a = vec![Section::Uniform(0); section_count()];
+        a[1] = Section::Uniform(9);
+        a[2] = Section::Uniform(10);
+        let Tag::Compound(mut top) = chunk_to_nbt(3, -1, &a, &[], &[], 0) else { panic!("root is a compound") };
+        // Damage the second section: drop its block_states entirely.
+        let Some((_, Tag::List(sections))) = top.iter_mut().find(|(k, _)| k == "sections") else { panic!("no sections") };
+        let Tag::Compound(items) = &mut sections[1] else { panic!("section is a compound") };
+        items.retain(|(k, _)| k != "block_states");
+        let loaded = chunk_from_nbt(&Tag::Compound(top)).expect("one bad section must not lose the chunk");
+        assert_eq!(loaded.1[0].to_dense()[0], 0, "section before the bad one kept");
+        assert_eq!(loaded.1[1].to_dense()[0], 0, "the bad section falls back to air");
+        assert_eq!(loaded.1[2].to_dense()[0], 10, "section after the bad one kept");
     }
 
     /// Writes a region for the game's own reader to check (see docs/VERIFYING.md).

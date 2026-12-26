@@ -215,8 +215,12 @@ fn write_varint(out: &mut Vec<u8>, mut v: u32) {
 }
 
 fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u32> {
-    let (mut value, mut shift) = (0u32, 0);
+    let (mut value, mut shift) = (0u32, 0u32);
     loop {
+        // A VarInt is five bytes at most: refuse a sixth before shifting by 35.
+        if shift > 28 {
+            return None;
+        }
         let b = *bytes.get(*at)?;
         *at += 1;
         value |= u32::from(b & 0x7F) << shift;
@@ -224,9 +228,6 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u32> {
             return Some(value);
         }
         shift += 7;
-        if shift > 28 {
-            return None;
-        }
     }
 }
 

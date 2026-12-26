@@ -304,15 +304,33 @@ pub fn gzip(data: &[u8]) -> Vec<u8> {
     enc.finish().expect("writing to memory")
 }
 
+/// The most a compressed NBT blob may expand to. A chunk's NBT is a few
+/// hundred kilobytes at most; a file claiming more is a bomb, not a chunk.
+const MAX_UNCOMPRESSED: usize = 16 * 1024 * 1024;
+
+/// Decompresses, refusing anything past [`MAX_UNCOMPRESSED`]. Reading one
+/// byte past the cap catches a lying stream without allocating more.
 pub fn unzlib(data: &[u8]) -> Result<Vec<u8>, NbtError> {
     let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(data).read_to_end(&mut out).map_err(|e| NbtError(e.to_string()))?;
+    flate2::read::ZlibDecoder::new(data)
+        .take(MAX_UNCOMPRESSED as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| NbtError(e.to_string()))?;
+    if out.len() > MAX_UNCOMPRESSED {
+        return Err(NbtError(format!("uncompressed NBT over {MAX_UNCOMPRESSED} bytes")));
+    }
     Ok(out)
 }
 
 pub fn ungzip(data: &[u8]) -> Result<Vec<u8>, NbtError> {
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(data).read_to_end(&mut out).map_err(|e| NbtError(e.to_string()))?;
+    flate2::read::GzDecoder::new(data)
+        .take(MAX_UNCOMPRESSED as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| NbtError(e.to_string()))?;
+    if out.len() > MAX_UNCOMPRESSED {
+        return Err(NbtError(format!("uncompressed NBT over {MAX_UNCOMPRESSED} bytes")));
+    }
     Ok(out)
 }
 
@@ -341,6 +359,18 @@ mod tests {
         ]);
         assert_eq!(read_root(&write_root(&tag)).unwrap(), tag);
         assert_eq!(unzlib(&zlib(&write_root(&tag))).unwrap(), write_root(&tag));
+    }
+
+    #[test]
+    fn a_decompression_bomb_is_refused() {
+        // Sixteen megabytes of zeros compress to a few kilobytes; one more byte
+        // than the cap must be refused, not allocated.
+        let bomb = vec![0u8; MAX_UNCOMPRESSED + 1];
+        assert!(unzlib(&zlib(&bomb)).is_err());
+        assert!(ungzip(&gzip(&bomb)).is_err());
+        // Just under the cap still reads back.
+        let fine = vec![7u8; MAX_UNCOMPRESSED];
+        assert_eq!(unzlib(&zlib(&fine)).unwrap(), fine);
     }
 
     #[test]

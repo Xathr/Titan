@@ -121,8 +121,16 @@ impl GenStore {
             file.read_exact(&mut compressed).ok()?;
             file.seek(SeekFrom::End(0)).ok()?;
         }
+        // A chunk's record decompresses to at most a few hundred kilobytes
+        // (24 sections of raw blocks). Refuse anything past that, so a damaged
+        // or planted generated.bin cannot blow up memory on load.
+        const MAX_RAW: usize = 1024 * 1024;
         let mut raw = Vec::new();
-        flate2::read::ZlibDecoder::new(&compressed[..]).read_to_end(&mut raw).ok()?;
+        flate2::read::ZlibDecoder::new(&compressed[..])
+            .take(MAX_RAW as u64 + 1)
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() > MAX_RAW { return None; }
         Some(raw)
     }
 

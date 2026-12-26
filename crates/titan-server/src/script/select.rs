@@ -87,9 +87,10 @@ impl Being {
     }
 }
 
-/// `iron_golem` as "Iron Golem".
+/// `iron_golem` as "Iron Golem". An empty word (a leading, trailing or doubled
+/// `_`) has no first byte to capitalise, so it stays empty rather than panic.
 pub fn title(kind: &str) -> String {
-    kind.split('_').map(|w| w[..1].to_ascii_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
+    kind.split('_').map(|w| w.chars().next().map_or_else(String::new, |first| first.to_ascii_uppercase().to_string() + &w[first.len_utf8()..])).collect::<Vec<_>>().join(" ")
 }
 
 /// Every player, wherever they are.
@@ -449,5 +450,20 @@ impl Source {
     /// This source where a being is, run by it.
     pub fn at(&self, b: &Being) -> Self {
         Self { shared: b.home(self), pos: b.pos, rot: b.rot, ..self.with(b.clone()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title;
+
+    #[test]
+    fn titles_survive_empty_words() {
+        assert_eq!(title("iron_golem"), "Iron Golem");
+        assert_eq!(title("player"), "Player");
+        assert_eq!(title("_oak"), " Oak");
+        assert_eq!(title("oak_"), "Oak ");
+        assert_eq!(title("a__b"), "A  B");
+        assert_eq!(title(""), "");
     }
 }

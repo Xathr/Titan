@@ -1554,7 +1554,9 @@ impl World {
         section.set(index, state);
         if let Some(living) = chunk.living.get_mut() {
             let many = &mut living[((y - low_y()) >> 4) as usize];
-            *many = *many + u16::from(lives(state)) - u16::from(lives(old));
+            // Saturating, so a count that ever drifts from the blocks cannot
+            // wrap (and panic in a debug build) on the next edit.
+            *many = many.saturating_add(u16::from(lives(state))).saturating_sub(u16::from(lives(old)));
         }
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
