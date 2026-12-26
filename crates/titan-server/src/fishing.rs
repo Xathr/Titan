@@ -219,24 +219,19 @@ fn open_water(shared: &Shared, at: (i32, i32, i32)) -> bool {
 }
 
 /// A fish (or junk, or treasure) is landed: it flies to the fisher. Returns its experience.
+/// The game's own fishing table decides, with luck of the sea moving the weights
+/// and open water gating the treasure pool, as in the game.
 fn catch(shared: &Shared, b: &Bobber, to: (f64, f64, f64)) -> u32 {
-    // The game's weights, moved by luck of the sea: junk 10, treasure 5, fish 85.
-    let (junk, treasure, fish) = ((10.0 - 2.0 * b.luck).floor().max(0.0), (5.0 + 2.0 * b.luck).floor().max(0.0), (85.0 - b.luck).floor().max(0.0));
-    let pick = roll() * (junk + treasure + fish);
     let cell = (b.pos.0.floor() as i32, b.pos.1.floor() as i32, b.pos.2.floor() as i32);
-    let table = if pick < junk {
-        "gameplay/fishing/junk"
-    // (Treasure only comes out of open water: a puddle in a hole gives fish in its place.)
-    } else if pick < junk + treasure && open_water(shared, cell) {
-        "gameplay/fishing/treasure"
-    } else {
-        "gameplay/fishing/fish"
-    };
+    let mut case = crate::script::loot::Case::at(shared, b.pos);
+    case.luck = b.luck;
+    case.open_water = open_water(shared, cell);
+    let stacks = crate::script::loot::named("gameplay/fishing", &case).unwrap_or_default();
     let (dx, dy, dz) = (to.0 - b.pos.0, to.1 - b.pos.1, to.2 - b.pos.2);
     let far = (dx * dx + dy * dy + dz * dz).sqrt();
     let vel = (dx * 0.1, dy * 0.1 + far.sqrt() * 0.08, dz * 0.1);
     shared.statistics.one(b.owner, "fish_caught");
-    for stack in crate::script::loot::gift(shared, table, b.pos) {
+    for stack in stacks {
         let caught = crate::drops::item_name(crate::menu::Stack::from_raw(&stack).item);
         crate::advancements::award(shared, b.owner, "fishing_rod_hooked", &crate::advancements::Event { item: caught, ..Default::default() });
         shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), b.pos, vel, stack, 0);

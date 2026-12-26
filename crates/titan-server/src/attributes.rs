@@ -268,6 +268,11 @@ pub fn refresh(shared: &Shared, who: Uuid) {
     if !seen.is_empty() {
         shared.players.broadcast_except(crate::effects::attribute_packet(look.entity_id, &seen).into(), look.entity_id);
     }
+    // The flight speed in the abilities packet follows the attribute, not
+    // just the /speed multiplier: tell the player when it has moved.
+    if sheet.value("flying_speed") != before.value("flying_speed") {
+        shared.players.send_abilities(look.entity_id);
+    }
 }
 
 /// Once a tick: whoever holds, wears or does something else than a tick ago.

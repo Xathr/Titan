@@ -720,7 +720,7 @@ impl Players {
     }
 
     /// Tells a player what they may do, at the speeds `/speed` gave them.
-    fn send_abilities(&self, entity_id: i32) {
+    pub(crate) fn send_abilities(&self, entity_id: i32) {
         use titan_protocol::packets::play::PlayerAbilities;
         let abilities = {
             let members = self.members();
@@ -728,7 +728,9 @@ impl Players {
             let mut a = PlayerAbilities::for_game_mode(member.game_mode);
             a.flying = a.may_fly && member.flying;
             a.walking_speed *= member.walk_speed;
-            a.flying_speed *= member.fly_speed;
+            // The flying_speed attribute (base 0.4) is scaled by an eighth,
+            // as the game does it, before the /speed multiplier.
+            a.flying_speed = member.sheet.value("flying_speed") as f32 * 0.125 * member.fly_speed;
             a
         };
         self.send_to(entity_id, frame(&abilities));

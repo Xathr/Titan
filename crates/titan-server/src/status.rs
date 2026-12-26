@@ -42,14 +42,17 @@ pub fn status_json(config: &Config, online: u32, sample: &[(String, uuid::Uuid)]
     // The message may have colours (hex ones too), a second line, and the player counts.
     let motd = titan_protocol::text::ampersand(&config.motd).replace("{online}", &online.to_string()).replace("{max}", &config.max_players.to_string());
     let description: serde_json::Value = serde_json::from_str(&titan_protocol::text::styled_json(&motd)).unwrap_or_else(|_| json!({ "text": motd }));
-    json!({
+    let mut status = json!({
         "favicon": icon,
         "version": { "name": GAME_VERSION, "protocol": PROTOCOL_VERSION },
         "players": { "max": config.max_players, "online": online, "sample": sample.iter().map(|(name, id)| json!({ "name": name, "id": id.to_string() })).collect::<Vec<_>>() },
         "description": description,
         "enforcesSecureChat": false,
-    })
-    .to_string()
+    });
+    if !config.status_contact_details.is_empty() {
+        status["contact"] = json!(config.status_contact_details);
+    }
+    status.to_string()
 }
 
 #[cfg(test)]

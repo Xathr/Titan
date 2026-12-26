@@ -665,6 +665,15 @@ fn allowed(name: &str, ctx: &Context<'_>) -> bool {
 pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
     let op = level >= 2;
     let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
+    // Timeline markers (from enabled data packs) are names `/time set` accepts.
+    let markers = server.script.packs().time_markers();
+    if !markers.is_empty() {
+        if let Some(time) = specs.iter_mut().find(|s| s.name == "time") {
+            if let Some(set) = time.next.iter_mut().find(|s| s.name == "set") {
+                set.next.extend(markers.into_iter().map(|(name, _)| Spec::word(intern(&name), vec![])));
+            }
+        }
+    }
     for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
         specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
     }
@@ -705,6 +714,14 @@ pub fn send_permissions(server: &crate::state::Shared, name: &str) {
 fn op(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let making = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("op"));
     let Some(who) = command.split_whitespace().nth(1) else { return vec![format!("! Usage: /{} <player>", if making { "op" } else { "deop" })] };
+    // A selector makes or takes operators one after another, as /kick and /ban do.
+    if who.starts_with('@') {
+        let all = meant(ctx, who);
+        if all.is_empty() {
+            return vec![crate::lang::tr_with("no_player", &[("name", who)])];
+        }
+        return all.iter().flat_map(|name| op(&command.replacen(who, name, 1), ctx)).collect();
+    }
     // The name as the player spells it, when they are online.
     let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
     match crate::access::set(crate::access::List::Ops, &spelt, making) {
@@ -982,7 +999,10 @@ fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 "midnight" => 18000,
                 other => match number(other) {
                     Some(n) => n,
-                    None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight or a number of ticks)")],
+                    None => match server.script.packs().time_markers().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(other)) {
+                        Some((_, ticks)) => ticks,
+                        None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight, a timeline marker or a number of ticks)")],
+                    },
                 },
             };
             server.set_day_time(ticks);

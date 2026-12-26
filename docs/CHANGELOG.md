@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Data packs respect their supported formats.** A pack whose `pack.mcmeta` `supported_formats` does not cover this version is listed but never loaded, and `/datapack enable` says why instead of pretending it worked.
+- **Timeline markers name times.** Markers a data pack's timeline declares with `show_in_commands` can be set with `/time set <timeline:marker>` and show in tab completion.
 - **Saved worlds keep their good sections.** When a world from the game or another server held a section that did not read (no `Y`, no palette, a packed index past its palette), the whole chunk was thrown away and the land regenerated. Only the bad section is dropped now; the rest of the chunk loads as saved.
 - **A damaged save file cannot blow up the server.** Compressed NBT and generated-chunk records are now refused past a size a real chunk could reach, instead of expanding without a limit.
 - **A player name cannot rewrite the account check.** Names are encoded before being put in the session server's address, so a name holding `&` or `=` no longer changes what is asked.

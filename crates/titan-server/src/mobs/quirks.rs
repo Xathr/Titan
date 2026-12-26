@@ -19,6 +19,8 @@ pub(super) struct Quirk {
     ram_in: u32,
     ram: Option<Ram>,
     horns_lost: u8,
+    /// A goat: ticks until its next long jump (0 before it has been given a wait).
+    jump_in: u32,
     /// A llama: what hurt it, to be spat at, and in how many ticks.
     spit_at: Option<Foe>,
     spit_in: u8,
@@ -292,6 +294,17 @@ fn end_ram(shared: &Shared, m: &mut Mob, wait: u32) {
 fn goat(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, rng: &mut Rng) -> bool {
     // Between rams: half a minute to five minutes.
     let between = |rng: &mut Rng| 600 + (rng.next() % 5401) as u32;
+    // A goat jumps high now and then, clearing a wall of three blocks.
+    if m.on_ground && m.view.quirk.ram.is_none() {
+        if m.view.quirk.jump_in == 0 {
+            m.view.quirk.jump_in = 20 + (rng.next() % 81) as u32;
+        }
+        m.view.quirk.jump_in -= 1;
+        if m.view.quirk.jump_in == 0 {
+            m.vel.1 = 0.9;
+            m.on_ground = false;
+        }
+    }
     if m.view.quirk.ram.is_none() {
         let q = &mut m.view.quirk;
         if q.ram_in == 0 {

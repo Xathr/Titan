@@ -99,6 +99,19 @@ pub fn empty_composter(shared: &Shared, at: (i32, i32, i32)) {
     }
 }
 
+/// Washes one pattern off a banner: the last one goes, as in the game.
+/// True if a pattern was taken away.
+fn washed_pattern(washed: &mut crate::menu::Stack) -> bool {
+    let mut all: Vec<(String, crate::nbt::Tag)> = crate::components::to_nbt(&washed.data);
+    let Some((_, crate::nbt::Tag::List(patterns))) = all.iter_mut().find(|(k, _)| k == "minecraft:banner_patterns") else { return false };
+    if patterns.pop().is_none() {
+        return false;
+    }
+    let compound = crate::nbt::Tag::Compound(all);
+    washed.data = crate::components::from_nbt(Some(&compound));
+    true
+}
+
 /// A composter, cauldron, cake or respawn anchor used: what each does with
 /// what is held. `None` if the block is none of these.
 fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u16, name: &str, held: &str) -> Option<bool> {
@@ -194,7 +207,8 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     play(shared, "item.bottle.empty", click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
-                // Water washes the dye out of leather, and the colour off a shulker box: a third of a cauldron each.
+                // Water washes the dye out of leather, the colour off a shulker box, and the
+                // last pattern off a banner: a third of a cauldron each.
                 ("water_cauldron", _) => {
                     let mut washed = slot.held_stack();
                     let dye = crate::components::names().iter().position(|n| *n == "dyed_color").map(|i| i as u32);
@@ -206,6 +220,8 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     } else if held.ends_with("_shulker_box") {
                         washed.item = crate::drops::item_named("shulker_box")?;
                         shared.statistics.one(slot.uuid(), "clean_shulker_box");
+                    } else if held.ends_with("_banner") && washed_pattern(&mut washed) {
+                        shared.statistics.one(slot.uuid(), "clean_banner");
                     } else {
                         return None;
                     }
@@ -550,7 +566,9 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
-    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
+    // A straw bed counts in its own right, as in the game.
+    let straw = blocks.name_of(state) == "straw_bed";
+    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, if straw { crate::statistics::custom::SLEEP_IN_STRAW_BED } else { crate::statistics::custom::SLEEP_IN_BED }, 1);
     shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
     crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));

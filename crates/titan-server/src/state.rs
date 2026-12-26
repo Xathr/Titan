@@ -182,14 +182,18 @@ impl Shared {
     pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         crate::genstore::set_limit_mb(config.generated_cache_mb);
-        let biome = registry_entry_id("worldgen/biome", "plains").expect("plains biome exists");
+        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
+        // A single-biome world is flat in the biome it names.
+        let biome = match &kind {
+            crate::terrain::Kind::SingleBiome(name) => registry_entry_id("worldgen/biome", name).unwrap_or_else(|| registry_entry_id("worldgen/biome", "plains").expect("plains biome exists")),
+            _ => registry_entry_id("worldgen/biome", "plains").expect("plains biome exists"),
+        };
         let overworld_type =
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
         let nether_type = registry_entry_id("dimension_type", "the_nether").expect("nether dimension exists");
         let end_type = registry_entry_id("dimension_type", "the_end").expect("end dimension exists");
-        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
         let seed = match config.seed {
             0 => random_seed(),
             fixed => fixed as u64,

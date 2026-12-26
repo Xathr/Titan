@@ -220,6 +220,8 @@ enum Kind {
     WanderingTrader,
     TraderLlama,
     Giant,
+    /// A player-shaped stand that wears equipment; only by command.
+    Mannequin,
 }
 
 /// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
@@ -346,7 +348,7 @@ struct Attr {
 fn attrs() -> &'static [Attr] {
     static TABLE: std::sync::OnceLock<Vec<Attr>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, step: 0.6, jump: 0.42, gravity: 0.08, ..Default::default() }; 128];
+        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, step: 0.6, jump: 0.42, gravity: 0.08, ..Default::default() }; 129];
         for line in include_str!("../data/mob_attributes.txt").lines().filter(|l| !l.starts_with('#')) {
             let p: Vec<&str> = line.split_whitespace().collect();
             let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
@@ -1002,6 +1004,7 @@ impl Kind {
             Kind::WanderingTrader => "wandering_trader",
             Kind::TraderLlama => "trader_llama",
             Kind::Giant => "giant",
+            Kind::Mannequin => "mannequin",
         }
     }
 
@@ -1148,6 +1151,7 @@ impl Kind {
             "wandering_trader" => Kind::WanderingTrader,
             "trader_llama" => Kind::TraderLlama,
             "giant" => Kind::Giant,
+            "mannequin" => Kind::Mannequin,
             _ => return None,
         })
     }
@@ -1342,6 +1346,7 @@ impl Kind {
             Kind::WanderingTrader => 147,
             Kind::TraderLlama => 140,
             Kind::Giant => 61,
+            Kind::Mannequin => 86,
         }
     }
 
@@ -1455,6 +1460,7 @@ impl Kind {
             Kind::WanderingTrader => "entity.wandering_trader.ambient",
             Kind::TraderLlama => "entity.llama.ambient",
             Kind::Giant => "entity.zombie.ambient",
+            Kind::Mannequin => "entity.generic.ambient",
         }
     }
 
@@ -1539,6 +1545,7 @@ impl Kind {
             Kind::Zoglin => 4e+01,
             Kind::SnowGolem => 4e+00,
             Kind::Tadpole => 6e+00,
+            Kind::Mannequin => 20.0,
             Kind::Sniffer => 1e+01,
             Kind::HappyGhast => 2e+01,
             Kind::CopperGolem => 1e+01,
@@ -1563,6 +1570,15 @@ impl Kind {
 /// What the game's `ServerEntity` keeps for a creature to tell players how it
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
+/// What a mannequin keeps in mind of itself.
+#[derive(Default, Clone, Copy)]
+struct Mannequin {
+    pose: i32,
+    hidden: u8,
+    description: bool,
+    immovable: bool,
+}
+
 struct View {
     /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
     quirk: quirks::Quirk,
@@ -1649,6 +1665,11 @@ struct View {
     sent_vel: (f64, f64, f64),
     last: (f64, f64, f64),
     started: bool,
+    /// A mannequin's own state: its pose (0 standing, 1 crouching, 2 swimming,
+    /// 3 fall_flying, 4 sleeping), which skin layers are hidden (a bit for each:
+    /// cape, jacket, left sleeve, right sleeve, left leg, right leg, hat), whether
+    /// it has a description, and whether it may be moved.
+    mannequin: Mannequin,
     /// It walked into something last tick, for how many ticks running, and
     /// the ticks before it may jump again.
     bumped: bool,
@@ -4013,6 +4034,8 @@ impl Mobs {
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
+        // A zombie villager hurt while hunting may call reinforcements (Hard only).
+        let mut reinforce: Option<(f64, f64, f64)> = None;
         let mut reward = 0;
         // What it had on it as it died.
         let mut worn: Vec<Piece> = Vec::new();
@@ -4082,6 +4105,11 @@ impl Mobs {
         }
         m.health -= damage;
         gear::saved(shared, m, cause);
+        // On Hard, a zombie villager that is hunting and takes a blow may call
+        // reinforcements: the game's own roll is 0-10% per blow, so half of it.
+        if m.health > 0.0 && m.kind == Kind::ZombieVillager && m.target.is_some() && shared.rules.difficulty() == 3 && rng.unit() < 0.05 {
+            reinforce = Some(m.pos);
+        }
         if full {
             m.hurt = HURT_TICKS;
             let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
@@ -4235,6 +4263,14 @@ impl Mobs {
                 }
                 set_size(shared, &mut small, size);
                 list.push(small);
+            }
+        }
+        // Reinforcements ring the wounded zombie villager, as in the game.
+        if let Some(at) = reinforce {
+            for i in 0..4 {
+                let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 + 0.3;
+                let spot = (at.0 + angle.cos() * 1.5, at.1, at.2 + angle.sin() * 1.5);
+                list.push(make(shared, Kind::ZombieVillager, spot, None, rng));
             }
         }
         drop(state);
@@ -5233,6 +5269,18 @@ impl Mobs {
                             }
                             if m.view.attack_time <= 0 {
                                 m.view.attack_time = (least + (most - least) * far) as i32;
+                            }
+                        }
+                        // An illusioner makes itself invisible for three seconds,
+                        // then comes on again (its disguise spells are not kept).
+                        Style::Arrows(_) if m.kind == Kind::Illusioner => {
+                            if m.cooldown == 0 && !m.view.under.iter().any(|e| e.id == crate::effects::id::INVISIBILITY) {
+                                m.cooldown = 60;
+                                m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 60 });
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+                                if let Some(sound) = crate::sounds::id("entity.illusioner.cast_spell") {
+                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                }
                             }
                         }
                         // An archer without its weapon only comes nearer.
@@ -6326,6 +6374,25 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     m.view.speed_mod = None;
     if m.panic > 0 {
         return;
+    }
+    // A panda with nothing to do sits, then gets up again after a while.
+    if m.kind == Kind::Panda && m.target.is_none() && m.love == 0 && m.view.flee.is_none() {
+        if m.view.pose.is_none() {
+            if (ticks + i64::from(m.id)).rem_euclid(200) == 0 && rng.next() % 2 == 0 {
+                m.view.pose = Some((5, 100 + (rng.next() % 100) as u8));
+                m.target = None;
+                m.path.clear();
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(5)] }), cell(m.pos.0), cell(m.pos.2));
+                return;
+            }
+        } else if let Some((_, left)) = m.view.pose {
+            if left > 1 {
+                m.view.pose = Some((5, left - 1));
+                return;
+            }
+            m.view.pose = None;
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
+        }
     }
     let pos = m.pos;
     let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
@@ -9621,6 +9688,24 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
     entries
 }
 
+/// What a mannequin is shown as: its pose, description, hidden layers and
+/// whether it may be moved (the game's own places and kinds of data).
+pub(super) fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
+    let mm = &m.view.mannequin;
+    let mut out = vec![
+        DataEntry::Int(16, mm.pose),
+        DataEntry::Byte(18, mm.hidden),
+        DataEntry::Bool(19, mm.immovable),
+    ];
+    if mm.description {
+        let mut text = Vec::new();
+        titan_protocol::WriteExt::write_u8(&mut text, 1); // present
+        titan_protocol::text::write_component_nbt(&mut text, "NPC", None);
+        out.push(DataEntry::Raw(17, 6, text));
+    }
+    out
+}
+
 /// Which variety a creature is, as its data.
 fn variety_only(m: &Mob) -> Vec<DataEntry> {
     // The numbers of the game's data types for each list of varieties.
@@ -9703,6 +9788,9 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     }
     if let Some(scale) = m.marks.scale {
         out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+    }
+    if m.kind == Kind::Mannequin {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: mannequin_data(m) })?;
     }
     // Rolled up, a horn short, or sitting against a wall.
     let quirk = quirks::data(m);
