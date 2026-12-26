@@ -13,7 +13,9 @@ use titan_protocol::packets::configuration::{
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
-use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, SetCompression};
+use titan_protocol::packets::login::{
+    ApplyOptions, LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, OptionsApplied, SetCompression,
+};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
     FrameReader, FrameWriter, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
@@ -271,6 +273,15 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
     if threshold >= 0 {
+        // Switch compression on only once the client says it is ready:
+        // apply_options, then wait for options_applied.
+        write_typed(w, &ApplyOptions { options: OPTION_COMPRESSION }).await?;
+        w.flush().await.map_err(ProtocolError::from)?;
+        let applied = recv(r).await?;
+        if applied.id != OptionsApplied::ID {
+            return Err(ConnectionError::UnexpectedPacket(applied.id));
+        }
+        applied.decode::<OptionsApplied>()?;
         w.enable(threshold);
         r.enable_compression(threshold);
     }
