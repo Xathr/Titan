@@ -776,6 +776,10 @@ fn generation_at(book: &[u8]) -> Option<usize> {
     let word = |at: usize| -> Option<usize> {
         let (mut len, mut n) = (0usize, 0);
         loop {
+            // A VarInt is five bytes at most: refuse a sixth before the shift runs off.
+            if n > 4 {
+                return None;
+            }
             let b = *book.get(at + n)?;
             len |= usize::from(b & 0x7F) << (7 * n);
             n += 1;

@@ -158,12 +158,14 @@ impl PlayerData {
         let fixed = tag.get("TitanStacks").and_then(Tag::as_int).is_some_and(|v| v >= 2);
         for item in tag.get("Inventory").and_then(Tag::as_list).unwrap_or(&[]) {
             let Some(slot) = item.get("Slot").and_then(Tag::as_int).and_then(network_slot) else { continue };
-            let stack = match item.get("titan_stack") {
+            // One entry Titan does not know (a data pack's item, say) must not lose the
+            // rest of the inventory, or the whole player file with it. Skip that entry.
+            let Some(stack) = match item.get("titan_stack") {
                 // Files from before stacks were kept in one form may hold one from the
                 // creative inventory still in the form the game sent it in: put right.
-                Some(Tag::ByteArray(raw)) if !fixed => titan_protocol::packets::play::trusted_stack(raw).filter(|t| t != raw && t.len() >= 4).unwrap_or_else(|| raw.clone()),
-                _ => item_from_tag(item)?,
-            };
+                Some(Tag::ByteArray(raw)) if !fixed => Some(titan_protocol::packets::play::trusted_stack(raw).filter(|t| t != raw && t.len() >= 4).unwrap_or_else(|| raw.clone())),
+                _ => item_from_tag(item),
+            } else { continue };
             slots.push((slot, stack));
         }
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
@@ -274,8 +276,12 @@ fn network_slot(inventory: i32) -> Option<u8> {
 }
 
 fn read_varint(bytes: &[u8], at: &mut usize) -> Option<i32> {
-    let (mut value, mut shift) = (0u32, 0);
+    let (mut value, mut shift) = (0u32, 0u32);
     loop {
+        // A VarInt is five bytes at most: refuse a sixth before shifting by 35.
+        if shift > 28 {
+            return None;
+        }
         let b = *bytes.get(*at)?;
         *at += 1;
         value |= u32::from(b & 0x7F) << shift;
@@ -283,9 +289,6 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Option<i32> {
             return Some(value as i32);
         }
         shift += 7;
-        if shift > 28 {
-            return None;
-        }
     }
 }
 
@@ -337,6 +340,21 @@ mod tests {
         // Saved now, it is kept as it is.
         let again = PlayerData::from_nbt(&loaded.to_nbt(Uuid::nil())).unwrap();
         assert_eq!(again.slots, loaded.slots);
+    }
+
+    #[test]
+    fn one_unknown_item_does_not_lose_the_player_file() {
+        // A file imported from another server holding an item Titan does not know
+        // (a data pack's, say) between two ordinary ones: the file still loads, the
+        // unknown entry alone is dropped.
+        let mut data = sample();
+        data.slots = vec![(36, build_stack(1, 3)), (37, build_stack(2, 1))];
+        let Tag::Compound(mut items) = data.to_nbt(Uuid::nil()) else { panic!() };
+        let Some((_, Tag::List(inventory))) = items.iter_mut().find(|(k, _)| k == "Inventory") else { panic!("no inventory") };
+        inventory.insert(1, compound([("Slot", Tag::Byte(1)), ("id", Tag::String("minecraft:not_a_real_item".into())), ("count", Tag::Int(1))]));
+        let loaded = PlayerData::from_nbt(&Tag::Compound(items)).expect("one unknown item must not lose the file");
+        assert_eq!(loaded.position, data.position);
+        assert_eq!(loaded.slots, [(36, build_stack(1, 3)), (37, build_stack(2, 1))]);
     }
 
     #[test]

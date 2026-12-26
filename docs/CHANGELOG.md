@@ -2,6 +2,12 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Saved worlds keep their good sections.** When a world from the game or another server held a section that did not read (no `Y`, no palette, a packed index past its palette), the whole chunk was thrown away and the land regenerated. Only the bad section is dropped now; the rest of the chunk loads as saved.
+- **A damaged save file cannot blow up the server.** Compressed NBT and generated-chunk records are now refused past a size a real chunk could reach, instead of expanding without a limit.
+- **A player name cannot rewrite the account check.** Names are encoded before being put in the session server's address, so a name holding `&` or `=` no longer changes what is asked.
+- **One unknown item does not cost a player their file.** Loading a player from another server whose inventory held an item Titan does not know used to throw the whole file away: position, health and everything. Only that entry is dropped now.
+- **A malformed first packet cannot take the server down.** Several hand-rolled VarInt readers checked the byte limit after shifting, so a sixth continuation byte shifted by 35 and panicked. The limit is checked first now, in the server, the proxy and the item readers.
+- **`/tick sprint` takes a plain word again.** The time suffix (`30`, `30t`, `5s`, `2d`) was read by bytes, so a word ending in a multi-byte character split it and stopped the tick thread. The suffix is matched on the last character now.
 - **Burning creatures look on fire.** A creature that caught fire was shown to players before it was marked as burning, so the flames never appeared; lightning and a witch's fire resistance potion now show rightly too.
 - **Slow tick warnings say more.** When the creatures make a tick run late, the warning names the kind of creature whose turn was slowest, where it stood, and whether a chunk had to be made for it. Villagers' searches for beds, workstations and bells read each chunk once instead of once for every block.
 - **Joining works again.** The list of commands sent on joining named its tab completion in a way this version of the game no longer reads, which disconnected players as they joined; `/transfer` was a field short as well. Both are fixed, and every new packet has been read back with the game's own code.

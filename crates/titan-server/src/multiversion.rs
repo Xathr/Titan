@@ -30,8 +30,12 @@ use crate::state::Shared;
 /// packet off the wire. `None` if it is not a normal handshake.
 pub async fn peek_protocol(stream: &TcpStream) -> Option<i32> {
     fn varint(bytes: &[u8], at: &mut usize) -> Option<i32> {
-        let (mut value, mut shift) = (0u32, 0);
+        let (mut value, mut shift) = (0u32, 0u32);
         loop {
+            // A VarInt is five bytes at most: refuse a sixth before shifting by 35.
+            if shift > 28 {
+                return None;
+            }
             let b = *bytes.get(*at)?;
             *at += 1;
             value |= u32::from(b & 0x7F) << shift;
@@ -39,9 +43,6 @@ pub async fn peek_protocol(stream: &TcpStream) -> Option<i32> {
                 return Some(value as i32);
             }
             shift += 7;
-            if shift > 28 {
-                return None;
-            }
         }
     }
     let mut buf = [0u8; 16];

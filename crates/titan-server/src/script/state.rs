@@ -517,10 +517,10 @@ pub fn stopwatch(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
 /// So many ticks: `30`, `30t`, `5s`, `2d`.
 pub fn ticks(r: &mut Reader<'_>, what: &str) -> Res<i64> {
     let w = word(r, what)?;
-    let (n, by) = match w.as_bytes()[w.len() - 1] {
-        b't' => (&w[..w.len() - 1], 1.0),
-        b's' => (&w[..w.len() - 1], 20.0),
-        b'd' => (&w[..w.len() - 1], 24_000.0),
+    // The suffix is a single ASCII letter, so only strip it when the last char
+    // is one of the three; slicing by bytes would split a multi-byte last char.
+    let (n, by) = match w.as_bytes().last() {
+        Some(b't' | b's' | b'd') if w.len() > 1 => (&w[..w.len() - 1], match w.as_bytes()[w.len() - 1] { b't' => 1.0, b's' => 20.0, _ => 24_000.0 }),
         _ => (w, 1.0),
     };
     let n = n.parse::<f64>().ok().filter(|n| *n >= 0.0 && n.is_finite()).ok_or_else(|| format!("! Not a time: {w} (such as 30, 30t, 5s or 1d)"))?;
