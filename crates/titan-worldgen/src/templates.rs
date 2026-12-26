@@ -116,7 +116,9 @@ const KEPT: usize = 96;
 /// How big each template read so far is. Unlike the templates themselves these are all
 /// kept: fitting a village's pieces together asks the size of every piece that might go
 /// in each place, over and over, and reading a template again only for that is slow.
-static SIZES: Mutex<Option<HashMap<String, (i32, i32, i32)>>> = Mutex::new(None);
+static SIZES: Mutex<Option<Sizes>> = Mutex::new(None);
+
+type Sizes = HashMap<String, (i32, i32, i32)>;
 
 /// A template's size, without reading it again if it has been read before.
 pub fn size(name: &str) -> Option<(i32, i32, i32)> {
