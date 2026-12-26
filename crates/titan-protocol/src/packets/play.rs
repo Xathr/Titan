@@ -34,6 +34,8 @@ pub mod serverbound {
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// A plugin message to the server.
+    pub const PLUGIN_MESSAGE: i32 = 0x11;
     /// The game mode switcher (F3+F4): the mode asked for.
     pub const CHANGE_GAME_MODE: i32 = 0x05;
     /// The game has seen more signed messages (and has sent none of its own since).
@@ -93,6 +95,55 @@ pub mod serverbound {
     pub const PLACE_RECIPE: i32 = 0x27;
     pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
     pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
+}
+
+/// A plugin message the server sends: a channel and its bytes, as a plugin of
+/// the game's server would send. Clientbound ID 0x1A; the serverbound one is
+/// [`serverbound::PLUGIN_MESSAGE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMessage {
+    pub channel: String,
+    pub data: Vec<u8>,
+}
+
+impl Packet for PluginMessage {
+    const ID: i32 = 0x1A;
+}
+
+impl Encode for PluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.channel);
+        out.write_bytes(&self.data);
+    }
+}
+
+impl Decode for PluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let channel = r.read_string(32767)?;
+        // The rest of the body is the message, byte for byte.
+        let data = r.read_bytes(r.remaining())?.to_vec();
+        Ok(Self { channel, data })
+    }
+}
+
+/// The serverbound kind of [`PluginMessage`], as it arrives from a client.
+/// The wire form is the same; the id differs.
+pub struct ServerboundPluginMessage(PluginMessage);
+
+impl Packet for ServerboundPluginMessage {
+    const ID: i32 = serverbound::PLUGIN_MESSAGE;
+}
+
+impl Encode for ServerboundPluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out)
+    }
+}
+
+impl Decode for ServerboundPluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self(PluginMessage::decode(r)?))
+    }
 }
 
 /// Clientbound, Play state, ID 0x20.

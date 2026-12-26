@@ -6,7 +6,7 @@ use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
     ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
-    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
+    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
@@ -665,6 +665,15 @@ where
                 };
                 slot.note_packet(packet.id);
                 match packet.id {
+                    serverbound::PLUGIN_MESSAGE => {
+                        // Plugin channels: a plugin may take them. Anything it
+                        // does not know is dropped, as a server would.
+                        if let Ok(message) = packet.decode::<ServerboundPluginMessage>()
+                            && shared.plugins.wants("on_plugin_message")
+                        {
+                            shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                        }
+                    }
                     serverbound::KEEP_ALIVE => {
                         let response: KeepAliveResponse = packet.decode()?;
                         if let Some((id, sent)) = pending {
