@@ -778,6 +778,10 @@ mod tests {
         run(&shared, 1, 9);
         assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), None, "not yet");
         run(&shared, 10, 3);
+        // The spit is a shot in flight: tick it on until it lands.
+        for _ in 0..10 {
+            shared.shots.tick(&shared);
+        }
         assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), Some((1.0, "spit")));
         run(&shared, 13, 60);
         assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), None, "once is enough");
