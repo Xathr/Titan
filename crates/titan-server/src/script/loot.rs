@@ -783,6 +783,11 @@ pub fn block(shared: &Shared, pos: (i32, i32, i32), state: u16, tool: Option<&St
     own(name).or_else(|| own(&name.replacen("wall_", "", 1))).unwrap_or_default()
 }
 
+/// What picking something off a block gives (the game's `harvest/` tables).
+pub fn harvest(shared: &Shared, name: &str, pos: (i32, i32, i32), state: u16) -> Vec<Vec<u8>> {
+    named(name, &Case { state: Some(state), ..Case::at(shared, super::state::middle(pos)) }).unwrap_or_default()
+}
+
 /// What a table the game rolls for something gives: fishing, bartering, trials.
 pub fn gift(shared: &Shared, name: &str, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case::at(shared, pos)).unwrap_or_default()

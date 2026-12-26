@@ -124,6 +124,13 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
     }
+    // A dragon egg that is hit is somewhere else (in creative it just breaks).
+    if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "dragon_egg") {
+        crate::blockuse::hop(shared, pos);
+        resync(shared, slot, pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
+    }
     // A debug stick breaks nothing: a hit chooses which property it changes.
     if mode < 2 && action.action == BlockAction::StartDestroy && slot.held_item().and_then(crate::drops::item_name) == Some("debug_stick") {
         if let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2).filter(|_| slot.reaches(pos)) {
@@ -235,6 +242,18 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 let under = (pos.0, pos.1 - 1, pos.2);
                 if shared.world.block_at(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == shared.world.blocks().name_of(state) && shared.world.blocks().property(s, "half") == Some("lower")) {
                     let _ = shared.take_block(under);
+                }
+            }
+            // (And the head of a bed goes with its foot, leaving nothing.)
+            if let Some(state) = old.filter(|s| allowed && mode == 1 && shared.world.blocks().property(*s, "part") == Some("foot")) {
+                let head = match shared.world.blocks().property(state, "facing") {
+                    Some("north") => (pos.0, pos.1, pos.2 - 1),
+                    Some("south") => (pos.0, pos.1, pos.2 + 1),
+                    Some("west") => (pos.0 - 1, pos.1, pos.2),
+                    _ => (pos.0 + 1, pos.1, pos.2),
+                };
+                if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| shared.world.blocks().name_of(s) == shared.world.blocks().name_of(state) && shared.world.blocks().property(s, "part") == Some("head")) {
+                    let _ = shared.take_block(head);
                 }
             }
             if !allowed || shared.take_block(pos).is_err() {
@@ -1154,6 +1173,14 @@ fn try_place(
     let (yaw, pitch) = slot.rotation();
     let request = Click { pos: click.pos, face: click.face, cursor: click.cursor, yaw, pitch };
     let mut placement = placement::choose(blocks, held, &request, clicked)?;
+    // One more candle (pickle, layer of snow...) where some already are.
+    let merged = crate::fitting::stacked(shared, held, click.pos, placement.pos, click.face, slot.is_sneaking());
+    if let Some((pos, state)) = merged {
+        placement = placement::Placement { pos, state, extra: None };
+    } else {
+        // Rails, doors, heads and dripstone take their shape from what is round them.
+        crate::fitting::fit(shared, &mut placement, click.pos, click.cursor, (yaw, pitch), slot.is_sneaking())?;
+    }
     // A chest beside another one joins it into a double chest, unless sneaking.
     let mut joined = None;
     if let Some(def) = blocks.def_of(placement.state).filter(|d| crate::container::is_chest(&d.name)) {
@@ -1170,7 +1197,7 @@ fn try_place(
         placement.pos = scaffold_end(shared, slot, click)?;
     }
     // Clicking grass, a fern or thin snow puts the block in its place, not beside it.
-    if placement.extra.is_none() && placement.pos != click.pos && replaceable(blocks.name_of(clicked)) && blocks.name_of(clicked) != blocks.name_of(placement.state) {
+    if merged.is_none() && placement.extra.is_none() && placement.pos != click.pos && replaceable(blocks.name_of(clicked)) && blocks.name_of(clicked) != blocks.name_of(placement.state) {
         placement.pos = click.pos;
     }
     let (x, y, z) = placement.pos;
@@ -1185,7 +1212,7 @@ fn try_place(
     // A block goes into air, takes the place of grass and the like, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
     let replaced = replaceable(blocks.name_of(existing)).then(|| blocks.name_of(existing).to_owned());
-    let free = blocks.is_air(existing) || blocks.liquid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos;
+    let free = blocks.is_air(existing) || blocks.liquid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos || merged.is_some();
     let ok = free && slot.reaches(placement.pos);
     // In water it stands in it, if it can; water plants grow nowhere else.
     let soaked = matches!(blocks.fluid_of(existing), Some((crate::fluid::Fluid::Water, 0 | 8)));
@@ -1244,6 +1271,7 @@ fn try_place(
         }
         crate::nature::joined(shared, placement.pos, placement.state);
         connect::refresh(shared, placement.pos);
+        crate::fitting::after(shared, placement.pos, placement.state);
         if crate::container::is_chest(blocks.name_of(placement.state)) {
             shared.world.entities().create_chest(placement.pos);
         }

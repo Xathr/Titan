@@ -1508,6 +1508,23 @@ impl Players {
         true
     }
 
+    /// A block has come into `cell`, moving `dir`: players in the way are carried out of it
+    /// that way.
+    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        let moved: Vec<(String, (f64, f64, f64))> = self
+            .members()
+            .values()
+            .filter(|m| m.announced && self.sees(m) && m.health > 0.0 && m.game_mode != 3)
+            .filter_map(|m| {
+                let height = if m.look.sneaking { 1.5 } else { 1.8 };
+                crate::physics::carried_out((m.motion.x, m.motion.y, m.motion.z), 0.6, height, cell, dir).map(|to| (m.name.clone(), to))
+            })
+            .collect();
+        for (name, to) in moved {
+            self.teleport(&name, to);
+        }
+    }
+
     /// Whether any player's body overlaps the block cell at `cell`.
     pub fn occupies(&self, cell: (i32, i32, i32)) -> bool {
         const HALF_WIDTH: f64 = 0.3;

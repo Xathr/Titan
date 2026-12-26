@@ -195,6 +195,16 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// A block has come into `cell`, moving `dir`: what lies in the way goes with it.
+    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        for d in self.list().iter_mut() {
+            if let Some(to) = crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir) {
+                d.pos = to;
+                d.on_ground = false;
+            }
+        }
+    }
+
     /// Throws up what lies in a column of so many blocks, till it rises as fast as `most`.
     pub fn lift(&self, from: (i32, i32, i32), high: i32, most: f64, by: f64) {
         for d in self.list().iter_mut() {

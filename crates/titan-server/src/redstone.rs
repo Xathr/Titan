@@ -1100,6 +1100,18 @@ fn shift(v: &View<'_>, (moving, broken): Moves, dir: Dir) {
     let mut edits: Vec<(Pos, u16)> = moving.iter().map(|&(pos, _)| (pos, 0)).collect();
     edits.extend(moving.iter().map(|&(pos, state)| (add(pos, dir), state)));
     v.shared.edit_many(&edits);
+    // Whoever stood where a block has come is carried along before it.
+    for &(pos, _) in &moving {
+        carry(v.shared, add(pos, dir), dir);
+    }
+}
+
+/// A block (or a piston's head) has come into `cell` moving `dir`: players, creatures and
+/// things lying there go with it.
+fn carry(shared: &Shared, cell: Pos, dir: Dir) {
+    shared.players.pushed_out(cell, dir);
+    shared.mobs.pushed_out(shared, cell, dir);
+    shared.drops.pushed_out(cell, dir);
 }
 
 /// Pushes the blocks in front of a piston one step and puts out its head.
@@ -1114,6 +1126,7 @@ fn extend(v: &View<'_>, p: Pos) {
     let state = v.state(p).unwrap_or(0);
     let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "true")]));
     let _ = shared.edit_block(add(p, face), head);
+    carry(shared, add(p, face), face);
     sound(shared, "block.piston.extend", p, 0.5, 0.7);
 }
 
@@ -1604,6 +1617,32 @@ mod tests {
         put(&shared, (0, Y, 1), "redstone_block");
         run(&shared, 2);
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+    }
+
+    #[test]
+    fn a_piston_carries_along_whoever_stands_before_it() {
+        let shared = flat();
+        // A player in front of the head, and one in front of the block a second piston pushes.
+        for (n, name, at) in [(61u128, "Front", (1.5, f64::from(Y), 0.5)), (62, "Beyond", (2.5, f64::from(Y), 10.5)), (63, "Aside", (1.5, f64::from(Y), 3.5))] {
+            let slot = shared.players.reserve(uuid::Uuid::from_u128(n), name, shared.next_entity_id()).unwrap();
+            slot.announce();
+            shared.players.teleport(name, at);
+            std::mem::forget(slot);
+        }
+        put(&shared, (0, Y, 0), "piston[extended=false,facing=east]");
+        put(&shared, (0, Y, 1), "redstone_block");
+        put(&shared, (0, Y, 10), "piston[extended=false,facing=east]");
+        put(&shared, (1, Y, 10), "stone");
+        put(&shared, (0, Y, 11), "redstone_block");
+        run(&shared, 2);
+        let at = |name: &str| shared.players.position_of(name).unwrap().1;
+        assert!((at("Front").0 - 2.31).abs() < 0.001 && at("Front").2 == 0.5, "{:?}", at("Front"));
+        assert!((at("Beyond").0 - 3.31).abs() < 0.001, "{:?}", at("Beyond"));
+        assert_eq!(at("Aside"), (1.5, f64::from(Y), 3.5), "nothing came their way");
+        // Standing on a piston that points up, one is lifted.
+        assert_eq!(crate::physics::carried_out((0.5, 5.0, 0.5), 0.6, 1.8, (0, 5, 0), (0, 1, 0)), Some((0.5, 6.01, 0.5)));
+        assert_eq!(crate::physics::carried_out((0.5, 5.0, 0.5), 0.6, 1.8, (0, 6, 0), (0, -1, 0)), Some((0.5, 6.0 - 1.8 - 0.01, 0.5)));
+        assert_eq!(crate::physics::carried_out((0.5, 5.0, 0.5), 0.6, 1.8, (2, 5, 0), (1, 0, 0)), None);
     }
 
     #[test]

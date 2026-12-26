@@ -83,6 +83,7 @@ mod dwell;
 mod effects;
 mod archaeology;
 mod fishing;
+mod fitting;
 mod shots;
 mod golems;
 mod scoreboard;

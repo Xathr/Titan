@@ -90,6 +90,8 @@ enum Rule {
     Wire,
     Pickle,
     Door,
+    /// Its other half lying beside it.
+    Bed,
     /// On ground of its own kind, one or two blocks high.
     Ground,
     TallGround,
@@ -171,6 +173,7 @@ fn rule_named(name: &str) -> Rule {
         _ if ends(&["_sign", "_banner"]) => Rule::Solid,
         _ if ends(&["_button"]) => Rule::Attached,
         _ if ends(&["_door"]) => Rule::Door,
+        _ if ends(&["_bed"]) => Rule::Bed,
         "lantern" => Rule::Lantern,
         _ if ends(&["_lantern"]) && !matches!(name, "sea_lantern" | "jack_o_lantern") => Rule::Lantern,
         _ if ground_tag(name).is_some() => Rule::Ground,
@@ -344,6 +347,11 @@ impl<'a> Spot<'a> {
             Rule::Wire => self.held(DOWN) || self.name(DOWN) == "hopper",
             Rule::Pickle => has(self.at(DOWN), TOPPED) || self.held(DOWN),
             Rule::Door => halves(&|| self.held(DOWN)),
+            Rule::Bed => {
+                // The head lies the way the bed faces from its foot.
+                let (other, d) = if self.is("part") == "foot" { ("head", self.facing()) } else { ("foot", back(self.facing())) };
+                !whole || self.name(d) == me && self.of(self.at(d), "part") == other
+            }
             Rule::Ground => grounded(),
             Rule::TallGround => halves(&grounded),
             Rule::SmallDripleaf => halves(&|| self.on(DOWN, "supports_small_dripleaf") || self.watered((0, 0, 0)) && self.on(DOWN, "supports_vegetation")),

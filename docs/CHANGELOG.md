@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Rails curve and climb.** A rail put down by hand turns to meet the rails beside it, makes corners and runs up slopes, and turns its neighbours to meet it, by the game's own rules. Powered, detector and activator rails stay straight.
+- **Double doors.** A door hinges away from a door beside it, so the two open as a pair; otherwise towards the more solid side, or the side you clicked.
+- **Beds break whole.** Breaking either half of a bed takes the other half with it.
+- **More in one place.** A second, third and fourth candle, sea pickle, turtle egg, petal or leaf litter joins the ones already there, and snow piles up layer by layer.
+- **Berries are picked by clicking.** Sweet berry bushes and cave vines give their berries and keep growing.
+- **Heads and dripstone go where you'd expect.** Mob heads turn to face the way you stand and hang on the wall you look at. Pointed dripstone can be hung from a ceiling, and a column tapers from base to tip.
+- **The dragon egg teleports** when clicked or hit.
+- **Pistons push whoever is in the way.** Players, creatures and dropped items in front of a piston or the blocks it moves are carried along.
 - **Villages are fitted together with less work.** The size of each piece that might go in a place was read from its template again and again; sizes are now kept.
 - **Signed chat.** With `signed_chat = true` in `titan.toml`, what players say is passed on as their own games signed it, so other players' games show it as theirs and unaltered, as on the game's own server. It follows the game's rules to the letter (checked against the game's own code), and players without a signed key (an offline server's, or older versions) are still heard, unsigned. Whispers (`/msg`), `/say`, `/me` and `/teammsg` go on signed too. Off unless you turn it on.
 - **A little less work for each new chunk.** How high the land round a new chunk reaches was reckoned afresh for every chunk beside it; it is now kept. Making a chunk takes about 6% less.

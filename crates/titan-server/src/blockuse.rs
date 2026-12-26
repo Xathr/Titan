@@ -57,7 +57,61 @@ pub fn used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) -> bool
             pot_used(shared, slot, at);
             true
         }
+        "sweet_berry_bush" | "cave_vines" | "cave_vines_plant" => picked(shared, slot, at, name),
+        "dragon_egg" => {
+            hop(shared, at);
+            true
+        }
         _ => false,
+    }
+}
+
+/// Picks the berries off a bush or a cave vine, which stays to grow more.
+fn picked(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) -> bool {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2) else { return false };
+    let bush = name == "sweet_berry_bush";
+    let (table, left, noise) = if bush {
+        let age = blocks.property(state, "age").and_then(|a| a.parse::<u8>().ok()).unwrap_or(0);
+        // (Bone meal on a bush that is not full grown grows it instead.)
+        if age < 2 || age < 3 && slot.held_item().and_then(crate::drops::item_name) == Some("bone_meal") {
+            return false;
+        }
+        ("harvest/sweet_berry_bush", ("age", "1"), "block.sweet_berry_bush.pick_berries")
+    } else {
+        if blocks.property(state, "berries") != Some("true") {
+            return false;
+        }
+        ("harvest/cave_vine", ("berries", "false"), "block.cave_vines.pick_berries")
+    };
+    let middle = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+    for stack in crate::script::loot::harvest(shared, table, at, state) {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), middle, stack);
+    }
+    sound(shared, noise, at, 1.0, 0.8 + crate::enchant::chance(400) as f32 / 1000.0);
+    set(shared, at, &[left]);
+    true
+}
+
+/// A dragon egg that is touched is somewhere else nearby (`DragonEggBlock.teleport`).
+pub fn hop(shared: &Shared, at: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| blocks.name_of(*s) == "dragon_egg") else { return };
+    let (low, high) = shared.limits();
+    let dice = |n: u32| crate::enchant::chance(n) as i32 - crate::enchant::chance(n) as i32;
+    for _ in 0..1000 {
+        let to = (at.0 + dice(16), at.1 + dice(8), at.2 + dice(16));
+        let air = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
+        let inside = shared.border.inside_by((f64::from(to.0) + 0.5, f64::from(to.2) + 0.5), shared.world_ticks()) >= 0.0;
+        if !air(to) || air((to.0, to.1 - 1, to.2)) || shared.world.block_at_resident(to.0, to.1 - 1, to.2).is_none() || !inside || !(low..=high).contains(&to.1) {
+            continue;
+        }
+        // (The game shows a trail between the two, told by how far apart they are.)
+        let apart = ((to.0 - at.0 + 16) & 0xff) << 16 | ((to.1 - at.1 + 8) & 0xff) << 8 | ((to.2 - at.2 + 16) & 0xff);
+        event(shared, 2015, at, apart);
+        let _ = shared.edit_block(to, state);
+        let _ = shared.edit_block(at, 0);
+        return;
     }
 }
 
