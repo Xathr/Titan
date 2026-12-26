@@ -457,6 +457,9 @@ impl Mobs {
         // Into a bucket of water (a sulfur cube, into an empty one).
         if let Some((_, fill, _)) = bucket_of(m.kind.name()).filter(|_| name == if m.kind == Kind::SulfurCube { "bucket" } else { "water_bucket" }) {
             heard(shared, m, fill);
+            if let Some((item, _, _)) = bucket_of(m.kind.name()) {
+                shared.mobs.did(super::Deed { who: by.who, trigger: "filled_bucket", creature: None, variety: None, item: Some(item) });
+            }
             let bucket = bucketed(m);
             let id = m.id;
             list.retain(|m| m.id != id);
@@ -487,6 +490,7 @@ impl Mobs {
                 Some(Took::One)
             }
             Kind::Armadillo if name == "brush" && grown => {
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush") });
                 drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
                 heard(shared, m, "entity.armadillo.brush");
                 Some(Took::Wear(16))
@@ -825,6 +829,7 @@ fn on_nautilus(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: St
             if tamed {
                 m.tamed = true;
                 m.owner = Some(by.who);
+                shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: super::variety_name(m), item: None });
                 m.target = None;
                 m.path.clear();
                 keep(m);
@@ -855,6 +860,7 @@ fn on_parrot(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, rng: &mut
         if tamed {
             m.tamed = true;
             m.owner = Some(by.who);
+            shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
             keep(m);
             shared.players.broadcast(frame(&tame_data(m)));
         }

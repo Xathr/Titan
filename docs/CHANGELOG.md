@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Many more advancements can be earned.** Planting seeds, waxing and scraping copper, making a sign glow, charging a respawn anchor, using a lodestone, opening vaults, looting bastions, brushing up sherds, building a beacon, enchanting, brewing, fishing, catching a fish or axolotl in a bucket, firing a crossbow, hitting something with an arrow or trident, brushing an armadillo, leashing frogs, entering an end gateway and being killed by a creature now count. 28 of the game's 51 kinds of event are reported, up from 15.
 - **Spawn protection.** `spawn_protection` in `titan.toml` is how many blocks round the spawn only operators may build in. Off (0) unless you set it.
 - **Hardcore.** `hardcore = true` draws hardcore hearts, and a player who dies comes back as a spectator.
 - **Simulation distance.** `simulation_distance` sets how far from players crops grow and creatures spawn, apart from how far they can see. Lowering it saves CPU.

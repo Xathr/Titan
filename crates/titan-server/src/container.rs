@@ -276,6 +276,7 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     if name.ends_with("shulker_box") && !lid_has_room(shared, pos) {
         return;
     }
+    crate::building::looted(shared, slot, pos);
     shared.world.fill_loot(shared, pos, slots);
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
@@ -347,6 +348,8 @@ pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name:
 /// Tells an open beacon window how high its pyramid is and which powers it gives (each as
 /// its number and one, 0 for none).
 fn show_beacon(shared: &Shared, slot: &PlayerSlot<'_>, window: i32, at: Pos) {
+    // (Whoever looks into one that stands on its pyramid has built a beacon.)
+    crate::advancements::award(shared, slot.uuid(), "construct_beacon", &crate::advancements::Event { amount: Some(f64::from(crate::beacon::levels(shared, at))), ..Default::default() });
     let (primary, secondary) = crate::beacon::chosen(shared, at);
     let number = |p: Option<u8>| p.map_or(0, |p| i16::from(p) + 1);
     for (property, value) in [crate::beacon::levels(shared, at) as i16, number(primary), number(secondary)].into_iter().enumerate() {
@@ -433,6 +436,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     }
     window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
     shared.statistics.one(slot.uuid(), "enchant_item");
+    crate::advancements::award(shared, slot.uuid(), "enchanted_item", &Default::default());
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
@@ -937,6 +941,11 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             n if n.ends_with("shulker_box") => crate::menu::Rules::ShulkerBox,
             _ => crate::menu::Rules::Anything,
         };
+        // A potion taken out of a brewing stand is one they brewed.
+        let bottle = usize::try_from(click.slot).ok().filter(|i| *i < 3).and_then(|i| menu.slots.get(i)).and_then(|s| crate::drops::item_name(s.item));
+        if matches!(menu.rules, crate::menu::Rules::Brewing) && bottle.is_some_and(|n| n.ends_with("potion")) {
+            crate::advancements::award(shared, slot.uuid(), "brewed_potion", &Default::default());
+        }
     }
     // An anvil's name box, and whether the player can pay for its result.
     let level = crate::xp::level_of(slot.xp()) as i32;

@@ -180,6 +180,8 @@ fn catch(shared: &Shared, b: &Bobber, to: (f64, f64, f64)) -> u32 {
     let vel = (dx * 0.1, dy * 0.1 + far.sqrt() * 0.08, dz * 0.1);
     shared.statistics.one(b.owner, "fish_caught");
     for stack in crate::script::loot::gift(shared, table, b.pos) {
+        let caught = crate::drops::item_name(crate::menu::Stack::from_raw(&stack).item);
+        crate::advancements::award(shared, b.owner, "fishing_rod_hooked", &crate::advancements::Event { item: caught, ..Default::default() });
         shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), b.pos, vel, stack, 0);
     }
     1 + (roll() * 6.0) as u32

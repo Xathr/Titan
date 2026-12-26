@@ -412,6 +412,10 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
         "item" => Box::new(|i| crate::drops::item_name(i as i32).map(str::to_owned)),
         "entity_type" => Box::new(|i| match i as i32 {
             titan_protocol::packets::play::PLAYER_ENTITY_TYPE => Some("player".to_owned()),
+            // (What is shot is kept apart from the creatures.)
+            6 => Some("arrow".to_owned()),
+            128 => Some("spectral_arrow".to_owned()),
+            141 => Some("trident".to_owned()),
             i => crate::mobs::entity_name_of(i).map(str::to_owned),
         }),
         "potion" => Box::new(|i| crate::effects::potion_names().nth(i).map(str::to_owned)),

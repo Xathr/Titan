@@ -124,6 +124,16 @@ fn near_spawn(spawn: (f64, f64, f64), pos: (i32, i32, i32), reach: i64) -> bool 
     dx.abs().max(dz.abs()) <= reach
 }
 
+/// A player is about to look into a container nobody has opened since a structure put it
+/// there: the loot it is filled with now is their doing (`player_generates_container_loot`).
+pub fn looted(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
+    if shared.world.entities().chest(pos).is_none() {
+        if let Some(table) = shared.world.loot_table_at(pos) {
+            crate::advancements::award(shared, slot.uuid(), "player_generates_container_loot", &crate::advancements::Event { table: Some(table.trim_start_matches("minecraft:")), ..Default::default() });
+        }
+    }
+}
+
 fn acknowledge(shared: &Shared, slot: &PlayerSlot<'_>, sequence: i32) {
     shared.players.send_to(slot.entity_id(), frame(&BlockChangedAck { sequence }));
 }
@@ -765,6 +775,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let laden = held.is_some() || shared.players.slot_of(slot.uuid(), if click.off_hand { 36 + shared.players.selected_of(slot.uuid()) } else { 45 }).is_some();
     let block_first = !(slot.is_sneaking() && laden);
     let reaches = slot.reaches(click.pos);
+    // What was in hand and what the block was, for advancements that ask what was used on what.
+    let (item_before, block_before) = (slot.held_item().and_then(crate::drops::item_name), shared.world.block_at(click.pos.0, click.pos.1, click.pos.2));
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     let served = opened || block_first && reaches && crate::farming::use_block(shared, slot, click);
     // Players in adventure mode use blocks, but what they hold on them only if it says it may be.
@@ -780,6 +792,16 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
     let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
+    if used || opened {
+        // (Some ask for the block as it was, some as it has become.)
+        let after = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2);
+        for state in [block_before, after.filter(|a| Some(*a) != block_before)].into_iter().flatten() {
+            crate::advancements::award(shared, slot.uuid(), "item_used_on_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), ..Default::default() });
+        }
+    }
+    if let Some(state) = placed.and_then(|at| shared.world.block_at(at.0, at.1, at.2)) {
+        crate::advancements::award(shared, slot.uuid(), "placed_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), ..Default::default() });
+    }
     if (used && !opened && !clicked.ends_with("cake") && !clicked.ends_with("_bed") && clicked != "respawn_anchor") || placed.is_some() {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, held, 1);
     }
@@ -1072,6 +1094,7 @@ fn open_window(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: (i3
             n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, pos, n),
             n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, pos),
             n if crate::container::is_chest(n) => {
+                looted(shared, slot, pos);
                 shared.world.fill_loot(shared, pos, crate::blockentity::CHEST_SLOTS);
                 shared.world.entities().create_chest(pos);
                 crate::container::open_chest(shared, slot, hotbar, pos);

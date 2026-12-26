@@ -1946,6 +1946,16 @@ fn count_kill(shared: &Shared, by: Uuid, creature: &'static str, uuid: Uuid) {
 /// An advancement a creature earned a player: who, the trigger, the creature, and its variety if it has them.
 pub type Earned = (Uuid, &'static str, &'static str, Option<String>);
 
+/// Something a player did with a creature: the trigger it sets off, the creature and its
+/// variety, and the item it was done with.
+pub struct Deed {
+    pub who: Uuid,
+    pub trigger: &'static str,
+    pub creature: Option<&'static str>,
+    pub variety: Option<String>,
+    pub item: Option<&'static str>,
+}
+
 /// What harmed a creature: the kind of harm (the game's damage type) and the creature
 /// or player (by entity id) that dealt it, if any.
 type Cause = (&'static str, Option<i32>);
@@ -2524,6 +2534,9 @@ type EntityChunks = std::collections::BTreeMap<(i32, i32), Vec<crate::nbt::Tag>>
 
 pub struct Mobs {
     state: Mutex<State>,
+    /// What players did with creatures that may earn an advancement, kept apart from the
+    /// creatures themselves so it can be noted while they are being worked on.
+    deeds: Mutex<Vec<Deed>>,
     /// The game's `entities` files this server wrote, each with a check of what it holds.
     game_files: Mutex<std::collections::HashMap<(i32, i32), u64>>,
     /// The bodies that are in a creature's way as blocks are: boats and shulkers, this tick.
@@ -2573,7 +2586,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -2968,6 +2981,7 @@ impl Mobs {
             // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
             if (rng.next() % 100) < u64::from(m.temper) {
                 m.tamed = true;
+                shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
             } else {
@@ -3011,6 +3025,15 @@ impl Mobs {
     /// A player right-clicked a wolf or cat holding `held`: a bone (a wolf) or
     /// raw cod or salmon (a cat) tames a wild one one time in three; their own
     /// sits or stands up. Returns `Some(used_the_item)` if it was one of these.
+    /// Notes something that may earn an advancement (see [`Deed`]).
+    pub fn did(&self, deed: Deed) {
+        self.deeds.lock().unwrap_or_else(|e| e.into_inner()).push(deed);
+    }
+
+    pub fn take_deeds(&self) -> Vec<Deed> {
+        std::mem::take(&mut *self.deeds.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Advancements creatures earned players since last asked: who, the trigger, the creature and its variety.
     pub fn take_earned(&self) -> Vec<Earned> {
         std::mem::take(&mut self.state().earned)

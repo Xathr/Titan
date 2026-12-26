@@ -2104,7 +2104,7 @@ where
                         let stage = crate::archaeology::brush_stage(now.duration_since(since));
                         if stage != shown {
                             brushing = Some((pos, since, stage));
-                            if crate::archaeology::brush(&shared, pos, stage) {
+                            if crate::archaeology::brush(&shared, slot.uuid(), pos, stage) {
                                 brushing = None;
                                 if slot.spends() {
                                     building::wear_held_tool(&shared, slot, |_| 1);
@@ -2191,6 +2191,9 @@ where
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
                 } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) {
+                    if let Some(gateway) = shared.world.blocks().state_of("end_gateway") {
+                        crate::advancements::award(&shared, slot.uuid(), "enter_block", &crate::advancements::Event { block: Some((shared.world.blocks(), gateway)), ..Default::default() });
+                    }
                     // An end gateway: out to the far islands, or back.
                     if out_of_portal {
                         travel = Some((2, None, 3));
@@ -2894,6 +2897,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
         shared.mobs.player_died(shared, slot.uuid(), slot.position());
         crate::nature::creeping::died(shared, vitals.effects.list(), slot.position(), 1.8, true);
         // The game's own message for how they died, which each player's game shows in their language.
+        if hit_by.is_some() {
+            crate::advancements::award(shared, slot.uuid(), "entity_killed_player", &Default::default());
+        }
         let (key, args) = death_message(shared, name, cause, hit_by);
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {

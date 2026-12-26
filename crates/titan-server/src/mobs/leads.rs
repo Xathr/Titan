@@ -622,6 +622,7 @@ impl Mobs {
         if held == Some("lead") && !led && reaches(m, at, 1.8) {
             take_off(shared, m, true);
             put_on(shared, m, me, entity);
+            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(m.kind.name()), variety: super::variety_name(m), item: Some("lead") });
             hears(shared, "item.lead.tied", pos);
             return Some(Used::Lead);
         }

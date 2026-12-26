@@ -118,7 +118,7 @@ pub fn brush_stage(elapsed: std::time::Duration) -> Option<u8> {
 
 /// A suspicious block brushed: shows its dust, or (when done) gives up what
 /// was in it and turns back to sand or gravel. Returns whether it is done.
-pub fn brush(shared: &Shared, pos: Pos, stage: Option<u8>) -> bool {
+pub fn brush(shared: &Shared, who: uuid::Uuid, pos: Pos, stage: Option<u8>) -> bool {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return true };
     let name = blocks.name_of(state);
@@ -154,6 +154,7 @@ pub fn brush(shared: &Shared, pos: Pos, stage: Option<u8>) -> bool {
                 _ => "archaeology/trail_ruins_common",
             };
             let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 1.0, f64::from(pos.2) + 0.5);
+            crate::advancements::award(shared, who, "player_generates_container_loot", &crate::advancements::Event { table: Some(table.trim_start_matches("minecraft:")), ..Default::default() });
             for stack in crate::script::loot::gift(shared, table, at) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
             }
@@ -206,10 +207,10 @@ mod tests {
         let pos = (2, -60, 2);
         shared.edit_block(pos, shared.world.blocks().state_of("suspicious_sand").unwrap()).unwrap();
         assert_eq!(brush_stage(std::time::Duration::from_millis(1200)), Some(2));
-        assert!(!brush(&shared, pos, Some(2)));
+        assert!(!brush(&shared, uuid::Uuid::nil(), pos, Some(2)));
         assert!(shared.world.blocks().describe(shared.world.block_at(2, -60, 2).unwrap()).contains("dusted=2"));
         assert_eq!(brush_stage(std::time::Duration::from_millis(2100)), None);
-        assert!(brush(&shared, pos, None));
+        assert!(brush(&shared, uuid::Uuid::nil(), pos, None));
         assert_eq!(shared.world.blocks().name_of(shared.world.block_at(2, -60, 2).unwrap()), "sand");
         assert!(!shared.drops.positions().is_empty(), "something was buried in it");
     }

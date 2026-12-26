@@ -103,6 +103,10 @@ pub fn tick(shared: &Shared) {
             if px < x - reach || px > x + 1.0 + reach || pz < z - reach || pz > z + 1.0 + reach || py < y - reach {
                 continue;
             }
+            // (Close by a working one, they have built it.)
+            if (px - x).abs() <= 10.0 && (pz - z).abs() <= 10.0 && (py - y).abs() <= 10.0 {
+                crate::advancements::award(shared, p.0, "construct_beacon", &crate::advancements::Event { amount: Some(f64::from(levels)), ..Default::default() });
+            }
             shared.players.give_effect(p.0, Effect { id: primary, amplifier: u8::from(both), ticks });
             if let Some(second) = secondary.filter(|s| levels >= 4 && *s != primary) {
                 shared.players.give_effect(p.0, Effect { id: second, amplifier: 0, ticks });

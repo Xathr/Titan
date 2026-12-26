@@ -313,6 +313,7 @@ impl Weapons {
 
     fn fire_crossbow(&self, shared: &Shared, who: Uuid, key: u8, bow: &Stack, loaded: &[(Stack, bool)]) {
         let Some(me) = select::player_of(shared, who) else { return };
+        crate::advancements::award(shared, who, "shot_crossbow", &crate::advancements::Event { item: Some("crossbow"), ..Default::default() });
         shared.players.set_slot(who, key, bow.to_raw());
         let rockets = loaded.iter().any(|l| name_in(&l.0) == "firework_rocket");
         let power = if rockets { 1.6 } else { 3.15 };
