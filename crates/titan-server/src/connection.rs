@@ -491,17 +491,14 @@ where
     if let Ok(Ok(packet)) = timeout(Duration::from_secs(5), expect(r, CookieResponse::ID, &mut info)).await
         && let Ok(cookie) = packet.decode::<CookieResponse>()
         && let Some(data) = cookie.data
-        && let Some(uuid) = shared.players.uuid_of_entity(slot.entity_id())
     {
-        shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).entry(uuid).or_default().insert(cookie.key, data);
+        shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).entry(slot.uuid()).or_default().insert(cookie.key, data);
     }
     // Hand back what we kept for this player last time, so the client has it
     // again without being asked twice.
-    if let Some(uuid) = shared.players.uuid_of_entity(slot.entity_id()) {
-        let kept: Vec<(String, Vec<u8>)> = shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).get(&uuid).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-        for (key, data) in kept {
-            write_typed(w, &StoreCookie { key, data }).await?;
-        }
+    let kept: Vec<(String, Vec<u8>)> = shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).get(&slot.uuid()).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    for (key, data) in kept {
+        write_typed(w, &StoreCookie { key, data }).await?;
     }
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
