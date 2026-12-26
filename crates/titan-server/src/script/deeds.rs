@@ -974,6 +974,14 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
         crate::weather::strike(&src.shared, at, false);
         return Ok((1, "Summoned new Lightning Bolt".to_owned()));
     }
+    // The dragon is the end's fight, not a creature: summoning it starts that
+    // fight, in the end only (as the egg does).
+    if bare(kind) == "ender_dragon" {
+        if !src.shared.fight.summon(&src.shared) {
+            return Err("! The ender dragon could not be summoned here".to_owned());
+        }
+        return Ok((1, "Summoned new Ender Dragon".to_owned()));
+    }
     match make(src, kind, at, nbt.as_ref()) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),
         Err(line) => Err(line),

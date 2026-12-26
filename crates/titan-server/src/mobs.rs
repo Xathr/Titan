@@ -2963,6 +2963,11 @@ impl Mobs {
     /// Returns whether the egg was used.
     pub fn use_egg(&self, shared: &Shared, egg: &str, clicked: (i32, i32, i32), beside: (i32, i32, i32)) -> bool {
         let Some(creature) = egg.strip_suffix("_spawn_egg") else { return false };
+        // The dragon is no ordinary creature: its egg starts the end's fight
+        // (in the end only, as in the game).
+        if creature == "ender_dragon" {
+            return shared.fight.summon(shared);
+        }
         let Some(kind) = Kind::of_structure(creature) else { return false };
         let blocks = shared.world.blocks();
         let mut state = self.state();
@@ -4885,9 +4890,12 @@ impl Mobs {
                         m.timer += 1;
                         if m.timer > 9600 && m.on_ground && matches!(block_here(shared, cell(m.pos.0), cell(m.pos.1 - 0.5), cell(m.pos.2)), "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots") {
                             m.timer = 0;
-                            let seed = if rng.next() % 2 == 0 { "torchflower_seeds" } else { "pitcher_pod" };
-                            if let Some(item) = crate::drops::item_named(seed) {
-                                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.5, m.pos.2), crate::drops::stack_of(item, 1));
+                            // What it digs up comes from the game's own table.
+                            let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
+                            if let Some(stacks) = crate::script::loot::named("gameplay/sniffer_digging", &crate::script::loot::Case::at(shared, at)) {
+                                for stack in stacks {
+                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+                                }
                             }
                             if let Some(sound) = crate::sounds::id("entity.sniffer.drop_seed") {
                             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -6427,6 +6435,15 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
         if let Some(&(id, at, _)) = found {
             m.target = Some((at.0, at.2));
             m.hunting = true;
+            // A fox pounces on what it is about to catch: close in, on the
+            // ground, not already mid-jump, it leaps at its prey.
+            if m.kind == Kind::Fox && m.on_ground && d2(at) < 3.0 * 3.0 {
+                let away = ((at.0 - pos.0), (at.2 - pos.2));
+                let far = (away.0 * away.0 + away.1 * away.1).sqrt().max(0.01);
+                m.vel = (away.0 / far * 0.6, 0.55, away.1 / far * 0.6);
+                m.on_ground = false;
+                m.yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
+            }
             // A frog's tongue reaches a little way; the rest must come up close.
             let reach = if frog { 3.0 } else { reach_of(m) + 0.4 };
             if d2(at) < reach * reach && m.cooldown == 0 {

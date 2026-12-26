@@ -36,6 +36,10 @@ pub struct Packs {
     pub advancements: Vec<(String, Value)>,
     /// Anything else, by the folder it is in and its name, for [`crate::extras`].
     pub others: Vec<(String, String, Value)>,
+    /// Experimental feature flags the packs in use ask for (`pack.required`
+    /// and `pack.experimental` are read by the game; flags come from
+    /// `pack.feature_flags`).
+    pub feature_flags: Vec<String>,
 }
 
 /// The kinds of tag Titan reads.
@@ -69,6 +73,14 @@ fn pack_fits(path: &Path) -> bool {
         one => (major(one), major(one)),
     };
     low.is_some_and(|l| l <= FORMAT) && high.is_some_and(|h| h >= FORMAT)
+}
+
+/// The experimental feature flags a pack asks for, from its `pack.mcmeta`'s
+/// `pack.feature_flags` list. Empty for an ordinary pack.
+fn pack_flags(path: &Path) -> Vec<String> {
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return Vec::new() };
+    meta["pack"]["feature_flags"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect()
 }
 
 /// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
@@ -225,6 +237,10 @@ impl Packs {
                 for (path, raw) in files(&dir.join(&pack)) {
                     this.take_in(&pack, &path, &raw, &mut raw_tags, &mut recipes);
                 }
+                // An experimental pack's feature flags are sent to the
+                // client with the FeatureFlags packet, as the game does.
+                let flags: Vec<String> = pack_flags(&dir.join(&pack));
+                this.feature_flags.extend(flags.into_iter().filter(|f| !this.feature_flags.contains(f)));
             }
         }
         this.settle_tags(&raw_tags);

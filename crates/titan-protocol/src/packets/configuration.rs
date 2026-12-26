@@ -105,6 +105,7 @@ impl Packet for PluginMessage {
 impl Encode for PluginMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_string(&self.channel);
+        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
         out.write_bytes(&self.data);
     }
 }
@@ -357,6 +358,99 @@ impl Encode for ConfigKeepAlive {
         out.write_i64(self.id);
     }
 }
+
+/// Clientbound, Configuration state, ID 0x00: ask the client for a cookie by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieRequest {
+    pub key: String,
+}
+
+impl Packet for CookieRequest {
+    const ID: i32 = 0x00;
+}
+
+impl Encode for CookieRequest {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.key);
+    }
+}
+
+impl Decode for CookieRequest {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { key: r.read_string(32767)? })
+    }
+}
+
+/// Serverbound, Configuration state, ID 0x01: the cookie the client holds, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieResponse {
+    pub key: String,
+    pub data: Option<Vec<u8>>,
+}
+
+impl Packet for CookieResponse {
+    const ID: i32 = 0x01;
+}
+
+impl Encode for CookieResponse {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.key);
+        out.write_bool(self.data.is_some());
+        if let Some(data) = &self.data {
+            out.write_varint(data.len() as i32);
+            out.write_bytes(data);
+        }
+    }
+}
+
+impl Decode for CookieResponse {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let key = r.read_string(32767)?;
+        let data = if r.read_bool()? {
+            let len = r.read_varint()?;
+            if !(0..=MAX_COOKIE).contains(&len) {
+                return Err(ProtocolError::InvalidValue { what: "cookie length", value: len });
+            }
+            Some(r.read_bytes(len as usize)?.to_vec())
+        } else {
+            None
+        };
+        Ok(Self { key, data })
+    }
+}
+
+/// Clientbound, Configuration state, ID 0x0A: store a cookie on the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreCookie {
+    pub key: String,
+    pub data: Vec<u8>,
+}
+
+impl Packet for StoreCookie {
+    const ID: i32 = 0x0A;
+}
+
+impl Encode for StoreCookie {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.key);
+        out.write_varint(self.data.len() as i32);
+        out.write_bytes(&self.data);
+    }
+}
+
+impl Decode for StoreCookie {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let key = r.read_string(32767)?;
+        let len = r.read_varint()?;
+        if !(0..=MAX_COOKIE).contains(&len) {
+            return Err(ProtocolError::InvalidValue { what: "cookie length", value: len });
+        }
+        Ok(Self { key, data: r.read_bytes(len as usize)?.to_vec() })
+    }
+}
+
+/// Most a cookie may hold (as vanilla).
+const MAX_COOKIE: i32 = 5120;
 
 /// Clientbound, Configuration state, ID 0x07: contents of one registry.
 pub const REGISTRY_DATA_ID: i32 = 0x07;

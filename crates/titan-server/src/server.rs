@@ -30,6 +30,8 @@ impl Server {
         // (A world with no level.dat yet is a new one.)
         let fresh = !config.world_dir.as_os_str().is_empty() && !config.world_dir.join("level.dat").exists();
         let shared = Shared::new(config, timing)?.with_nether()?;
+        // The address `/publish` announces is what the socket actually bound to.
+        *shared.published.lock().unwrap_or_else(|e| e.into_inner()) = listener.local_addr().ok();
         if fresh && shared.config.bonus_chest {
             crate::building::bonus_chest(&shared);
         }

@@ -6,7 +6,7 @@ use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
     ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
-    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
+    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
@@ -665,6 +665,15 @@ where
                 };
                 slot.note_packet(packet.id);
                 match packet.id {
+                    serverbound::PLUGIN_MESSAGE => {
+                        // Plugin channels: a plugin may take them. Anything it
+                        // does not know is dropped, as a server would.
+                        if let Ok(message) = packet.decode::<ServerboundPluginMessage>()
+                            && shared.plugins.wants("on_plugin_message")
+                        {
+                            shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                        }
+                    }
                     serverbound::KEEP_ALIVE => {
                         let response: KeepAliveResponse = packet.decode()?;
                         if let Some((id, sent)) = pending {
@@ -2881,6 +2890,26 @@ fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>
     death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
 }
 
+/// The name of the weapon a player holds, for a death message: a custom name
+/// where it has one ("Killed by Steve with 'Excalibur'"), otherwise the game's
+/// own translation key for the item.
+fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<TextPart> {
+    use titan_protocol::text::TextPart;
+    let uuid = killer.and_then(|id| shared.players.uuid_of_entity(id))?;
+    let key = shared.players.held_key(uuid)?;
+    let raw = shared.players.slot_of(uuid, key)?;
+    let stack = crate::menu::Stack::from_raw(&raw);
+    if stack.is_empty() || stack.item == 0 {
+        return None;
+    }
+    let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| kind.trim_start_matches("minecraft:") == "custom_name".then(|| value).and_then(|v| v.as_str().map(str::to_owned)));
+    if let Some(name) = named {
+        return Some(TextPart::Plain(name));
+    }
+    let name = crate::drops::item_name(stack.item)?;
+    Some(TextPart::Key(format!("item.minecraft.{name}")))
+}
+
 /// The same for a player, with what led up to it: whoever hurt them shortly before (`foe`:
 /// "drowned while trying to escape Zombie") and what they fell off ("fell off a ladder").
 fn death_message_after(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>, foe: Option<i32>, climbed: Option<&str>) -> (String, Vec<titan_protocol::text::TextPart>) {
@@ -2901,7 +2930,22 @@ fn death_message_after(shared: &Shared, victim: &str, cause: &str, killer: Optio
     let id = death_message_id(cause);
     match foe {
         Some(foe) if WITH_FOE.contains(&id) => (format!("death.attack.{id}.player"), vec![victim, foe]),
-        _ => death_message_of(shared, victim, cause, killer),
+        _ => {
+            // A player killed with a weapon names it too: the game's
+            // `.item` message ("killed by Steve using Excalibur").
+            let mut out = death_message_of(shared, victim, cause, killer);
+            if killer.is_some_and(|id| shared.players.name_of(id).is_some())
+                && matches!(out.0.as_str(), "death.attack.player" | "death.attack.mob")
+                && let Some(weapon) = weapon_name(shared, killer)
+            {
+                out = (format!("death.attack.{}.item", out.0.strip_prefix("death.attack.").unwrap_or(&out.0)), {
+                    let mut args = out.1;
+                    args.push(weapon);
+                    args
+                });
+            }
+            out
+        }
     }
 }
 

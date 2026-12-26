@@ -9,8 +9,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
-    KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
+    ClientInformation, CookieRequest, CookieResponse, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
+    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage, StoreCookie,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{
@@ -471,7 +471,9 @@ where
     let core = KnownPack::core(GAME_VERSION);
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
-    encode_typed(&mut out, &FeatureFlags { flags: vec!["minecraft:vanilla".to_owned()] })?;
+    let mut flags = vec!["minecraft:vanilla".to_owned()];
+    flags.extend(shared.script.packs().feature_flags.iter().filter(|f| !flags.contains(f)).cloned());
+    encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {
         let links = titan_protocol::packets::configuration::ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, report.clone())] };
@@ -485,6 +487,21 @@ where
     // on another version, is sent every entry in full.
     let mut info = None;
     let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID, &mut info).await?.decode()?;
+    // Cookies: ask the client for what it holds for us, and keep the answer
+    // against this player's id, as a server keeps them between visits.
+    write_typed(w, &CookieRequest { key: "minecraft:titan".to_owned() }).await?;
+    if let Ok(Ok(packet)) = timeout(Duration::from_secs(5), expect(r, CookieResponse::ID, &mut info)).await
+        && let Ok(cookie) = packet.decode::<CookieResponse>()
+        && let Some(data) = cookie.data
+    {
+        shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).entry(slot.uuid()).or_default().insert(cookie.key, data);
+    }
+    // Hand back what we kept for this player last time, so the client has it
+    // again without being asked twice.
+    let kept: Vec<(String, Vec<u8>)> = shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).get(&slot.uuid()).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    for (key, data) in kept {
+        write_typed(w, &StoreCookie { key, data }).await?;
+    }
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
     let data = &shared.config_data;

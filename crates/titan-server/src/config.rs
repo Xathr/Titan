@@ -640,7 +640,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\", \"flat\", \"superflat\", \"debug\" or \"single_biome:<biome>\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\", \"flat\", \"superflat\", \"debug\", \"single_biome:<biome>\", \"flat_level_preset:<name>\" or \"world_preset:<name>\"".into()));
         }
         if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
             return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));

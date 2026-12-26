@@ -235,6 +235,23 @@ impl Redstone {
         }
     }
 
+    /// A block changed at `pos` from `old` to `new`: sensors hear it as a
+    /// vibration, of the frequency its kind gives (placing is 13, breaking 12,
+    /// and changing a block's state 11). Pure fluid movement is not heard.
+    pub fn vibration_at(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
+        let blocks = shared.world.blocks();
+        let (from, to) = (blocks.name_of(old), blocks.name_of(new));
+        if from == to || (matches!(from, "water" | "lava") && matches!(to, "water" | "lava" | "air")) || matches!(to, "water" | "lava") {
+            return;
+        }
+        let frequency = if to == "air" || from == "air" {
+            if to == "air" { 12 } else { 13 }
+        } else {
+            11
+        };
+        vibration(&View::new(shared), (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), frequency);
+    }
+
     fn role_table(&self, shared: &Shared) -> &[Role] {
         self.roles.get_or_init(|| {
             let blocks = shared.world.blocks();
@@ -482,7 +499,6 @@ pub fn tick(shared: &Shared, ticks: i64) {
     // Changes no power can come of: only what watches or listens near them notices.
     let quiet = std::mem::take(&mut *shared.redstone.quiet.lock().unwrap_or_else(|e| e.into_inner()));
     for pos in quiet {
-        vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
         observed(&view, pos);
     }
     let mut done = 0;
@@ -497,10 +513,6 @@ pub fn tick(shared: &Shared, ticks: i64) {
                 // Too much for one tick: the rest wait for the next.
                 shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&batch[i..]);
                 return;
-            }
-            // A sculk sensor near hears the change (not the redstone working itself).
-            if matches!(view.role(pos), Role::None | Role::Conductor) {
-                vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
             }
             observed(&view, pos);
             // Everything within two steps may be powered through what changed.
@@ -749,9 +761,14 @@ pub fn add_sensor(shared: &Shared, pos: Pos) {
     shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
 }
 
-/// Something moved or changed at `at`: sculk sensors within eight blocks that
-/// are listening go off, stronger the nearer (`SculkSensorBlock`).
-fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
+/// Something moved or changed at `at`: sculk sensors within reach that are
+/// listening go off, stronger the nearer (`SculkSensorBlock`). What made it
+/// decides the vibration's frequency: a block placed or broken is 13 or 12, a
+/// player or creature stepping is 1, one taking a hit is 7, and a container
+/// or door opening is 10, closing 9. A calibrated sensor powered on its
+/// amethyst side hears only the vibration whose frequency matches that
+/// signal's strength, as in the game.
+fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
     if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return;
     }
@@ -764,8 +781,11 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
         return;
     }
     for s in sensors {
+        let calibrated = v.state(s).is_some_and(|st| blocks.name_of(st) == "calibrated_sculk_sensor");
+        // A calibrated sensor hears twice as far, and waits half as long.
+        let reach = if calibrated { 16.0 } else { 8.0 };
         let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
-        if !(0.5..=8.0).contains(&distance) {
+        if !(0.5..=reach).contains(&distance) {
             continue;
         }
         if v.role(s) != Role::Sensor {
@@ -774,6 +794,15 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
         }
         if !v.is(s, "sculk_sensor_phase", "inactive") {
             continue;
+        }
+        // A calibrated sensor powered on its amethyst side hears only the
+        // vibration whose frequency matches that signal's strength; with no
+        // power on that side it hears everything.
+        if calibrated && let Some(facing) = v.facing(s) {
+            let wanted = v.power_from(s, facing, true);
+            if wanted > 0 && u8::from(wanted) != frequency {
+                continue;
+            }
         }
         // Wool anywhere on the way between the two stops it.
         let to = (f64::from(s.0) + 0.5, f64::from(s.1) + 0.5, f64::from(s.2) + 0.5);
@@ -786,11 +815,11 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
         if muffled {
             continue;
         }
-        let power = (15 - (distance / 8.0 * 15.0).floor() as i32).max(1);
+        let power = (15 - (distance / reach * 15.0).floor() as i32).max(1);
         v.set(s, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
         sound(v.shared, "block.sculk_sensor.clicking", s, 1.0, 1.0);
         v.shared.sculk.heard(s);
-        v.shared.schedule(30, s);
+        v.shared.schedule(if calibrated { 10 } else { 30 }, s);
     }
 }
 
@@ -1329,7 +1358,7 @@ fn plates(v: &View<'_>) {
         for at in &spots {
             let moved = before.iter().all(|b| (b.0 - at.0).hypot(b.2 - at.2) > 0.05 || (b.1 - at.1).abs() > 0.05);
             if moved && !before.is_empty() {
-                vibration(v, *at);
+                vibration(v, *at, 1);
             }
         }
     }

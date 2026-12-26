@@ -67,7 +67,7 @@ impl Extras {
             if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner") {
                 this.rules.entry(kind.clone()).or_default().insert(name.clone(), json.clone());
             }
-            if kind.starts_with("worldgen/") || kind == "dimension" || kind == "dimension_type" {
+            if kind.starts_with("worldgen/") || kind == "dimension" || kind == "dimension_type" || kind == "world_preset" || kind == "flat_level_preset" {
                 this.land.entry(kind.trim_start_matches("worldgen/").to_owned()).or_default().insert(name.clone(), json.clone());
             }
         }

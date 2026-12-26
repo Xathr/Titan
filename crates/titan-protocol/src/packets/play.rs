@@ -14,8 +14,21 @@ pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
 
 /// Splits a packed block position into `(x, y, z)`.
 pub fn unpack_position(packed: i64) -> (i32, i32, i32) {
-    // Each field is sign-extended by shifting it to the top of the word first.
-    ((packed >> 38) as i32, ((packed << 52) >> 52) as i32, ((packed << 26) >> 38) as i32)
+    // The x field sits at the top, so the shift sign-extends it. y and z are
+    // low fields: shift them down and mask, or the bits above them leak in.
+    let mut x = (packed >> 38) as i32;
+    if x >= 0x200_0000 {
+        x -= 0x400_0000;
+    }
+    let mut y = (packed & 0xFFF) as i32;
+    if y >= 0x800 {
+        y -= 0x1000;
+    }
+    let mut z = ((packed >> 12) & 0x3FF_FFFF) as i32;
+    if z >= 0x200_0000 {
+        z -= 0x400_0000;
+    }
+    (x, y, z)
 }
 
 /// Converts degrees to the protocol's one-byte angle (256 steps per turn).
@@ -34,6 +47,8 @@ pub mod serverbound {
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// A plugin message to the server.
+    pub const PLUGIN_MESSAGE: i32 = 0x11;
     /// The game mode switcher (F3+F4): the mode asked for.
     pub const CHANGE_GAME_MODE: i32 = 0x05;
     /// The game has seen more signed messages (and has sent none of its own since).
@@ -93,6 +108,60 @@ pub mod serverbound {
     pub const PLACE_RECIPE: i32 = 0x27;
     pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
     pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
+}
+
+/// A plugin message the server sends: a channel and its bytes, as a plugin of
+/// the game's server would send. Clientbound ID 0x1A; the serverbound one is
+/// [`serverbound::PLUGIN_MESSAGE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMessage {
+    pub channel: String,
+    pub data: Vec<u8>,
+}
+
+impl Packet for PluginMessage {
+    const ID: i32 = 0x1A;
+}
+
+impl Encode for PluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.channel);
+        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
+        out.write_bytes(&self.data);
+    }
+}
+
+impl Decode for PluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let channel = r.read_string(32767)?;
+        let len = r.read_varint()?;
+        let len = usize::try_from(len).map_err(|_| ProtocolError::InvalidValue { what: "plugin message length", value: len })?;
+        if len > r.remaining() {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let data = r.read_bytes(len)?.to_vec();
+        Ok(Self { channel, data })
+    }
+}
+
+/// The serverbound kind of [`PluginMessage`], as it arrives from a client.
+/// The wire form is the same; the id differs.
+pub struct ServerboundPluginMessage(PluginMessage);
+
+impl Packet for ServerboundPluginMessage {
+    const ID: i32 = serverbound::PLUGIN_MESSAGE;
+}
+
+impl Encode for ServerboundPluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out)
+    }
+}
+
+impl Decode for ServerboundPluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self(PluginMessage::decode(r)?))
+    }
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -1612,7 +1681,9 @@ pub enum DataEntry {
 }
 
 impl DataEntry {
-    // Serializer type IDs, in the order the game registers its data types.
+    // Serializer type IDs, in the order the game registers its data types:
+    // 0 byte, 1 int, 3 float, 6 optional text, 8 boolean, 11 block position,
+    // 15 optional block state, 19 optional varint, 20 pose, 42 humanoid arm.
     const BYTE: i32 = 0;
     const POSE: i32 = 20;
     const HUMANOID_ARM: i32 = 42;
@@ -1702,7 +1773,7 @@ impl Encode for SetEquipment {
     }
 }
 
-/// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
+/// Clientbound, Play state, ID 0x66 (Set Entity Metadata).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetEntityData {
     pub entity_id: i32,
@@ -3451,15 +3522,12 @@ impl Encode for LevelParticles {
         out.write_varint(self.particle);
         out.extend_from_slice(&self.options);
         out.write_bool(self.important);
-        out.write_bool(self.important);
         out.write_f64(self.pos.0);
         out.write_f64(self.pos.1);
         out.write_f64(self.pos.2);
         out.write_f32(self.spread.0);
         out.write_f32(self.spread.1);
         out.write_f32(self.spread.2);
-        out.write_f32(self.speed);
-        out.write_f32(self.speed);
         out.write_f32(self.speed);
         out.write_varint(self.count);
         out.write_varint(0); // the ordinary way of scattering them
@@ -4462,7 +4530,14 @@ impl Decode for TestInstanceBlockAction {
         let (pos, action) = (unpack_position(r.read_i64()?), r.read_varint()?);
         let test = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
         let size = (r.read_varint()?, r.read_varint()?, r.read_varint()?);
-        Ok(Self { pos, action, test, size, rotation: r.read_varint()?, ignore_entities: r.read_bool()?, status: r.read_varint()? })
+        let rotation = r.read_varint()?;
+        let ignore_entities = r.read_bool()?;
+        let status = r.read_varint()?;
+        // The client's own error text, if it has one, comes last and is not
+        // used: the server knows its own. Discard it rather than refuse the
+        // packet for carrying it.
+        let _error = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
+        Ok(Self { pos, action, test, size, rotation, ignore_entities, status })
     }
 }
 
@@ -4503,8 +4578,11 @@ impl Packet for SetGameRule {
 
 impl Decode for SetGameRule {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let count = r.read_varint()?.max(0);
-        let mut rules = Vec::new();
+        let count = r.read_varint()?;
+        if !(0..=1024).contains(&count) {
+            return Err(ProtocolError::InvalidValue { what: "game rules", value: count });
+        }
+        let mut rules = Vec::with_capacity(count as usize);
         for _ in 0..count {
             rules.push((r.read_string(32767)?, r.read_string(32767)?));
         }

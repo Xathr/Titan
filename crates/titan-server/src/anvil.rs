@@ -260,7 +260,7 @@ fn block_container(states: &States, section: &Section) -> Tag {
 
 /// One chunk as the game saves it. Chunks are marked fully generated; the
 /// game works out light and height maps again when it loads them.
-pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64) -> Tag {
+pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64, pois: &[(String, (i32, i32, i32))]) -> Tag {
     let states = States::get();
     let list = sections
         .iter()
@@ -273,17 +273,92 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], b
             ])
         })
         .collect();
-    compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("xPos", Tag::Int(x)),
-        ("yPos", Tag::Int(lowest_section())),
-        ("zPos", Tag::Int(z)),
-        ("status", Tag::String("minecraft:full".into())),
-        ("LastUpdate", Tag::Long(0)),
-        ("InhabitedTime", Tag::Long(inhabited)),
-        ("sections", Tag::List(list)),
-        ("block_entities", Tag::List(block_entities.to_vec())),
-    ])
+    let mut fields: Vec<(String, Tag)> = vec![
+        ("DataVersion".to_owned(), Tag::Int(DATA_VERSION)),
+        ("xPos".to_owned(), Tag::Int(x)),
+        ("yPos".to_owned(), Tag::Int(lowest_section())),
+        ("zPos".to_owned(), Tag::Int(z)),
+        ("status".to_owned(), Tag::String("minecraft:full".into())),
+        ("LastUpdate".to_owned(), Tag::Long(0)),
+        ("InhabitedTime".to_owned(), Tag::Long(inhabited)),
+        ("sections".to_owned(), Tag::List(list)),
+        ("block_entities".to_owned(), Tag::List(block_entities.to_vec())),
+    ];
+    if let Some(poi) = poi_tag(pois) {
+        fields.push(("poi".to_owned(), poi));
+    }
+    Tag::Compound(fields)
+}
+
+/// The point-of-interest type of a block, by its name, as the game saves it
+/// in a chunk's `poi` tag. Workstations are each job site's own block.
+pub fn poi_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "bell" => "minecraft:bell",
+        "lodestone" => "minecraft:lodestone",
+        "beehive" | "bee_nest" => "minecraft:bee_nest",
+        "nether_portal" => "minecraft:nether_portal",
+        "composter" => "minecraft:composter",
+        "carved_pumpkin" | "jack_o_lantern" => "minecraft:carved_pumpkin",
+        "lectern" => "minecraft:lectern",
+        "anvil" | "chipped_anvil" | "damaged_anvil" => "minecraft:anvil",
+        "smithing_table" => "minecraft:smithing_table",
+        "loom" => "minecraft:loom",
+        "cartography_table" => "minecraft:cartography_table",
+        "fletching_table" => "minecraft:fletching_table",
+        "grindstone" => "minecraft:grindstone",
+        "stonecutter" => "minecraft:stonecutter",
+        "enchanting_table" => "minecraft:enchanting_table",
+        "barrel" => "minecraft:barrel",
+        "brewing_stand" => "minecraft:brewing_stand",
+        "blast_furnace" => "minecraft:blast_furnace",
+        "smoker" => "minecraft:smoker",
+        "crafting_table" => "minecraft:crafting_table",
+        "furnace" => "minecraft:furnace",
+        "shelf" => "minecraft:shelf",
+        "chiseled_bookshelf" => "minecraft:chiseled_bookshelf",
+        "mushroom_block" => "minecraft:mushroom_block",
+        "sculk_catalyst" => "minecraft:sculk_catalyst",
+        "sculk_sensor" | "calibrated_sculk_sensor" => "minecraft:sculk_sensor",
+        "sculk_shrieker" => "minecraft:sculk_shrieker",
+        "decorated_pot" => "minecraft:decorated_pot",
+        "crafter" => "minecraft:crafter",
+        _ => return None,
+    })
+}
+
+/// The `poi` tag of a chunk: each type's positions, absolute, in the game's
+/// form (`Types` maps a type to lists of three ints). The game keeps them
+/// absolute; the chunk's own `xPos`/`zPos` make the chunk-relative ones
+/// recoverable.
+pub fn poi_tag(pois: &[(String, (i32, i32, i32))]) -> Option<Tag> {
+    if pois.is_empty() {
+        return None;
+    }
+    let mut by_type: std::collections::BTreeMap<String, Vec<Tag>> = std::collections::BTreeMap::new();
+    for (kind, (x, y, z)) in pois {
+        by_type.entry(kind.clone()).or_default().push(Tag::List(vec![Tag::Int(*x), Tag::Int(*y), Tag::Int(*z)]));
+    }
+    let types: Vec<(String, Tag)> = by_type.into_iter().map(|(k, v)| (k, Tag::List(v))).collect();
+    Some(Tag::Compound(vec![("Types".to_owned(), Tag::Compound(types))]))
+}
+
+/// The points of interest a saved chunk holds, by type and absolute
+/// position, from its `poi` tag's `Types` (each type a list of three ints).
+/// The shape is the one `poi_tag` writes; anything not that shape is skipped.
+fn pois_of(root: &Tag) -> Vec<(String, (i32, i32, i32))> {
+    let mut out = Vec::new();
+    let Some(types) = root.get("poi").and_then(|p| p.get("Types")) else { return out };
+    let Some(Tag::Compound(entries)) = types else { return out };
+    for (kind, list) in entries {
+        for position in list.as_list().unwrap_or(&[]) {
+            let parts: Vec<i32> = position.as_list().unwrap_or(&[]).iter().filter_map(Tag::as_int).collect();
+            if parts.len() == 3 {
+                out.push((kind.clone(), (parts[0], parts[1], parts[2])));
+            }
+        }
+    }
+    out
 }
 
 /// Reads the blocks of a saved chunk. `None` when the chunk was not finished
@@ -324,7 +399,7 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
             }
         };
     }
-    Some(((x, z), out))
+    Some(((x, z), out, pois_of(root)))
 }
 
 /// A chunk to save: coordinates, blocks, the biome of every block, the block entities, and the
@@ -336,7 +411,7 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
     for (x, z, sections, biomes, block_entities, inhabited) in chunks {
-        let data = chunk_data(*x, *z, sections, biomes, block_entities, *inhabited);
+        let data = chunk_data(*x, *z, sections, biomes, block_entities, *inhabited, &[]);
         let sector = 2 + body.len() / SECTOR;
         let length = data.len() as u32 + 1;
         body.extend_from_slice(&length.to_be_bytes());
@@ -403,8 +478,8 @@ pub fn decode_tag_region(bytes: &[u8]) -> Vec<Tag> {
 }
 
 /// One chunk as a region file keeps it: its NBT, compressed with zlib.
-pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64) -> Vec<u8> {
-    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities, inhabited)))
+pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64, pois: &[(String, (i32, i32, i32))]) -> Vec<u8> {
+    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities, inhabited, pois)))
 }
 
 /// Reads every finished chunk of a `.mca` file. Chunks that cannot be read are skipped.
@@ -491,7 +566,7 @@ mod tests {
         let mut a = vec![Section::Uniform(0); section_count()];
         a[1] = Section::Uniform(9);
         a[2] = Section::Uniform(10);
-        let Tag::Compound(mut top) = chunk_to_nbt(3, -1, &a, &[], &[], 0) else { panic!("root is a compound") };
+        let Tag::Compound(mut top) = chunk_to_nbt(3, -1, &a, &[], &[], 0, &[]) else { panic!("root is a compound") };
         // Damage the second section: drop its block_states entirely.
         let Some((_, Tag::List(sections))) = top.iter_mut().find(|(k, _)| k == "sections") else { panic!("no sections") };
         let Tag::Compound(items) = &mut sections[1] else { panic!("section is a compound") };

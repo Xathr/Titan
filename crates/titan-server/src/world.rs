@@ -1386,7 +1386,8 @@ impl World {
                 let ground = self.made_before(key, false);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key)));
+                let pois = copied.as_ref().map(|sections| self.pois_of(key, sections));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key), pois.as_deref().unwrap_or(&[])));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1438,6 +1439,27 @@ impl World {
             }
         }
         first_error.map_or(Ok(stats), Err)
+    }
+
+    /// The points of interest of a chunk, as the game saves them with it:
+    /// bells, beds, workstations and the like, chunk-relative. Beds count by
+    /// their head half only (the one whose `part` is not `foot`).
+    fn pois_of(&self, key: (i32, i32), sections: &[crate::section::Section]) -> Vec<(String, (i32, i32, i32))> {
+        let mut out = Vec::new();
+        for (i, section) in sections.iter().enumerate() {
+            let base_y = low_y() + i as i32 * 16;
+            for index in 0..crate::section::SECTION_VOLUME {
+                let state = section.get(index);
+                let name = self.blocks.name_of(state);
+                let Some(kind) = crate::anvil::poi_type(name) else { continue };
+                if name.ends_with("_bed") && self.blocks.property(state, "part") == Some("foot") {
+                    continue;
+                }
+                let (lx, lz) = (index & 15, (index >> 4) & 15);
+                out.push((kind.to_owned(), (key.0 * 16 + lx, base_y + (index >> 8) as i32, key.1 * 16 + lz)));
+            }
+        }
+        out
     }
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.

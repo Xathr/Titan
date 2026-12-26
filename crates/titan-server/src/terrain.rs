@@ -44,6 +44,10 @@ pub enum Kind {
     /// Flat land in one biome, named after the colon: `single_biome:plains`.
     /// (Leaked once at parse time, so `Kind` stays `Copy`.)
     SingleBiome(&'static str),
+    /// A data pack's flat level preset, named after the colon:
+    /// `flat_level_preset:ns:name` (layers from `flat_level_preset/<name>.json`).
+    /// (Leaked once at parse time, so `Kind` stays `Copy`.)
+    FlatPreset(&'static str),
 }
 
 impl Kind {
@@ -61,6 +65,7 @@ impl Kind {
             Self::Layers(_) => "data pack's flat",
             Self::Debug => "debug",
             Self::SingleBiome(biome) => Box::leak(format!("single_biome:{biome}").into_boxed_str()),
+            Self::FlatPreset(preset) => Box::leak(format!("flat_level_preset:{preset}").into_boxed_str()),
         }
     }
 
@@ -76,7 +81,7 @@ impl Kind {
 
     /// The same layers everywhere.
     pub fn is_flat(self) -> bool {
-        matches!(self, Self::Flat | Self::Layers(_) | Self::SingleBiome(_))
+        matches!(self, Self::Flat | Self::Layers(_) | Self::SingleBiome(_) | Self::FlatPreset(_))
     }
 
     /// The game's noise settings for an overworld of this kind.
@@ -107,6 +112,10 @@ impl Kind {
             text if text.starts_with("single_biome:") && text.len() > "single_biome:".len() => {
                 Some(Self::SingleBiome(Box::leak(text["single_biome:".len()..].to_owned().into_boxed_str())))
             }
+            text if text.starts_with("flat_level_preset:") && text.len() > "flat_level_preset:".len() => {
+                Some(Self::FlatPreset(Box::leak(text["flat_level_preset:".len()..].to_owned().into_boxed_str())))
+            }
+            text if text.starts_with("world_preset:") && text.len() > "world_preset:".len() => crate::land::preset_of(text["world_preset:".len()..]),
             _ => None,
         }
     }
@@ -844,7 +853,7 @@ impl Generator {
     pub fn biomes(&self, cx: i32, cz: i32) -> Vec<Vec<i32>> {
         let columns: [i32; 256] = match self.kind {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => [self.flat_biome; 256],
-            Kind::Layers(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
+            Kind::Layers(_) | Kind::FlatPreset(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
@@ -877,7 +886,7 @@ impl Generator {
         match self.kind {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (FLOOR - low_y() + 4) as u16,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
-            Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
+            Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or(0, |l| l.top),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 let ground = vanilla.overworld.surface_estimate(x, z);
@@ -921,7 +930,7 @@ impl Generator {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (0.5, f64::from(FLOOR + 4), 0.5),
             Kind::Pack(_) | Kind::Superflat => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
-            Kind::Layers(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
+            Kind::Layers(_) | Kind::FlatPreset(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 if let Some(&(x, y, z)) = self.spawn.get() {
@@ -965,7 +974,7 @@ impl Generator {
             Kind::Debug => {
                 if cx == 0 && cz == 0 { self.debug_chunk() } else { self.flat() }
             }
-            Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
+            Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
