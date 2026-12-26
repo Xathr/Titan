@@ -715,16 +715,42 @@ impl Overworld {
     /// does not depend on the order chunks are made in.
     pub fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
         let mut out = self.terrain(cx, cz).blocks();
+        let palette = self.surface.palette();
+        let mut weights: std::collections::HashMap<u16, u8> = std::collections::HashMap::new();
+        let mut taken: std::collections::HashMap<u32, u8> = std::collections::HashMap::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
                 // This chunk, as seen from the neighbour that placed the features.
                 let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
-                changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| out[index as usize] = block);
+                changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| {
+                    // Each chunk's features are worked out without sight of the next chunk's, so
+                    // two may want the same block. In the game the second would have found it
+                    // taken: a trunk stays against anything, and leaves against all but a trunk.
+                    let weight = *weights.entry(block).or_insert_with(|| {
+                        let name = palette.name(block);
+                        let name = name.split('[').next().unwrap_or(name);
+                        if name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") {
+                            3
+                        } else if name.ends_with("_leaves") {
+                            2
+                        } else {
+                            u8::from(name != "air" && name != "water" && name != "lava")
+                        }
+                    });
+                    if weight > 0 && taken.get(&index).is_some_and(|there| *there > weight) {
+                        return;
+                    }
+                    if weight >= 2 {
+                        taken.insert(index, weight);
+                    } else if weight == 0 {
+                        taken.remove(&index);
+                    }
+                    out[index as usize] = block;
+                });
             }
         }
         // A structure's blocks win over what features of the chunks around put in
         // their place, and a plant left standing on a structure's floor or path goes.
-        let palette = self.surface.palette();
         let plant = |id: u16| {
             let name = palette.name(id);
             let name = name.split('[').next().unwrap_or(name);
