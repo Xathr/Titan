@@ -4558,8 +4558,11 @@ impl Packet for SetGameRule {
 
 impl Decode for SetGameRule {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let count = r.read_varint()?.max(0);
-        let mut rules = Vec::new();
+        let count = r.read_varint()?;
+        if !(0..=1024).contains(&count) {
+            return Err(ProtocolError::InvalidValue { what: "game rules", value: count });
+        }
+        let mut rules = Vec::with_capacity(count as usize);
         for _ in 0..count {
             rules.push((r.read_string(32767)?, r.read_string(32767)?));
         }
