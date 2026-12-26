@@ -778,7 +778,10 @@ mod tests {
         run(&shared, 1, 9);
         assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), None, "not yet");
         run(&shared, 10, 3);
-        // The spit is a shot in flight: tick it on until it lands.
+        // The spit is a shot in flight: tick it on until it lands. (Shots
+        // only go for survival players; the test player is creative by
+        // default, so put them back in survival for the landing.)
+        shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);
         for _ in 0..10 {
             shared.shots.tick(&shared);
         }
