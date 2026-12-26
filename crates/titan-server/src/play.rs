@@ -349,7 +349,6 @@ where
     let signs = shared.config.signed_chat && slot.game_protocol() == titan_protocol::PROTOCOL_VERSION;
     let mut heard = crate::signed::Heard::default();
     let mut chain: Option<crate::signed::Chain> = None;
-    let chat_type = crate::config_data::registry_entry_id("chat_type", "chat").unwrap_or(0);
     // Listen before announcing, so our own join message reaches us too, then
     // learn who is already here.
     let mut broadcasts = shared.players.subscribe();
@@ -576,7 +575,7 @@ where
                                     // A key, or signed words: for games that check them.
                                     Some(crate::signed::Said::Key) if !signs => {}
                                     Some(crate::signed::Said::Line(line)) if signs => {
-                                        heard.hear(line, chat_type, &mut scratch)?;
+                                        heard.hear(line, &mut scratch)?;
                                         if heard.seen.len() > crate::signed::MOST_UNSEEN {
                                             return kick(w, name, "Too many unacknowledged chat messages").await;
                                         }
@@ -1629,6 +1628,8 @@ where
                                         salt: chat.salt,
                                         seen,
                                         name: team.map_or_else(|| name.to_owned(), |(_, team)| team.styled(name)),
+                                        kind: "chat",
+                                        target: None,
                                     },
                                 ),
                                 _ => shared.players.broadcast_everywhere(plain),
@@ -1654,19 +1655,36 @@ where
                     // older games' commands come signed (the translator sends them so); only the
                     // command itself is used
                     serverbound::CHAT_COMMAND | serverbound::CHAT_COMMAND_SIGNED => {
+                        // The message the command came signed with, to be sent on so.
+                        let mut carried = None;
                         let command: ChatCommand = if packet.id == serverbound::CHAT_COMMAND {
                             packet.decode()?
                         } else {
                             let signed: SignedChatCommand = packet.decode()?;
                             if signs {
-                                if let Err(why) = heard.seen.update(signed.seen) {
-                                    info!("{name}'s game {why}");
-                                    return kick(w, name, "Chat message validation failure").await;
-                                }
-                                // Each argument the game signed is a link of its chain.
+                                let seen = match heard.seen.update(signed.seen) {
+                                    Ok(seen) => seen,
+                                    Err(why) => {
+                                        info!("{name}'s game {why}");
+                                        return kick(w, name, "Chat message validation failure").await;
+                                    }
+                                };
+                                // Each argument the game signed is a link of its chain. A
+                                // message said to somebody is checked, to be sent on signed.
                                 if let Some(chain) = chain.as_mut() {
-                                    for _ in 0..signed.signatures {
-                                        chain.pass(signed.timestamp_millis);
+                                    crate::signed::trust(chain, &shared.players, slot.uuid());
+                                    match (&signed.signatures[..], crate::signed::message_in(&signed.command)) {
+                                        ([(argument, signature)], Some(text)) if chain.trusted && argument == "message" => {
+                                            match chain.take(signature, text, signed.timestamp_millis, signed.salt, &seen, crate::signed::now_millis()) {
+                                                Ok(index) => carried = Some(crate::signed::Carried { sender: slot.uuid(), index, signature: signature.clone().into(), text: text.to_owned(), stamp: signed.timestamp_millis, salt: signed.salt, seen }),
+                                                Err(broken) => {
+                                                    info!("{name}'s command was not run: {}", broken.words());
+                                                    send_notice(w, broken.words()).await?;
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        (signatures, _) => signatures.iter().for_each(|_| chain.pass(signed.timestamp_millis)),
                                     }
                                 }
                             }
@@ -1695,7 +1713,7 @@ where
                                 op: crate::access::is_op(name),
                                 source: None,
                             };
-                            commands::run(clean_chat(&command.command).as_str(), &ctx)
+                            crate::signed::carrying(carried, || commands::run(clean_chat(&command.command).as_str(), &ctx))
                         };
                         let lines = commands::tell_admins(&shared, name, &command.command, lines);
                         let mut out = Vec::new();

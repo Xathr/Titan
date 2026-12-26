@@ -223,6 +223,7 @@ pub fn trust(chain: &mut Chain, players: &crate::players::Players, player: Uuid)
 }
 
 /// What a player said, signed, on its way to everyone.
+#[derive(Clone)]
 pub struct Line {
     pub sender: Uuid,
     pub index: i32,
@@ -234,6 +235,59 @@ pub struct Line {
     pub seen: Vec<Signature>,
     /// The sender's name as shown (with a team's colours).
     pub name: String,
+    /// How it is shown: the chat type's name (`chat`, `say_command`, ...).
+    pub kind: &'static str,
+    /// Whom it was said to, for the kinds that show it.
+    pub target: Option<String>,
+}
+
+/// A message that came signed as a command's argument (`/msg`, `/say`, ...), its signature
+/// checked and its place in the chain taken: all a [`Line`] needs but how it is shown.
+#[derive(Clone)]
+pub struct Carried {
+    pub sender: Uuid,
+    pub index: i32,
+    pub signature: Signature,
+    pub text: String,
+    pub stamp: i64,
+    pub salt: i64,
+    pub seen: Vec<Signature>,
+}
+
+thread_local! {
+    /// What the command now being run on this thread was sent with.
+    static CARRIED: std::cell::RefCell<Option<Carried>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a command with the signed message it came with to hand: the command that says it
+/// takes it with [`carried`], and sends it on signed.
+pub fn carrying<T>(carried: Option<Carried>, run: impl FnOnce() -> T) -> T {
+    CARRIED.with(|c| *c.borrow_mut() = carried);
+    let done = run();
+    CARRIED.with(|c| *c.borrow_mut() = None);
+    done
+}
+
+/// The signed message the command being run came with, if these are its very words, as
+/// a line to send on, shown as `kind` and said to `target`.
+pub fn carried(text: &str, name: &str, kind: &'static str, target: Option<String>) -> Option<Line> {
+    let carried = CARRIED.with(|c| c.borrow_mut().take_if(|c| c.text == text))?;
+    Some(Line { sender: carried.sender, index: carried.index, signature: carried.signature, text: carried.text, stamp: carried.stamp, salt: carried.salt, seen: carried.seen, name: name.to_owned(), kind, target })
+}
+
+/// The message in a command that a game signs: what follows the command's word (and, in a
+/// whisper, whom it is to), exactly as it was typed.
+pub fn message_in(command: &str) -> Option<&str> {
+    let (word, rest) = command.split_once(' ')?;
+    match word.trim_start_matches("minecraft:") {
+        "say" | "me" | "teammsg" | "tm" => Some(rest),
+        "msg" | "tell" | "w" => {
+            // A selector's brackets may hold spaces.
+            let end = if rest.starts_with('@') && rest[..rest.find(' ').unwrap_or(rest.len())].contains('[') { rest.find("] ")? + 1 } else { rest.find(' ')? };
+            Some(&rest[end + 1..])
+        }
+        _ => None,
+    }
 }
 
 /// Something sent to everyone that only games that check signatures can take as it is.
@@ -255,7 +309,7 @@ pub struct Heard {
 
 impl Heard {
     /// Packs a signed message for this game and counts it as sent.
-    pub fn hear(&mut self, line: &Line, chat_type: i32, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
+    pub fn hear(&mut self, line: &Line, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         let seen = line.seen.iter().map(|s| self.kept.iter().position(|k| k.as_ref() == Some(s)).map_or(SeenSignature::Full(s), |at| SeenSignature::Kept(at as i32))).collect();
         titan_protocol::encode_typed(
             out,
@@ -268,8 +322,9 @@ impl Heard {
                 timestamp_millis: line.stamp,
                 salt: line.salt,
                 seen,
-                chat_type,
+                chat_type: crate::config_data::registry_entry_id("chat_type", line.kind).unwrap_or(0),
                 name: &line.name,
+                target: line.target.as_deref(),
             },
         )?;
         self.count += 1;
@@ -450,6 +505,26 @@ pub mod tests {
             self.packet(signed, sent, true)
         }
 
+        /// A command whose message the game signs (`msg Bob hello`): the packet's bytes.
+        pub fn command(&mut self, command: &str) -> Vec<u8> {
+            use titan_protocol::WriteExt;
+            let (update, seen) = self.seen();
+            let (stamp, salt) = (now_millis(), 78);
+            let signature = self.signer.sign_sha256(&signed_bytes(self.player, self.session.id, self.index, salt, stamp, message_in(command).unwrap(), &seen));
+            self.index += 1;
+            let mut out = Vec::new();
+            out.write_string(command);
+            out.write_i64(stamp);
+            out.write_i64(salt);
+            out.write_varint(1);
+            out.write_string("message");
+            out.write_bytes(&signature);
+            out.write_varint(update.offset);
+            out.write_bytes(&update.shown.to_le_bytes()[..3]);
+            out.write_u8(update.checksum);
+            out
+        }
+
         /// How far the window has moved on since the server was last told, to tell it now.
         pub fn ack(&mut self) -> i32 {
             std::mem::take(&mut self.moved)
@@ -599,10 +674,10 @@ pub mod tests {
     fn games_are_sent_signatures_in_full_once_and_by_their_place_after() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let mut heard = Heard::default();
-        let line = |sender, n: u8, seen: Vec<Signature>| Line { sender, index: i32::from(n), signature: signature(n), text: format!("m{n}"), stamp: 1, salt: 2, seen, name: "A".into() };
+        let line = |sender, n: u8, seen: Vec<Signature>| Line { sender, index: i32::from(n), signature: signature(n), text: format!("m{n}"), stamp: 1, salt: 2, seen, name: "A".into(), kind: "chat", target: None };
         let packed = |heard: &mut Heard, line: &Line| {
             let mut out = Vec::new();
-            heard.hear(line, 0, &mut out).unwrap();
+            heard.hear(line, &mut out).unwrap();
             out
         };
         let first = packed(&mut heard, &line(a, 1, vec![]));
@@ -712,9 +787,9 @@ pub mod tests {
             assert_eq!(other.take(&signature, "other words", chat.timestamp_millis, chat.salt, &seen, 0), Err(Broken::Signature));
             assert_eq!(chain.take(&signature, &chat.message, chat.timestamp_millis, chat.salt, &seen, chat.timestamp_millis), Ok(i as i32));
             // It goes back to the game that said it, among everyone.
-            let line = Line { sender: player, index: i as i32, signature: signature.into(), text: chat.message, stamp: chat.timestamp_millis, salt: chat.salt, seen, name: if i == 1 { "\u{a7}cRed\u{a7}r Anna".into() } else { "Anna".into() } };
+            let line = Line { sender: player, index: i as i32, signature: signature.into(), text: chat.message, stamp: chat.timestamp_millis, salt: chat.salt, seen, name: if i == 1 { "\u{a7}cRed\u{a7}r Anna".into() } else { "Anna".into() }, kind: if i == 2 { "msg_command_outgoing" } else { "chat" }, target: (i == 2).then(|| "Bob".to_owned()) };
             let mut sent = Vec::new();
-            heard.hear(&line, 0, &mut sent).unwrap();
+            heard.hear(&line, &mut sent).unwrap();
             told.push(sent);
         }
         assert_eq!(told.len(), 4);
@@ -723,6 +798,19 @@ pub mod tests {
             let text: String = told.iter().map(|p| p.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").collect();
             std::fs::write(path, text).unwrap();
         }
+    }
+
+    #[test]
+    fn the_message_in_a_command_is_what_the_game_signs() {
+        assert_eq!(message_in("say hello  there"), Some("hello  there"));
+        assert_eq!(message_in("minecraft:me waves"), Some("waves"));
+        assert_eq!(message_in("msg Bob psst, you"), Some("psst, you"));
+        assert_eq!(message_in("tell @a[name=\"Bob B\", limit=1] hi all"), Some("hi all"));
+        assert_eq!(message_in("w @p hi"), Some("hi"));
+        assert_eq!(message_in("tm go left"), Some("go left"));
+        assert_eq!(message_in("msg Bob"), None);
+        assert_eq!(message_in("kick Bob for nothing"), None);
+        assert_eq!(message_in("say"), None);
     }
 
     #[test]

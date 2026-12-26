@@ -869,6 +869,18 @@ mod tests {
         c.hear(&next_with_id(&mut carol, chat).await, &|u| keys.get(&u).cloned()).unwrap();
         assert_eq!(c.read.last().unwrap().1, "only me now");
 
+        // A whisper and a /say come signed too: the whisper to the two of them only.
+        write_packet(&mut bob, serverbound::CHAT_COMMAND_SIGNED, &b.command("msg Carol psst")).await.unwrap();
+        b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        c.hear(&next_with_id(&mut carol, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        assert_eq!(c.read.last().unwrap().1, "psst");
+        write_packet(&mut bob, serverbound::CHAT_COMMAND_SIGNED, &b.command("say to all of you")).await.unwrap();
+        a.hear(&next_with_id(&mut alice, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        b.hear(&next_with_id(&mut bob, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        c.hear(&next_with_id(&mut carol, chat).await, &|u| keys.get(&u).cloned()).unwrap();
+        assert_eq!(a.read.last().unwrap(), &(b.player, "to all of you".to_owned()), "Alice was not sent the whisper");
+        assert_eq!(c.read.last().unwrap().1, "to all of you");
+
         // A game that says it has seen a message it was never sent is taken off.
         let mut lie = Vec::new();
         lie.write_string("x");

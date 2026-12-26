@@ -668,6 +668,16 @@ pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
     for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
         specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
     }
+    // With signed chat, what is said to somebody by a command is a message the game signs.
+    if server.config.signed_chat {
+        fn messages(spec: &mut Spec) {
+            if spec.name == "message" && spec.arg == Some(ArgType::Text) {
+                spec.arg = Some(ArgType::Message);
+            }
+            spec.next.iter_mut().for_each(messages);
+        }
+        specs.iter_mut().filter(|s| matches!(s.name, "say" | "me" | "msg" | "tell" | "w" | "teammsg" | "tm")).for_each(messages);
+    }
     specs
 }
 
@@ -788,12 +798,23 @@ fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(server) = ctx.server else { return needs_server() };
     let Some((_, team)) = server.scoreboard.team_of(ctx.name) else { return vec!["! You must be on a team to message your team".to_owned()] };
     let shown = team.display.clone();
+    let plain = crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("[{shown}] <{}> {text}", ctx.name)));
+    // Signed by the game, it goes on signed.
+    let signed = crate::signed::carried(text, ctx.name, "team_msg_command_incoming", Some(format!("[{shown}]")));
     for member in team.members.iter().filter(|m| !m.eq_ignore_ascii_case(ctx.name)) {
         if let Some((id, _)) = ctx.players.entity_of(member) {
-            ctx.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("[{shown}] <{}> {text}", ctx.name))));
+            match &signed {
+                Some(line) => ctx.players.send_signed(Some(id), plain.clone(), line.clone()),
+                None => ctx.players.send_to(id, plain.clone()),
+            }
         }
     }
-    vec![format!("-> [{shown}] <{}> {text}", ctx.name)]
+    let mine = format!("-> [{shown}] <{}> {text}", ctx.name);
+    if let (Some(line), Some((id, _))) = (signed, ctx.players.entity_of(ctx.name)) {
+        ctx.players.send_signed(Some(id), crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(mine)), crate::signed::Line { kind: "team_msg_command_outgoing", ..line });
+        return Vec::new();
+    }
+    vec![mine]
 }
 
 /// `/transfer <host> [port] [player]`: sends players on to another server (games from 1.20.5).
@@ -880,12 +901,22 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
         return vec![if replying { "! Usage: /r <message>".to_owned() } else { "! Usage: /msg <player> <message>".to_owned() }];
     }
     let to_console = who.eq_ignore_ascii_case(CONSOLE);
+    let mut signed = false;
     let spelt = if to_console {
         CONSOLE.to_owned()
     } else {
         let Some((entity_id, spelt)) = ctx.players.entity_of(&who) else { return vec![crate::lang::tr_with("no_player", &[("name", &who)])] };
-        let line = format!("§7§o{} whispers to you: {text}", ctx.name);
-        ctx.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(line)));
+        let plain = crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§7§o{} whispers to you: {text}", ctx.name)));
+        // Signed by the game, it goes on signed: to them, and back to whoever whispered.
+        match (crate::signed::carried(text, ctx.name, "msg_command_incoming", None), ctx.players.entity_of(ctx.name)) {
+            (Some(line), Some((me, _))) => {
+                ctx.players.send_signed(Some(entity_id), plain, line.clone());
+                let mine = crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§7§oYou whisper to {spelt}: {text}")));
+                ctx.players.send_signed(Some(me), mine, crate::signed::Line { kind: "msg_command_outgoing", target: Some(spelt.clone()), ..line });
+                signed = true;
+            }
+            _ => ctx.players.send_to(entity_id, plain),
+        }
         spelt
     };
     tracing::info!("§7[{} -> {spelt}] {text}", ctx.name);
@@ -893,6 +924,9 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let map = last.get_or_insert_with(Default::default);
     map.insert(spelt.to_lowercase(), ctx.name.to_owned());
     map.insert(ctx.name.to_lowercase(), spelt.clone());
+    if signed {
+        return Vec::new();
+    }
     vec![format!("§7§oYou whisper to {spelt}: {text}")]
 }
 

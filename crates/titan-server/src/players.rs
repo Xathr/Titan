@@ -608,7 +608,12 @@ impl Players {
     /// Sends everyone what a player said as their game signed it; `plain` holds the same
     /// words for games that cannot take it so.
     pub fn broadcast_signed(&self, plain: Frame, line: crate::signed::Line) {
-        let _ = self.inner.tx.send(Message { frame: plain, except: None, only: None, near: None, not_near: None, dim: None, chat: Some(Arc::new(crate::signed::Said::Line(line))) });
+        self.send_signed(None, plain, line);
+    }
+
+    /// The same, to one player only when `only` is theirs.
+    pub fn send_signed(&self, only: Option<i32>, plain: Frame, line: crate::signed::Line) {
+        let _ = self.inner.tx.send(Message { frame: plain, except: None, only, near: None, not_near: None, dim: None, chat: Some(Arc::new(crate::signed::Said::Line(line))) });
     }
 
     /// The dimension a player is in.

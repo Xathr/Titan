@@ -740,7 +740,12 @@ pub fn say(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     }
     let line = if used == "me" { format!("* {} {said}", src.name) } else { format!("[{}] {said}", src.name) };
     tracing::info!("{line}");
-    src.shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChat::new(line)));
+    let plain = frame(&titan_protocol::packets::play::SystemChat::new(line));
+    // Signed by the game, and nothing in it changed: it goes on signed.
+    match crate::signed::carried(text, &src.name, if used == "me" { "emote_command" } else { "say_command" }, None).filter(|_| said == text) {
+        Some(signed) => src.shared.players.broadcast_signed(plain, signed),
+        None => src.shared.players.broadcast_everywhere(plain),
+    }
     Ok((1, String::new()))
 }
 

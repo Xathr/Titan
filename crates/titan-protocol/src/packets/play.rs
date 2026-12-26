@@ -1189,6 +1189,8 @@ pub enum ArgType {
     Word,
     /// The rest of the line.
     Text,
+    /// The rest of the line, said to somebody: a game with a chat key signs it.
+    Message,
 }
 
 /// One node of a command's tree: a word to type, or an argument.
@@ -1292,6 +1294,7 @@ impl Encode for Commands {
                     // (26.4 sorts it by name); words and text carry nothing more.
                     ArgType::Word => out.write_varint(62),
                     ArgType::Text => out.write_varint(20),
+                    ArgType::Message => out.write_varint(33),
                     ArgType::Integer => {
                         out.write_varint(24);
                         out.write_u8(0);
@@ -1389,8 +1392,10 @@ impl Decode for ChatCommand {
 pub struct SignedChatCommand {
     pub command: String,
     pub timestamp_millis: i64,
-    /// How many of its arguments the game signed (each is one more link of its chain).
-    pub signatures: usize,
+    pub salt: i64,
+    /// The arguments the game signed, by name, each with its signature (each is one more
+    /// link of its chain).
+    pub signatures: Vec<(String, Vec<u8>)>,
     pub seen: SeenUpdate,
 }
 
@@ -1401,20 +1406,20 @@ impl Packet for SignedChatCommand {
 impl Decode for SignedChatCommand {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let command = r.read_string(32767)?;
-        let rest = |r: &mut Reader<'_>| -> Result<(i64, usize, SeenUpdate)> {
+        type Rest = (i64, i64, Vec<(String, Vec<u8>)>, SeenUpdate);
+        let rest = |r: &mut Reader<'_>| -> Result<Rest> {
             let timestamp_millis = r.read_i64()?;
-            r.read_i64()?; // salt
-            let signatures = r.read_varint()?.clamp(0, 8) as usize;
-            for _ in 0..signatures {
-                r.read_string(16)?; // the argument's name
-                r.read_bytes(256)?;
+            let salt = r.read_i64()?;
+            let mut signatures = Vec::new();
+            for _ in 0..r.read_varint()?.clamp(0, 8) {
+                signatures.push((r.read_string(16)?, r.read_bytes(256)?.to_vec()));
             }
-            Ok((timestamp_millis, signatures, SeenUpdate::decode(r)?))
+            Ok((timestamp_millis, salt, signatures, SeenUpdate::decode(r)?))
         };
         // An older game's command, as the translator hands it on, need not carry the rest.
-        let (timestamp_millis, signatures, seen) = rest(r).unwrap_or_default();
+        let (timestamp_millis, salt, signatures, seen) = rest(r).unwrap_or_default();
         r.read_bytes(r.remaining())?;
-        Ok(Self { command, timestamp_millis, signatures, seen })
+        Ok(Self { command, timestamp_millis, salt, signatures, seen })
     }
 }
 
@@ -4109,6 +4114,8 @@ pub struct PlayerChat<'a> {
     pub chat_type: i32,
     /// The sender's name as it is shown (with `§` codes for a team's colours).
     pub name: &'a str,
+    /// Whom it was said to, for the chat types that show it (a whisper, a team's message).
+    pub target: Option<&'a str>,
 }
 
 impl Packet for PlayerChat<'_> {
@@ -4138,12 +4145,18 @@ impl Encode for PlayerChat<'_> {
         out.write_bool(false); // nothing unsigned put in its place
         out.write_varint(0); // nothing filtered out
         out.write_varint(self.chat_type + 1);
-        if self.name.contains('\u{a7}') {
-            crate::text::write_styled_nbt(out, self.name);
-        } else {
-            crate::text::write_plain_nbt(out, self.name);
+        let named = |out: &mut Vec<u8>, name: &str| {
+            if name.contains('\u{a7}') {
+                crate::text::write_styled_nbt(out, name);
+            } else {
+                crate::text::write_plain_nbt(out, name);
+            }
+        };
+        named(out, self.name);
+        out.write_bool(self.target.is_some());
+        if let Some(target) = self.target {
+            named(out, target);
         }
-        out.write_bool(false); // said to nobody in particular
     }
 }
 
