@@ -135,6 +135,11 @@ pub struct Config {
     pub rcon_password: String,
     /// The port server lists ask for the players and settings on (0 = off).
     pub query_port: u16,
+    /// Connection ids a handshake's host may carry (`<id>@<host>` or `?_id=<id>`);
+    /// when set, only those may join or see the server list. Empty = any.
+    pub allowed_connection_ids: Vec<String>,
+    /// Sent in the server list entry as `contact`, for those who want to reach you.
+    pub status_contact_details: String,
     /// Warn in the console when the server falls this many milliseconds behind
     /// (0 turns the warning off).
     pub slow_tick_warning_ms: u64,
@@ -214,6 +219,8 @@ impl Default for Config {
             rcon_port: 0,
             rcon_password: String::new(),
             query_port: 0,
+            allowed_connection_ids: Vec::new(),
+            status_contact_details: String::new(),
             slow_tick_warning_ms: 2000,
             generated_cache_mb: 256,
             plugins: true,
@@ -469,6 +476,14 @@ rcon_password = {rcon_password}
 # "query"). 0 = off.
 query_port = {query_port}
 
+# Connection ids that may join: the id in a server address of the form
+# <id>@<host>, or in a ?_id=<id> property. Empty (the usual) lets everyone in.
+allowed_connection_ids = {allowed_connection_ids}
+
+# Sent in the server list entry as "contact", for those who want to reach you.
+# "" = nothing.
+status_contact_details = {status_contact_details}
+
 # Warn in the console ("Can't keep up!") when the server falls this many
 # milliseconds behind. 0 = never warn.
 slow_tick_warning_ms = {slow_tick}
@@ -584,6 +599,8 @@ seed = {seed}
             rcon_port = self.rcon_port,
             rcon_password = toml::Value::String(self.rcon_password.clone()),
             query_port = self.query_port,
+            allowed_connection_ids = toml::Value::Array(self.allowed_connection_ids.iter().cloned().map(toml::Value::String).collect()),
+            status_contact_details = toml::Value::String(self.status_contact_details.clone()),
             slow_tick = self.slow_tick_warning_ms,
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,

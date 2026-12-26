@@ -97,6 +97,18 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
+/// Whether a handshake host carries one of the allowed connection ids:
+/// `<id>@<host>`, or a `?_id=<id>` property in the query part.
+fn connection_id_allowed(allowed: &[String], host: &str) -> bool {
+    let id = match host.split_once('@') {
+        Some((id, _)) => Some(id),
+        None => host.split_once('?').and_then(|(_, query)| {
+            query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == "_id").map(|(_, v)| v))
+        }),
+    };
+    id.is_some_and(|id| allowed.iter().any(|a| a == id))
+}
+
 async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr, trusted: Option<Trusted>) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -108,6 +120,19 @@ where
     }
     let handshake: Handshake = first.decode()?;
     trace!(?handshake, "handshake");
+
+    // When connection ids are set, only those in the handshake's host may
+    // join or even see the server list (the game's allowed-connection-ids).
+    // A status ask is refused by silence, as in the game.
+    if !shared.config.allowed_connection_ids.is_empty()
+        && !connection_id_allowed(&shared.config.allowed_connection_ids, &handshake.server_address)
+    {
+        if matches!(handshake.intent, Intent::Status) {
+            return Ok(());
+        }
+        write_typed(w, &LoginDisconnect::plain(&crate::lang::tr("connection_id_not_allowed"))).await?;
+        return finish(r, w).await;
+    }
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
