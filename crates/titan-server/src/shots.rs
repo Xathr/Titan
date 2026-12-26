@@ -32,6 +32,8 @@ pub enum Kind {
     Breath,
     /// The wither's: it bursts where it lands and withers whoever it hits.
     WitherSkull,
+    /// A llama's: it flies straight and hurts whoever it lands on.
+    Spit,
 }
 
 impl Kind {
@@ -45,11 +47,12 @@ impl Kind {
             Kind::PlayerWind => ("wind_charge", "wind_charge"),
             Kind::Breath => ("indirect_magic", "dragon_fireball"),
             Kind::WitherSkull => ("wither_skull", "wither_skull"),
+            Kind::Spit => ("spit", "llama_spit"),
         }
     }
 
     fn named(name: &str) -> Option<Self> {
-        [Kind::Fireball, Kind::Small, Kind::Bullet, Kind::WindCharge, Kind::PlayerWind, Kind::Breath, Kind::WitherSkull].into_iter().find(|k| k.harm().1 == name)
+        [Kind::Fireball, Kind::Small, Kind::Bullet, Kind::WindCharge, Kind::PlayerWind, Kind::Breath, Kind::WitherSkull, Kind::Spit].into_iter().find(|k| k.harm().1 == name)
     }
 }
 
@@ -392,7 +395,7 @@ impl Shots {
         let griefing = shared.rules.on(crate::gamerules::rule::MOB_GRIEFING);
         for ((kind, power), at, player, creature, returned, owner) in landed {
             // (A shulker's bullet and a llama's spit break nothing.)
-            if player.is_none() && creature.is_none() && kind != Kind::Bullet {
+            if player.is_none() && creature.is_none() && !matches!(kind, Kind::Bullet | Kind::Spit) {
                 crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), at, returned.map(|r| r.0));
             }
             let (cause, what) = kind.harm();
@@ -475,6 +478,14 @@ impl Shots {
                     }
                     sound(shared, "entity.shulker_bullet.hit", at);
                     crate::particles::show(shared, "explosion", at, (0.0, 0.0, 0.0), 0.0, 1);
+                }
+                Kind::Spit => {
+                    if let Some(p) = player {
+                        hit(p, 1.0);
+                    }
+                    if let Some(c) = creature {
+                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
+                    }
                 }
             }
         }

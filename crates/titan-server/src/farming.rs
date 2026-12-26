@@ -99,6 +99,19 @@ pub fn empty_composter(shared: &Shared, at: (i32, i32, i32)) {
     }
 }
 
+/// Washes one pattern off a banner: the last one goes, as in the game.
+/// True if a pattern was taken away.
+fn washed_pattern(washed: &mut crate::menu::Stack) -> bool {
+    let mut all: Vec<(String, crate::nbt::Tag)> = crate::components::to_nbt(&washed.data);
+    let Some((_, crate::nbt::Tag::List(patterns))) = all.iter_mut().find(|(k, _)| k == "minecraft:banner_patterns") else { return false };
+    if patterns.pop().is_none() {
+        return false;
+    }
+    let compound = crate::nbt::Tag::Compound(all);
+    washed.data = crate::components::from_nbt(Some(&compound));
+    true
+}
+
 /// A composter, cauldron, cake or respawn anchor used: what each does with
 /// what is held. `None` if the block is none of these.
 fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u16, name: &str, held: &str) -> Option<bool> {
@@ -158,11 +171,13 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     set(blocks.parse_state("water_cauldron[level=3]").ok()?);
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "lava_bucket") => {
                     set(blocks.state_of("lava_cauldron")?);
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty_lava", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "powder_snow_bucket") => {
                     set(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?);
@@ -172,21 +187,46 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     set(blocks.state_of("cauldron")?);
                     swap(stack("water_bucket")?);
                     play(shared, "item.bucket.fill", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("lava_cauldron", "bucket") => {
                     set(blocks.state_of("cauldron")?);
                     swap(stack("lava_bucket")?);
                     play(shared, "item.bucket.fill_lava", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("water_cauldron", "glass_bottle") => {
                     set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
                     swap(crate::effects::potion_stack("potion", "water", 1)?);
                     play(shared, "item.bottle.fill", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("cauldron" | "water_cauldron", "potion") if level < 3 && crate::effects::potion_of(&slot.held_stack().to_raw()).is_some_and(|(_, p)| crate::effects::POTIONS.get(p as usize).is_some_and(|p| p.0 == "water")) => {
                     set(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?);
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
+                }
+                // Water washes the dye out of leather, the colour off a shulker box, and the
+                // last pattern off a banner: a third of a cauldron each.
+                ("water_cauldron", _) => {
+                    let mut washed = slot.held_stack();
+                    let dye = crate::components::names().iter().position(|n| *n == "dyed_color").map(|i| i as u32);
+                    let mut patch = crate::components::Patch::of(&washed.data)?;
+                    if let Some(dye) = dye.filter(|d| patch.has(*d)) {
+                        patch.take(dye);
+                        washed.data = if patch.is_empty() { Vec::new() } else { patch.to_bytes() };
+                        shared.statistics.one(slot.uuid(), "clean_armor");
+                    } else if held.ends_with("_shulker_box") {
+                        washed.item = crate::drops::item_named("shulker_box")?;
+                        shared.statistics.one(slot.uuid(), "clean_shulker_box");
+                    } else if held.ends_with("_banner") && washed_pattern(&mut washed) {
+                        shared.statistics.one(slot.uuid(), "clean_banner");
+                    } else {
+                        return None;
+                    }
+                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    swap(washed.to_raw());
                 }
                 _ => return None,
             }
@@ -271,8 +311,9 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
     if matches!(name, "bee_nest" | "beehive") && blocks.property(state, "honey_level") == Some("5") && matches!(held, "shears" | "glass_bottle") {
         let _ = shared.edit_block(click.pos, blocks.changed(state, &[("honey_level", "0")]));
         if held == "shears" {
-            if let Some(comb) = crate::drops::item_named("honeycomb") {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
+            // (What the game's table for it gives: three honeycomb, unless a data pack says otherwise.)
+            for comb in crate::script::loot::harvest(shared, "harvest/beehive", click.pos, state) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), comb);
             }
             play(shared, "block.beehive.shear", click.pos);
             if slot.spends() {
@@ -302,10 +343,11 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
         if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
             if shared.edit_block(click.pos, carved).is_ok() {
                 play(shared, "block.pumpkin.carve", click.pos);
-                if let Some(seeds) = crate::drops::item_named("pumpkin_seeds") {
+                // (What the game's table for it gives: four seeds, unless a data pack says otherwise.)
+                for seeds in crate::script::loot::harvest(shared, "carve/pumpkin", click.pos, state) {
                     let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
                     let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, seeds);
                 }
                 if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
@@ -524,7 +566,9 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
-    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
+    // A straw bed counts in its own right, as in the game.
+    let straw = blocks.name_of(state) == "straw_bed";
+    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, if straw { crate::statistics::custom::SLEEP_IN_STRAW_BED } else { crate::statistics::custom::SLEEP_IN_BED }, 1);
     shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
     crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
@@ -575,7 +619,9 @@ pub fn pass_night(shared: &Shared) {
     if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();
     }
-    for (_, head) in shared.players.wake_all() {
+    let woken = shared.players.wake_all();
+    shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
+    for (_, head) in woken {
         leave_bed(shared, head);
     }
 }

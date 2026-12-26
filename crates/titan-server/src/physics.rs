@@ -778,6 +778,25 @@ pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
     }
 }
 
+/// Where something `width` wide and `height` tall standing at `at` is carried to by a block
+/// that has come into `cell` moving `dir`: just clear of it, that way. `None` if it was not
+/// in the way.
+pub fn carried_out(at: (f64, f64, f64), width: f64, height: f64, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> Option<(f64, f64, f64)> {
+    let half = width / 2.0;
+    let overlap = |lo: f64, hi: f64, cell: i32| lo < f64::from(cell) + 1.0 && hi > f64::from(cell);
+    if !(overlap(at.0 - half, at.0 + half, cell.0) && overlap(at.1, at.1 + height, cell.1) && overlap(at.2 - half, at.2 + half, cell.2)) {
+        return None;
+    }
+    const CLEAR: f64 = 0.01;
+    // Its near edge is put at the block's far face.
+    let along = |at: f64, before: f64, after: f64, cell: i32, dir: i32| match dir {
+        1 => f64::from(cell) + 1.0 + before + CLEAR,
+        -1 => f64::from(cell) - after - CLEAR,
+        _ => at,
+    };
+    Some((along(at.0, half, half, cell.0, dir.0), along(at.1, 0.0, height, cell.1, dir.1), along(at.2, half, half, cell.2, dir.2)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

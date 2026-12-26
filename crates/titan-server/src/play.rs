@@ -6,7 +6,7 @@ use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
     ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
-    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
+    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
@@ -278,11 +278,11 @@ where
         &mut out,
         &LoginPlay {
             entity_id: slot.entity_id(),
-            hardcore: false,
+            hardcore: shared.config.hardcore,
             dimension_names: home.dimensions().iter().map(|d| d.dimension_name().to_owned()).collect(),
             max_players: shared.config.max_players as i32,
             view_distance: radius,
-            simulation_distance: radius,
+            simulation_distance: radius.min(i32::from(shared.config.simulation_distance)),
             reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
             show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
             limited_crafting: shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING),
@@ -299,9 +299,9 @@ where
         &PlayerAbilities::for_game_mode(game_mode),
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
-    let is_op = crate::access::is_op(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, is_op) })?;
-    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
+    let op_level = crate::access::op_level(name);
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level) })?;
+    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 24 + op_level })?;
     encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     // With them, the recipes this player knows.
@@ -344,6 +344,15 @@ where
         out.extend_from_slice(&weather);
     }
 
+    // Signed chat (see `signed`): only this version's own game takes it. What this game has
+    // been sent of it, and the chain of what its player signs.
+    let signs = shared.config.signed_chat && slot.game_protocol() == titan_protocol::PROTOCOL_VERSION;
+    let mut heard = crate::signed::Heard::default();
+    let mut chain: Option<crate::signed::Chain> = None;
+    if !shared.config.tab_header.is_empty() || !shared.config.tab_footer.is_empty() {
+        let lines = |text: &str| text.replace("\\n", "\n").replace('&', "\u{a7}");
+        encode_typed(&mut out, &titan_protocol::packets::play::TabList { header: lines(&shared.config.tab_header), footer: lines(&shared.config.tab_footer) })?;
+    }
     // Listen before announcing, so our own join message reaches us too, then
     // learn who is already here.
     let mut broadcasts = shared.players.subscribe();
@@ -352,6 +361,11 @@ where
     if !others.is_empty() {
         let players = others.iter().map(|p| p.entry.clone()).collect();
         encode_typed(&mut out, &PlayerInfoUpdate { players })?;
+        // The keys of those whose games sign what they say.
+        let sessions = if signs { shared.players.chat_sessions() } else { Vec::new() };
+        if !sessions.is_empty() {
+            encode_typed(&mut out, &titan_protocol::packets::play::PlayerChatSessions { players: sessions })?;
+        }
         for peer in others.iter().filter(|p| p.here) {
             encode_typed(&mut out, &peer.spawn)?;
             encode_typed(&mut out, &peer.data)?;
@@ -481,6 +495,13 @@ where
     let mut glide_ticks: u32 = 0;
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
     let mut air: i32 = 300;
+    // How fast they were gliding along the ground a move ago: a sudden stop is a wall.
+    let mut glide_speed: Option<f64> = None;
+    // For advancements: the effects they were last known to be under, where they began to
+    // float up from, and where (in the overworld's measure) they went into the nether.
+    let mut effects_known: Vec<u8> = Vec::new();
+    let mut floating_from: Option<f64> = None;
+    let mut nether_from: Option<(f64, f64)> = None;
     let mut shown_air: i32 = 300;
     // Their food, armour, points and level as objectives last heard.
     let mut told = [i32::MIN; 4];
@@ -507,6 +528,9 @@ where
     let mut travel: Option<Trip> = None;
     // The credits are rolling for them: they left the end for the first time.
     let mut won = false;
+    // When they last did anything, and where they stood and looked when that was last asked.
+    let mut last_active = Instant::now();
+    let mut idle_at = (slot.position(), slot.rotation());
 
     loop {
         tokio::select! {
@@ -557,7 +581,18 @@ where
                             let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1)
                                 && message.not_near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) > radius);
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
-                                scratch.extend_from_slice(&message.frame);
+                                match message.chat.as_deref() {
+                                    None => scratch.extend_from_slice(&message.frame),
+                                    // A key, or signed words: for games that check them.
+                                    Some(crate::signed::Said::Key) if !signs => {}
+                                    Some(crate::signed::Said::Line(line)) if signs => {
+                                        heard.hear(line, &mut scratch)?;
+                                        if heard.seen.len() > crate::signed::MOST_UNSEEN {
+                                            return kick(w, name, "Too many unacknowledged chat messages").await;
+                                        }
+                                    }
+                                    Some(_) => scratch.extend_from_slice(&message.frame),
+                                }
                             }
                         }
                         Err(RecvError::Lagged(_)) => {
@@ -578,6 +613,10 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                // (Moves are judged by where they lead, below; the rest of these the game sends by itself.)
+                if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | 0x0B | 0x0D | 0x26 | 0x2C | 0x2D) {
+                    last_active = Instant::now();
+                }
                 let mut steered: Option<&str> = None;
                 // A boat steered by its rider moves the rider too: from here on it
                 // is handled as the player moving there (chunks follow them).
@@ -626,6 +665,15 @@ where
                 };
                 slot.note_packet(packet.id);
                 match packet.id {
+                    serverbound::PLUGIN_MESSAGE => {
+                        // Plugin channels: a plugin may take them. Anything it
+                        // does not know is dropped, as a server would.
+                        if let Ok(message) = packet.decode::<ServerboundPluginMessage>()
+                            && shared.plugins.wants("on_plugin_message")
+                        {
+                            shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                        }
+                    }
                     serverbound::KEEP_ALIVE => {
                         let response: KeepAliveResponse = packet.decode()?;
                         if let Some((id, sent)) = pending {
@@ -712,6 +760,29 @@ where
                                         let swimming = in_water && slot.is_sprinting();
                                         let eye = if swimming || slot.is_gliding() { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
                                         let climbing = at_feet.is_some_and(|s| matches!(blocks.name_of(s), "ladder" | "vine" | "scaffolding" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant"));
+                                        // (A fall is told as from what was last climbed, until they stand on the ground again.)
+                                        if climbing {
+                                            vitals.climbed = at_feet.map(|s| match blocks.name_of(s) {
+                                                "ladder" => "ladder",
+                                                "vine" => "vines",
+                                                "scaffolding" => "scaffolding",
+                                                "twisting_vines" | "twisting_vines_plant" => "twisting_vines",
+                                                "weeping_vines" | "weeping_vines_plant" => "weeping_vines",
+                                                _ => "other_climbable",
+                                            });
+                                        } else if was_on_ground && mv.on_ground {
+                                            vitals.climbed = None;
+                                        }
+                                        // Gliding into a wall hurts, by how much speed is lost at once (`LivingEntity.travelFallFlying`).
+                                        let along = (dx * dx + dz * dz).sqrt();
+                                        if let Some(before) = glide_speed.filter(|_| slot.is_gliding()) {
+                                            let lost = before - along;
+                                            let hurts = (lost * 10.0 - 3.0) as f32;
+                                            if hurts > 0.0 && along < before * 0.4 && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                                                shared.players.strike(slot.uuid(), crate::players::Blow { amount: hurts, cause: "fly_into_wall", ..Default::default() });
+                                            }
+                                        }
+                                        glide_speed = slot.is_gliding().then_some(along);
                                         let (how, cm, tires) = if swimming {
                                             (custom::SWIM_ONE_CM, whole, 0.01)
                                         } else if water(y + eye) {
@@ -777,6 +848,10 @@ where
                                 let safe = slot.attribute("safe_fall_distance") - if spike { 2.5 } else { 0.0 };
                                 let multiplier = multiplier * slot.attribute("fall_damage_multiplier");
                                 let fell = vitals.fallen(y);
+                                // From the top of the world to the bottom of it, and alive to tell of it.
+                                if mv.on_ground && fell >= 379.0 && y + fell >= 319.0 && y <= -59.0 {
+                                    crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
+                                }
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
                                 // and those round about hear it (the player's own game makes the sounds for them).
@@ -991,8 +1066,8 @@ where
                                         // The catch's experience falls by the player, as orbs.
                                         shared.orbs.drop_xp(&shared, (x, y + 0.5, z + 0.5), xp);
                                     }
-                                    if worn && slot.spends() {
-                                        building::wear_held_tool(&shared, slot, |_| 1);
+                                    if worn > 0 && slot.spends() {
+                                        building::wear_held_tool(&shared, slot, if worn >= 5 { |_| 5 } else { |_| 1 });
                                     }
                                 }
                                 // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl rests a second after).
@@ -1242,6 +1317,10 @@ where
                             let (dim, to) = come_back(home, slot, true).await;
                             travel = Some((dim, Some(to), 0));
                             hotbar.leave();
+                            // In hardcore there is no coming back to life: only watching.
+                            if shared.config.hardcore && slot.game_mode() != 3 {
+                                shared.players.set_game_mode(name, 3);
+                            }
                         }
                     }
                     serverbound::CONTAINER_CLICK => {
@@ -1413,6 +1492,16 @@ where
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::COMMAND_SUGGESTION => {
+                        let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
+                        // (Only for commands they may use: the rest tell them nothing.)
+                        let first = asked.typed.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first);
+                        if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
+                            write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
+                        }
+                    }
+                    serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode()?),
                     serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
                     serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),
                     serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode()?),
@@ -1529,6 +1618,28 @@ where
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
+                        // What the game says it has seen is always taken in, and its
+                        // signature always takes its place in the chain, said or not.
+                        let seen = if signs {
+                            match heard.seen.update(chat.seen) {
+                                Ok(seen) => seen,
+                                Err(why) => {
+                                    info!("{name}'s game {why}");
+                                    return kick(w, name, "Chat message validation failure").await;
+                                }
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        let mut place = Ok(None);
+                        if let (true, Some(signature), Some(chain)) = (signs, &chat.signature, chain.as_mut()) {
+                            crate::signed::trust(chain, &shared.players, slot.uuid());
+                            if chain.trusted {
+                                place = chain.take(signature, &chat.message, chat.timestamp_millis, chat.salt, &seen, crate::signed::now_millis()).map(Some);
+                            } else {
+                                chain.pass(chat.timestamp_millis);
+                            }
+                        }
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
@@ -1537,23 +1648,113 @@ where
                             }
                             ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
+                        let place = match place {
+                            Ok(place) => place,
+                            // The player is told why they are not heard, as the game's server tells them.
+                            Err(broken) => {
+                                info!("{name}'s chat was not passed on: {}", broken.words());
+                                send_notice(w, broken.words()).await?;
+                                continue;
+                            }
+                        };
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             // A player on a team speaks under the team's colour, prefix and suffix.
-                            match shared.scoreboard.team_of(name) {
-                                Some((_, team)) => shared.players.broadcast_everywhere(frame(&SystemChat::styled(format!("<{}> {}", team.styled(name), text.replace('§', ""))))),
-                                None => shared.players.broadcast_everywhere(frame(&SystemChat::new(format!("<{name}> {text}")))),
+                            let team = shared.scoreboard.team_of(name);
+                            let plain = match &team {
+                                Some((_, team)) => frame(&SystemChat::styled(format!("<{}> {}", team.styled(name), text.replace('§', "")))),
+                                None => frame(&SystemChat::new(format!("<{name}> {text}"))),
+                            };
+                            match (place, chat.signature) {
+                                // Signed, and the very words that were signed: they go on so.
+                                (Some(index), Some(signature)) if text == chat.message => shared.players.broadcast_signed(
+                                    plain,
+                                    crate::signed::Line {
+                                        sender: slot.uuid(),
+                                        index,
+                                        signature: signature.into(),
+                                        text,
+                                        stamp: chat.timestamp_millis,
+                                        salt: chat.salt,
+                                        seen,
+                                        name: team.map_or_else(|| name.to_owned(), |(_, team)| team.styled(name)),
+                                        kind: "chat",
+                                        target: None,
+                                    },
+                                ),
+                                _ => shared.players.broadcast_everywhere(plain),
                             }
+                        }
+                    }
+                    // The F3+F4 switcher: for those who may use /gamemode, it is that command.
+                    serverbound::CHANGE_GAME_MODE => {
+                        let mode = titan_protocol::Reader::new(&packet.body).read_varint()?;
+                        if let Some(mode) = ["survival", "creative", "adventure", "spectator"].get(mode as usize) {
+                            let ctx = commands::Context { players: &shared.players, name, world: &shared.world, position: slot.position(), stats: Some(&shared.stats), latency: slot.latency(), server: Some(&*shared), op: crate::access::is_op(name), source: None };
+                            let lines = commands::run(&format!("gamemode {mode}"), &ctx);
+                            let mut out = Vec::new();
+                            for line in lines {
+                                match line.strip_prefix("! ") {
+                                    Some(error) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
+                                    None => encode_typed(&mut out, &SystemChat::styled(line))?,
+                                }
+                            }
+                            w.write_all(&out).await.map_err(ProtocolError::from)?;
+                        }
+                    }
+                    serverbound::CHAT_ACK if signs => {
+                        let ack: titan_protocol::packets::play::ChatAck = packet.decode()?;
+                        if let Err(why) = heard.seen.move_on(ack.offset) {
+                            info!("{name}'s game {why}");
+                            return kick(w, name, "Chat message validation failure").await;
+                        }
+                    }
+                    // The key the game signs with. The same key again changes nothing.
+                    serverbound::CHAT_SESSION_UPDATE if signs => {
+                        let update: titan_protocol::packets::play::ChatSessionUpdate = packet.decode()?;
+                        let same = chain.as_ref().is_some_and(|c| c.session.key == update.session.key && c.session.expires_millis == update.session.expires_millis && c.session.key_signature == update.session.key_signature);
+                        if !same {
+                            let chain = chain.insert(crate::signed::Chain::new(slot.uuid(), update.session));
+                            crate::signed::trust(chain, &shared.players, slot.uuid());
                         }
                     }
                     // older games' commands come signed (the translator sends them so); only the
                     // command itself is used
                     serverbound::CHAT_COMMAND | serverbound::CHAT_COMMAND_SIGNED => {
+                        // The message the command came signed with, to be sent on so.
+                        let mut carried = None;
                         let command: ChatCommand = if packet.id == serverbound::CHAT_COMMAND {
                             packet.decode()?
                         } else {
                             let signed: SignedChatCommand = packet.decode()?;
+                            if signs {
+                                let seen = match heard.seen.update(signed.seen) {
+                                    Ok(seen) => seen,
+                                    Err(why) => {
+                                        info!("{name}'s game {why}");
+                                        return kick(w, name, "Chat message validation failure").await;
+                                    }
+                                };
+                                // Each argument the game signed is a link of its chain. A
+                                // message said to somebody is checked, to be sent on signed.
+                                if let Some(chain) = chain.as_mut() {
+                                    crate::signed::trust(chain, &shared.players, slot.uuid());
+                                    match (&signed.signatures[..], crate::signed::message_in(&signed.command)) {
+                                        ([(argument, signature)], Some(text)) if chain.trusted && argument == "message" => {
+                                            match chain.take(signature, text, signed.timestamp_millis, signed.salt, &seen, crate::signed::now_millis()) {
+                                                Ok(index) => carried = Some(crate::signed::Carried { sender: slot.uuid(), index, signature: signature.clone().into(), text: text.to_owned(), stamp: signed.timestamp_millis, salt: signed.salt, seen }),
+                                                Err(broken) => {
+                                                    info!("{name}'s command was not run: {}", broken.words());
+                                                    send_notice(w, broken.words()).await?;
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        (signatures, _) => signatures.iter().for_each(|_| chain.pass(signed.timestamp_millis)),
+                                    }
+                                }
+                            }
                             ChatCommand { command: signed.command }
                         };
                         match chat_limit.check(Instant::now()) {
@@ -1579,7 +1780,7 @@ where
                                 op: crate::access::is_op(name),
                                 source: None,
                             };
-                            commands::run(clean_chat(&command.command).as_str(), &ctx)
+                            crate::signed::carrying(carried, || commands::run(clean_chat(&command.command).as_str(), &ctx))
                         };
                         let lines = commands::tell_admins(&shared, name, &command.command, lines);
                         let mut out = Vec::new();
@@ -1598,6 +1799,29 @@ where
                 }
             }
             _ = heal_ticker.tick() => {
+                slot.show_dig();
+                // (The villages' prices go by whether they are a hero just now.)
+                let hero = crate::effects::effect_id("hero_of_the_village").and_then(|id| vitals.effects.list().iter().find(|e| e.id == id).map(|e| e.amplifier));
+                if hero != slot.hero() {
+                    slot.set_hero(hero);
+                }
+                // Under another set of effects than before: some advancements ask for many at once.
+                let mut under: Vec<u8> = vitals.effects.list().iter().map(|e| e.id).collect();
+                under.sort_unstable();
+                if under != effects_known {
+                    let names: Vec<&str> = under.iter().filter_map(|id| crate::effects::EFFECTS.get(usize::from(*id)).copied()).collect();
+                    crate::advancements::award(&shared, slot.uuid(), "effects_changed", &crate::advancements::Event { inventory: &names, ..Default::default() });
+                    effects_known = under;
+                }
+                // Floating up under levitation: fifty blocks of it is an advancement.
+                if vitals.effects.has(crate::effects::id::LEVITATION) {
+                    let from = *floating_from.get_or_insert(slot.position().1);
+                    if slot.position().1 - from >= 50.0 {
+                        crate::advancements::award(&shared, slot.uuid(), "levitation", &crate::advancements::Event { amount: Some(slot.position().1 - from), ..Default::default() });
+                    }
+                } else {
+                    floating_from = None;
+                }
                 if !withheld.is_empty() {
                     withheld.retain(|&c| in_square(center, radius, c) && !to_send.contains(&c));
                     to_send.extend(withheld.drain(..));
@@ -1730,6 +1954,13 @@ where
                             sound(guard.sound(true), 0.8);
                         }
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(shield.item), 1);
+                        // An arrow (or the like) turned aside.
+                        if b.direct.is_some() {
+                            crate::advancements::award(&shared, slot.uuid(), "entity_hurt_player", &Default::default());
+                        }
+                        if let Some(stat) = crate::statistics::custom_id("damage_blocked_by_shield") {
+                            shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (taken * 10.0).round() as i32);
+                        }
                         if slot.spends() && crate::wear::change(&shared, slot.uuid(), key, guard.wears(taken)) == crate::wear::Wear::Broken {
                             blocking = None;
                             show_shield(&shared, slot, None);
@@ -1880,7 +2111,9 @@ where
                         let _ = when;
                         raid_omen = None;
                         if raid.is_some_and(|r| vitals.effects.has(r)) && shared.dim == 0 && !vitals.is_dead() {
-                            shared.raids.start(&shared, at, level);
+                            if shared.raids.start(&shared, at, level) {
+                                shared.statistics.one(slot.uuid(), "raid_trigger");
+                            }
                             if let Some(raid) = raid {
                                 take_effects(w, &shared, slot, &mut vitals, vec![crate::effects::Effect { id: raid, amplifier: 0, ticks: 0 }], 0).await?;
                             }
@@ -1897,6 +2130,10 @@ where
                     // A bubble column gives air instead of taking it.
                     let bubbles = shared.world.block_at_resident(x.floor() as i32, (y + eye).floor() as i32, z.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s) == "bubble_column");
                     let under = water(y + eye) && !bubbles;
+                    // A turtle shell on the head holds ten seconds of breath, topped up whenever they surface.
+                    if !under && shared.world_ticks() % 100 < 5 && slot.inventory().and_then(|inv| inv.get(5).map(|s| crate::menu::Stack::from_raw(s))).and_then(|s| crate::drops::item_name(s.item)) == Some("turtle_helmet") {
+                        shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: 12, amplifier: 0, ticks: 200 });
+                    }
                     let full = vitals.effects.has(12) || vitals.effects.has(28);
                     // (On a nautilus no air is used, but none comes back either.)
                     let holds = vitals.effects.has(crate::effects::id::BREATH_OF_THE_NAUTILUS);
@@ -1962,7 +2199,7 @@ where
                         let stage = crate::archaeology::brush_stage(now.duration_since(since));
                         if stage != shown {
                             brushing = Some((pos, since, stage));
-                            if crate::archaeology::brush(&shared, pos, stage) {
+                            if crate::archaeology::brush(&shared, slot.uuid(), pos, stage) {
                                 brushing = None;
                                 if slot.spends() {
                                     building::wear_held_tool(&shared, slot, |_| 1);
@@ -2049,6 +2286,9 @@ where
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
                 } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) {
+                    if let Some(gateway) = shared.world.blocks().state_of("end_gateway") {
+                        crate::advancements::award(&shared, slot.uuid(), "enter_block", &crate::advancements::Event { block: Some((shared.world.blocks(), gateway)), ..Default::default() });
+                    }
                     // An end gateway: out to the far islands, or back.
                     if out_of_portal {
                         travel = Some((2, None, 3));
@@ -2066,6 +2306,15 @@ where
                 }
             }
             _ = ticker.tick() => {
+                // Idle too long (`/setidletimeout`): standing still and looking the same way counts as doing nothing.
+                let here = (slot.position(), slot.rotation());
+                if here != idle_at {
+                    (idle_at, last_active) = (here, Instant::now());
+                }
+                let most = u64::from(crate::players::idle_minutes());
+                if most > 0 && last_active.elapsed() >= std::time::Duration::from_secs(most * 60) {
+                    return kick(w, name, "You have been idle for too long!").await;
+                }
                 if let Some((_, sent)) = pending {
                     if sent.elapsed() >= timing.keep_alive_timeout {
                         return kick(w, name, &crate::lang::tr("kick_timeout")).await;
@@ -2151,6 +2400,16 @@ where
             if changed {
                 let dimension = shared.dimension_name().trim_start_matches("minecraft:");
                 crate::advancements::award(&shared, slot.uuid(), "changed_dimension", &crate::advancements::Event { dimension: Some(dimension), ..Default::default() });
+                // Through the nether and out again far from where they went in.
+                match shared.dim {
+                    1 => nether_from = Some((to.0 * 8.0, to.2 * 8.0)),
+                    0 => {
+                        if let Some(from) = nether_from.take() {
+                            crate::advancements::award(&shared, slot.uuid(), "nether_travel", &crate::advancements::Event { amount: Some((to.0 - from.0).hypot(to.2 - from.1)), ..Default::default() });
+                        }
+                    }
+                    _ => {}
+                }
                 if shared.plugins.wants("on_world_change") {
                     shared.plugins.on_world_change(&shared, slot.name(), dimension);
                 }
@@ -2537,6 +2796,16 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
         }
     }
     *stood = Some((x, y, z));
+    // With their eyes inside a solid block there is no air: sand or gravel that fell on them, say.
+    let eyes = match slot.height() {
+        h if h > 1.7 => 1.62,
+        h if h > 1.0 => 1.27,
+        _ => 0.4,
+    };
+    let solid = |s: u16| blocks.dampening(s) >= 15 && [(0, 1, 0), (0, -1, 0), (0, 0, -1), (1, 0, 0)].into_iter().all(|side| crate::support::sturdy(s, side));
+    if !matches!(slot.game_mode(), 1 | 3) && slot.sleeping().is_none() && state_at(fx, cell(y + eyes), fz).is_some_and(solid) {
+        harm.feel(1.0, "in_wall");
+    }
     // Powder snow: up to seven seconds to freeze; then a point every two seconds.
     let in_snow = name_at(fx, fy, fz) == "powder_snow" || name_at(fx, cell(y + 1.62), fz) == "powder_snow";
     let leather = worn.iter().any(|w| w.starts_with("leather_"));
@@ -2616,8 +2885,68 @@ fn death_message_id(cause: &str) -> &'static str {
 /// that go into it (the game's `DamageSource.getLocalizedDeathMessage`): the player, and
 /// whoever killed them (a player by name, a creature by its kind, in the reader's
 /// language). A fall is "fell from a high place".
+#[cfg(test)]
 fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>) -> (String, Vec<titan_protocol::text::TextPart>) {
     death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
+}
+
+/// The name of the weapon a player holds, for a death message: a custom name
+/// where it has one ("Killed by Steve with 'Excalibur'"), otherwise the game's
+/// own translation key for the item.
+fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::text::TextPart> {
+    use titan_protocol::text::TextPart;
+    let uuid = killer.and_then(|id| shared.players.uuid_of_entity(id))?;
+    let key = shared.players.held_key(uuid)?;
+    let raw = shared.players.slot_of(uuid, key)?;
+    let stack = crate::menu::Stack::from_raw(&raw);
+    if stack.is_empty() || stack.item == 0 {
+        return None;
+    }
+    let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| (kind.trim_start_matches("minecraft:") == "custom_name").then_some(value).and_then(|v| v.as_str().map(str::to_owned)));
+    if let Some(name) = named {
+        return Some(TextPart::Plain(name));
+    }
+    let name = crate::drops::item_name(stack.item)?;
+    Some(TextPart::Key(format!("item.minecraft.{name}")))
+}
+
+/// The same for a player, with what led up to it: whoever hurt them shortly before (`foe`:
+/// "drowned while trying to escape Zombie") and what they fell off ("fell off a ladder").
+fn death_message_after(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>, foe: Option<i32>, climbed: Option<&str>) -> (String, Vec<titan_protocol::text::TextPart>) {
+    use titan_protocol::text::TextPart;
+    let victim = TextPart::Plain(victim.to_owned());
+    // Who a creature or player is, as a message names them.
+    let named = |id: i32| shared.players.name_of(id).map(TextPart::Plain).or_else(|| shared.mobs.type_of(id).and_then(crate::mobs::entity_name_of).map(|kind| TextPart::Key(format!("entity.minecraft.{kind}"))));
+    let foe = foe.filter(|_| killer.is_none()).and_then(named);
+    if matches!(cause, "fall" | "ender_pearl") {
+        return match (foe, climbed) {
+            (Some(foe), _) => ("death.fell.assist".to_owned(), vec![victim, foe]),
+            (None, Some(what)) => (format!("death.fell.accident.{what}"), vec![victim]),
+            (None, None) => ("death.fell.accident.generic".to_owned(), vec![victim]),
+        };
+    }
+    // The causes the game has a "while fighting" message for.
+    const WITH_FOE: [&str; 30] = ["anvil", "cactus", "cramming", "dragonBreath", "drown", "dryout", "explosion", "fallingBlock", "fallingStalactite", "fireworks", "flyIntoWall", "freeze", "generic", "genericKill", "hotFloor", "inFire", "inWall", "lava", "lightningBolt", "magic", "onFire", "outOfWorld", "outsideBorder", "sonic_boom", "stalagmite", "starve", "sting", "sulfurCubeHot", "sweetBerryBush", "wither"];
+    let id = death_message_id(cause);
+    match foe {
+        Some(foe) if WITH_FOE.contains(&id) => (format!("death.attack.{id}.player"), vec![victim, foe]),
+        _ => {
+            // A player killed with a weapon names it too: the game's
+            // `.item` message ("killed by Steve using Excalibur").
+            let mut out = death_message_of(shared, victim, cause, killer);
+            if killer.is_some_and(|id| shared.players.name_of(id).is_some())
+                && matches!(out.0.as_str(), "death.attack.player" | "death.attack.mob")
+                && let Some(weapon) = weapon_name(shared, killer)
+            {
+                out = (format!("death.attack.{}.item", out.0.strip_prefix("death.attack.").unwrap_or(&out.0)), {
+                    let mut args = out.1;
+                    args.push(weapon);
+                    args
+                });
+            }
+            out
+        }
+    }
 }
 
 /// The same for any that dies: a tamed animal (by its name, or its kind), say.
@@ -2655,13 +2984,23 @@ async fn hurt<W: AsyncWrite + Unpin>(
 ) -> Result<(), ConnectionError> {
     let cause = blow.cause;
     let hit_by = (blow.by != 0).then_some(blow.by);
+    if let Some(by) = hit_by.filter(|_| amount > 0.0) {
+        vitals.foe = Some((by, Instant::now()));
+    }
     // A plugin may spare them.
     if amount > 0.0 && shared.plugins.wants("on_damage") && shared.plugins.on_damage(shared, slot.name(), cause, amount) {
         return Ok(());
     }
     // Resistance softens most harm (not starving or falling out of the world).
+    let unsoftened = amount;
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
+    // What resistance and absorption kept off them is counted.
+    for (name, kept) in [("damage_resisted", unsoftened - amount), ("damage_absorbed", amount.min(vitals.absorption()))] {
+        if let Some(stat) = crate::statistics::custom_id(name).filter(|_| kept > 0.0) {
+            shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
+        }
+    }
     let mut died = vitals.hurt(amount);
     // A totem in either hand saves them.
     if died {
@@ -2743,7 +3082,13 @@ async fn hurt<W: AsyncWrite + Unpin>(
         shared.mobs.player_died(shared, slot.uuid(), slot.position());
         crate::nature::creeping::died(shared, vitals.effects.list(), slot.position(), 1.8, true);
         // The game's own message for how they died, which each player's game shows in their language.
-        let (key, args) = death_message(shared, name, cause, hit_by);
+        if hit_by.is_some() {
+            crate::advancements::award(shared, slot.uuid(), "entity_killed_player", &Default::default());
+        }
+        // (Whoever hurt them in the last five seconds had a hand in it.)
+        let foe = vitals.foe.filter(|(_, when)| when.elapsed() < std::time::Duration::from_secs(5)).map(|(id, _)| id);
+        let (key, args) = death_message_after(shared, name, cause, hit_by, foe, vitals.climbed.take());
+        vitals.foe = None;
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
             shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
@@ -2862,6 +3207,19 @@ mod tests {
         assert_eq!(round(&mut frozen, &mut stood), None, "standing still");
         go(20.6, -60.0, 20.5);
         assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "sweet_berry_bush")));
+        // Sand on their head: no air. Glass does not smother, and nothing does in creative.
+        shared.players.set_game_mode_for_tests(slot.uuid(), 0);
+        go(40.5, -60.0, 40.5);
+        put((40, -59, 40), "glass");
+        assert_eq!(round(&mut frozen, &mut stood), None);
+        put((40, -59, 40), "sand");
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "in_wall")));
+        slot.set_sneaking(true);
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "in_wall")), "crouching, their eyes are still in it");
+        slot.set_sneaking(false);
+        shared.players.set_game_mode_for_tests(slot.uuid(), 1);
+        assert_eq!(round(&mut frozen, &mut stood), None);
+        shared.players.set_game_mode_for_tests(slot.uuid(), 0);
         // Powder snow: seven seconds (28 rounds) to freeze, then a point every two seconds.
         for y in [-60, -59] {
             put((30, y, 30), "powder_snow");
@@ -3124,7 +3482,7 @@ mod tests {
 }
 #[cfg(test)]
 mod death_messages {
-    use super::death_message;
+    use super::{death_message, death_message_after};
     use titan_protocol::text::TextPart;
 
     #[test]
@@ -3138,6 +3496,17 @@ mod death_messages {
         assert_eq!(death_message(&shared, "Steve", "sonic_boom", None).0, "death.attack.generic", "no warden to name");
         shared.mobs.summon(&shared, "zombie", (0.5, -60.0, 0.5));
         let zombie = shared.mobs.state_ids_for_tests()[0];
-        assert_eq!(death_message(&shared, "Steve", "mob_attack", Some(zombie)), ("death.attack.mob".into(), vec![steve, TextPart::Key("entity.minecraft.zombie".into())]));
+        assert_eq!(death_message(&shared, "Steve", "mob_attack", Some(zombie)), ("death.attack.mob".into(), vec![steve.clone(), TextPart::Key("entity.minecraft.zombie".into())]));
+        // With a zombie on their heels: drowned trying to escape it, was doomed to fall by it.
+        let it = TextPart::Key("entity.minecraft.zombie".into());
+        assert_eq!(death_message_after(&shared, "Steve", "drown", None, Some(zombie), None), ("death.attack.drown.player".into(), vec![steve.clone(), it.clone()]));
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, Some(zombie), Some("ladder")), ("death.fell.assist".into(), vec![steve.clone(), it.clone()]));
+        // Off a ladder, or vines; and killed outright, the one who did it is named once.
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, Some("ladder")), ("death.fell.accident.ladder".into(), vec![steve.clone()]));
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, Some("vines")).0, "death.fell.accident.vines");
+        assert_eq!(death_message_after(&shared, "Steve", "fall", None, None, None).0, "death.fell.accident.generic");
+        assert_eq!(death_message_after(&shared, "Steve", "mob_attack", Some(zombie), Some(zombie), None), ("death.attack.mob".into(), vec![steve.clone(), it]));
+        // Someone long gone is not named.
+        assert_eq!(death_message_after(&shared, "Steve", "lava", None, Some(-5), None), ("death.attack.lava".into(), vec![steve]));
     }
 }

@@ -37,6 +37,8 @@ pub struct Message {
     pub not_near: Option<(i32, i32)>,
     /// If set, only players in this dimension are sent it.
     pub dim: Option<u8>,
+    /// If set, signed chat, which each game is sent in its own way (see [`crate::signed::Said`]).
+    pub chat: Option<Arc<crate::signed::Said>>,
 }
 
 /// How many undelivered frames a connection may fall behind before it is
@@ -339,12 +341,20 @@ struct Member {
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
     seen_credits: bool,
+    /// How much of a hero of the village they are now (the effect's level), if at all.
+    hero: Option<u8>,
+    /// The key their game signs chat with, once it has said and it has been checked.
+    chat_session: Option<Arc<titan_protocol::packets::play::ChatSession>>,
+    /// Where they joined from.
+    ip: Option<std::net::IpAddr>,
     /// The dimension that spot is in.
     bed_dim: u8,
     /// Where they last died.
     died: Option<(u8, (i32, i32, i32))>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
+    /// How many ticks that block takes to dig, and how far cracked the others were last shown it (0 to 9).
+    dig_shown: (u32, i8),
     /// The dimension they are in: 0 the overworld, 1 the nether.
     dim: u8,
     /// When they lay down in a bed.
@@ -375,6 +385,17 @@ struct Member {
 }
 
 /// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
+/// Minutes a player may do nothing before being kicked (0 = never): `/setidletimeout`.
+static IDLE_MINUTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_idle_minutes(minutes: u32) {
+    IDLE_MINUTES.store(minutes, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn idle_minutes() -> u32 {
+    IDLE_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
 
 /// A player as the locator bar knows them.
@@ -570,7 +591,33 @@ impl Players {
 
     /// Sends to everyone, in every dimension (chat, the player list, the clock).
     pub fn broadcast_everywhere(&self, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None, chat: None });
+    }
+
+    /// Tells games that check signatures a player's key, and keeps it for those who join later.
+    pub fn set_chat_session(&self, uuid: Uuid, session: Arc<titan_protocol::packets::play::ChatSession>) {
+        match self.members().get_mut(&uuid) {
+            Some(m) => m.chat_session = Some(session.clone()),
+            None => return,
+        }
+        let frame = frame(&titan_protocol::packets::play::PlayerChatSessions { players: vec![(uuid, (*session).clone())] });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None, chat: Some(Arc::new(crate::signed::Said::Key)) });
+    }
+
+    /// The keys of everyone who has one.
+    pub fn chat_sessions(&self) -> Vec<(Uuid, titan_protocol::packets::play::ChatSession)> {
+        self.members().iter().filter_map(|(uuid, m)| Some((*uuid, (**m.chat_session.as_ref()?).clone()))).collect()
+    }
+
+    /// Sends everyone what a player said as their game signed it; `plain` holds the same
+    /// words for games that cannot take it so.
+    pub fn broadcast_signed(&self, plain: Frame, line: crate::signed::Line) {
+        self.send_signed(None, plain, line);
+    }
+
+    /// The same, to one player only when `only` is theirs.
+    pub fn send_signed(&self, only: Option<i32>, plain: Frame, line: crate::signed::Line) {
+        let _ = self.inner.tx.send(Message { frame: plain, except: None, only, near: None, not_near: None, dim: None, chat: Some(Arc::new(crate::signed::Said::Line(line))) });
     }
 
     /// The dimension a player is in.
@@ -673,7 +720,7 @@ impl Players {
     }
 
     /// Tells a player what they may do, at the speeds `/speed` gave them.
-    fn send_abilities(&self, entity_id: i32) {
+    pub(crate) fn send_abilities(&self, entity_id: i32) {
         use titan_protocol::packets::play::PlayerAbilities;
         let abilities = {
             let members = self.members();
@@ -681,7 +728,9 @@ impl Players {
             let mut a = PlayerAbilities::for_game_mode(member.game_mode);
             a.flying = a.may_fly && member.flying;
             a.walking_speed *= member.walk_speed;
-            a.flying_speed *= member.fly_speed;
+            // The flying_speed attribute (base 0.4) is scaled by an eighth,
+            // as the game does it, before the /speed multiplier.
+            a.flying_speed = member.sheet.value("flying_speed") as f32 * 0.125 * member.fly_speed;
             a
         };
         self.send_to(entity_id, frame(&abilities));
@@ -732,6 +781,22 @@ impl Players {
             }
             None => false,
         }
+    }
+
+    /// Where a player joined from.
+    pub fn ip_of(&self, name: &str) -> Option<std::net::IpAddr> {
+        self.members().values().find(|m| m.name.eq_ignore_ascii_case(name))?.ip
+    }
+
+    /// Everyone who joined from an address.
+    pub fn joined_from(&self, ip: std::net::IpAddr) -> Vec<String> {
+        self.members().values().filter(|m| m.ip == Some(ip)).map(|m| m.name.clone()).collect()
+    }
+
+    /// The effects given to a player that their connection has not taken on yet.
+    #[cfg(test)]
+    pub fn effects_waiting(&self, uuid: Uuid) -> Vec<crate::effects::Effect> {
+        self.members().get(&uuid).map(|m| m.effects_in.clone()).unwrap_or_default()
     }
 
     /// Gets everyone in this dimension out of bed. Returns each sleeper's
@@ -1020,10 +1085,10 @@ impl Players {
         let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
         drop(members);
         if let Some(index) = inventory_index(key) {
-            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim), chat: None });
         }
         if seen {
-            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim), chat: None });
         }
     }
 
@@ -1057,6 +1122,28 @@ impl Players {
     /// The players who can take experience orbs (in this dimension, not onlookers): who, their entity, where.
     pub fn collectors(&self) -> Vec<(Uuid, i32, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, m.entity_id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
+    /// Up to `most` of those online, by name and id.
+    pub fn sample(&self, most: usize) -> Vec<(String, Uuid)> {
+        self.members().iter().filter(|(_, m)| m.announced && m.game_mode != 3).take(most).map(|(id, m)| (m.name.clone(), *id)).collect()
+    }
+
+    #[cfg(test)]
+    pub fn set_hero_for_tests(&self, uuid: Uuid, level: Option<u8>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.hero = level;
+        }
+    }
+
+    /// Where the heroes of the village stand: those under that effect.
+    pub fn heroes(&self) -> Vec<(f64, f64, f64)> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.hero.is_some() && m.game_mode != 3).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+    }
+
+    /// The players running.
+    pub fn sprinting(&self) -> std::collections::HashSet<Uuid> {
+        self.members().iter().filter(|(_, m)| m.look.sprinting && m.game_mode != 3).map(|(id, _)| *id).collect()
     }
 
     /// The players creeping about: creatures notice them from less far off.
@@ -1384,22 +1471,22 @@ impl Players {
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: self.dim, chat: None });
     }
 
     /// Sends to everyone close enough to see the block column at `(x, z)`.
     pub fn broadcast_near(&self, frame: Frame, x: i32, z: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), not_near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), not_near: None, dim: self.dim, chat: None });
     }
 
     /// Sends to those who have the chunk `near` but not the chunk `far`.
     pub fn broadcast_between(&self, frame: Frame, near: (i32, i32), far: (i32, i32)) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some(near), not_near: Some(far), dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some(near), not_near: Some(far), dim: self.dim, chat: None });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, not_near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, not_near: None, dim: self.dim, chat: None });
     }
 
     /// The entity id of a player in this server, by their UUID.
@@ -1409,7 +1496,7 @@ impl Players {
 
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None, chat: None });
     }
 
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
@@ -1442,11 +1529,28 @@ impl Players {
         let (entity, announced, dim) = (m.entity_id, m.announced, m.dim);
         if selected_hand && announced {
             if let Some(equipment) = m.equipment() {
-                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
+                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim), chat: None });
             }
         }
-        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None, chat: None });
         true
+    }
+
+    /// A block has come into `cell`, moving `dir`: players in the way are carried out of it
+    /// that way.
+    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        let moved: Vec<(String, (f64, f64, f64))> = self
+            .members()
+            .values()
+            .filter(|m| m.announced && self.sees(m) && m.health > 0.0 && m.game_mode != 3)
+            .filter_map(|m| {
+                let height = if m.look.sneaking { 1.5 } else { 1.8 };
+                crate::physics::carried_out((m.motion.x, m.motion.y, m.motion.z), 0.6, height, cell, dir).map(|to| (m.name.clone(), to))
+            })
+            .collect();
+        for (name, to) in moved {
+            self.teleport(&name, to);
+        }
     }
 
     /// Whether any player's body overlaps the block cell at `cell`.
@@ -1466,7 +1570,7 @@ impl Players {
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim) });
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim), chat: None });
             }
         }
     }
@@ -1570,9 +1674,13 @@ impl Players {
                 bed,
                 spawn_forced,
                 seen_credits,
+                hero: None,
+                chat_session: None,
+                ip: None,
                 bed_dim,
                 died,
                 dig: None,
+                dig_shown: (0, -1),
                 dim: saved_dim,
                 fresh,
                 asleep_since: None,
@@ -1641,6 +1749,9 @@ impl PlayerSlot<'_> {
     /// Remembers where the player connected from, for the console.
     pub fn set_address(&self, address: std::net::SocketAddr) {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.ip = Some(address.ip());
+        }
     }
 
     /// Records how long the last keep-alive took to answer.
@@ -1764,6 +1875,17 @@ impl PlayerSlot<'_> {
 
     pub fn on_ground(&self) -> bool {
         self.players.members().get(&self.uuid).is_none_or(|m| m.motion.on_ground)
+    }
+
+    /// Whether the villages count them a hero just now, and how much of one.
+    pub fn set_hero(&self, level: Option<u8>) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.hero = level;
+        }
+    }
+
+    pub fn hero(&self) -> Option<u8> {
+        self.players.members().get(&self.uuid).and_then(|m| m.hero)
     }
 
     /// Takes on what their effects lay on their attributes.
@@ -2097,10 +2219,29 @@ impl PlayerSlot<'_> {
     }
 
     /// The player began digging the block at `pos`.
-    pub fn start_dig(&self, pos: (i32, i32, i32)) {
+    /// It will take them `ticks` ticks.
+    pub fn start_dig(&self, pos: (i32, i32, i32), ticks: u32) {
+        self.stop_dig();
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.dig = Some((pos, std::time::Instant::now()));
+            m.dig_shown = (ticks.max(1), -1);
         }
+    }
+
+    /// Shows everyone else how far the block they are digging has cracked, when it has cracked further.
+    pub fn show_dig(&self) {
+        let shown = {
+            let mut members = self.players.members();
+            let Some(m) = members.get_mut(&self.uuid) else { return };
+            let Some((pos, since)) = m.dig else { return };
+            let stage = ((since.elapsed().as_millis() as u64 * 10 / (u64::from(m.dig_shown.0) * 50)) as i8).min(9);
+            if stage == m.dig_shown.1 {
+                return;
+            }
+            m.dig_shown.1 = stage;
+            (pos, stage)
+        };
+        self.players.broadcast_except(frame(&titan_protocol::packets::play::BlockDestruction { entity_id: self.entity_id, pos: shown.0, stage: shown.1 }), self.entity_id);
     }
 
     /// How long the player has been digging the block at `pos`, if they started on it.
@@ -2111,8 +2252,10 @@ impl PlayerSlot<'_> {
     }
 
     pub fn stop_dig(&self) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.dig = None;
+        let was = self.players.members().get_mut(&self.uuid).and_then(|m| m.dig.take().filter(|_| m.dig_shown.1 >= 0).map(|d| d.0));
+        // The cracks the others saw go.
+        if let Some(pos) = was {
+            self.players.broadcast_except(frame(&titan_protocol::packets::play::BlockDestruction { entity_id: self.entity_id, pos, stage: -1 }), self.entity_id);
         }
     }
 
@@ -2218,7 +2361,7 @@ impl PlayerSlot<'_> {
         me.dim = dim;
         me.motion = Motion::at(pos.0, pos.1, pos.2);
         let gone = frame(&RemoveEntities { entity_ids: vec![self.entity_id] });
-        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old) });
+        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old), chat: None });
         let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
         let there = self.players.in_dim(dim);
         there.broadcast_except(frame(&spawn), self.entity_id);

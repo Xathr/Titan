@@ -335,11 +335,16 @@ pub fn type_id(kind: &str) -> i32 {
     KINDS.iter().find(|k| k.0 == kind).map_or(0, |k| k.1)
 }
 
+/// The names of every kind there is.
+pub fn kind_names() -> Vec<&'static str> {
+    KINDS.iter().map(|k| k.0).collect()
+}
+
 /// Every kind there is, as the game names them, and its number among entity types.
 const KINDS: &[(&str, i32)] = &[
     ("item", 74), ("experience_orb", 50), ("tnt", 138), ("falling_block", 52), ("arrow", 6), ("spectral_arrow", 128), ("trident", 141), ("snowball", 125), ("ice_ball", 70), ("egg", 40), ("ender_pearl", 45),
     ("experience_bottle", 49), ("splash_potion", 110), ("lingering_potion", 111), ("area_effect_cloud", 3), ("dragon_fireball", 38), ("ominous_item_spawner", 95), ("fireball", 53), ("small_fireball", 123), ("shulker_bullet", 118), ("breeze_wind_charge", 18), ("wind_charge", 149),
-    ("wither_skull", 153), ("firework_rocket", 54), ("minecart", 88), ("chest_minecart", 25), ("hopper_minecart", 67), ("furnace_minecart", 58), ("tnt_minecart", 139), ("spawner_minecart", 127),
+    ("wither_skull", 153), ("firework_rocket", 54), ("minecart", 88), ("chest_minecart", 25), ("hopper_minecart", 67), ("furnace_minecart", 58), ("tnt_minecart", 139), ("spawner_minecart", 127), ("llama_spit", 121),
     ("command_block_minecart", 29), ("oak_boat", 92), ("spruce_boat", 130), ("birch_boat", 12), ("jungle_boat", 77), ("acacia_boat", 0), ("cherry_boat", 23), ("dark_oak_boat", 34),
     ("pale_oak_boat", 97), ("mangrove_boat", 84), ("poplar_boat", 108), ("bamboo_raft", 9), ("oak_chest_boat", 93), ("spruce_chest_boat", 131), ("birch_chest_boat", 13), ("jungle_chest_boat", 78),
     ("acacia_chest_boat", 1), ("cherry_chest_boat", 24), ("dark_oak_chest_boat", 35), ("pale_oak_chest_boat", 98), ("mangrove_chest_boat", 85), ("poplar_chest_boat", 109), ("bamboo_chest_raft", 8),

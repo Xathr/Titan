@@ -77,6 +77,11 @@ impl Mobs {
     }
 
     /// One creature, if it is there and alive.
+    /// The monsters alive, with where they are.
+    pub fn monsters(&self) -> Vec<(i32, (f64, f64, f64))> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.kind.hostile()).map(|m| (m.id, m.pos)).collect()
+    }
+
     pub fn seen_one(&self, id: i32) -> Option<Seen> {
         let state = self.state();
         let m = state.list.iter().find(|m| m.id == id && m.dead == 0)?;
@@ -201,6 +206,16 @@ impl Mobs {
         self.with(id, |m| m.health = (m.health + points).min(m.most_health()));
     }
 
+    /// Takes a potion effect off a creature, or all of them.
+    pub fn clear_effects(&self, id: i32, which: Option<u8>) {
+        self.with(id, |m| {
+            m.view.under.retain(|e| which.is_some_and(|w| e.id != w));
+            if which.is_none_or(|w| w == crate::effects::id::WEAKNESS) {
+                m.weak = 0;
+            }
+        });
+    }
+
     /// Puts a creature under a potion effect.
     pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
         use crate::effects::id as e;
@@ -281,10 +296,34 @@ impl Mobs {
             }
             self.set_nbt(shared, id, &whole);
         }
+        if name == "mannequin" {
+            let shown = self.with(id, |m| {
+                Self::dress_mannequin(m, nbt);
+                crate::mobs::mannequin_data(m)
+            });
+            if let Some(entries) = shown.filter(|e| !e.is_empty()) {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityData { entity_id: id, entries }));
+            }
+        }
         Some(id)
     }
 
-    /// Sets a player riding a creature, or one creature another.
+/// A mannequin's own state, from its NBT (`pose`, `hidden_layers`,
+/// `description`, `immovable`), told to everyone near.
+fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
+    let Some(tag) = nbt else { return };
+    let num = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
+    let mm = &mut m.view.mannequin;
+    mm.pose = num("pose").map_or(mm.pose, |n| n as i32);
+    if let Some(Tag::List(layers)) = tag.get("hidden_layers") {
+        let bit = |name: &str, b: u8| if layers.iter().any(|t| t.as_str() == Some(name)) { b } else { 0 };
+        mm.hidden = bit("cape", 1) | bit("jacket", 2) | bit("left_sleeve", 4) | bit("right_sleeve", 8) | bit("left_pants_leg", 16) | bit("right_pants_leg", 32) | bit("hat", 64);
+    }
+    mm.description = tag.get("description").is_some_and(|d| !matches!(d, Tag::String(s) if s.is_empty()));
+    mm.immovable = tag.get("immovable").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
+}
+
+/// Sets a player riding a creature, or one creature another.
     pub fn seat(&self, shared: &Shared, rider: Option<(Uuid, i32)>, mount_of: Option<i32>, vehicle: i32) -> bool {
         let mut state = self.state();
         if !state.list.iter().any(|m| m.id == vehicle && m.dead == 0) {

@@ -101,7 +101,7 @@ impl Source {
         let shared = ctx.server?.arc()?;
         let mut source = Self::server(&shared, ctx.name);
         source.pos = ctx.position;
-        source.level = if ctx.op { 4 } else { 0 };
+        source.level = crate::commands::level(ctx);
         if let Some((uuid, _)) = ctx.players.uuid_of(ctx.name) {
             if let Some(being) = select::everyone(&shared).into_iter().find(|b| b.uuid == uuid) {
                 source.rot = being.rot;
@@ -333,8 +333,8 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 52] = [
-    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 53] = [
+    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
@@ -350,7 +350,8 @@ pub fn run(src: &Source, line: &str) -> Out {
     let Ok(name) = word(&mut r, "The command") else { return Out::default() };
     let name = name.to_ascii_lowercase();
     let name = bare(&name);
-    if src.level < 4 && matches!(name, "op" | "deop" | "ops" | "kick" | "ban" | "pardon" | "unban" | "banlist" | "whitelist" | "stop" | "save-all" | "reload") {
+    // What manages players or the server itself is for those of the level it takes.
+    if crate::commands::needs(name) > 2 && src.level < crate::commands::needs(name) {
         return Out::failed(format!("! /{name} cannot be run from here"));
     }
     let r = &mut r;
@@ -377,6 +378,7 @@ pub fn run(src: &Source, line: &str) -> Out {
         "random" => deeds::random(src, r),
         "playsound" => deeds::play_sound(src, r),
         "stopsound" => deeds::stop_sound(src, r),
+        "dialog" => deeds::dialog(src, r),
         "swing" => deeds::swing(src, r),
         "spectate" => deeds::spectate(src, r),
         "advancement" => deeds::advancement(src, r),

@@ -817,6 +817,15 @@ impl Plugins {
         self.each(shared, "on_advancement", &[player, advancement], &[]);
     }
 
+    /// A plugin message from a client: the channel and its bytes, as the
+    /// game's server would pass them to a plugin listening on that channel.
+    pub fn on_plugin_message(&self, shared: &Shared, player: &str, channel: &str, data: &[u8]) {
+        // The channel is one string; the bytes go as the raw payload.
+        let mut texts = vec![player.as_bytes(), channel.as_bytes()];
+        texts.push(data);
+        self.each_raw(shared, None, "on_plugin_message", &texts, &[]);
+    }
+
     /// Hands the plugins what the network brought since the last call: once a
     /// tick, and every twentieth of a second while the server is empty (so a
     /// plugin listening for connections hears them with nobody online).

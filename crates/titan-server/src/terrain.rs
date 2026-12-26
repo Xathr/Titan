@@ -39,6 +39,15 @@ pub enum Kind {
     Layers(u8),
     /// The game's own flat world: grass on dirt on bedrock, with villages and strongholds.
     Superflat,
+    /// The game's debug world: one chunk showing every block, then flat land.
+    Debug,
+    /// Flat land in one biome, named after the colon: `single_biome:plains`.
+    /// (Leaked once at parse time, so `Kind` stays `Copy`.)
+    SingleBiome(&'static str),
+    /// A data pack's flat level preset, named after the colon:
+    /// `flat_level_preset:ns:name` (layers from `flat_level_preset/<name>.json`).
+    /// (Leaked once at parse time, so `Kind` stays `Copy`.)
+    FlatPreset(&'static str),
 }
 
 impl Kind {
@@ -54,6 +63,9 @@ impl Kind {
             Self::LargeBiomes => "large_biomes",
             Self::Pack(_) => "data pack's",
             Self::Layers(_) => "data pack's flat",
+            Self::Debug => "debug",
+            Self::SingleBiome(biome) => Box::leak(format!("single_biome:{biome}").into_boxed_str()),
+            Self::FlatPreset(preset) => Box::leak(format!("flat_level_preset:{preset}").into_boxed_str()),
         }
     }
 
@@ -69,7 +81,7 @@ impl Kind {
 
     /// The same layers everywhere.
     pub fn is_flat(self) -> bool {
-        matches!(self, Self::Flat | Self::Layers(_))
+        matches!(self, Self::Flat | Self::Layers(_) | Self::SingleBiome(_) | Self::FlatPreset(_))
     }
 
     /// The game's noise settings for an overworld of this kind.
@@ -96,10 +108,21 @@ impl Kind {
             "end" => Some(Self::End),
             "amplified" => Some(Self::Amplified),
             "large_biomes" => Some(Self::LargeBiomes),
+            "debug" => Some(Self::Debug),
+            text if text.starts_with("single_biome:") && text.len() > "single_biome:".len() => {
+                Some(Self::SingleBiome(Box::leak(text["single_biome:".len()..].to_owned().into_boxed_str())))
+            }
+            text if text.starts_with("flat_level_preset:") && text.len() > "flat_level_preset:".len() => {
+                Some(Self::FlatPreset(Box::leak(text["flat_level_preset:".len()..].to_owned().into_boxed_str())))
+            }
+            text if text.starts_with("world_preset:") && text.len() > "world_preset:".len() => crate::land::preset_of(&text["world_preset:".len()..]),
             _ => None,
         }
     }
 }
+
+/// How high each column of a chunk reaches, by chunk.
+type Tops = std::collections::HashMap<(i32, i32), std::sync::Arc<[u16; 256]>>;
 
 /// What a place looks like: decides surface blocks, trees and the colours the
 /// client paints.
@@ -194,6 +217,9 @@ pub struct Generator {
     flat_biome: i32,
     /// The layers of a data pack's flat world.
     layers: Option<crate::land::Layers>,
+    /// How high the columns of chunks not made yet are reckoned to reach: each is asked for
+    /// by all eight chunks round it, and reckoning it is slow.
+    tops: std::sync::Mutex<Tops>,
 }
 
 /// The game's own generator, with what is needed to turn its blocks and
@@ -679,7 +705,7 @@ impl Generator {
             ores,
         };
         let _ = blocks;
-        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind) }
+        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind), tops: Default::default() }
     }
 
     pub fn kind(&self) -> Kind {
@@ -730,6 +756,7 @@ impl Generator {
     /// is built again if a chunk nobody has seen is needed.
     pub fn release(&self) {
         *self.vanilla.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.tops.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// The structure whose piece holds the block at a spot, if one does.
@@ -825,8 +852,8 @@ impl Generator {
     /// sections, 4096 blocks layer by layer, then row by row (as 26.4 stores them).
     pub fn biomes(&self, cx: i32, cz: i32) -> Vec<Vec<i32>> {
         let columns: [i32; 256] = match self.kind {
-            Kind::Flat => [self.flat_biome; 256],
-            Kind::Layers(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => [self.flat_biome; 256],
+            Kind::Layers(_) | Kind::FlatPreset(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
@@ -838,11 +865,28 @@ impl Generator {
 
     /// The first layer above the highest block in a column, counted from the
     /// bottom of the world, ignoring trees. For lighting the next chunk over.
+    /// [`column_top`](Self::column_top) for every column of a chunk, row by row, kept for the
+    /// next chunk beside it that asks.
+    pub fn chunk_tops(&self, cx: i32, cz: i32) -> std::sync::Arc<[u16; 256]> {
+        if let Some(known) = self.tops.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
+            return known.clone();
+        }
+        // (Reckoned with nothing held: two askers at once only do the same work twice.)
+        let tops: std::sync::Arc<[u16; 256]> = std::sync::Arc::new(std::array::from_fn(|i| self.column_top(cx * 16 + (i & 15) as i32, cz * 16 + (i >> 4) as i32)));
+        let mut kept = self.tops.lock().unwrap_or_else(|e| e.into_inner());
+        // Half a megabyte at the most: what a player flying on has left behind goes.
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert((cx, cz), tops.clone());
+        tops
+    }
+
     pub fn column_top(&self, x: i32, z: i32) -> u16 {
         match self.kind {
-            Kind::Flat => (FLOOR - low_y() + 4) as u16,
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (FLOOR - low_y() + 4) as u16,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
-            Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
+            Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or(0, |l| l.top),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 let ground = vanilla.overworld.surface_estimate(x, z);
@@ -883,10 +927,10 @@ impl Generator {
 
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
-            Kind::Flat => (0.5, f64::from(FLOOR + 4), 0.5),
+            Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (0.5, f64::from(FLOOR + 4), 0.5),
             Kind::Pack(_) | Kind::Superflat => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
-            Kind::Layers(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
+            Kind::Layers(_) | Kind::FlatPreset(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 if let Some(&(x, y, z)) = self.spawn.get() {
@@ -926,11 +970,39 @@ impl Generator {
     /// The blocks of the chunk at `(cx, cz)`, one section per 16 layers.
     pub fn chunk(&self, cx: i32, cz: i32) -> Vec<Section> {
         match self.kind {
-            Kind::Flat => self.flat(),
-            Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
+            Kind::Flat | Kind::SingleBiome(_) => self.flat(),
+            Kind::Debug => {
+                if cx == 0 && cz == 0 { self.debug_chunk() } else { self.flat() }
+            }
+            Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
+    }
+
+    /// The one chunk the game's debug world shows: a grid of every block in
+    /// the game, two blocks up from a stone floor, then flat land.
+    fn debug_chunk(&self) -> Vec<Section> {
+        let mut sections = self.flat();
+        let blocks = WorldBlocks::load();
+        let states: Vec<u16> = crate::anvil::States::get().names().filter_map(|name| blocks.state_of(name)).collect();
+        // Just above the flat ground (bedrock, dirt, grass), the grid starts.
+        let show = FLOOR + 4;
+        let section = ((show - low_y()) >> 4) as usize;
+        let mut dense = sections[section].to_dense();
+        let mut at = 0usize;
+        for y in show..show + 16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if at < states.len() {
+                        dense[(((y - low_y()) & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize] = states[at];
+                        at += 1;
+                    }
+                }
+            }
+        }
+        sections[section] = Section::from_states(&dense);
+        sections
     }
 
     fn flat(&self) -> Vec<Section> {

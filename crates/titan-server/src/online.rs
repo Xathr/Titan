@@ -43,7 +43,10 @@ impl Authenticator {
 
     /// Asks the session server whether `name` has joined with this `hash`.
     pub async fn verify(&self, name: &str, hash: &str) -> Result<Profile, AuthError> {
-        let url = format!("{}/session/minecraft/hasJoined?username={name}&serverId={hash}", self.session_url);
+        // A valid player name can still hold `&`, `=` and other URL punctuation
+        // (printable ASCII is all the check allows), so encode both values: a raw
+        // `name&serverId=` would let the name rewrite the query.
+        let url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}", self.session_url, url_encode(name), url_encode(hash));
         let agent = self.agent.clone();
         let reply = tokio::task::spawn_blocking(move || agent.get(&url).call().map_err(Box::new))
             .await
@@ -60,6 +63,17 @@ impl Authenticator {
             },
         }
     }
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// Reads the session server's reply.
@@ -82,6 +96,13 @@ pub fn parse_profile(json: &str) -> Result<Profile, AuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_values_are_encoded_so_a_name_cannot_rewrite_the_url() {
+        assert_eq!(url_encode("Steve_01"), "Steve_01");
+        assert_eq!(url_encode("a&serverId=fake"), "a%26serverId%3Dfake");
+        assert_eq!(url_encode("x y%z"), "x%20y%25z");
+    }
 
     #[test]
     fn reads_a_profile_with_skin_properties() {

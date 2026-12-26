@@ -374,6 +374,21 @@ pub fn kind_of(dim: u8) -> Kind {
     if json_of(dim).is_some_and(|d| flat_of(&d["generator"]).is_some_and(|f| !f.features && !f.lakes && f.structures.is_some_and(|s| s.is_empty()))) { Kind::Layers(dim) } else { Kind::Pack(dim) }
 }
 
+/// A world preset a pack names, as a world kind: the dimension its overworld
+/// names, resolved like a pack world. `None` where the preset, or the overworld
+/// it names, is not there.
+pub fn preset_of(name: &str) -> Option<Kind> {
+    let preset = extras::get().land.get("world_preset")?.get(name)?;
+    let dim = preset["dimensions"]["overworld"].as_str()?;
+    let dim = full(dim);
+    Some(match bare(&dim) {
+        "overworld" => Kind::Vanilla,
+        "the_nether" => Kind::Nether,
+        "the_end" => Kind::End,
+        _ => Kind::Pack(number_of(&dim)?),
+    })
+}
+
 /// The name of a world's type, if a pack gives the world one.
 fn type_name(dim: u8) -> Option<String> {
     let kind = &json_of(dim)?["type"];
@@ -449,7 +464,7 @@ fn dim_of(kind: Kind) -> Option<u8> {
         Kind::Nether => Some(1),
         Kind::End => Some(2),
         Kind::Pack(n) | Kind::Layers(n) => Some(n),
-        Kind::Flat | Kind::Terrain | Kind::Superflat => None,
+        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) | Kind::FlatPreset(_) => None,
     }
 }
 
@@ -517,17 +532,28 @@ pub struct Layers {
     pub top: u16,
 }
 
-/// The layers of a pack's flat world.
+/// The layers of a pack's flat world, or of a flat level preset.
 pub fn layers(kind: Kind) -> Option<Layers> {
-    let Kind::Layers(dim) = kind else { return None };
-    let settings = &json_of(dim)?["generator"]["settings"];
+    let (layers, biome_name, base, who) = match kind {
+        Kind::Layers(dim) => {
+            let settings = &json_of(dim)?["generator"]["settings"];
+            (settings["layers"].as_array().map(Vec::as_slice), settings["biome"].as_str().map(str::to_owned), limits(dim).0, name_of(dim).to_owned())
+        }
+        Kind::FlatPreset(name) => {
+            let preset = extras::get().land.get("flat_level_preset")?.get(name)?;
+            // A preset's layers and biome sit at the root, and its `layers`
+            // list reads from the world bottom up.
+            (preset["layers"].as_array().map(Vec::as_slice), preset["biome"].as_str().map(str::to_owned), low_y(), full(name))
+        }
+        _ => return None,
+    };
     let states = crate::anvil::States::get();
     let mut column = vec![0u16; tall() as usize];
-    let mut at = (limits(dim).0 - low_y()) as usize;
-    for layer in settings["layers"].as_array().into_iter().flatten() {
+    let mut at = (base - low_y()) as usize;
+    for layer in layers.into_iter().flatten() {
         let name = layer["block"].as_str().unwrap_or("air");
         let state = states.default_of(bare(name)).unwrap_or_else(|| {
-            tracing::warn!("{} has layers of {name}, which there is not", name_of(dim));
+            tracing::warn!("{who} has layers of {name}, which there is not");
             0
         });
         let height = layer["height"].as_u64().unwrap_or(1).min(tall() as u64) as usize;
@@ -542,7 +568,7 @@ pub fn layers(kind: Kind) -> Option<Layers> {
             Section::from_states(&dense)
         })
         .collect();
-    let biome = settings["biome"].as_str().and_then(|b| crate::config_data::registry_entry_id("worldgen/biome", bare(b))).unwrap_or(0);
+    let biome = biome_name.as_deref().and_then(|b| crate::config_data::registry_entry_id("worldgen/biome", bare(b))).unwrap_or(0);
     Some(Layers { sections, biome, top: column.iter().rposition(|s| *s != 0).map_or(0, |y| y as u16 + 1) })
 }
 

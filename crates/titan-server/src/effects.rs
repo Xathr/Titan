@@ -46,6 +46,7 @@ pub mod id {
     pub const LUCK: u8 = 25;
     pub const UNLUCK: u8 = 26;
     pub const SLOW_FALLING: u8 = 27;
+    pub const CONDUIT_POWER: u8 = 28;
     pub const BLINDNESS: u8 = 14;
     pub const INVISIBILITY: u8 = 13;
     pub const FREEZING: u8 = 40;
@@ -381,7 +382,8 @@ impl Active {
 
     /// How much faster blocks break: haste 20% a level, mining fatigue far slower.
     pub fn dig_speed(&self) -> f32 {
-        let haste = self.amplifier(id::HASTE).map_or(1.0, |a| 1.0 + 0.2 * f32::from(a + 1));
+        // (Conduit power quickens digging as haste does; the stronger of the two counts.)
+        let haste = self.amplifier(id::HASTE).max(self.amplifier(id::CONDUIT_POWER)).map_or(1.0, |a| 1.0 + 0.2 * f32::from(a + 1));
         let fatigue = match self.amplifier(id::MINING_FATIGUE) {
             None => 1.0,
             Some(0) => 0.3,

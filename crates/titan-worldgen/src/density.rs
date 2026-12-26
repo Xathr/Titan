@@ -514,7 +514,11 @@ impl Node {
     /// The values of the whole volume, as the game computes a volume (which
     /// differs from sampling its points one by one in the last bits).
     pub fn sample_volume(&self, volume: &Volume) -> Vec<f32> {
-        (*self.volume(volume, &mut Memo::default())).clone()
+        // (The memo holds the other share of it until it is dropped, which is now.)
+        let mut memo = Memo::default();
+        let values = self.volume(volume, &mut memo);
+        drop(memo);
+        Rc::try_unwrap(values).unwrap_or_else(|shared| (*shared).clone())
     }
 
     fn volume(&self, vol: &Volume, memo: &mut Memo) -> Rc<Vec<f32>> {

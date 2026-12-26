@@ -1,0 +1,20 @@
+name: Something missing
+description: A part of the game Titan doesn't have yet, or a setting or command you'd like.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What's missing
+      description: If it's something from the game, say how it works there. If it's new, say what you'd use it for.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Titan version you checked on
+      placeholder: v0.0.7-12.26
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else

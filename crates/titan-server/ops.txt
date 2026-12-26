@@ -1,2 +1,0 @@
-# Operators: players who may use every command. One name per line.
-# "op <name>" and "deop <name>" in the console change this file for you.

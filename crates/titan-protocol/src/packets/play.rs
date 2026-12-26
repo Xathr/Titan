@@ -14,8 +14,21 @@ pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
 
 /// Splits a packed block position into `(x, y, z)`.
 pub fn unpack_position(packed: i64) -> (i32, i32, i32) {
-    // Each field is sign-extended by shifting it to the top of the word first.
-    ((packed >> 38) as i32, ((packed << 52) >> 52) as i32, ((packed << 26) >> 38) as i32)
+    // The x field sits at the top, so the shift sign-extends it. y and z are
+    // low fields: shift them down and mask, or the bits above them leak in.
+    let mut x = (packed >> 38) as i32;
+    if x >= 0x200_0000 {
+        x -= 0x400_0000;
+    }
+    let mut y = (packed & 0xFFF) as i32;
+    if y >= 0x800 {
+        y -= 0x1000;
+    }
+    let mut z = ((packed >> 12) & 0x3FF_FFFF) as i32;
+    if z >= 0x200_0000 {
+        z -= 0x400_0000;
+    }
+    (x, y, z)
 }
 
 /// Converts degrees to the protocol's one-byte angle (256 steps per turn).
@@ -30,9 +43,18 @@ pub mod serverbound {
     pub const ENTITY_TAG_QUERY: i32 = 0x19;
     pub const TELEPORT_TO_ENTITY: i32 = 0x40;
     pub const CHAT_COMMAND: i32 = 0x07;
+    pub const COMMAND_SUGGESTION: i32 = 0x0F;
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// A plugin message to the server.
+    pub const PLUGIN_MESSAGE: i32 = 0x16;
+    /// The game mode switcher (F3+F4): the mode asked for.
+    pub const CHANGE_GAME_MODE: i32 = 0x05;
+    /// The game has seen more signed messages (and has sent none of its own since).
+    pub const CHAT_ACK: i32 = 0x06;
+    /// The key the game signs its chat with.
+    pub const CHAT_SESSION_UPDATE: i32 = 0x0A;
     /// Writing in a book, or signing it.
     pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
@@ -58,6 +80,7 @@ pub mod serverbound {
     pub const SIGN_UPDATE: i32 = 0x3E;
     pub const SET_COMMAND_BLOCK: i32 = 0x37;
     pub const SET_COMMAND_MINECART: i32 = 0x38;
+    pub const SET_BEACON: i32 = 0x35;
     /// What operators set on the blocks of map makers.
     pub const JIGSAW_GENERATE: i32 = 0x1B;
     pub const SET_JIGSAW_BLOCK: i32 = 0x3B;
@@ -85,6 +108,55 @@ pub mod serverbound {
     pub const PLACE_RECIPE: i32 = 0x27;
     pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
     pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
+}
+
+/// A plugin message the server sends: a channel and its bytes, as a plugin of
+/// the game's server would send. Clientbound ID 0x19; the serverbound one is
+/// [`serverbound::PLUGIN_MESSAGE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMessage {
+    pub channel: String,
+    pub data: Vec<u8>,
+}
+
+impl Packet for PluginMessage {
+    const ID: i32 = 0x19;
+}
+
+impl Encode for PluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // (The bytes run to the end of the packet: there is no length before them.)
+        out.write_string(&self.channel);
+        out.write_bytes(&self.data);
+    }
+}
+
+impl Decode for PluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let channel = r.read_string(32767)?;
+        let data = r.read_bytes(r.remaining())?.to_vec();
+        Ok(Self { channel, data })
+    }
+}
+
+/// The serverbound kind of [`PluginMessage`], as it arrives from a client.
+/// The wire form is the same; the id differs.
+pub struct ServerboundPluginMessage(pub PluginMessage);
+
+impl Packet for ServerboundPluginMessage {
+    const ID: i32 = serverbound::PLUGIN_MESSAGE;
+}
+
+impl Encode for ServerboundPluginMessage {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out)
+    }
+}
+
+impl Decode for ServerboundPluginMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self(PluginMessage::decode(r)?))
+    }
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -1183,6 +1255,8 @@ pub enum ArgType {
     Word,
     /// The rest of the line.
     Text,
+    /// The rest of the line, said to somebody: a game with a chat key signs it.
+    Message,
 }
 
 /// One node of a command's tree: a word to type, or an argument.
@@ -1229,9 +1303,14 @@ impl Commands {
     const LITERAL: u8 = 0b01;
     const ARGUMENT: u8 = 0b10;
     const EXECUTABLE: u8 = 0b100;
+    const ASKS: u8 = 0b1_0000;
 
     fn write_node(spec: &Spec, nodes: &mut Vec<Node>) -> usize {
         let mut flags = if spec.arg.is_some() { Self::ARGUMENT } else { Self::LITERAL };
+        // What is typed freely is the server's to complete.
+        if matches!(spec.arg, Some(ArgType::Word | ArgType::Text)) {
+            flags |= Self::ASKS;
+        }
         if spec.run {
             flags |= Self::EXECUTABLE;
         }
@@ -1281,6 +1360,7 @@ impl Encode for Commands {
                     // (26.4 sorts it by name); words and text carry nothing more.
                     ArgType::Word => out.write_varint(62),
                     ArgType::Text => out.write_varint(20),
+                    ArgType::Message => out.write_varint(33),
                     ArgType::Integer => {
                         out.write_varint(24);
                         out.write_u8(0);
@@ -1298,6 +1378,10 @@ impl Encode for Commands {
                     ArgType::BlockState => out.write_varint(3),
                 }
             }
+            if node.flags & Self::ASKS != 0 {
+                // (The kind of suggestions, by its number in the game's list: 0 asks the server.)
+                out.write_varint(0);
+            }
         }
         out.write_varint(0); // root index
     }
@@ -1309,8 +1393,31 @@ pub struct ChatMessage {
     pub message: String,
     pub timestamp_millis: i64,
     pub salt: i64,
-    /// Present when the client signs its messages; Titan does not verify it.
+    /// Whether the client signed the message.
     pub signed: bool,
+    /// The signature, when it did (256 bytes).
+    pub signature: Option<Vec<u8>>,
+    /// Which signed messages the game had seen when it sent this.
+    pub seen: SeenUpdate,
+}
+
+/// What a game says of the signed messages it has been sent: how many more have left the
+/// window of the last twenty since it last said, which of the twenty it has shown, and a sum
+/// over their signatures (0 = not given).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeenUpdate {
+    pub offset: i32,
+    pub shown: u32,
+    pub checksum: u8,
+}
+
+impl Decode for SeenUpdate {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let offset = r.read_varint()?;
+        let bits = r.read_bytes(3)?;
+        let shown = u32::from(bits[0]) | u32::from(bits[1]) << 8 | u32::from(bits[2]) << 16;
+        Ok(Self { offset, shown, checksum: r.read_u8()? })
+    }
 }
 
 impl Packet for ChatMessage {
@@ -1323,13 +1430,9 @@ impl Decode for ChatMessage {
         let timestamp_millis = r.read_i64()?;
         let salt = r.read_i64()?;
         let signed = r.read_bool()?;
-        if signed {
-            r.read_bytes(256)?; // message signature
-        }
-        r.read_varint()?; // last seen messages: offset
-        r.read_bytes(3)?; // acknowledged messages, a fixed 20-bit set
-        r.read_u8()?; // checksum
-        Ok(Self { message, timestamp_millis, salt, signed })
+        let signature = if signed { Some(r.read_bytes(256)?.to_vec()) } else { None };
+        let seen = SeenUpdate::decode(r)?;
+        Ok(Self { message, timestamp_millis, salt, signed, signature, seen })
     }
 }
 
@@ -1355,6 +1458,12 @@ impl Decode for ChatCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedChatCommand {
     pub command: String,
+    pub timestamp_millis: i64,
+    pub salt: i64,
+    /// The arguments the game signed, by name, each with its signature (each is one more
+    /// link of its chain).
+    pub signatures: Vec<(String, Vec<u8>)>,
+    pub seen: SeenUpdate,
 }
 
 impl Packet for SignedChatCommand {
@@ -1364,8 +1473,20 @@ impl Packet for SignedChatCommand {
 impl Decode for SignedChatCommand {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let command = r.read_string(32767)?;
+        type Rest = (i64, i64, Vec<(String, Vec<u8>)>, SeenUpdate);
+        let rest = |r: &mut Reader<'_>| -> Result<Rest> {
+            let timestamp_millis = r.read_i64()?;
+            let salt = r.read_i64()?;
+            let mut signatures = Vec::new();
+            for _ in 0..r.read_varint()?.clamp(0, 8) {
+                signatures.push((r.read_string(16)?, r.read_bytes(256)?.to_vec()));
+            }
+            Ok((timestamp_millis, salt, signatures, SeenUpdate::decode(r)?))
+        };
+        // An older game's command, as the translator hands it on, need not carry the rest.
+        let (timestamp_millis, salt, signatures, seen) = rest(r).unwrap_or_default();
         r.read_bytes(r.remaining())?;
-        Ok(Self { command })
+        Ok(Self { command, timestamp_millis, salt, signatures, seen })
     }
 }
 
@@ -1555,7 +1676,9 @@ pub enum DataEntry {
 }
 
 impl DataEntry {
-    // Serializer type IDs, in the order the game registers its data types.
+    // Serializer type IDs, in the order the game registers its data types:
+    // 0 byte, 1 int, 3 float, 6 optional text, 8 boolean, 11 block position,
+    // 15 optional block state, 19 optional varint, 20 pose, 42 humanoid arm.
     const BYTE: i32 = 0;
     const POSE: i32 = 20;
     const HUMANOID_ARM: i32 = 42;
@@ -1645,7 +1768,7 @@ impl Encode for SetEquipment {
     }
 }
 
-/// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
+/// Clientbound, Play state, ID 0x66 (Set Entity Metadata).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetEntityData {
     pub entity_id: i32,
@@ -2299,7 +2422,11 @@ pub struct MerchantOffer {
     pub uses: i32,
     pub max_uses: i32,
     pub xp: i32,
+    /// What this buyer pays more or less than the first price.
+    pub special_price: i32,
     pub price_multiplier: f32,
+    /// How sought after it is: the game adds to the price by it.
+    pub demand: i32,
 }
 
 /// Clientbound, Play state, ID 0x36 (Merchant Offers): what a villager trades.
@@ -2341,9 +2468,9 @@ impl Encode for MerchantOffers {
             out.write_i32(o.uses);
             out.write_i32(o.max_uses);
             out.write_i32(o.xp);
-            out.write_i32(0); // special price
+            out.write_i32(o.special_price);
             out.write_f32(o.price_multiplier);
-            out.write_i32(0); // demand
+            out.write_i32(o.demand);
         }
         out.write_varint(self.level);
         out.write_varint(self.xp);
@@ -3152,6 +3279,7 @@ impl Packet for EntityEvent {
 
 impl Encode for EntityEvent {
     fn encode(&self, out: &mut Vec<u8>) {
+        // (The game writes this id as a whole int, unlike most: `ClientboundEntityEventPacket`.)
         out.write_i32(self.entity_id);
         out.write_u8(self.event);
     }
@@ -3387,6 +3515,7 @@ impl Encode for LevelParticles {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.particle);
         out.extend_from_slice(&self.options);
+        // Twice: once to pass the limit on how many are drawn, once to show them from afar.
         out.write_bool(self.important);
         out.write_bool(self.important);
         out.write_f64(self.pos.0);
@@ -3395,6 +3524,7 @@ impl Encode for LevelParticles {
         out.write_f32(self.spread.0);
         out.write_f32(self.spread.1);
         out.write_f32(self.spread.2);
+        // The most speed along each of the three ways, which are alike here.
         out.write_f32(self.speed);
         out.write_f32(self.speed);
         out.write_f32(self.speed);
@@ -3907,6 +4037,320 @@ impl Decode for SetCommandBlock {
     }
 }
 
+/// Serverbound, Play state, ID 0x0F (Command Suggestion): what fits where the player is typing?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSuggestion {
+    /// The asker's own number, said back with the answer.
+    pub id: i32,
+    /// The line as it stands, slash and all.
+    pub typed: String,
+}
+
+impl Packet for CommandSuggestion {
+    const ID: i32 = serverbound::COMMAND_SUGGESTION;
+}
+
+impl Decode for CommandSuggestion {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { id: r.read_varint()?, typed: r.read_string(32500)? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x10 (Command Suggestions): the words that fit, and the part
+/// of the line they stand in for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSuggestions {
+    pub id: i32,
+    pub start: i32,
+    pub length: i32,
+    pub fit: Vec<String>,
+}
+
+impl Packet for CommandSuggestions {
+    const ID: i32 = 0x10;
+}
+
+impl Encode for CommandSuggestions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.id);
+        out.write_varint(self.start);
+        out.write_varint(self.length);
+        out.write_varint(self.fit.len() as i32);
+        for word in &self.fit {
+            out.write_string(word);
+            out.write_bool(false); // nothing to say about it
+        }
+    }
+}
+
+/// Serverbound, Play state, ID 0x06 (Chat Ack): see [`serverbound::CHAT_ACK`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatAck {
+    pub offset: i32,
+}
+
+impl Packet for ChatAck {
+    const ID: i32 = serverbound::CHAT_ACK;
+}
+
+impl Decode for ChatAck {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { offset: r.read_varint()? })
+    }
+}
+
+/// A player's chat session: the key their game signs with, until when it holds, and the
+/// account service's signature saying the key is theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSession {
+    pub id: Uuid,
+    pub expires_millis: i64,
+    /// DER SubjectPublicKeyInfo.
+    pub key: Vec<u8>,
+    pub key_signature: Vec<u8>,
+}
+
+/// Serverbound, Play state, ID 0x0A (Chat Session Update).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSessionUpdate {
+    pub session: ChatSession,
+}
+
+impl Packet for ChatSessionUpdate {
+    const ID: i32 = serverbound::CHAT_SESSION_UPDATE;
+}
+
+impl Decode for ChatSessionUpdate {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.read_uuid()?;
+        let expires_millis = r.read_i64()?;
+        let mut bytes = |most: i32| -> Result<Vec<u8>> {
+            let long = r.read_varint()?;
+            if !(0..=most).contains(&long) {
+                return Err(crate::ProtocolError::StringTooLong { len: long.max(0) as usize, max: most as usize });
+            }
+            Ok(r.read_bytes(long as usize)?.to_vec())
+        };
+        let key = bytes(512)?;
+        let key_signature = bytes(4096)?;
+        Ok(Self { session: ChatSession { id, expires_millis, key, key_signature } })
+    }
+}
+
+/// Clientbound, Play state, ID 0x48 (Player Info Update) with the one action Initialize
+/// Chat: the chat sessions of players already in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerChatSessions {
+    pub players: Vec<(Uuid, ChatSession)>,
+}
+
+impl Packet for PlayerChatSessions {
+    const ID: i32 = 0x48;
+}
+
+impl Encode for PlayerChatSessions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(0b10);
+        out.write_varint(self.players.len() as i32);
+        for (uuid, session) in &self.players {
+            out.write_uuid(*uuid);
+            out.write_bool(true);
+            out.write_uuid(session.id);
+            out.write_i64(session.expires_millis);
+            out.write_varint(session.key.len() as i32);
+            out.write_bytes(&session.key);
+            out.write_varint(session.key_signature.len() as i32);
+            out.write_bytes(&session.key_signature);
+        }
+    }
+}
+
+/// A signature a game was sent before, by its place among those it keeps, or in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenSignature<'a> {
+    Kept(i32),
+    Full(&'a [u8]),
+}
+
+/// Clientbound, Play state, ID 0x43 (Player Chat): what a player said, as their game
+/// signed it. Each game it goes to is sent its own (`global_index` counts what that game has
+/// been sent, and `seen` is packed against what that game keeps).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerChat<'a> {
+    pub global_index: i32,
+    pub sender: Uuid,
+    /// The message's place in its sender's chain.
+    pub index: i32,
+    pub signature: &'a [u8],
+    pub text: &'a str,
+    pub timestamp_millis: i64,
+    pub salt: i64,
+    pub seen: Vec<SeenSignature<'a>>,
+    /// The chat type's number in the registry.
+    pub chat_type: i32,
+    /// The sender's name as it is shown (with `§` codes for a team's colours).
+    pub name: &'a str,
+    /// Whom it was said to, for the chat types that show it (a whisper, a team's message).
+    pub target: Option<&'a str>,
+}
+
+impl Packet for PlayerChat<'_> {
+    const ID: i32 = 0x43;
+}
+
+impl Encode for PlayerChat<'_> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.global_index);
+        out.write_uuid(self.sender);
+        out.write_varint(self.index);
+        out.write_bool(true);
+        out.write_bytes(self.signature);
+        out.write_string(self.text);
+        out.write_i64(self.timestamp_millis);
+        out.write_i64(self.salt);
+        out.write_varint(self.seen.len() as i32);
+        for seen in &self.seen {
+            match seen {
+                SeenSignature::Kept(place) => out.write_varint(place + 1),
+                SeenSignature::Full(signature) => {
+                    out.write_varint(0);
+                    out.write_bytes(signature);
+                }
+            }
+        }
+        out.write_bool(false); // nothing unsigned put in its place
+        out.write_varint(0); // nothing filtered out
+        out.write_varint(self.chat_type + 1);
+        let named = |out: &mut Vec<u8>, name: &str| {
+            if name.contains('\u{a7}') {
+                crate::text::write_styled_nbt(out, name);
+            } else {
+                crate::text::write_plain_nbt(out, name);
+            }
+        };
+        named(out, self.name);
+        out.write_bool(self.target.is_some());
+        if let Some(target) = self.target {
+            named(out, target);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x06 (Block Destruction): how far a block someone is digging
+/// has cracked, 0 to 9 (anything else takes the cracks away). `entity_id` is whose digging it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDestruction {
+    pub entity_id: i32,
+    pub pos: (i32, i32, i32),
+    pub stage: i8,
+}
+
+impl Packet for BlockDestruction {
+    const ID: i32 = 0x06;
+}
+
+impl Encode for BlockDestruction {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_u8(self.stage as u8);
+    }
+}
+
+/// Clientbound, Play state, ID 0x7E (Tab List): the lines above and below the list of
+/// players, with `§` codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabList {
+    pub header: String,
+    pub footer: String,
+}
+
+impl Packet for TabList {
+    const ID: i32 = 0x7E;
+}
+
+impl Encode for TabList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.header);
+        text::write_styled_nbt(out, &self.footer);
+    }
+}
+
+/// Clientbound, Play state, ID 0x90 (Show Dialog): one of the screens the game knows by
+/// number, or one written out in full (as network NBT).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShowDialog {
+    pub known: Option<i32>,
+    pub written: Vec<u8>,
+}
+
+impl Packet for ShowDialog {
+    const ID: i32 = 0x90;
+}
+
+impl Encode for ShowDialog {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self.known {
+            Some(id) => out.write_varint(id + 1),
+            None => {
+                out.write_varint(0);
+                out.extend_from_slice(&self.written);
+            }
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x8F (Clear Dialog): the screen is taken away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearDialog;
+
+impl Packet for ClearDialog {
+    const ID: i32 = 0x8F;
+}
+
+impl Encode for ClearDialog {
+    fn encode(&self, _out: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Play state, ID 0x85 (Transfer): the game is to join another server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    pub host: String,
+    pub port: i32,
+}
+
+impl Packet for Transfer {
+    const ID: i32 = 0x85;
+}
+
+impl Encode for Transfer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.host);
+        out.write_varint(self.port);
+        // (Properties sent along to the server they go to: none.)
+        out.write_varint(0);
+    }
+}
+
+/// Serverbound, Play state, ID 0x35 (Set Beacon): the Done button of a beacon's window, with
+/// the two powers chosen (their numbers among the effects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBeacon {
+    pub primary: Option<i32>,
+    pub secondary: Option<i32>,
+}
+
+impl Packet for SetBeacon {
+    const ID: i32 = serverbound::SET_BEACON;
+}
+
+impl Decode for SetBeacon {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut one = || -> Result<Option<i32>> { Ok(if r.read_bool()? { Some(r.read_varint()?) } else { None }) };
+        Ok(Self { primary: one()?, secondary: one()? })
+    }
+}
+
 /// Serverbound, Play state, ID 0x38 (Set Command Minecart): the screen of a minecart with a command block was closed with Done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetCommandMinecart {
@@ -4085,7 +4529,14 @@ impl Decode for TestInstanceBlockAction {
         let (pos, action) = (unpack_position(r.read_i64()?), r.read_varint()?);
         let test = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
         let size = (r.read_varint()?, r.read_varint()?, r.read_varint()?);
-        Ok(Self { pos, action, test, size, rotation: r.read_varint()?, ignore_entities: r.read_bool()?, status: r.read_varint()? })
+        let rotation = r.read_varint()?;
+        let ignore_entities = r.read_bool()?;
+        let status = r.read_varint()?;
+        // The client's own error text, if it has one, comes last and is not
+        // used: the server knows its own. Discard it rather than refuse the
+        // packet for carrying it.
+        let _error = if r.read_bool()? { Some(r.read_string(32767)?) } else { None };
+        Ok(Self { pos, action, test, size, rotation, ignore_entities, status })
     }
 }
 
@@ -4126,8 +4577,11 @@ impl Packet for SetGameRule {
 
 impl Decode for SetGameRule {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let count = r.read_varint()?.max(0);
-        let mut rules = Vec::new();
+        let count = r.read_varint()?;
+        if !(0..=1024).contains(&count) {
+            return Err(ProtocolError::InvalidValue { what: "game rules", value: count });
+        }
+        let mut rules = Vec::with_capacity(count as usize);
         for _ in 0..count {
             rules.push((r.read_string(32767)?, r.read_string(32767)?));
         }

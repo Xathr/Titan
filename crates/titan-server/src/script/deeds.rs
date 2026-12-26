@@ -346,7 +346,11 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
     let known = |name: &str| crate::effects::effect_id(bare(name)).ok_or_else(|| format!("! No effect called {name}"));
     match word(r, "give or clear")? {
         "give" => {
-            let who = players(src, r)?;
+            // Players and creatures alike.
+            let who: Vec<Being> = beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect();
+            if who.is_empty() {
+                return Err("! Nothing there can be given an effect".to_owned());
+            }
             let id = known(word(r, "The effect")?)?;
             let ticks = if take(r, "infinite") { -1 } else {
                 let seconds: i32 = maybe(r, "The seconds", 30)?;
@@ -354,15 +358,26 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             };
             let level: u8 = maybe(r, "The level", 1)?;
             for b in &who {
-                src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks });
+                let effect = crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks };
+                match b.who {
+                    Who::Player => {
+                        src.shared.players.give_effect(b.uuid, effect);
+                    }
+                    _ => src.shared.dimension(b.dim).mobs.give_effect(&src.shared.dimension(b.dim), b.id, effect),
+                }
             }
             Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], level.max(1), whom(&who))))
         }
         "clear" => {
-            let who = if done(r) { vec![src.me()?.clone()] } else { players(src, r)? };
+            let who: Vec<Being> = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect() };
             let id = if done(r) { 255 } else { known(word(r, "The effect")?)? };
             for b in &who {
-                src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                match b.who {
+                    Who::Player => {
+                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                    }
+                    _ => src.shared.dimension(b.dim).mobs.clear_effects(b.id, (id != 255).then_some(id)),
+                }
             }
             Ok(count(&who, format!("Took effects away from {}", whom(&who))))
         }
@@ -592,6 +607,42 @@ pub fn stop_sound(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok(count(&who, name.map_or_else(|| "Stopped sounds".to_owned(), |n| format!("Stopped sound '{n}'"))))
 }
 
+/// `/dialog show <targets> <dialog>` and `/dialog clear <targets>`: one of the game's own
+/// screens (or a pack's, or one written out in full) put before players, or taken away.
+pub fn dialog(src: &Source, r: &mut Reader<'_>) -> Deed {
+    use titan_protocol::packets::play::{ClearDialog, ShowDialog};
+    let what = word(r, "show or clear")?;
+    let who = players(src, r)?;
+    let said = |one: &str, many: &str| if let [only] = &who[..] { format!("{one} {}", only.name) } else { format!("{many} {} players", who.len()) };
+    match what {
+        "show" => {
+            r.space();
+            let text = r.rest().trim();
+            // Written out in full, or one there is by name.
+            let dialog = if text.starts_with('{') {
+                let tag = super::snbt::parse(text).map_err(|e| format!("! {e}"))?;
+                ShowDialog { known: None, written: crate::nbt::write_network(&tag) }
+            } else {
+                let name = bare(text);
+                let id = crate::config_data::registry_entry_id("dialog", name).ok_or_else(|| format!("! There is no dialog called {text}"))?;
+                ShowDialog { known: Some(id), written: Vec::new() }
+            };
+            for b in &who {
+                src.shared.players.send_to(b.id, frame(&dialog));
+            }
+            Ok(count(&who, said("Displayed dialog to", "Displayed dialog to")))
+        }
+        "clear" => {
+            end(r)?;
+            for b in &who {
+                src.shared.players.send_to(b.id, frame(&ClearDialog));
+            }
+            Ok(count(&who, said("Cleared dialog for", "Cleared dialog for")))
+        }
+        other => Err(format!("! {other}? Use show or clear")),
+    }
+}
+
 /// `/swing [targets] [mainhand|offhand]`.
 pub fn swing(src: &Source, r: &mut Reader<'_>) -> Deed {
     let who = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)? };
@@ -704,7 +755,12 @@ pub fn say(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     }
     let line = if used == "me" { format!("* {} {said}", src.name) } else { format!("[{}] {said}", src.name) };
     tracing::info!("{line}");
-    src.shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChat::new(line)));
+    let plain = frame(&titan_protocol::packets::play::SystemChat::new(line));
+    // Signed by the game, and nothing in it changed: it goes on signed.
+    match crate::signed::carried(text, &src.name, if used == "me" { "emote_command" } else { "say_command" }, None).filter(|_| said == text) {
+        Some(signed) => src.shared.players.broadcast_signed(plain, signed),
+        None => src.shared.players.broadcast_everywhere(plain),
+    }
     Ok((1, String::new()))
 }
 
@@ -917,6 +973,14 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
     if bare(kind) == "lightning_bolt" {
         crate::weather::strike(&src.shared, at, false);
         return Ok((1, "Summoned new Lightning Bolt".to_owned()));
+    }
+    // The dragon is the end's fight, not a creature: summoning it starts that
+    // fight, in the end only (as the egg does).
+    if bare(kind) == "ender_dragon" {
+        if !src.shared.fight.summon(&src.shared) {
+            return Err("! The ender dragon could not be summoned here".to_owned());
+        }
+        return Ok((1, "Summoned new Ender Dragon".to_owned()));
     }
     match make(src, kind, at, nbt.as_ref()) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),

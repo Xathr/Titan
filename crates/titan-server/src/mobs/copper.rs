@@ -10,8 +10,8 @@ use super::*;
 const WEATHER_STATE: u8 = 16;
 const DOING: u8 = 17;
 /// The game's numbers for these two kinds of data.
-const DOING_TYPE: i32 = 38;
-const WEATHER_TYPE: i32 = 39;
+const DOING_TYPE: i32 = 37;
+const WEATHER_TYPE: i32 = 38;
 /// Ticks it stands at a chest.
 const AT_CHEST: u16 = 60;
 /// The slot of the flower on its head, which is the saddle's.

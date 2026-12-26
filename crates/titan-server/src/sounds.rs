@@ -9,6 +9,11 @@ pub fn id(name: &str) -> Option<i32> {
     IDS.get_or_init(|| include_str!("../data/sounds.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect()).get(name).copied()
 }
 
+/// Every sound's name.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    include_str!("../data/sounds.txt").lines()
+}
+
 /// The name of a sound, by its number.
 pub fn name(id: i32) -> Option<&'static str> {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();

@@ -12,6 +12,9 @@ const IDLE_GAP: Duration = Duration::from_secs(2);
 pub struct Stats {
     started: Instant,
     ticks: Mutex<VecDeque<(Instant, Duration)>>,
+    /// The slowest part of the last tick that ran over budget, as the tick
+    /// named it ("" if no tick has run over budget yet).
+    slowest: std::sync::Mutex<(&'static str, std::time::Duration)>,
 }
 
 /// Average, shortest and longest tick, in milliseconds.
@@ -24,7 +27,17 @@ pub struct TickTimes {
 
 impl Stats {
     pub fn new() -> Self {
-        Self { started: Instant::now(), ticks: Mutex::new(VecDeque::new()) }
+        Self { started: Instant::now(), ticks: Mutex::new(VecDeque::new()), slowest: std::sync::Mutex::new(("", std::time::Duration::ZERO)) }
+    }
+
+    /// A tick that ran over budget: remember which part held it up.
+    pub fn over_budget(&self, part: &'static str, took: std::time::Duration) {
+        *self.slowest.lock().unwrap_or_else(|e| e.into_inner()) = (part, took);
+    }
+
+    /// Which part held up the last over-budget tick, and by how much.
+    pub fn slowest_phase(&self) -> (&'static str, std::time::Duration) {
+        *self.slowest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Notes a finished tick that began at `start` and took `took`.

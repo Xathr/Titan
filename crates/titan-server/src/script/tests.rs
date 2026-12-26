@@ -634,7 +634,7 @@ fn commands_packets_for_the_game_to_read() {
         hex(&p::NamedSound { name: "a:b".to_owned(), source: 4, pos: (1.5, 2.0, -3.0), volume: 1.0, pitch: 0.5 }),
         hex(&p::SetCamera { entity_id: 300 }),
         hex(&shared.world.biome_packet((3, -4))),
-        hex(&p::Commands { commands: crate::commands::tree_for(&shared, true) }),
+        hex(&p::Commands { commands: crate::commands::tree_for(&shared, 4) }),
         // (Its length comes first.)
         attributes[1..].iter().map(|b| format!("{b:02x}")).collect(),
     ];
@@ -725,4 +725,62 @@ fn paper_round_a_map_makes_one_that_shows_more() {
     grid[4] = map.clone();
     let id = crate::maps::id_of(&map.to_raw()).unwrap();
     assert!(crate::crafting::craft(&grid, 3, &shared.maps.full([id].into_iter())).is_none());
+}
+
+#[test]
+fn dialogs_are_shown_by_name_or_written_out_and_cleared() {
+    let shared = flat(None);
+    assert!(say(&shared, "dialog show @a server_links").is_err(), "nobody is here");
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    assert_eq!(say(&shared, "dialog show @a minecraft:server_links"), Ok(1));
+    assert_eq!(say(&shared, "dialog show Anna {type:\"minecraft:notice\",title:\"Hello\"}"), Ok(1));
+    assert!(say(&shared, "dialog show @a no_such_dialog").unwrap_err().contains("no dialog"));
+    assert!(say(&shared, "dialog show @a {type:").is_err());
+    assert_eq!(say(&shared, "dialog clear @a"), Ok(1));
+    assert!(say(&shared, "dialog dance @a").is_err());
+}
+
+#[test]
+fn effects_are_given_to_creatures_as_to_players() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    shared.mobs.summon(&shared, "cow", (3.5, -60.0, 3.5));
+    let cow = shared.mobs.state_ids_for_tests()[0];
+    let health = |shared: &crate::state::Shared| shared.mobs.seen_health(cow).unwrap();
+    let before = health(&shared);
+    // Instant damage takes six points from a cow at once; the player is counted too.
+    assert_eq!(say(&shared, "effect give @e[type=cow] instant_damage"), Ok(1));
+    assert!((before - health(&shared) - 6.0).abs() < 0.01, "{} then {}", before, health(&shared));
+    assert_eq!(say(&shared, "effect give @e speed 10 2"), Ok(2));
+    assert!(say(&shared, "effect give @e[type=cow] no_such_effect").is_err());
+}
+
+#[test]
+fn kick_takes_a_selector() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    player(&shared, "Bob", (3.5, -60.0, 0.5));
+    let ctx = crate::commands::Context { players: &shared.players, name: crate::commands::CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    let lines = crate::commands::run("kick @a[name=!Anna] off you go", &ctx);
+    assert!(lines.len() == 1 && lines[0].contains("Bob") && lines[0].contains("off you go"), "{lines:?}");
+    assert!(crate::commands::run("kick @a[name=Nobody]", &ctx)[0].contains("@a[name=Nobody]"));
+    assert_eq!(crate::commands::run("kick @a", &ctx).len(), 2);
+}
+
+#[test]
+fn locate_finds_points_of_interest() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    let ctx = crate::commands::Context { players: &shared.players, name: "Anna", world: &shared.world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    let run = |line: &str| crate::commands::run(line, &ctx).join(" ");
+    assert!(run("locate poi meeting").contains("Could not find"));
+    let blocks = shared.world.blocks();
+    shared.edit_block((20, -60, 5), blocks.state_of("bell").unwrap()).unwrap();
+    shared.edit_block((6, -60, 0), blocks.state_of("composter").unwrap()).unwrap();
+    assert!(run("locate poi meeting").contains("20 -60 5"), "{}", run("locate poi meeting"));
+    assert!(run("locate poi minecraft:farmer").contains("6 -60 0"));
+    // A tag takes whichever of its kinds is nearest.
+    assert!(run("locate poi #village").contains("6 -60 0"));
+    assert!(run("locate poi #acquirable_job_site").contains("6 -60 0"));
+    assert!(run("locate poi nonsense").contains("no point of interest"));
 }

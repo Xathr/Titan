@@ -14,8 +14,6 @@ use crate::players::{Players, frame};
 use crate::state::Shared;
 use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
-/// Ticks until a dropped item can be picked up.
-const PICKUP_DELAY: u32 = 10;
 /// How close a player has to be, sideways and up and down.
 const REACH_XZ: f64 = 1.425;
 const REACH_Y: (f64, f64) = (-0.75, 2.3);
@@ -195,6 +193,16 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// A block has come into `cell`, moving `dir`: what lies in the way goes with it.
+    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        for d in self.list().iter_mut() {
+            if let Some(to) = crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir) {
+                d.pos = to;
+                d.on_ground = false;
+            }
+        }
+    }
+
     /// Throws up what lies in a column of so many blocks, till it rises as fast as `most`.
     pub fn lift(&self, from: (i32, i32, i32), high: i32, most: f64, by: f64) {
         for d in self.list().iter_mut() {
@@ -250,7 +258,8 @@ impl Drops {
     pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
         let at = (pos.0 + self.toss() * 0.25, pos.1 + 0.25, pos.2 + self.toss() * 0.25);
         let vel = (self.toss() * 0.1, 0.2, self.toss() * 0.1);
-        self.spawn_moving(players, id, at, vel, stack, PICKUP_DELAY);
+        // Block drops are pickable at once; only what a player throws waits.
+        self.spawn_moving(players, id, at, vel, stack, 0);
     }
 
     /// Throws a stack from a player's hands the way they are looking.

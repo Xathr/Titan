@@ -27,6 +27,20 @@ struct Criterion {
     /// The recipes it asks for; any when empty.
     #[serde(default)]
     recipes: Vec<String>,
+    /// The blocks it asks for (names, or `#tags`), and what state they must be in.
+    #[serde(default)]
+    blocks: Vec<String>,
+    #[serde(default)]
+    state: BTreeMap<String, String>,
+    /// The loot tables it asks for.
+    #[serde(default)]
+    tables: Vec<String>,
+    /// The least a number may be (a beacon's levels).
+    #[serde(default)]
+    at_least: Option<f64>,
+    /// The effects they must all be under at once.
+    #[serde(default)]
+    effects: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -99,7 +113,7 @@ impl Advancement {
                 }),
                 _ => false,
             };
-            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, exact })
+            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), exact })
         }).collect();
         let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
         Self {
@@ -313,8 +327,15 @@ pub struct Event<'a> {
     pub variant: Option<&'a str>,
     /// The recipe learnt or made.
     pub recipe: Option<&'a str>,
-    /// What the player carries (for `inventory_changed`), or made something with.
+    /// What the player carries (for `inventory_changed`), or made something with; for
+    /// `effects_changed`, the effects they are under.
     pub inventory: &'a [&'a str],
+    /// The block it happened to, as it was then.
+    pub block: Option<(&'a crate::world::WorldBlocks, u16)>,
+    /// The loot table that filled something.
+    pub table: Option<&'a str>,
+    /// How much of something (a beacon's levels).
+    pub amount: Option<f64>,
 }
 
 /// Each player's met criteria: advancement, criterion, when (milliseconds).
@@ -362,6 +383,9 @@ impl Criterion {
             return false;
         }
         let any = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| matches(w, g)));
+        if trigger == "effects_changed" {
+            return !self.effects.is_empty() && self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
+        }
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
         }
@@ -373,8 +397,20 @@ impl Criterion {
             let mut left = e.inventory.to_vec();
             return self.items.iter().all(|group| left.iter().position(|have| group.iter().any(|w| matches(w, have))).map(|i| left.swap_remove(i)).is_some());
         }
+        if !self.blocks.is_empty() || !self.state.is_empty() {
+            let Some((blocks, state)) = e.block else { return false };
+            let name = blocks.name_of(state);
+            let named = self.blocks.is_empty() || self.blocks.iter().any(|w| w.strip_prefix('#').map_or(w == name, |tag| crate::script::packs::in_tag("block", tag, name)));
+            if !named || !self.state.iter().all(|(k, v)| blocks.property(state, k) == Some(v.as_str())) {
+                return false;
+            }
+        }
+        if !any(&self.tables, e.table) || self.at_least.is_some_and(|least| e.amount.is_none_or(|a| a < least)) {
+            return false;
+        }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
-        item_ok && any(&self.entities, e.entity) && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
+        let entity_ok = self.entities.is_empty() || e.entity.is_some_and(|g| self.entities.iter().any(|w| w.strip_prefix('#').map_or(w == g, |tag| crate::script::packs::in_tag("entity_type", tag, g))));
+        item_ok && entity_ok && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
     }
 }
 
@@ -787,6 +823,88 @@ mod tests {
         // Breeding a frog does count for that one.
         adv.trigger(p, "bred_animals", &kill("frog"));
         adv.with_player(p, |progress| assert!(progress["husbandry/bred_all_animals"].contains_key("minecraft:frog")));
+    }
+
+    #[test]
+    fn what_was_done_to_which_block_with_what_is_checked() {
+        let adv = Advancements::default();
+        let p = Uuid::from_u128(2);
+        let blocks = crate::world::WorldBlocks::load();
+        let has = |adv: &Advancements, id: &str| adv.with_player(p, |progress| progress.get(id).is_some_and(|met| !met.is_empty()));
+        let on = |spec: &str| blocks.parse_state(spec).unwrap();
+        // Planting: wheat counts, a stone does not.
+        adv.trigger(p, "placed_block", &Event { block: Some((&blocks, on("stone"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/plant_seed"));
+        adv.trigger(p, "placed_block", &Event { block: Some((&blocks, on("wheat"))), ..Default::default() });
+        assert!(has(&adv, "husbandry/plant_seed"));
+        // The state the block is in matters: a dried ghast only in water.
+        adv.trigger(p, "placed_block", &Event { block: Some((&blocks, on("dried_ghast[waterlogged=false]"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/place_dried_ghast_in_water"));
+        adv.trigger(p, "placed_block", &Event { block: Some((&blocks, on("dried_ghast[waterlogged=true]"))), ..Default::default() });
+        assert!(has(&adv, "husbandry/place_dried_ghast_in_water"));
+        // An item on a block: honeycomb on copper waxes it; a stick does nothing; a sign is any sign.
+        let used = |item: &'static str, spec: &str| Event { item: Some(item), block: Some((&blocks, on(spec))), ..Default::default() };
+        adv.trigger(p, "item_used_on_block", &used("stick", "copper_block"));
+        adv.trigger(p, "item_used_on_block", &used("honeycomb", "stone"));
+        assert!(!has(&adv, "husbandry/wax_on"));
+        adv.trigger(p, "item_used_on_block", &used("honeycomb", "copper_block"));
+        assert!(has(&adv, "husbandry/wax_on") && !has(&adv, "husbandry/wax_off"));
+        adv.trigger(p, "item_used_on_block", &used("iron_axe", "waxed_copper_block"));
+        adv.trigger(p, "item_used_on_block", &used("glow_ink_sac", "birch_wall_sign"));
+        adv.trigger(p, "item_used_on_block", &used("glowstone", "respawn_anchor[charges=3]"));
+        assert!(has(&adv, "husbandry/wax_off") && has(&adv, "husbandry/make_a_sign_glow") && !has(&adv, "nether/charge_respawn_anchor"));
+        adv.trigger(p, "item_used_on_block", &used("glowstone", "respawn_anchor[charges=4]"));
+        assert!(has(&adv, "nether/charge_respawn_anchor"));
+        // Loot by its table, and a beacon by its levels.
+        adv.trigger(p, "player_generates_container_loot", &Event { table: Some("chests/simple_dungeon"), ..Default::default() });
+        assert!(!has(&adv, "nether/loot_bastion"));
+        adv.trigger(p, "player_generates_container_loot", &Event { table: Some("chests/bastion_treasure"), ..Default::default() });
+        adv.trigger(p, "player_generates_container_loot", &Event { table: Some("archaeology/desert_well"), ..Default::default() });
+        assert!(has(&adv, "nether/loot_bastion") && has(&adv, "adventure/salvage_sherd"));
+        adv.trigger(p, "construct_beacon", &Event { amount: Some(0.0), ..Default::default() });
+        assert!(!has(&adv, "nether/create_beacon"));
+        adv.trigger(p, "construct_beacon", &Event { amount: Some(2.0), ..Default::default() });
+        assert!(has(&adv, "nether/create_beacon") && !has(&adv, "nether/create_full_beacon"));
+        adv.trigger(p, "construct_beacon", &Event { amount: Some(4.0), ..Default::default() });
+        assert!(has(&adv, "nether/create_full_beacon"));
+        // An arrow that hits, by its kind (any arrow, by the tag); the rest by what they are.
+        adv.trigger(p, "player_hurt_entity", &Event { entity: Some("trident"), ..Default::default() });
+        assert!(has(&adv, "adventure/throw_trident") && !has(&adv, "adventure/shoot_arrow"));
+        adv.trigger(p, "player_hurt_entity", &Event { entity: Some("spectral_arrow"), ..Default::default() });
+        assert!(has(&adv, "adventure/shoot_arrow"));
+        for (trigger, e, id) in [
+            ("enchanted_item", Event::default(), "story/enchant_item"),
+            ("brewed_potion", Event::default(), "nether/brew_potion"),
+            ("fishing_rod_hooked", Event { item: Some("salmon"), ..Default::default() }, "husbandry/fishy_business"),
+            ("filled_bucket", Event { item: Some("axolotl_bucket"), ..Default::default() }, "husbandry/axolotl_in_a_bucket"),
+            ("shot_crossbow", Event { item: Some("crossbow"), ..Default::default() }, "adventure/ol_betsy"),
+            ("player_interacted_with_entity", Event { item: Some("brush"), entity: Some("armadillo"), ..Default::default() }, "adventure/brush_armadillo"),
+            ("player_interacted_with_entity", Event { item: Some("lead"), entity: Some("frog"), variant: Some("warm"), ..Default::default() }, "husbandry/leash_all_frog_variants"),
+        ] {
+            assert!(!has(&adv, id), "{id} before");
+            adv.trigger(p, trigger, &e);
+            assert!(has(&adv, id), "{id}");
+        }
+        // Every potion's effect at once, and not one short of it.
+        let potions = ["fire_resistance", "freezing", "infested", "invisibility", "jump_boost", "night_vision", "oozing", "poison", "regeneration", "resistance", "slow_falling", "slowness", "speed", "strength", "water_breathing", "weakness", "weaving", "wind_charged"];
+        adv.trigger(p, "effects_changed", &Event::default());
+        adv.trigger(p, "effects_changed", &Event { inventory: &potions[1..], ..Default::default() });
+        assert!(!has(&adv, "nether/all_potions"));
+        adv.trigger(p, "effects_changed", &Event { inventory: &potions, ..Default::default() });
+        assert!(has(&adv, "nether/all_potions") && !has(&adv, "nether/all_effects"));
+        // Those that go by how far or how much.
+        for (trigger, short, enough, id) in [("target_hit", 14.0, 15.0, "adventure/bullseye"), ("levitation", 49.0, 50.0, "end/levitate"), ("nether_travel", 6999.0, 7000.0, "nether/fast_travel"), ("fall_from_height", 300.0, 379.0, "adventure/fall_from_world_height")] {
+            adv.trigger(p, trigger, &Event { amount: Some(short), ..Default::default() });
+            assert!(!has(&adv, id), "{id} too soon");
+            adv.trigger(p, trigger, &Event { amount: Some(enough), ..Default::default() });
+            assert!(has(&adv, id), "{id}");
+        }
+        adv.trigger(p, "entity_hurt_player", &Event::default());
+        adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
+        assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
+        // What the server cannot tell is never granted by itself.
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
+        assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));
     }
 
     #[test]

@@ -277,9 +277,64 @@ pub fn setworldspawn(words: &[&str], ctx: &Context<'_>) -> Result<String, String
 /// `/locate <structure>`: the nearest of a kind of structure (a village, a
 /// stronghold...). Finding one far off takes a moment, so it is looked for
 /// away from the game and the answer comes when it is found.
+/// The blocks that are a point of interest of a kind (a villager's workplace, a bed, a bell...).
+fn poi_blocks(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "armorer" => &["blast_furnace"],
+        "bee_nest" => &["bee_nest"],
+        "beehive" => &["beehive"],
+        "butcher" => &["smoker"],
+        "cartographer" => &["cartography_table"],
+        "cleric" => &["brewing_stand"],
+        "farmer" => &["composter"],
+        "fisherman" => &["barrel"],
+        "fletcher" => &["fletching_table"],
+        "home" => &["_bed"],
+        "leatherworker" => &["cauldron", "water_cauldron", "lava_cauldron", "powder_snow_cauldron"],
+        "librarian" => &["lectern"],
+        "lightning_rod" => &["lightning_rod"],
+        "lodestone" => &["lodestone"],
+        "mason" => &["stonecutter"],
+        "meeting" => &["bell"],
+        "nether_portal" => &["nether_portal"],
+        "shepherd" => &["loom"],
+        "toolsmith" => &["smithing_table"],
+        "weaponsmith" => &["grindstone"],
+        _ => return None,
+    })
+}
+
+/// `/locate poi <kind|#tag>`: the nearest such block in the land that is in memory, within 256 blocks.
+fn locate_poi(shared: &crate::state::Shared, wanted: &str, from: (f64, f64, f64)) -> Result<String, String> {
+    const JOBS: [&str; 13] = ["armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "shepherd", "toolsmith", "weaponsmith"];
+    let name = bare(wanted);
+    let kinds: Vec<&str> = match name {
+        "" => return Err("! Usage: /locate poi <kind>, e.g. /locate poi meeting or /locate poi #village".to_owned()),
+        "#acquirable_job_site" => JOBS.to_vec(),
+        "#bee_home" => vec!["bee_nest", "beehive"],
+        "#village" => JOBS.iter().copied().chain(["home", "meeting"]).collect(),
+        one => vec![one],
+    };
+    let mut blocks: Vec<&str> = Vec::new();
+    for kind in &kinds {
+        blocks.extend(poi_blocks(kind).ok_or_else(|| format!("! There is no point of interest called {name}"))?);
+    }
+    let is = |block: &str| blocks.iter().any(|b| if b.starts_with('_') { block.ends_with(b) } else { block == *b });
+    let chunks = shared.world.residents(&shared.world.chunks_near(&[from], 16));
+    let far = |p: &(i32, i32, i32)| (f64::from(p.0) + 0.5 - from.0).hypot(f64::from(p.2) + 0.5 - from.2);
+    let nearest = chunks.iter().flat_map(|(cx, cz)| shared.world.find_in_chunk(*cx, *cz, is)).min_by(|a, b| far(a).total_cmp(&far(b)));
+    match nearest {
+        Some(at) => Ok(format!("The nearest §f{name}§r is at §a{} {} {}§r ({} blocks away)", at.0, at.1, at.2, far(&at).round())),
+        None => Err(format!("! Could not find a {name} within reasonable distance")),
+    }
+}
+
 pub fn locate(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     let shared = server(ctx)?;
     let mut name = words.get(1).map(|n| bare(n)).unwrap_or("");
+    if name == "poi" {
+        return locate_poi(shared, words.get(2).copied().unwrap_or(""), ctx.position);
+    }
     let biome = name == "biome";
     if matches!(name, "structure" | "biome") {
         name = words.get(2).map(|n| bare(n)).unwrap_or("");

@@ -93,6 +93,7 @@ pub struct Shared {
     pub loose: crate::support::Loose,
     /// Game tests under way.
     pub trials: crate::trials::Trials,
+    pub conduits: crate::conduit::Conduits,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub hoppers: crate::hopper::Hoppers,
@@ -145,6 +146,8 @@ pub struct Shared {
     pub skies: Arc<crate::weather::Skies>,
     next_entity_id: Arc<AtomicI32>,
     pub stats: Arc<crate::stats::Stats>,
+    /// The address the server is published on, once `/publish` names it.
+    pub published: std::sync::Mutex<Option<std::net::SocketAddr>>,
     /// Present when `online_mode` is on.
     #[cfg(feature = "online")]
     pub auth: Option<crate::online::Authenticator>,
@@ -181,14 +184,18 @@ impl Shared {
     pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         crate::genstore::set_limit_mb(config.generated_cache_mb);
-        let biome = registry_entry_id("worldgen/biome", "plains").expect("plains biome exists");
+        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
+        // A single-biome world is flat in the biome it names.
+        let biome = match &kind {
+            crate::terrain::Kind::SingleBiome(name) => registry_entry_id("worldgen/biome", name).unwrap_or_else(|| registry_entry_id("worldgen/biome", "plains").expect("plains biome exists")),
+            _ => registry_entry_id("worldgen/biome", "plains").expect("plains biome exists"),
+        };
         let overworld_type =
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
         let nether_type = registry_entry_id("dimension_type", "the_nether").expect("nether dimension exists");
         let end_type = registry_entry_id("dimension_type", "the_end").expect("end dimension exists");
-        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
         let seed = match config.seed {
             0 => random_seed(),
             fixed => fixed as u64,
@@ -237,6 +244,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
             trials: Default::default(),
+            conduits: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -323,6 +331,7 @@ impl Shared {
             primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
+            published: Default::default(),
             next_entity_id: next_id.clone(),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
@@ -373,6 +382,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
             trials: Default::default(),
+            conduits: Default::default(),
             writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
@@ -454,6 +464,7 @@ impl Shared {
             primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
+            published: Default::default(),
             next_entity_id: self.next_entity_id.clone(),
             plugins: self.plugins.clone(),
             border: self.border.clone(),
@@ -578,6 +589,8 @@ impl Shared {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, state);
+            crate::conduit::placed(self, pos, state);
+            self.redstone.vibration_at(self, pos, old, state);
         }
         changed.len()
     }
@@ -730,7 +743,9 @@ impl Shared {
         if changed {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            self.redstone.vibration_at(self, pos, old, state);
             crate::support::changed(self, pos, state);
+            crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
             crate::nature::changing::changed(self, pos, old, state);

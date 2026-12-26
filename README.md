@@ -4,7 +4,7 @@
 
 A Minecraft Java Edition server written from scratch in Rust. It runs
 Minecraft 26.4.1 (protocol 779) and tries to use as little memory and CPU as
-possible. When nobody's online it sits at around 15 MB of RAM and does
+possible. When nobody's online it sits at under 30 MB of RAM and does
 basically nothing.
 
 <p align="center">
@@ -171,6 +171,11 @@ cargo clippy --workspace --all-targets
 
 What changed in each release is in the [changelog](docs/CHANGELOG.md), and
 how the branches work is in [docs/BRANCHING.md](docs/BRANCHING.md).
+
+## Bugs and contributing
+
+Found something that doesn't work like the game? [Open an issue](https://github.com/Xathr/Titan/issues/new/choose).
+Want to change something yourself? [CONTRIBUTING.md](CONTRIBUTING.md) has what you need.
 
 ## License
 

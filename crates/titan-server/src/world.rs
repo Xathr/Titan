@@ -287,6 +287,17 @@ fn block_index(x: i32, y: i32, z: i32) -> usize {
     (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
 
+thread_local! {
+    /// How many chunks this thread has had to make to answer a question about a block.
+    static MADE_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many chunks the calling thread has made so far (the tick says so when it runs late:
+/// making one takes about as long as a whole tick).
+pub fn made_on_this_thread() -> u32 {
+    MADE_HERE.with(|n| n.get())
+}
+
 /// The state of the unedited superflat at height `y`.
 #[cfg(test)]
 fn flat_state(y: i32) -> u16 {
@@ -811,7 +822,7 @@ impl World {
             match found {
                 Ok(found) => {
                     let mut chunks = self.write();
-                    for (key, sections) in found {
+                    for (key, sections, _) in found {
                         // a chunk already in memory is newer than the file
                         chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
                     }
@@ -941,6 +952,7 @@ impl World {
         if let Some(found) = self.made_before(key, true) {
             return found;
         }
+        MADE_HERE.with(|n| n.set(n.get() + 1));
         let made = Arc::new(self.generator.chunk(key.0, key.1));
         if let Some(store) = &self.gen_store {
             store.put(key, &made);
@@ -1078,6 +1090,64 @@ impl World {
             *t = tick;
             sections[section].get(index)
         })
+    }
+
+    /// The blocks of a box, layer by layer from the bottom, each layer row by row from the
+    /// north and each row from the west: what [`block_at_resident`](Self::block_at_resident)
+    /// gives for each, but with one look at each chunk instead of one for every block.
+    /// (Looking a few thousand blocks over one at a time is what made villagers' searches slow.)
+    pub fn box_resident(&self, lo: (i32, i32, i32), hi: (i32, i32, i32)) -> Vec<Option<u16>> {
+        let (wide, deep, tall) = ((hi.0 - lo.0 + 1).max(0) as usize, (hi.2 - lo.2 + 1).max(0) as usize, (hi.1 - lo.1 + 1).max(0) as usize);
+        let mut out = vec![None; wide * deep * tall];
+        for cx in lo.0 >> 4..=hi.0 >> 4 {
+            for cz in lo.2 >> 4..=hi.2 >> 4 {
+                let (x0, x1, z0, z1) = (lo.0.max(cx * 16), hi.0.min(cx * 16 + 15), lo.2.max(cz * 16), hi.2.min(cz * 16 + 15));
+                let mut fill = |sections: &[Section]| {
+                    for y in lo.1..=hi.1 {
+                        if !Self::in_bounds(x0, y, z0) {
+                            continue;
+                        }
+                        let section = &sections[((y - low_y()) >> 4) as usize];
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                out[((y - lo.1) as usize * deep + (z - lo.2) as usize) * wide + (x - lo.0) as usize] = Some(section.get(block_index(x, y, z)));
+                            }
+                        }
+                    }
+                };
+                let key = (cx, cz);
+                if let Some(chunk) = self.read().get(&key) {
+                    fill(&chunk.sections);
+                    continue;
+                }
+                if !self.region_in_memory(key) {
+                    continue;
+                }
+                if let Some(flat) = &self.flat_sections {
+                    fill(flat);
+                    continue;
+                }
+                if !self.generator.kind().is_generated() {
+                    // (Worlds made no other way are asked block by block.)
+                    for y in lo.1..=hi.1 {
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                out[((y - lo.1) as usize * deep + (z - lo.2) as usize) * wide + (x - lo.0) as usize] = self.block_at_resident(x, y, z);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.tick += 1;
+                let tick = cache.tick;
+                if let Some((t, sections)) = cache.sections.get_mut(&key) {
+                    *t = tick;
+                    fill(sections);
+                }
+            }
+        }
+        out
     }
 
     /// Whether the game's trees can be made here.
@@ -1316,7 +1386,8 @@ impl World {
                 let ground = self.made_before(key, false);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key)));
+                let pois = copied.as_ref().map(|sections| self.pois_of(key, sections));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key), pois.as_deref().unwrap_or(&[])));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1368,6 +1439,27 @@ impl World {
             }
         }
         first_error.map_or(Ok(stats), Err)
+    }
+
+    /// The points of interest of a chunk, as the game saves them with it:
+    /// bells, beds, workstations and the like, chunk-relative. Beds count by
+    /// their head half only (the one whose `part` is not `foot`).
+    fn pois_of(&self, key: (i32, i32), sections: &[crate::section::Section]) -> Vec<(String, (i32, i32, i32))> {
+        let mut out = Vec::new();
+        for (i, section) in sections.iter().enumerate() {
+            let base_y = low_y() + i as i32 * 16;
+            for index in 0..crate::section::SECTION_VOLUME {
+                let state = section.get(index);
+                let name = self.blocks.name_of(state);
+                let Some(kind) = crate::anvil::poi_type(name) else { continue };
+                if name.ends_with("_bed") && self.blocks.property(state, "part") == Some("foot") {
+                    continue;
+                }
+                let (lx, lz) = ((index & 15) as i32, ((index >> 4) & 15) as i32);
+                out.push((kind.to_owned(), (key.0 * 16 + lx, base_y + (index >> 8) as i32, key.1 * 16 + lz)));
+            }
+        }
+        out
     }
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.
@@ -1484,7 +1576,9 @@ impl World {
         section.set(index, state);
         if let Some(living) = chunk.living.get_mut() {
             let many = &mut living[((y - low_y()) >> 4) as usize];
-            *many = *many + u16::from(lives(state)) - u16::from(lives(old));
+            // Saturating, so a count that ever drifts from the blocks cannot
+            // wrap (and panic in a debug build) on the next edit.
+            *many = many.saturating_add(u16::from(lives(state))).saturating_sub(u16::from(lives(old)));
         }
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
@@ -1577,8 +1671,7 @@ impl World {
         let mut kept = kept.into_iter();
         std::array::from_fn(|i| {
             kept.next().flatten().unwrap_or_else(|| {
-                let (bx, bz) = ((x + AROUND[i].0) * 16, (z + AROUND[i].1) * 16);
-                Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+                Near::Heights(Box::new(*self.generator.chunk_tops(x + AROUND[i].0, z + AROUND[i].1)))
             })
         })
     }

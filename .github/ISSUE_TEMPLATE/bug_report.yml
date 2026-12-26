@@ -1,0 +1,63 @@
+name: Bug report
+description: Something on a Titan server doesn't work, or doesn't work the way the game does.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. The more exact you are, the faster it gets fixed.
+        Titan aims to behave like the game's own server, so "vanilla does X, Titan does Y" is the most useful kind of report.
+  - type: input
+    id: version
+    attributes:
+      label: Titan version
+      description: Type `version` in the server console, or `/version` in game.
+      placeholder: v0.0.7-12.26
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Minecraft version you joined with
+      placeholder: "26.4.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Which program
+      options:
+        - Titan (the server)
+        - Titan Proxy
+        - Both / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: Step by step, from joining the server. Commands, items and coordinates help.
+      placeholder: |
+        1. /give @s ender_eye 12
+        2. Stand inside the ring and place a frame on each side...
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings that might matter
+      description: Lines from `titan.toml` you changed (world type, online mode, multiversion, plugins). Leave out passwords and secrets.
+      render: toml
+  - type: textarea
+    id: log
+    attributes:
+      label: Console output
+      description: The lines around the time it happened, or the crash message. Leave out players' addresses if you'd rather.
+      render: text

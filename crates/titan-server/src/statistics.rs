@@ -50,6 +50,7 @@ pub mod custom {
     pub const TRADED_WITH_VILLAGER: i32 = 38;
     pub const EAT_CAKE_SLICE: i32 = 39;
     pub const SLEEP_IN_BED: i32 = 60;
+    pub const SLEEP_IN_STRAW_BED: i32 = 61;
 }
 
 /// Each player's statistics: (kind, what) to how many.

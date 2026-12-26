@@ -62,6 +62,8 @@ pub struct Config {
     /// Set when the server is behind a proxy (Titan Proxy or Velocity): the
     /// secret both share. Players are then only taken through the proxy.
     pub forwarding_secret: String,
+    /// Whether a BungeeCord-style proxy stands in front and says who each player is.
+    pub bungeecord: bool,
     /// Only players listed in `whitelist.txt` may join.
     pub whitelist: bool,
     /// Whether players can hurt each other.
@@ -102,9 +104,42 @@ pub struct Config {
     pub public_commands: Vec<String>,
     /// Whether the commands players run are written to the console.
     pub log_commands: bool,
+    /// Whether what players say is passed on as their own games signed it.
+    pub signed_chat: bool,
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
+    /// The level of an operator whose line in `ops.txt` gives none (1 to 4).
+    pub op_permission_level: u8,
+    /// Minutes a player may do nothing before being kicked (0 = never).
+    pub player_idle_timeout: u32,
+    /// How many blocks round the world's spawn only operators may build in (0 = none).
+    pub spawn_protection: u32,
+    /// Whether a new world starts with a chest of tools and food by the spawn.
+    pub bonus_chest: bool,
+    /// Whether a player who dies may only watch from then on.
+    pub hardcore: bool,
+    /// How many chunks round each player the world lives in: plants grow, creatures spawn.
+    pub simulation_distance: u8,
+    /// Lines shown above and below the player list (Tab); `\n` starts a new line.
+    pub tab_header: String,
+    pub tab_footer: String,
+    /// A resource pack offered to everyone who joins: where to get it, its SHA-1, whether
+    /// those who refuse it are sent away, and what the offer says.
+    pub resource_pack: String,
+    pub resource_pack_sha1: String,
+    pub resource_pack_required: bool,
+    pub resource_pack_prompt: String,
+    /// The port of the remote console (0 = off) and its password.
+    pub rcon_port: u16,
+    pub rcon_password: String,
+    /// The port server lists ask for the players and settings on (0 = off).
+    pub query_port: u16,
+    /// Connection ids a handshake's host may carry (`<id>@<host>` or `?_id=<id>`);
+    /// when set, only those may join or see the server list. Empty = any.
+    pub allowed_connection_ids: Vec<String>,
+    /// Sent in the server list entry as `contact`, for those who want to reach you.
+    pub status_contact_details: String,
     /// Warn in the console when the server falls this many milliseconds behind
     /// (0 turns the warning off).
     pub slow_tick_warning_ms: u64,
@@ -148,6 +183,7 @@ impl Default for Config {
             compress_local: false,
             online_mode: true,
             forwarding_secret: String::new(),
+            bungeecord: false,
             whitelist: false,
             pvp: true,
             default_gamemode: "survival".to_owned(),
@@ -166,7 +202,25 @@ impl Default for Config {
             session_server: "https://sessionserver.mojang.com".to_owned(),
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
+            signed_chat: false,
             enforce_whitelist: true,
+            op_permission_level: 4,
+            player_idle_timeout: 0,
+            spawn_protection: 0,
+            bonus_chest: false,
+            hardcore: false,
+            simulation_distance: 10,
+            tab_header: String::new(),
+            tab_footer: String::new(),
+            resource_pack: String::new(),
+            resource_pack_sha1: String::new(),
+            resource_pack_required: false,
+            resource_pack_prompt: String::new(),
+            rcon_port: 0,
+            rcon_password: String::new(),
+            query_port: 0,
+            allowed_connection_ids: Vec::new(),
+            status_contact_details: String::new(),
             slow_tick_warning_ms: 2000,
             generated_cache_mb: 256,
             plugins: true,
@@ -270,6 +324,13 @@ online_mode = {online}
 # can ONLY join through the proxy. Leave empty for a server on its own.
 forwarding_secret = {forwarding_secret}
 
+# true = this server is behind BungeeCord, Waterfall or another proxy using
+# the old "legacy" forwarding: the proxy says who each player is and where
+# they come from. This way has no secret, so ANYONE who can reach this
+# server's port directly can pose as any player: close the port to everything
+# but the proxy. Prefer forwarding_secret above where the proxy offers it.
+bungeecord = {bungeecord}
+
 # true = only names listed in whitelist.txt may join (one per line).
 # Names in banned.txt can never join. Restart after editing either file.
 whitelist = {whitelist}
@@ -350,9 +411,78 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
+# true = chat is passed on as each player's own game signed it, so other
+# players' games show it as theirs and unaltered (and it can be reported, as
+# on the game's own server). false = chat goes out as plain messages from the
+# server. Players whose key the account service has not signed (an offline
+# server's, or an older game's) are heard either way, unsigned.
+signed_chat = {signed_chat}
+
 # true = turning the whitelist on with "/whitelist on" sends away players
 # who are online but not on it.
 enforce_whitelist = {enforce_whitelist}
+
+# What an operator may do when their line in ops.txt gives no level of its
+# own ("Name 2"): 2 = the game's commands, 3 = also kick, ban and make
+# operators, 4 = also stop the server and save. (1 does none of these.)
+op_permission_level = {op_permission_level}
+
+# Minutes a player may do nothing before they are kicked. 0 = never.
+player_idle_timeout = {player_idle_timeout}
+
+# How many blocks out from the world's spawn point only operators may place,
+# break and use blocks (the game's own server uses 16). 0 = no protection.
+# As in the game, it only applies once the server has an operator.
+spawn_protection = {spawn_protection}
+
+# true = when a NEW world is made, a chest with a few tools, some wood and
+# food stands by the spawn, with torches round it (the game's "bonus chest").
+# It does nothing for a world that already exists.
+bonus_chest = {bonus_chest}
+
+# true = hardcore: a player who dies cannot come back to life, and may only
+# watch as a spectator. Hearts are drawn the hardcore way. The game's own
+# hardcore worlds are also locked to difficulty = "hard"; set that yourself.
+hardcore = {hardcore}
+
+# How many chunks round each player the world is alive in: crops grow,
+# water flows on, creatures spawn. Chunks further off (out to view_distance)
+# are shown but stand still. Lower it to save CPU. 2 to 32.
+simulation_distance = {simulation_distance}
+
+# Text above and below the list of players shown while Tab is held. Colour
+# codes work, and \\n starts a new line. "" = nothing.
+tab_header = {tab_header}
+tab_footer = {tab_footer}
+
+# A resource pack offered to everyone who joins. resource_pack is the link
+# to its .zip ("" = none); resource_pack_sha1 is the SHA-1 of that file (40
+# letters and digits), so games need not download it twice.
+# resource_pack_required = true sends away players who refuse it, and
+# resource_pack_prompt is what the offer says ("" = the game's own words).
+resource_pack = {resource_pack}
+resource_pack_sha1 = {resource_pack_sha1}
+resource_pack_required = {resource_pack_required}
+resource_pack_prompt = {resource_pack_prompt}
+
+# The remote console (RCON), which hosting panels use to run commands.
+# rcon_port = 0 turns it off. It only starts with a password set, and
+# whoever has the password can do anything the console can: keep the port
+# closed to the internet.
+rcon_port = {rcon_port}
+rcon_password = {rcon_password}
+
+# The port server lists ask for players and settings on (the game's
+# "query"). 0 = off.
+query_port = {query_port}
+
+# Connection ids that may join: the id in a server address of the form
+# <id>@<host>, or in a ?_id=<id> property. Empty (the usual) lets everyone in.
+allowed_connection_ids = {allowed_connection_ids}
+
+# Sent in the server list entry as "contact", for those who want to reach you.
+# "" = nothing.
+status_contact_details = {status_contact_details}
 
 # Warn in the console ("Can't keep up!") when the server falls this many
 # milliseconds behind. 0 = never warn.
@@ -405,6 +535,8 @@ autosave_seconds = {autosave}
 #   "flat"         = an endless flat grass plain with nothing on it
 #   "superflat"    = the game's flat world: the same plain, with villages
 #                    and strongholds
+#   "debug"        = the game's debug world: one chunk showing every block
+#   "single_biome:plains" = flat land in one biome (any biome name)
 world_type = "{world_type}"
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -426,6 +558,7 @@ seed = {seed}
             compress_local = self.compress_local,
             online = self.online_mode,
             forwarding_secret = toml::Value::String(self.forwarding_secret.clone()),
+            bungeecord = self.bungeecord,
             whitelist = self.whitelist,
             pvp = self.pvp,
             default_gamemode = self.default_gamemode,
@@ -449,7 +582,25 @@ seed = {seed}
             gen_threads = self.generation_threads,
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
+            signed_chat = self.signed_chat,
             enforce_whitelist = self.enforce_whitelist,
+            op_permission_level = self.op_permission_level,
+            player_idle_timeout = self.player_idle_timeout,
+            spawn_protection = self.spawn_protection,
+            bonus_chest = self.bonus_chest,
+            hardcore = self.hardcore,
+            simulation_distance = self.simulation_distance,
+            tab_header = toml::Value::String(self.tab_header.clone()),
+            tab_footer = toml::Value::String(self.tab_footer.clone()),
+            resource_pack = toml::Value::String(self.resource_pack.clone()),
+            resource_pack_sha1 = toml::Value::String(self.resource_pack_sha1.clone()),
+            resource_pack_required = self.resource_pack_required,
+            resource_pack_prompt = toml::Value::String(self.resource_pack_prompt.clone()),
+            rcon_port = self.rcon_port,
+            rcon_password = toml::Value::String(self.rcon_password.clone()),
+            query_port = self.query_port,
+            allowed_connection_ids = toml::Value::Array(self.allowed_connection_ids.iter().cloned().map(toml::Value::String).collect()),
+            status_contact_details = toml::Value::String(self.status_contact_details.clone()),
             slow_tick = self.slow_tick_warning_ms,
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
@@ -489,7 +640,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\", \"flat\" or \"superflat\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\", \"flat\", \"superflat\", \"debug\", \"single_biome:<biome>\", \"flat_level_preset:<name>\" or \"world_preset:<name>\"".into()));
         }
         if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
             return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));
@@ -497,11 +648,20 @@ seed = {seed}
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));
         }
+        if !(2..=32).contains(&self.simulation_distance) {
+            return Err(ConfigError::Invalid("simulation_distance must be between 2 and 32".into()));
+        }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
         }
         if !matches!(self.old_combat.as_str(), "off" | "1.8_players" | "everyone") {
             return Err(ConfigError::Invalid("old_combat must be \"off\", \"1.8_players\" or \"everyone\"".into()));
+        }
+        if !(1..=4).contains(&self.op_permission_level) {
+            return Err(ConfigError::Invalid("op_permission_level must be from 1 to 4".into()));
+        }
+        if !self.resource_pack_sha1.is_empty() && (self.resource_pack_sha1.len() != 40 || !self.resource_pack_sha1.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(ConfigError::Invalid("resource_pack_sha1 must be 40 letters and digits, or empty".into()));
         }
         if self.default_game_mode().is_none() {
             return Err(ConfigError::Invalid("default_gamemode must be \"survival\", \"creative\", \"adventure\" or \"spectator\"".into()));

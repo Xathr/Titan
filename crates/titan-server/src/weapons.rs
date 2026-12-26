@@ -313,6 +313,7 @@ impl Weapons {
 
     fn fire_crossbow(&self, shared: &Shared, who: Uuid, key: u8, bow: &Stack, loaded: &[(Stack, bool)]) {
         let Some(me) = select::player_of(shared, who) else { return };
+        crate::advancements::award(shared, who, "shot_crossbow", &crate::advancements::Event { item: Some("crossbow"), ..Default::default() });
         shared.players.set_slot(who, key, bow.to_raw());
         let rockets = loaded.iter().any(|l| name_in(&l.0) == "firework_rocket");
         let power = if rockets { 1.6 } else { 3.15 };
@@ -541,6 +542,10 @@ mod tests {
     fn a_crossbow_loads_and_keeps_what_it_loaded() {
         let item = |n: &str| Stack::new(crate::drops::item_named(n).unwrap(), 1);
         let bow = crate::components::charge(&item("crossbow"), &[(item("arrow"), true), (item("arrow"), false)]);
+        // For the game's own code to read back (by hand): `TITAN_BOW_OUT=<file>`.
+        if let Ok(path) = std::env::var("TITAN_BOW_OUT") {
+            std::fs::write(path, bow.to_raw().iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap();
+        }
         let (loaded, empty) = crate::components::charged(&bow);
         assert_eq!(loaded.iter().map(|l| (l.0.item, l.1)).collect::<Vec<_>>(), [(item("arrow").item, true), (item("arrow").item, false)]);
         assert_eq!(empty, item("crossbow"));

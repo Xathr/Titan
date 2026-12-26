@@ -28,7 +28,8 @@ impl Packet for Handshake {
 impl Decode for Handshake {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let protocol_version = r.read_varint()?;
-        let server_address = r.read_string(255)?;
+        // (A BungeeCord-style proxy sends the player's address, id and skin along in it.)
+        let server_address = r.read_string(32767)?;
         let server_port = r.read_u16()?;
         let intent = match r.read_varint()? {
             1 => Intent::Status,

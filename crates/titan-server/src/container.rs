@@ -276,6 +276,7 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     if name.ends_with("shulker_box") && !lid_has_room(shared, pos) {
         return;
     }
+    crate::building::looted(shared, slot, pos);
     shared.world.fill_loot(shared, pos, slots);
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
@@ -338,7 +339,42 @@ pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name:
     }
     let title = title_at(shared, &[at], title);
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
+    if name == "beacon" {
+        show_beacon(shared, slot, id, at);
+    }
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
+}
+
+/// Tells an open beacon window how high its pyramid is and which powers it gives (each as
+/// its number and one, 0 for none).
+fn show_beacon(shared: &Shared, slot: &PlayerSlot<'_>, window: i32, at: Pos) {
+    // (Whoever looks into one that stands on its pyramid has built a beacon.)
+    crate::advancements::award(shared, slot.uuid(), "construct_beacon", &crate::advancements::Event { amount: Some(f64::from(crate::beacon::levels(shared, at))), ..Default::default() });
+    let (primary, secondary) = crate::beacon::chosen(shared, at);
+    let number = |p: Option<u8>| p.map_or(0, |p| i16::from(p) + 1);
+    for (property, value) in [crate::beacon::levels(shared, at) as i16, number(primary), number(secondary)].into_iter().enumerate() {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: property as i16, value }));
+    }
+}
+
+/// The Done button of a beacon's window: it gives these powers from now on, for the ingot or
+/// gem laid in it (`BeaconMenu.updateEffects`).
+pub fn set_beacon(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, chosen: &titan_protocol::packets::play::SetBeacon) {
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(window) = guard.as_mut() else { return };
+    let Kind::Bench { station: crate::station::Station::Beacon, at, .. } = window.kind else { return };
+    let power = |p: Option<i32>| p.and_then(|p| u8::try_from(p).ok());
+    let (primary, secondary) = (power(chosen.primary), power(chosen.secondary));
+    let paid = crate::container::item_of(&window.grid[0]).is_some();
+    let still = shared.world.block_at(at.0, at.1, at.2).is_some_and(|s| shared.world.blocks().name_of(s) == "beacon");
+    if !paid || !still || chosen.primary.is_some() != primary.is_some() || !crate::beacon::valid(primary, secondary, crate::beacon::levels(shared, at)) {
+        return;
+    }
+    crate::beacon::choose(shared, at, primary, secondary);
+    window.grid[0] = EMPTY.to_vec();
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: 0, stack: EMPTY.to_vec() }));
+    crate::sounds::play(shared, "block.beacon.power_select", sound_source::BLOCKS, (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5), 1.0, 1.0);
+    show_beacon(shared, slot, window.id, at);
 }
 
 /// `EnchantingTableBlock.isValidBookShelf`, counted: bookshelves two blocks
@@ -400,6 +436,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     }
     window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
     shared.statistics.one(slot.uuid(), "enchant_item");
+    crate::advancements::award(shared, slot.uuid(), "enchanted_item", &Default::default());
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
@@ -425,7 +462,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
-    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid(), slot.hero()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
@@ -472,7 +509,7 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     w.grid[0] = payments[0].to_raw();
     w.grid[1] = payments[1].to_raw();
     let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
-    menu.offers = trader.for_player(slot.uuid()).offers;
+    menu.offers = trader.for_player(slot.uuid(), slot.hero()).offers;
     menu.refresh_result();
     let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
     let at = player_stacks(slot);
@@ -904,6 +941,11 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             n if n.ends_with("shulker_box") => crate::menu::Rules::ShulkerBox,
             _ => crate::menu::Rules::Anything,
         };
+        // A potion taken out of a brewing stand is one they brewed.
+        let bottle = usize::try_from(click.slot).ok().filter(|i| *i < 3).and_then(|i| menu.slots.get(i)).and_then(|s| crate::drops::item_name(s.item));
+        if matches!(menu.rules, crate::menu::Rules::Brewing) && bottle.is_some_and(|n| n.ends_with("potion")) {
+            crate::advancements::award(shared, slot.uuid(), "brewed_potion", &Default::default());
+        }
     }
     // An anvil's name box, and whether the player can pay for its result.
     let level = crate::xp::level_of(slot.xp()) as i32;
@@ -1077,7 +1119,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
-            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid()))));
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid(), slot.hero()))));
         }
         let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
         // The villager gives the experience as orbs, by it.

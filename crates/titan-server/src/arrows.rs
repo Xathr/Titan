@@ -585,6 +585,9 @@ impl Arrow {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
             let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me), other: (self.owner != 0 && self.what.by.is_none()).then_some(self.owner) }) == Hurt::Yes;
             if hurt {
+                if let Some((who, _)) = self.what.by.filter(|by| shared.players.name_of_uuid(by.0).is_some()) {
+                    crate::advancements::award(shared, who, "player_hurt_entity", &crate::advancements::Event { entity: Some(self.kind.name()), ..Default::default() });
+                }
                 if self.lit > 0 {
                     shared.mobs.ignite(shared, body.id, 100);
                 }

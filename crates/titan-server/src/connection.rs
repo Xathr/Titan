@@ -9,8 +9,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
-    KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
+    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
+    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, SetCompression};
@@ -95,6 +95,18 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
+/// Whether a handshake host carries one of the allowed connection ids:
+/// `<id>@<host>`, or a `?_id=<id>` property in the query part.
+fn connection_id_allowed(allowed: &[String], host: &str) -> bool {
+    let id = match host.split_once('@') {
+        Some((id, _)) => Some(id),
+        None => host.split_once('?').and_then(|(_, query)| {
+            query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == "_id").map(|(_, v)| v))
+        }),
+    };
+    id.is_some_and(|id| allowed.iter().any(|a| a == id))
+}
+
 async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr, trusted: Option<Trusted>) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -106,6 +118,19 @@ where
     }
     let handshake: Handshake = first.decode()?;
     trace!(?handshake, "handshake");
+
+    // When connection ids are set, only those in the handshake's host may
+    // join or even see the server list (the game's allowed-connection-ids).
+    // A status ask is refused by silence, as in the game.
+    if !shared.config.allowed_connection_ids.is_empty()
+        && !connection_id_allowed(&shared.config.allowed_connection_ids, &handshake.server_address)
+    {
+        if matches!(handshake.intent, Intent::Status) {
+            return Ok(());
+        }
+        write_typed(w, &LoginDisconnect::plain(&crate::lang::tr("connection_id_not_allowed"))).await?;
+        return finish(r, w).await;
+    }
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
@@ -125,7 +150,7 @@ where
             StatusRequest::ID if !answered_status => {
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
-                let json = status_json(&shared.config, shared.players.online());
+                let json = status_json(&shared.config, shared.players.online(), &shared.players.sample(12));
                 write_typed(w, &StatusResponse { json }).await?;
             }
             PingRequest::ID => {
@@ -193,8 +218,22 @@ where
                 return finish(r, w).await;
             }
         },
+        None if shared.config.bungeecord => match crate::login::bungee(&handshake.server_address, &start.name) {
+            Some((ip, player)) => {
+                peer = SocketAddr::new(ip, peer.port());
+                Some(Some(player))
+            }
+            None => {
+                write_typed(w, &LoginDisconnect::plain("This server only takes players through its proxy.")).await?;
+                return finish(r, w).await;
+            }
+        },
         other => other,
     };
+    if let Some(reason) = crate::access::refusal_from(peer.ip()) {
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
     let (uuid, name, mut properties) = match handed_over {
         Some(profile) => {
             let p = profile.unwrap_or(crate::login::Verified { uuid: start.uuid, name: start.name.clone(), properties: Vec::new() });
@@ -257,6 +296,8 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
     if threshold >= 0 {
+        // (The login packet's options byte told the game; by now it is in the
+        // configuration state, where nothing more is asked about it.)
         w.enable(threshold);
         r.enable_compression(threshold);
     }
@@ -421,7 +462,13 @@ where
     let core = KnownPack::core(GAME_VERSION);
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
-    encode_typed(&mut out, &FeatureFlags { flags: vec!["minecraft:vanilla".to_owned()] })?;
+    let mut flags = vec!["minecraft:vanilla".to_owned()];
+    for flag in shared.script.packs().feature_flags.iter() {
+        if !flags.contains(flag) {
+            flags.push(flag.clone());
+        }
+    }
+    encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {
         let links = titan_protocol::packets::configuration::ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, report.clone())] };
@@ -438,10 +485,43 @@ where
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
     let data = &shared.config_data;
+    // The server's resource pack is offered once the registries are across, and the player
+    // goes on when their game has it, or has said no.
+    let pack = &shared.config.resource_pack;
+    let last: &[u8] = if pack.is_empty() { &finish_frame } else { &[] };
     if response.packs.contains(&core) {
-        write_all_vectored(w, &[&data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[&data.frames, last]).await.map_err(ProtocolError::from)?;
     } else {
-        write_all_vectored(w, &[data.full_registries(), data.tags(), &finish_frame]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.full_registries(), data.tags(), last]).await.map_err(ProtocolError::from)?;
+    }
+    if !pack.is_empty() {
+        use titan_protocol::packets::configuration::{ConfigDisconnect, ConfigKeepAlive, ResourcePackPush, ResourcePackResponse};
+        let config = &shared.config;
+        // (The same pack has the same id, so a game that has it does not fetch it again.)
+        let half = |start: u64| pack.bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
+        let id = u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let prompt = Some(config.resource_pack_prompt.clone()).filter(|p| !p.is_empty());
+        write_typed(w, &ResourcePackPush { id, url: pack.clone(), hash: config.resource_pack_sha1.to_lowercase(), required: config.resource_pack_required, prompt }).await?;
+        // A big pack takes a while to fetch: the game is kept from thinking the server gone.
+        let began = std::time::Instant::now();
+        let answer = loop {
+            match timeout(std::time::Duration::from_secs(10), expect(r, ResourcePackResponse::ID, &mut info)).await {
+                Ok(packet) => {
+                    let answer: ResourcePackResponse = packet?.decode()?;
+                    if !answer.under_way() {
+                        break answer;
+                    }
+                }
+                Err(_) if began.elapsed() > std::time::Duration::from_secs(600) => return Err(ConnectionError::TimedOut),
+                Err(_) => write_typed(w, &ConfigKeepAlive { id: began.elapsed().as_millis() as i64 }).await?,
+            }
+        };
+        if answer.action != 0 && config.resource_pack_required {
+            tracing::info!("§c! §f{}§r did not take the resource pack and was sent away", slot.name());
+            write_typed(w, &ConfigDisconnect { reason: "This server requires its resource pack.".to_owned() }).await?;
+            return Ok(());
+        }
+        w.write_all(&finish_frame).await.map_err(ProtocolError::from)?;
     }
 
     expect(r, FinishConfigurationAck::ID, &mut info).await?.decode::<FinishConfigurationAck>()?;

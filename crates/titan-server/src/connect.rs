@@ -53,7 +53,8 @@ fn joins(blocks: &WorldBlocks, me: Kind, other: Option<u16>) -> bool {
 }
 
 /// The state `state` should have given what is north, east, south and west of it.
-pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4]) -> u16 {
+/// `above` is the block over it, which a wall rises to meet.
+pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4], above: Option<u16>) -> u16 {
     let Some(def) = blocks.def_of(state) else { return state };
     if def.has("shape") && def.has("half") && def.has("facing") && def.name.ends_with("stairs") {
         return stair_shape(blocks, def, state, around);
@@ -62,8 +63,13 @@ pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4]) -> u1
     let names = ["north", "east", "south", "west"];
     let on: Vec<bool> = around.iter().map(|o| joins(blocks, me, *o)).collect();
     let mut changes: Vec<(&str, &str)> = Vec::new();
+    // Under a block with a whole underside, or a wall that runs the same way, a wall's sides stand tall.
+    let covered = above.is_some_and(|a| crate::support::sturdy(a, (0, -1, 0)));
+    let wall_above = above.and_then(|a| blocks.def_of(a).filter(|d| kind(d) == Some(Kind::Wall)).map(|d| (d, a)));
+    let tall = |side: &str| covered || wall_above.is_some_and(|(d, a)| d.get(a, side).is_some_and(|v| v != "none"));
     for (i, name) in names.iter().enumerate() {
         let value = match (me, on[i]) {
+            (Kind::Wall, true) if tall(name) => "tall",
             (Kind::Wall, true) => "low",
             (Kind::Wall, false) => "none",
             (_, true) => "true",
@@ -72,8 +78,14 @@ pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4]) -> u1
         changes.push((name, value));
     }
     if me == Kind::Wall {
-        let straight = (on[0] && on[2] && !on[1] && !on[3]) || (on[1] && on[3] && !on[0] && !on[2]);
-        changes.push(("up", if straight { "false" } else { "true" }));
+        // Its post (`WallBlock.shouldRaisePost`): always at an end, a corner or alone; in a
+        // straight run or a crossing only where a post stands on it or something sits on its middle.
+        let uneven = !on.iter().any(|o| *o) || on[0] != on[2] || on[1] != on[3];
+        let post_above = wall_above.is_some_and(|(d, a)| d.get(a, "up") == Some("true"));
+        let both_tall = (on[0] && on[2] && tall("north") && tall("south")) || (on[1] && on[3] && tall("east") && tall("west"));
+        let sat_on = above.is_some_and(|a| crate::script::packs::in_tag("block", "wall_post_override", blocks.name_of(a)) || blocks.def_of(a).is_some_and(|d| kind(d).is_some()));
+        let post = post_above || uneven || !both_tall && (sat_on || covered);
+        changes.push(("up", if post { "true" } else { "false" }));
     }
     def.with(state, &changes)
 }
@@ -113,14 +125,15 @@ const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 /// Re-evaluates the block at `pos` and the four beside it after a change.
 pub fn refresh(shared: &Shared, pos: (i32, i32, i32)) {
     let (x, y, z) = pos;
-    let cells = std::iter::once((0, 0)).chain(AROUND);
-    for (dx, dz) in cells {
-        let (px, pz) = (x + dx, z + dz);
-        let Some(state) = shared.world.block_at(px, y, pz) else { continue };
-        let around = AROUND.map(|(ax, az)| shared.world.block_at(px + ax, y, pz + az));
-        let wanted = desired(shared.world.blocks(), state, around);
+    // The place itself and the four beside it, then what is under it (a wall rises to meet what is put on it).
+    let cells = std::iter::once((0, 0, 0)).chain(AROUND.map(|(dx, dz)| (dx, 0, dz))).chain([(0, -1, 0)]);
+    for (dx, dy, dz) in cells {
+        let (px, py, pz) = (x + dx, y + dy, z + dz);
+        let Some(state) = shared.world.block_at(px, py, pz) else { continue };
+        let around = AROUND.map(|(ax, az)| shared.world.block_at(px + ax, py, pz + az));
+        let wanted = desired(shared.world.blocks(), state, around, shared.world.block_at(px, py + 1, pz));
         if wanted != state {
-            let _ = shared.edit_block((px, y, pz), wanted);
+            let _ = shared.edit_block((px, py, pz), wanted);
         }
     }
     let blocks = shared.world.blocks();
@@ -167,13 +180,13 @@ mod tests {
     fn fences_join_fences_gates_and_solid_blocks() {
         let b = WorldBlocks::load();
         let fence = state(&b, "oak_fence");
-        let s = desired(&b, fence, [Some(fence), Some(1), None, Some(state(&b, "oak_fence_gate"))]);
+        let s = desired(&b, fence, [Some(fence), Some(1), None, Some(state(&b, "oak_fence_gate"))], None);
         assert_eq!(
             ["north", "east", "south", "west"].map(|p| get(&b, s, p)),
             ["true", "true", "false", "true"]
         );
         let nether = state(&b, "nether_brick_fence");
-        let s = desired(&b, fence, [Some(nether), None, None, None]);
+        let s = desired(&b, fence, [Some(nether), None, None, None], None);
         assert_eq!(get(&b, s, "north"), "false", "wood and nether brick fences do not join");
     }
 
@@ -181,7 +194,7 @@ mod tests {
     fn panes_join_glass_but_not_gates() {
         let b = WorldBlocks::load();
         let pane = state(&b, "glass_pane");
-        let s = desired(&b, pane, [Some(state(&b, "glass_pane")), Some(state(&b, "glass")), Some(state(&b, "oak_fence_gate")), None]);
+        let s = desired(&b, pane, [Some(state(&b, "glass_pane")), Some(state(&b, "glass")), Some(state(&b, "oak_fence_gate")), None], None);
         assert_eq!(["north", "east", "south"].map(|p| get(&b, s, p)), ["true", "true", "false"]);
     }
 
@@ -189,11 +202,19 @@ mod tests {
     fn walls_get_a_post_unless_straight() {
         let b = WorldBlocks::load();
         let wall = state(&b, "cobblestone_wall");
-        let line = desired(&b, wall, [Some(wall), None, Some(wall), None]);
+        let line = desired(&b, wall, [Some(wall), None, Some(wall), None], None);
         assert_eq!((get(&b, line, "north"), get(&b, line, "up")), ("low".to_owned(), "false".to_owned()));
-        let corner = desired(&b, wall, [Some(wall), Some(wall), None, None]);
+        let corner = desired(&b, wall, [Some(wall), Some(wall), None, None], None);
         assert_eq!(get(&b, corner, "up"), "true");
-        let alone = desired(&b, wall, [None; 4]);
+        let alone = desired(&b, wall, [None; 4], None);
+        // Under a stone block a straight run stands tall and still has no post; under a torch it gets one.
+        let under = desired(&b, wall, [Some(wall), None, Some(wall), None], Some(1));
+        assert_eq!((get(&b, under, "north"), get(&b, under, "south"), get(&b, under, "up")), ("tall".to_owned(), "tall".to_owned(), "false".to_owned()));
+        let lit = desired(&b, wall, [Some(wall), None, Some(wall), None], Some(state(&b, "torch")));
+        assert_eq!((get(&b, lit, "north"), get(&b, lit, "up")), ("low".to_owned(), "true".to_owned()));
+        // A wall on a wall: the lower one's sides rise where the upper one's run.
+        let stacked = desired(&b, wall, [Some(wall), Some(wall), None, None], Some(line));
+        assert_eq!((get(&b, stacked, "north"), get(&b, stacked, "east"), get(&b, stacked, "up")), ("tall".to_owned(), "low".to_owned(), "true".to_owned()));
         assert_eq!((get(&b, alone, "north"), get(&b, alone, "up")), ("none".to_owned(), "true".to_owned()));
     }
 
@@ -205,26 +226,26 @@ mod tests {
         let face = |name| def.with(base, &[("facing", name)]);
         let shape = |s: u16| def.get(s, "shape").unwrap().to_owned();
         // Facing north, with a stair in front facing west: outer corner on the left.
-        let s = desired(&b, face("north"), [Some(face("west")), None, None, None]);
+        let s = desired(&b, face("north"), [Some(face("west")), None, None, None], None);
         assert_eq!(shape(s), "outer_left");
-        let s = desired(&b, face("north"), [Some(face("east")), None, None, None]);
+        let s = desired(&b, face("north"), [Some(face("east")), None, None, None], None);
         assert_eq!(shape(s), "outer_right");
         // A stair behind running across it: inner corner.
-        let s = desired(&b, face("north"), [None, None, Some(face("west")), None]);
+        let s = desired(&b, face("north"), [None, None, Some(face("west")), None], None);
         assert_eq!(shape(s), "inner_left");
-        let s = desired(&b, face("north"), [None, None, Some(face("east")), None]);
+        let s = desired(&b, face("north"), [None, None, Some(face("east")), None], None);
         assert_eq!(shape(s), "inner_right");
         // In line, or different half, stays straight.
-        assert_eq!(shape(desired(&b, face("north"), [Some(face("north")), None, Some(face("north")), None])), "straight");
+        assert_eq!(shape(desired(&b, face("north"), [Some(face("north")), None, Some(face("north")), None], None)), "straight");
         let top = def.with(face("west"), &[("half", "top")]);
-        assert_eq!(shape(desired(&b, face("north"), [Some(top), None, None, None])), "straight");
+        assert_eq!(shape(desired(&b, face("north"), [Some(top), None, None, None], None)), "straight");
     }
 
     #[test]
     fn other_blocks_are_untouched() {
         let b = WorldBlocks::load();
-        assert_eq!(desired(&b, 1, [Some(1); 4]), 1);
+        assert_eq!(desired(&b, 1, [Some(1); 4], None), 1);
         let torch = state(&b, "torch");
-        assert_eq!(desired(&b, torch, [Some(1); 4]), torch);
+        assert_eq!(desired(&b, torch, [Some(1); 4], None), torch);
     }
 }

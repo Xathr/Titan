@@ -282,13 +282,15 @@ impl Menu {
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
+            // A beacon is paid with an ingot or a gem.
+            MenuKind::Station(crate::station::Station::Beacon, ..) if i == 0 => crate::drops::item_name(stack.item).is_some_and(|n| crate::script::packs::in_tag("item", "beacon_payment_items", n)),
             MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
     }
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
-        let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting, ..)) && i == 0;
+        let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting | crate::station::Station::Beacon, ..)) && i == 0;
         if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 || matches!(self.rules, Rules::Mount { .. }) && i < 2 { 1 } else { stack.max() }
     }
 
@@ -620,6 +622,10 @@ impl Menu {
             self.drag = Drag::default();
             return;
         }
+        // What is worn under a curse of binding stays on (outside creative).
+        if self.kind == MenuKind::Inventory && !self.creative && index.is_some_and(|i| (5..9).contains(&i) && crate::powers::has(&self.slots[i], "prevent_armor_change")) {
+            return;
+        }
         match mode {
             0 | 1 if button == 0 || button == 1 => {
                 let primary = button == 0;
@@ -925,7 +931,7 @@ mod tests {
     fn trading_takes_the_price_and_stops_when_the_offer_runs_out() {
         use crate::trades::{Offer, Trade};
         let (emerald, bread) = (item("emerald"), item("bread"));
-        let offer = Offer { trade: Trade { name: "farmer/1/emerald_bread".into(), wants: (emerald, 1), gives: (bread, 6), max_uses: 3, xp: 1, discount: 0.05, ..Default::default() }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
+        let offer = Offer { trade: Trade { name: "farmer/1/emerald_bread".into(), wants: (emerald, 1), gives: (bread, 6), max_uses: 3, xp: 1, discount: 0.05, ..Default::default() }, uses: 0, demand: 0, special: 0, result: Stack::new(bread, 6), extra: 0 };
         let mut slots = vec![Stack::new(emerald, 10), Stack::EMPTY, Stack::EMPTY];
         slots.extend(vec![Stack::EMPTY; 36]);
         let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, 0), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());

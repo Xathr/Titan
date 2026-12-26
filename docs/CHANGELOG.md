@@ -2,6 +2,78 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **No more plants in place of a tree's bottom log.** Where a flower or grass from one chunk and a tree from the next wanted the same block, the plant could win and leave the tree hanging; a trunk now always stays.
+- **Multishot crossbows no longer disconnect.** The extra arrows Multishot makes carry a mark that was sent in a form the game cannot read, which disconnected the holder as the crossbow loaded and anyone who saw them holding it.
+- **The merged work builds and runs again.** Changes merged without being built had 27 compile errors and several faults that would have stopped play: an extra step in login that the game never answers, data packs with no `supported_formats` refused, particles and entity events written in a form the game cannot read, and plugin messages given the number of container buttons. All are put right, and the packets are read back with the game's own code.
+- **Data packs respect their supported formats.** A pack whose `pack.mcmeta` `supported_formats` does not cover this version is listed but never loaded, and `/datapack enable` says why instead of pretending it worked.
+- **Timeline markers name times.** Markers a data pack's timeline declares with `show_in_commands` can be set with `/time set <timeline:marker>` and show in tab completion.
+- **Saved worlds keep their good sections.** When a world from the game or another server held a section that did not read (no `Y`, no palette, a packed index past its palette), the whole chunk was thrown away and the land regenerated. Only the bad section is dropped now; the rest of the chunk loads as saved.
+- **A damaged save file cannot blow up the server.** Compressed NBT and generated-chunk records are now refused past a size a real chunk could reach, instead of expanding without a limit.
+- **A player name cannot rewrite the account check.** Names are encoded before being put in the session server's address, so a name holding `&` or `=` no longer changes what is asked.
+- **One unknown item does not cost a player their file.** Loading a player from another server whose inventory held an item Titan does not know used to throw the whole file away: position, health and everything. Only that entry is dropped now.
+- **A malformed first packet cannot take the server down.** Several hand-rolled VarInt readers checked the byte limit after shifting, so a sixth continuation byte shifted by 35 and panicked. The limit is checked first now, in the server, the proxy and the item readers.
+- **`/tick sprint` takes a plain word again.** The time suffix (`30`, `30t`, `5s`, `2d`) was read by bytes, so a word ending in a multi-byte character split it and stopped the tick thread. The suffix is matched on the last character now.
+- **The F3+F4 game mode switcher works for operators.** The permission event that tells a game its operator level wrote the entity id as four bytes instead of a VarInt, so once a player's id reached 128 the level was lost and the switcher said "no permission". The id is a VarInt now, as in every play packet.
+- **Block drops can be picked up at once.** Items dropped by breaking a block waited ten ticks before a player could take them; only what a player throws waits now, as in the game.
+- **Burning creatures look on fire.** A creature that caught fire was shown to players before it was marked as burning, so the flames never appeared; lightning and a witch's fire resistance potion now show rightly too.
+- **Slow tick warnings say more.** When the creatures make a tick run late, the warning names the kind of creature whose turn was slowest, where it stood, and whether a chunk had to be made for it. Villagers' searches for beds, workstations and bells read each chunk once instead of once for every block.
+- **Joining works again.** The list of commands sent on joining named its tab completion in a way this version of the game no longer reads, which disconnected players as they joined; `/transfer` was a field short as well. Both are fixed, and every new packet has been read back with the game's own code.
+- **Bonus chest.** `bonus_chest = true` in `titan.toml` gives a new world a chest of tools, wood and food by the spawn, with torches round it.
+- **`/locate poi`** finds the nearest bell, bed, villager workplace, lodestone, beehive or nether portal in the land around you, by kind or by tag (`#village`).
+- **Heroes get gifts.** A villager near a Hero of the Village throws them something of its trade every so often.
+- **Axolotls play dead.** Hurt in the water, one time in three an axolotl goes limp for ten seconds and mends.
+- **`/kick` and `/ban` take selectors,** so `/kick @a[gamemode=spectator]` works.
+- **Eight more advancements can be earned:** having every potion effect (or every effect) at once, deflecting an arrow with a shield, a bullseye from thirty blocks, riding a strider with a warped fungus, travelling far through the nether, floating fifty blocks up under levitation, and surviving the fall from the top of the world to the bottom. 91 of 127 in all.
+- **Fishing treasure needs open water,** as in the game: a bobber in a small hole brings up fish instead.
+- **Three more statistics are kept:** damage resisted, damage absorbed, and damage blocked by a shield.
+- **Charged creepers take heads.** A zombie, skeleton, creeper, wither skeleton or piglin killed by a charged creeper's blast drops its head, one a blast.
+- **Cats bring gifts.** A tamed cat near where its owner slept leaves them something most mornings.
+- **Wool muffles sculk sensors.** Wool between a sound and a sensor stops it, and what happens on wool or a carpet makes no sound at all.
+- **More statistics are kept:** filling and using cauldrons, washing armour and shulker boxes, playing note blocks, hitting targets and starting raids.
+- **You see other players' mining.** The cracks on a block someone else is digging now show, growing as they dig.
+- **More blocks fit their place.** Bells hang from ceilings and fix to walls (to both, between two). Coral fans grow out from the side of a block. Walls stand tall under a block and get a post where something sits on them. Ice broken by hand leaves water. A cauldron of water washes the dye out of leather armour and the colour off a shulker box.
+- **Small survival fixes.** Gliding into a wall with an elytra hurts. Armour under a Curse of Binding can't be taken off through the inventory. A turtle shell gives ten seconds of water breathing. Conduit Power quickens digging.
+- **The server list names who's online.** Hovering over the player count shows up to twelve names.
+- **Bans keep their reason.** `/ban` and `/ban-ip` store the reason beside the name, and a banned player is told it when they try to join.
+- **BungeeCord forwarding.** `bungeecord = true` lets Titan sit behind BungeeCord, Waterfall and other proxies that use the old forwarding. It has no secret, so keep the port closed to everything but the proxy.
+- **The F3+F4 game mode switcher** works for those who may use `/gamemode`.
+- **`/effect clear` works on creatures.**
+- **Armadillos roll up.** One that is struck, or that sees a player running by or anything undead, curls into its shell, takes less than half the damage there, and peeps out again when it is quiet.
+- **Shulkers teleport.** Badly hurt, a shulker is suddenly somewhere else within eight blocks, on a floor, wall or ceiling.
+- **Goats ram.** Every so often a goat lowers its head at whoever is standing still a few blocks off and charges, knocking them flying. One that runs into a log or stone instead loses a horn, which you can pick up and blow.
+- **Llamas spit** back at whatever hurt them.
+- **Turtles lay eggs.** Two turtles that mate no longer have a baby on the spot: one goes home to its beach, digs in the sand and leaves one to four eggs, which hatch as before.
+- **Fishing rods hook creatures.** A cast that lands on a creature catches on it, and reeling in jerks it towards you.
+- **Shearing, carving and honeycomb use the game's loot tables.** What a shorn sheep, a carved pumpkin and a sheared hive drop now comes from the game's own tables, so a data pack can change it.
+- **`/effect give` works on creatures,** not only players.
+- **Suffocation.** A player whose head is inside a solid block (sand or gravel that fell on them, say) takes damage, as in the game.
+- **Fuller death messages.** Dying to the world with something on your heels names it ("drowned while trying to escape Zombie", "was doomed to fall by Skeleton"), and a fall from a ladder, vines or scaffolding says so.
+- **Villager prices move.** A trade that sells out costs more after the villager restocks and settles back when left alone, and a Hero of the Village pays about a third less. The trading screen shows the old price struck through.
+- **Many more advancements can be earned.** Planting seeds, waxing and scraping copper, making a sign glow, charging a respawn anchor, using a lodestone, opening vaults, looting bastions, brushing up sherds, building a beacon, enchanting, brewing, fishing, catching a fish or axolotl in a bucket, firing a crossbow, hitting something with an arrow or trident, brushing an armadillo, leashing frogs, entering an end gateway and being killed by a creature now count. 28 of the game's 51 kinds of event are reported, up from 15.
+- **Spawn protection.** `spawn_protection` in `titan.toml` is how many blocks round the spawn only operators may build in. Off (0) unless you set it.
+- **Hardcore.** `hardcore = true` draws hardcore hearts, and a player who dies comes back as a spectator.
+- **Simulation distance.** `simulation_distance` sets how far from players crops grow and creatures spawn, apart from how far they can see. Lowering it saves CPU.
+- **A header and footer for the player list.** `tab_header` and `tab_footer` put your own lines above and below the list shown while Tab is held.
+- **Rails curve and climb.** A rail put down by hand turns to meet the rails beside it, makes corners and runs up slopes, and turns its neighbours to meet it, by the game's own rules. Powered, detector and activator rails stay straight.
+- **Double doors.** A door hinges away from a door beside it, so the two open as a pair; otherwise towards the more solid side, or the side you clicked.
+- **Beds break whole.** Breaking either half of a bed takes the other half with it.
+- **More in one place.** A second, third and fourth candle, sea pickle, turtle egg, petal or leaf litter joins the ones already there, and snow piles up layer by layer.
+- **Berries are picked by clicking.** Sweet berry bushes and cave vines give their berries and keep growing.
+- **Heads and dripstone go where you'd expect.** Mob heads turn to face the way you stand and hang on the wall you look at. Pointed dripstone can be hung from a ceiling, and a column tapers from base to tip.
+- **The dragon egg teleports** when clicked or hit.
+- **Pistons push whoever is in the way.** Players, creatures and dropped items in front of a piston or the blocks it moves are carried along.
+- **Villages are fitted together with less work.** The size of each piece that might go in a place was read from its template again and again; sizes are now kept.
+- **Signed chat.** With `signed_chat = true` in `titan.toml`, what players say is passed on as their own games signed it, so other players' games show it as theirs and unaltered, as on the game's own server. It follows the game's rules to the letter (checked against the game's own code), and players without a signed key (an offline server's, or older versions) are still heard, unsigned. Whispers (`/msg`), `/say`, `/me` and `/teammsg` go on signed too. Off unless you turn it on.
+- **A little less work for each new chunk.** How high the land round a new chunk reaches was reckoned afresh for every chunk beside it; it is now kept. Making a chunk takes about 6% less.
+- **Tab completes what commands take.** Item, block and creature names, effects, enchantments, game rules, sounds, particles, biomes, functions and players' names are now offered as you type them, in the right place of each command and after `/execute ... run`. Before, only the command's own words were.
+- **Dialogs.** `/dialog show` puts one of the game's screens (or a data pack's, or one written out in the command) before players, and `/dialog clear` takes it away.
+- **Beacons.** A beacon on its pyramid, with nothing solid between it and the sky, gives the players round it the powers chosen in its window, paid for with an ingot or a gem: speed, haste, resistance, jump boost, strength, and regeneration from a full pyramid. Before, the block only opened an empty window.
+- **Conduits.** In water, inside a prismarine frame, a conduit gives conduit power to players in the water or the rain, and a whole frame strikes at monsters that swim near.
+- **Resource packs.** `resource_pack` in `titan.toml` offers a pack to everyone who joins, with its SHA-1, a prompt of your own and `resource_pack_required` to send away those who refuse.
+- **Remote console (RCON) and query.** `rcon_port` and `rcon_password` open the remote console hosting panels use to run commands; `query_port` answers server lists asking for the players and settings. Both are off until set.
+- **Operator levels.** A line in `ops.txt` may end in a level ("Name 2"), and `op_permission_level` sets it for the rest: 2 for the game's commands, 3 to kick, ban and make operators, 4 to stop the server.
+- **IP bans.** `/ban-ip`, `/pardon-ip` and `/banlist ips`, kept in `banned-ips.txt`. Banning an address sends away whoever is on from it.
+- **More of the game's commands.** `/defaultgamemode`, `/save-off` and `/save-on`, `/setidletimeout` (and `player_idle_timeout` in `titan.toml`), `/teammsg` and `/transfer`.
 - **Titan has a website: thetitanproject.dev.** The server and the proxy now ask it whether a newer release is out, and point there for downloads. Before, both went to pages only the author could open. The repository is public now as well, so the game's "Report Bug" button and the plugin library work for everyone. `/version` shows the address.
 - **Memory goes back down when the server empties.** Chunks that were waiting to be saved when the last player left stayed in memory afterwards, along with the world generator the save had woken up. They are now let go as soon as that save is done: in a test where a player flew about and left, the server went from 103 MB to 44 MB. On Windows, freed memory is now handed back to the system as well, which it never was before. On Linux, `/memory` also says how much is really in use and how much is only being held for reuse.
 - **Chunks keep up when you move fast.** Each time a player crossed into another chunk the server dropped the batch of chunks it was making for them and put the new ones at the back of the queue, so flying left you waiting in empty space. The nearest chunks are now always made next, a little ahead of you first, and work under way is no longer thrown away. Flying at 30 blocks a second, a player used to be in a chunk that had not arrived four fifths of the time; now it is about one tick in a hundred.

@@ -150,10 +150,13 @@ async fn run(shared: Arc<Shared>) {
         shared.stats.record(started, took);
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
+            shared.stats.over_budget(slowest, part);
             if slowest == "creatures" {
                 // Which part of theirs.
                 let (within, within_took) = shared.mobs.slowest_part();
-                warn!(?took, slowest, ?part, within, ?within_took, "tick took longer than its budget");
+                let turn = shared.mobs.slowest_turn();
+                // (Short, so the whole of it fits a narrow window.)
+                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}", turn.whose, turn.at, turn.took, turn.chunks_made);
             } else {
                 warn!(?took, slowest, ?part, "tick took longer than its budget");
             }
@@ -200,6 +203,12 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
         shared.trials.tick(shared);
+        if ticks % 80 == 0 {
+            crate::beacon::tick(shared);
+        }
+        if ticks % 40 == 0 {
+            crate::conduit::tick(shared, ticks);
+        }
         lap.mark("redstone");
         shared.keep.load(shared);
         shared.vehicles.tick(shared);
@@ -247,6 +256,9 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("farming");
         shared.drops.tick(shared);
         lap.mark("dropped items");
+        for deed in shared.mobs.take_deeds() {
+            crate::advancements::award(shared, deed.who, deed.trigger, &crate::advancements::Event { entity: deed.creature, variant: deed.variety.as_deref(), item: deed.item, ..Default::default() });
+        }
         for (who, trigger, creature, variety) in shared.mobs.take_earned() {
             crate::advancements::award(shared, who, trigger, &crate::advancements::Event { entity: Some(creature), variant: variety.as_deref(), ..Default::default() });
         }
