@@ -1036,8 +1036,8 @@ where
                                         // The catch's experience falls by the player, as orbs.
                                         shared.orbs.drop_xp(&shared, (x, y + 0.5, z + 0.5), xp);
                                     }
-                                    if worn && slot.spends() {
-                                        building::wear_held_tool(&shared, slot, |_| 1);
+                                    if worn > 0 && slot.spends() {
+                                        building::wear_held_tool(&shared, slot, if worn >= 5 { |_| 5 } else { |_| 1 });
                                     }
                                 }
                                 // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl rests a second after).

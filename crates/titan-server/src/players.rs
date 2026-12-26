@@ -1120,6 +1120,11 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, m.entity_id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
+    /// The players running.
+    pub fn sprinting(&self) -> std::collections::HashSet<Uuid> {
+        self.members().iter().filter(|(_, m)| m.look.sprinting && m.game_mode != 3).map(|(id, _)| *id).collect()
+    }
+
     /// The players creeping about: creatures notice them from less far off.
     pub fn sneaking(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()

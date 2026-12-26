@@ -2,6 +2,12 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Armadillos roll up.** One that is struck, or that sees a player running by or anything undead, curls into its shell, takes less than half the damage there, and peeps out again when it is quiet.
+- **Shulkers teleport.** Badly hurt, a shulker is suddenly somewhere else within eight blocks, on a floor, wall or ceiling.
+- **Goats ram.** Every so often a goat lowers its head at whoever is standing still a few blocks off and charges, knocking them flying. One that runs into a log or stone instead loses a horn, which you can pick up and blow.
+- **Llamas spit** back at whatever hurt them.
+- **Turtles lay eggs.** Two turtles that mate no longer have a baby on the spot: one goes home to its beach, digs in the sand and leaves one to four eggs, which hatch as before.
+- **Fishing rods hook creatures.** A cast that lands on a creature catches on it, and reeling in jerks it towards you.
 - **Shearing, carving and honeycomb use the game's loot tables.** What a shorn sheep, a carved pumpkin and a sheared hive drop now comes from the game's own tables, so a data pack can change it.
 - **`/effect give` works on creatures,** not only players.
 - **Suffocation.** A player whose head is inside a solid block (sand or gravel that fell on them, say) takes damage, as in the game.

@@ -28,6 +28,7 @@ mod allay;
 mod cube;
 mod dolphin;
 mod parrot;
+mod quirks;
 mod rabbit;
 pub(crate) mod trial;
 use gear::{Piece, gear_packet, weapon_bonus};
@@ -1562,6 +1563,8 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
+    quirk: quirks::Quirk,
     /// A rabbit after somebody's carrots.
     raid: rabbit::Raid,
     /// The potion effects it is under that Titan has creatures feel.
@@ -3637,6 +3640,11 @@ impl Mobs {
     }
 
     #[cfg(test)]
+    pub fn velocity_for_tests(&self, id: i32) -> (f64, f64, f64) {
+        self.state().list.iter().find(|m| m.id == id).map_or((0.0, 0.0, 0.0), |m| m.vel)
+    }
+
+    #[cfg(test)]
     pub fn speed_for_tests(&self, kind: &str) -> Option<f64> {
         self.state().list.iter().find(|m| m.kind.name() == kind).map(|m| m.vel.1)
     }
@@ -4021,7 +4029,7 @@ impl Mobs {
         let dealt = if full { damage } else { damage - m.view.last_blow };
         m.view.last_blow = damage;
         let damage = if armor > 0.0 { dealt * (1.0 - pierced.unwrap_or_else(|| crate::combat::armour_keeps(dealt, armor, toughness))) } else { dealt };
-        let damage = damage * (1.0 - guarded);
+        let damage = quirks::softened(m, damage * (1.0 - guarded));
         // A wolf's armour takes all of it for as long as it lasts.
         let guard = m.gear.iter().position(|g| m.kind == Kind::Wolf && g.0 == BODY_SLOT).filter(|_| dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor"));
         let damage = if guard.is_some() { 0.0 } else { damage };
@@ -4063,6 +4071,9 @@ impl Mobs {
             use titan_protocol::packets::play::{BossChange, BossEvent};
             let change = if m.health <= 0.0 { BossChange::Remove } else { BossChange::Progress((m.health / m.most_health()).max(0.0)) };
             shared.players.broadcast(frame(&BossEvent { id: m.uuid, change }));
+        }
+        if m.health > 0.0 && full {
+            quirks::hurt(shared, m, by.map(|b| b.0), w.other, cause, rng);
         }
         if m.health <= 0.0 {
             m.dead = 1;
@@ -4335,6 +4346,11 @@ impl Mobs {
                     list[if rng.next() % 2 == 0 { i } else { j }].look
                 };
                 let collar = if owner.is_some() { mixed_colour(list[i].collar, list[j].collar, rng) } else { RED };
+                // Turtles have no young there and then: one of the two goes home to lay eggs.
+                if kind == Kind::Turtle {
+                    quirks::with_egg(&mut list[i]);
+                    continue;
+                }
                 born.push((kind, at, look, owner, collar));
             }
         }
@@ -5024,7 +5040,7 @@ impl Mobs {
                 gone.push(m.id);
                 continue;
             }
-            let busy = (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
+            let busy = (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
             if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 if m.kind == Kind::Fox {
                     gear::fox_mouth(shared, m, !m.hunting && m.panic == 0 && m.view.flee.is_none() && !m.sitting, rng);
@@ -9605,6 +9621,11 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     }
     if let Some(scale) = m.marks.scale {
         out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+    }
+    // Rolled up, a horn short, or sitting against a wall.
+    let quirk = quirks::data(m);
+    if !quirk.is_empty() {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: quirk })?;
     }
     // Its variety: a sheep's colour (and whether it is shorn), a cat's coat and so on.
     let variety = variety_data(m);

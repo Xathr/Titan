@@ -1,0 +1,647 @@
+//! What a few creatures do that no others do: an armadillo rolls into a ball when it is
+//! frightened, a shulker that is badly hurt is suddenly somewhere else, a goat lowers its
+//! head and rams whoever stands still near it, a llama spits back at what hurt it, and a
+//! turtle that has mated goes home to dig its eggs into the sand.
+
+use super::*;
+use titan_protocol::packets::play::{EntityEvent, EntitySound, LevelEvent};
+
+/// What such a creature keeps in mind.
+#[derive(Default)]
+pub(super) struct Quirk {
+    /// An armadillo: how rolled up it is (see `IDLE` and the rest), for how long, and how
+    /// many ticks more it holds that there is danger about.
+    state: u8,
+    in_state: u16,
+    danger: u16,
+    /// A goat: ticks until it may ram again (0 before it has been given a wait), the ram
+    /// it is at, and which horns it has lost (1 the left, 2 the right).
+    ram_in: u32,
+    ram: Option<Ram>,
+    horns_lost: u8,
+    /// A llama: what hurt it, to be spat at, and in how many ticks.
+    spit_at: Option<Foe>,
+    spit_in: u8,
+    /// A turtle: where it came into the world, whether it carries eggs, and how long it
+    /// has been digging.
+    home: Option<(i32, i32, i32)>,
+    egg: bool,
+    digging: u16,
+    /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
+    face: u8,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Foe {
+    Player(Uuid),
+    Creature(i32),
+}
+
+/// A goat about to ram, or ramming.
+struct Ram {
+    at: Foe,
+    /// The block its target stood in when it took aim: one that moves on is let be.
+    spot: (i32, i32, i32),
+    /// Ticks spent with its head down, then (once it charges) the way it runs and for how long.
+    aimed: u16,
+    charge: Option<(f64, f64)>,
+    run: u16,
+}
+
+const IDLE: u8 = 0;
+const ROLLING: u8 = 1;
+const SCARED: u8 = 2;
+const UNROLLING: u8 = 3;
+
+/// The entity data of an armadillo's state and a shulker's side, and the numbers of their
+/// kinds of data among the game's.
+const ARMADILLO_STATE: (u8, i32) = (17, 36);
+const SHULKER_FACE: (u8, i32) = (16, 12);
+const GOAT_LEFT_HORN: u8 = 18;
+
+fn says(shared: &Shared, m: &Mob, name: &str) {
+    if let Some(sound) = crate::sounds::id(name) {
+        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+    }
+}
+
+fn shows(shared: &Shared, m: &Mob, entries: Vec<DataEntry>) {
+    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries }), cell(m.pos.0), cell(m.pos.2));
+}
+
+fn stands_still(m: &mut Mob) {
+    m.target = None;
+    m.path.clear();
+    m.wait = m.wait.max(2);
+    (m.vel.0, m.vel.2) = (0.0, 0.0);
+}
+
+/// What players joining are told of it besides the usual.
+pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
+    let q = &m.view.quirk;
+    match m.kind {
+        Kind::Armadillo if q.state != IDLE => vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![q.state])],
+        Kind::Shulker if q.face != 0 => vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![q.face])],
+        Kind::Goat if q.horns_lost != 0 => (0..2).filter(|side| q.horns_lost >> side & 1 == 1).map(|side| DataEntry::Bool(GOAT_LEFT_HORN + side, false)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// One tick of such a creature's own business. True while that is all it does: it is not
+/// to wander, graze or follow anyone meanwhile.
+pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, ticks: i64, rng: &mut Rng) -> bool {
+    match m.kind {
+        Kind::Armadillo => armadillo(shared, m, bodies, targets, ticks),
+        Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
+        Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
+        Kind::Turtle => turtle(shared, m, rng),
+        _ => false,
+    }
+}
+
+/// How much of a blow lands: a rolled-up armadillo's shell takes most of it.
+pub(super) fn softened(m: &Mob, damage: f32) -> f32 {
+    if m.kind == Kind::Armadillo && m.view.quirk.state != IDLE { ((damage - 1.0) / 2.0).max(0.0) } else { damage }
+}
+
+/// It was hurt and lives: by a player (`by`) or another creature (`other`), or by the world.
+pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option<i32>, cause: &str, rng: &mut Rng) {
+    let foe = by.map(Foe::Player).or(other.filter(|id| *id != m.id).map(Foe::Creature));
+    match m.kind {
+        Kind::Armadillo => {
+            if foe.is_some() {
+                m.view.quirk.danger = 80;
+                if may_stay_rolled(shared, m) {
+                    roll_up(shared, m);
+                }
+            } else if matches!(cause, "in_fire" | "on_fire" | "lava" | "hot_floor" | "cactus" | "freeze" | "lightning_bolt" | "campfire") {
+                roll_out(shared, m);
+            }
+        }
+        Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
+            teleport(shared, m, rng);
+        }
+        Kind::Llama | Kind::TraderLlama if foe.is_some() => {
+            m.view.quirk.spit_at = foe;
+            m.view.quirk.spit_in = 10;
+        }
+        _ => {}
+    }
+}
+
+// ---- Armadillos (`Armadillo`, `ArmadilloAi`) ----
+
+fn set_state(shared: &Shared, m: &mut Mob, state: u8) {
+    m.view.quirk.state = state;
+    m.view.quirk.in_state = 0;
+    shows(shared, m, vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![state])]);
+}
+
+fn may_stay_rolled(shared: &Shared, m: &Mob) -> bool {
+    m.view.lead.is_none() && m.rider.is_none() && m.mount.is_none() && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_none()
+}
+
+fn roll_up(shared: &Shared, m: &mut Mob) {
+    if m.view.quirk.state == IDLE {
+        m.love = 0;
+        says(shared, m, "entity.armadillo.roll");
+        set_state(shared, m, ROLLING);
+    }
+}
+
+fn roll_out(shared: &Shared, m: &mut Mob) {
+    if m.view.quirk.state != IDLE {
+        says(shared, m, "entity.armadillo.unroll_finish");
+        set_state(shared, m, IDLE);
+    }
+}
+
+fn armadillo(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], ticks: i64) -> bool {
+    // Once a second it looks about: a player running by, or anything undead, within seven
+    // blocks (two up or down) frightens it for four seconds more.
+    if (ticks + i64::from(m.id)).rem_euclid(20) == 0 {
+        let near = |p: (f64, f64, f64)| (p.0 - m.pos.0).abs() < 7.5 && (p.2 - m.pos.2).abs() < 7.5 && (p.1 - m.pos.1).abs() < 3.0;
+        let undead = bodies.iter().any(|b| b.0 != m.id && near(b.1) && crate::script::packs::in_tag("entity_type", "undead", b.2.name()));
+        let runner = || {
+            let running = shared.players.sprinting();
+            targets.iter().any(|t| near(t.1) && running.contains(&t.0))
+        };
+        if undead || runner() {
+            m.view.quirk.danger = 80;
+        }
+    }
+    let q = &mut m.view.quirk;
+    q.danger = q.danger.saturating_sub(1);
+    q.in_state = q.in_state.saturating_add(1);
+    let (state, in_state, danger) = (q.state, q.in_state, q.danger);
+    let stay = may_stay_rolled(shared, m);
+    match state {
+        IDLE if danger > 0 && stay => roll_up(shared, m),
+        ROLLING if in_state > 10 => set_state(shared, m, SCARED),
+        SCARED if !stay => roll_out(shared, m),
+        // The danger nearly forgotten, it peeps out; frightened again, it shuts itself back in.
+        SCARED if danger < 30 => {
+            says(shared, m, "entity.armadillo.unroll_start");
+            set_state(shared, m, UNROLLING);
+        }
+        UNROLLING if danger > 30 => set_state(shared, m, SCARED),
+        UNROLLING if in_state >= 30 => roll_out(shared, m),
+        _ => {}
+    }
+    if m.view.quirk.state == IDLE {
+        return false;
+    }
+    // (It does not bolt from what struck it: it shuts itself in.)
+    m.panic = 0;
+    stands_still(m);
+    true
+}
+
+// ---- Shulkers (`Shulker.teleportSomewhere`) ----
+
+/// The six sides, by the game's numbers for them: down, up, north, south, west, east.
+const SIDES: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
+
+/// Somewhere else within eight blocks, against whatever side there is to hold on to. Five tries.
+fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    let blocks = shared.world.blocks();
+    let old = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    let (low, _) = shared.limits();
+    let air = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
+    for _ in 0..5 {
+        let mut step = || (rng.next() % 17) as i32 - 8;
+        let to = (old.0 + step(), old.1 + step(), old.2 + step());
+        if to == old || to.1 <= low || !air(to) {
+            continue;
+        }
+        // A side with a whole face to sit against, and room to open away from it.
+        let side = SIDES.iter().position(|d| {
+            let against = (to.0 + d.0, to.1 + d.1, to.2 + d.2);
+            let holds = shared.world.block_at_resident(against.0, against.1, against.2).is_some_and(|s| crate::support::sturdy(s, (-d.0, -d.1, -d.2)));
+            holds && air((to.0 - d.0, to.1 - d.1, to.2 - d.2))
+        });
+        let Some(side) = side else { continue };
+        says(shared, m, "entity.shulker.teleport");
+        m.pos = (f64::from(to.0) + 0.5, f64::from(to.1), f64::from(to.2) + 0.5);
+        m.vel = (0.0, 0.0, 0.0);
+        m.sent = m.pos;
+        m.path.clear();
+        m.target = None;
+        m.view.quirk.face = side as u8;
+        // (The game draws the trail between the two from how far apart they are.)
+        let apart = ((to.0 - old.0 + 8) & 0xff) << 16 | ((to.1 - old.1 + 8) & 0xff) << 8 | ((to.2 - old.2 + 8) & 0xff);
+        shared.players.broadcast_near(frame(&LevelEvent { event: 2016, pos: old, data: apart }), old.0, old.2);
+        shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: true }));
+        // Shut, and against its new side.
+        shows(shared, m, vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![side as u8]), DataEntry::Byte(SHULKER_PEEK, 0)]);
+        return true;
+    }
+    false
+}
+
+// ---- Goats (`PrepareRamNearestTarget`, `RamTarget`) ----
+
+/// Where whoever it is stands now, and how wide and tall they are.
+fn body_of(at: Foe, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))]) -> Option<((f64, f64, f64), f64, f64)> {
+    match at {
+        Foe::Player(who) => targets.iter().find(|t| t.0 == who).map(|t| (t.1, 0.6, 1.8)),
+        Foe::Creature(id) => bodies.iter().find(|b| b.0 == id).map(|b| (b.1, b.2.attr().width, b.2.attr().height)),
+    }
+}
+
+fn spot_of(p: (f64, f64, f64)) -> (i32, i32, i32) {
+    (cell(p.0), cell(p.1), cell(p.2))
+}
+
+fn end_ram(shared: &Shared, m: &mut Mob, wait: u32) {
+    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 59 }), cell(m.pos.0), cell(m.pos.2));
+    m.view.quirk.ram = None;
+    m.view.quirk.ram_in = wait.max(1);
+    m.view.speed_mod = None;
+}
+
+fn goat(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, rng: &mut Rng) -> bool {
+    // Between rams: half a minute to five minutes.
+    let between = |rng: &mut Rng| 600 + (rng.next() % 5401) as u32;
+    if m.view.quirk.ram.is_none() {
+        let q = &mut m.view.quirk;
+        if q.ram_in == 0 {
+            q.ram_in = between(rng);
+        }
+        q.ram_in -= 1;
+        if q.ram_in > 0 {
+            return false;
+        }
+        // Whoever is nearest of those four to seven blocks off on its own level, a goat excepted.
+        let flat = |p: (f64, f64, f64)| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt();
+        let fits = |p: (f64, f64, f64)| (4.0..=7.0).contains(&flat(p)) && (p.1 - m.pos.1).abs() < 1.0;
+        let ready = m.panic == 0 && m.on_ground && m.love == 0 && m.view.lead.is_none() && m.rider.is_none();
+        let players = targets.iter().filter(|t| fits(t.1)).map(|t| (Foe::Player(t.0), t.1));
+        let creatures = bodies.iter().filter(|b| b.0 != m.id && b.2 != Kind::Goat && fits(b.1)).map(|b| (Foe::Creature(b.0), b.1));
+        let Some((at, pos)) = players.chain(creatures).filter(|_| ready).min_by(|a, b| flat(a.1).total_cmp(&flat(b.1))) else {
+            // Nobody to ram: it looks again in a second.
+            m.view.quirk.ram_in = 20;
+            return false;
+        };
+        m.view.quirk.ram = Some(Ram { at, spot: spot_of(pos), aimed: 0, charge: None, run: 0 });
+        // Its head goes down.
+        shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 58 }), cell(m.pos.0), cell(m.pos.2));
+    }
+    let baby = m.baby > 0;
+    let Some(ram) = m.view.quirk.ram.as_mut() else { return false };
+    let Some((pos, width, height)) = body_of(ram.at, bodies, targets) else {
+        end_ram(shared, m, 200);
+        return false;
+    };
+    let Some((dx, dz)) = ram.charge else {
+        // Taking aim: a second with its head down, facing them. One who walks off is let be.
+        if spot_of(pos) != ram.spot {
+            end_ram(shared, m, 200);
+            return false;
+        }
+        ram.aimed += 1;
+        let aimed = ram.aimed;
+        m.yaw = (-(pos.0 - m.pos.0)).atan2(pos.2 - m.pos.2).to_degrees() as f32;
+        stands_still(m);
+        if aimed >= if baby { 30 } else { 20 } {
+            let far = ((pos.0 - m.pos.0).powi(2) + (pos.2 - m.pos.2).powi(2)).sqrt().max(0.01);
+            if let Some(ram) = m.view.quirk.ram.as_mut() {
+                ram.charge = Some(((pos.0 - m.pos.0) / far, (pos.2 - m.pos.2) / far));
+            }
+            says(shared, m, "entity.goat.prepare_ram");
+        }
+        return true;
+    };
+    // The charge: three times its walk, at where they stood and on to the far edge of that block.
+    ram.run += 1;
+    let (spot, at, run) = (ram.spot, ram.at, ram.run);
+    let far_edge = |along: f64| if along.abs() < 0.3 { 0.0 } else { 0.5 * along.signum() };
+    let end = (f64::from(spot.0) + 0.5 + far_edge(dx), f64::from(spot.2) + 0.5 + far_edge(dz));
+    m.target = Some(end);
+    m.high = f64::from(spot.1);
+    m.hunting = true;
+    m.wait = 0;
+    m.view.speed_mod = Some(3.0);
+    let reach = (m.kind.attr().width + width) / 2.0 + 0.1;
+    let struck = (pos.0 - m.pos.0).abs() < reach && (pos.2 - m.pos.2).abs() < reach && pos.1 < m.pos.1 + m.kind.attr().height && pos.1 + height > m.pos.1;
+    if struck {
+        let (damage, force) = if baby { (1.0, 1.0) } else { (2.0, 2.5) };
+        match at {
+            // (A push of length one is the usual 0.4 of a blow.)
+            Foe::Player(who) => shared.players.strike(who, crate::players::Blow { amount: damage, cause: "mob_attack_no_aggro", by: m.id, push: Some((dx * force / 0.4, dz * force / 0.4)), ..Default::default() }),
+            Foe::Creature(id) => blows.push((id, damage, m.pos, ("mob_attack_no_aggro", Some(m.id)))),
+        }
+        says(shared, m, "entity.goat.ram_impact");
+        end_ram(shared, m, between(rng));
+        return true;
+    }
+    // Into something hard (a log, stone, ice...): a horn snaps off, if it has one left.
+    let blocks = shared.world.blocks();
+    let ahead = (cell(m.pos.0 + dx), cell(m.pos.1), cell(m.pos.2 + dz));
+    let snaps = |y: i32| shared.world.block_at_resident(ahead.0, y, ahead.2).is_some_and(|s| crate::script::packs::in_tag("block", "snaps_goat_horn", blocks.name_of(s)));
+    if snaps(ahead.1) || snaps(ahead.1 + 1) {
+        says(shared, m, "entity.goat.ram_impact");
+        if !baby && drop_horn(shared, m, rng) {
+            says(shared, m, "entity.goat.horn_break");
+        }
+        end_ram(shared, m, between(rng));
+        return true;
+    }
+    let there = (end.0 - m.pos.0).hypot(end.1 - m.pos.2) < 0.25;
+    if there || run > 60 {
+        end_ram(shared, m, between(rng));
+    }
+    true
+}
+
+/// One of its horns falls off as an item (`Goat.dropHorn`). False if it had none left.
+fn drop_horn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    let lost = m.view.quirk.horns_lost;
+    let side = match lost {
+        0 => (rng.next() % 2) as u8,
+        1 => 1,
+        2 => 0,
+        _ => return false,
+    };
+    m.view.quirk.horns_lost |= 1 << side;
+    shows(shared, m, vec![DataEntry::Bool(GOAT_LEFT_HORN + side, false)]);
+    let Some(item) = crate::drops::item_named("goat_horn") else { return true };
+    let sounds = ["ponder_goat_horn", "sing_goat_horn", "seek_goat_horn", "feel_goat_horn"];
+    let instrument = format!("minecraft:{}", sounds[(rng.next() % 4) as usize]);
+    let mut horn = crate::menu::Stack::new(item, 1);
+    horn.data = crate::components::from_nbt(Some(&crate::nbt::Tag::Compound(vec![("minecraft:instrument".to_owned(), crate::nbt::Tag::String(instrument))])));
+    shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.5, m.pos.2), horn.to_raw());
+    true
+}
+
+// ---- Llamas (`Llama.spit`) ----
+
+/// It spits once at what hurt it, if that is still within twenty blocks, and then lets it be.
+fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>) -> bool {
+    let Some(at) = m.view.quirk.spit_at else { return false };
+    let Some((pos, _, height)) = body_of(at, bodies, targets) else {
+        m.view.quirk.spit_at = None;
+        return false;
+    };
+    m.view.quirk.spit_in = m.view.quirk.spit_in.saturating_sub(1);
+    m.yaw = (-(pos.0 - m.pos.0)).atan2(pos.2 - m.pos.2).to_degrees() as f32;
+    if m.view.quirk.spit_in > 0 {
+        return false;
+    }
+    m.view.quirk.spit_at = None;
+    let mouth = (m.pos.0, m.pos.1 + m.kind.attr().eye - 0.1, m.pos.2);
+    let to = (pos.0, pos.1 + height * 0.6, pos.2);
+    let far = ((to.0 - mouth.0).powi(2) + (to.1 - mouth.1).powi(2) + (to.2 - mouth.2).powi(2)).sqrt();
+    if far > 20.0 {
+        return false;
+    }
+    says(shared, m, "entity.llama.spit");
+    // The spit is seen on its way.
+    if let Some(particle) = crate::particles::id("spit") {
+        let steps = (far * 2.0).ceil().max(1.0) as i32;
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            crate::particles::show_with(shared, particle, Vec::new(), (mouth.0 + (to.0 - mouth.0) * t, mouth.1 + (to.1 - mouth.1) * t, mouth.2 + (to.2 - mouth.2) * t), (0.0, 0.0, 0.0), 0.0, 1);
+        }
+    }
+    match at {
+        Foe::Player(who) => shared.players.strike(who, crate::players::Blow { amount: 1.0, cause: "spit", by: m.id, push: Some((to.0 - mouth.0, to.2 - mouth.2)).map(|(x, z)| (x / far.max(0.01), z / far.max(0.01))), ..Default::default() }),
+        Foe::Creature(id) => blows.push((id, 1.0, m.pos, ("spit", Some(m.id)))),
+    }
+    false
+}
+
+// ---- Turtles (`Turtle.TurtleLayEggGoal`) ----
+
+/// One of a pair of turtles that have mated carries the eggs.
+pub(super) fn with_egg(m: &mut Mob) {
+    m.view.quirk.egg = true;
+    m.view.quirk.digging = 0;
+}
+
+fn turtle(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    let here = spot_of(m.pos);
+    let home = *m.view.quirk.home.get_or_insert(here);
+    if !m.view.quirk.egg {
+        return false;
+    }
+    let blocks = shared.world.blocks();
+    let sand = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| crate::script::packs::in_tag("block", "sand", blocks.name_of(s)));
+    let open = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
+    let on_sand = m.on_ground && sand((here.0, here.1 - 1, here.2)) && open(here);
+    let close = (f64::from(home.0) + 0.5 - m.pos.0).hypot(f64::from(home.2) + 0.5 - m.pos.2) < 9.0;
+    if !(on_sand && close) {
+        // Home it goes, to the beach it was born on.
+        m.view.quirk.digging = 0;
+        m.target = Some((f64::from(home.0) + 0.5, f64::from(home.2) + 0.5));
+        m.high = f64::from(home.1);
+        m.hunting = true;
+        m.view.speed_mod = Some(1.1);
+        return true;
+    }
+    // On sand near home it digs for ten seconds, sand flying, and leaves one to four eggs.
+    stands_still(m);
+    m.view.quirk.digging += 1;
+    let digging = m.view.quirk.digging;
+    if digging == 1 {
+        says(shared, m, "entity.turtle.lay_egg");
+    }
+    if digging % 5 == 0 {
+        if let Some(under) = shared.world.block_at_resident(here.0, here.1 - 1, here.2) {
+            shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: (here.0, here.1 - 1, here.2), data: i32::from(under) }), here.0, here.2);
+        }
+    }
+    if digging > 200 {
+        let eggs = (1 + rng.next() % 4).to_string();
+        if let Some(egg) = blocks.state_of("turtle_egg") {
+            let _ = shared.edit_block(here, blocks.changed(egg, &[("eggs", eggs.as_str())]));
+        }
+        m.view.quirk.egg = false;
+        m.view.quirk.digging = 0;
+        m.love = 0;
+    }
+    true
+}
+
+#[cfg(test)]
+pub(super) fn ready_to_ram(m: &mut Mob) {
+    m.view.quirk.ram_in = 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world() -> std::sync::Arc<Shared> {
+        crate::mobs::tests::flat_with_a_player()
+    }
+
+    /// The one creature of a kind, looked at or changed.
+    fn with<T>(shared: &Shared, kind: Kind, f: impl FnOnce(&mut Mob) -> T) -> T {
+        f(shared.mobs.state().list.iter_mut().find(|m| m.kind == kind && m.dead == 0).expect("one of that kind"))
+    }
+
+    fn run(shared: &Shared, from: i64, ticks: i64) {
+        for t in from..from + ticks {
+            shared.mobs.tick(shared, t);
+        }
+    }
+
+    #[test]
+    fn an_armadillo_struck_rolls_up_and_comes_out_when_it_is_quiet() {
+        let shared = world();
+        shared.mobs.summon(&shared, "armadillo", (30.5, -60.0, 30.5));
+        let id = with(&shared, Kind::Armadillo, |m| m.id);
+        let player = (Uuid::from_u128(1), 99);
+        assert!(shared.mobs.harm(&shared, id, 2.0, "player_attack", Some(player), None));
+        assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), ROLLING);
+        run(&shared, 1, 15);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| (m.view.quirk.state, m.panic)), (SCARED, 0));
+        // In its shell a blow of five does it two: (5 - 1) / 2.
+        let before = with(&shared, Kind::Armadillo, |m| m.health);
+        assert!(shared.mobs.harm(&shared, id, 5.0, "player_attack", Some(player), None));
+        assert!((before - with(&shared, Kind::Armadillo, |m| m.health) - 2.0).abs() < 0.01);
+        let at = with(&shared, Kind::Armadillo, |m| m.pos);
+        // Left alone it peeps out after a few seconds, and then walks on.
+        run(&shared, 16, 55);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), UNROLLING);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| (m.pos.0, m.pos.2)), (at.0, at.2), "it has not stirred");
+        run(&shared, 71, 35);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), IDLE);
+        // Fire drives it out of its shell at once.
+        shared.mobs.harm(&shared, id, 1.0, "player_attack", Some(player), None);
+        run(&shared, 106, 15);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), SCARED);
+        with(&shared, Kind::Armadillo, |m| m.hurt = 0);
+        shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
+        assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), IDLE);
+    }
+
+    #[test]
+    fn a_shulker_is_somewhere_else_against_something_to_hold_on_to() {
+        let shared = world();
+        shared.mobs.summon(&shared, "shulker", (30.5, -60.0, 30.5));
+        // A wall to the east, for one that lands beside it.
+        for y in -60..-52 {
+            for z in 22..=38 {
+                shared.edit_block((34, y, z), shared.world.blocks().state_of("stone").unwrap()).unwrap();
+            }
+        }
+        let mut walls = 0;
+        for _ in 0..40 {
+            let mut state = shared.mobs.state();
+            let State { list, rng, .. } = &mut *state;
+            let m = list.iter_mut().find(|m| m.kind == Kind::Shulker).unwrap();
+            let from = m.pos;
+            if !teleport(&shared, m, rng) {
+                continue;
+            }
+            let (to, side) = (m.pos, SIDES[usize::from(m.view.quirk.face)]);
+            drop(state);
+            assert!(to != from && (to.0 - from.0).abs() <= 8.0 && (to.1 - from.1).abs() <= 8.0 && (to.2 - from.2).abs() <= 8.0, "{from:?} to {to:?}");
+            let against = (cell(to.0) + side.0, cell(to.1) + side.1, cell(to.2) + side.2);
+            let block = shared.world.block_at(against.0, against.1, against.2).unwrap();
+            assert!(crate::support::sturdy(block, (-side.0, -side.1, -side.2)), "nothing to hold on to at {against:?}");
+            walls += usize::from(side.1 == 0);
+        }
+        assert!(walls > 0, "some of the forty were on the wall");
+        // Badly hurt, one blow in four sends it off.
+        let id = with(&shared, Kind::Shulker, |m| {
+            m.health = 5.0;
+            m.id
+        });
+        let mut moved = 0;
+        for _ in 0..80 {
+            let from = with(&shared, Kind::Shulker, |m| {
+                m.hurt = 0;
+                m.health = 5.0;
+                m.pos
+            });
+            shared.mobs.harm(&shared, id, 0.5, "player_attack", Some((Uuid::from_u128(1), 99)), None);
+            moved += usize::from(with(&shared, Kind::Shulker, |m| m.pos) != from);
+        }
+        assert!((5..=45).contains(&moved), "{moved} of 80");
+    }
+
+    #[test]
+    fn a_goat_rams_whoever_stands_still_and_snaps_a_horn_on_a_log() {
+        let shared = world();
+        // The player stands at (12, -60, 12): a goat five blocks east of them.
+        shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);
+        shared.mobs.summon(&shared, "goat", (17.5, -60.0, 12.5));
+        with(&shared, Kind::Goat, ready_to_ram);
+        // (It looks about once a second; then a second with its head down, and off.)
+        let mut seen = (false, false);
+        for t in 1..150 {
+            shared.mobs.tick(&shared, t);
+            let ram = with(&shared, Kind::Goat, |m| m.view.quirk.ram.as_ref().map(|r| r.charge.is_some()));
+            seen = (seen.0 || ram == Some(false), seen.1 || ram == Some(true));
+        }
+        assert_eq!(seen, (true, true), "it took aim, then charged");
+        let goat = with(&shared, Kind::Goat, |m| (m.view.quirk.ram.is_none(), m.view.quirk.ram_in, m.id));
+        assert!(goat.0 && goat.1 >= 500, "{goat:?}");
+        let blow = shared.players.take_harm_of(Uuid::from_u128(1)).expect("the player was rammed");
+        assert_eq!(blow, (2.0, "mob_attack_no_aggro"));
+
+        // A cow that stands still beyond a log: it runs into the log and loses a horn, which lies there as an item.
+        shared.drops.swept();
+        shared.mobs.summon(&shared, "cow", (29.5, -60.0, 12.5));
+        shared.edit_block((27, -60, 12), shared.world.blocks().state_of("oak_log").unwrap()).unwrap();
+        with(&shared, Kind::Goat, |m| {
+            m.pos = (24.5, -60.0, 12.5);
+            m.path.clear();
+            m.target = None;
+            ready_to_ram(m);
+        });
+        with(&shared, Kind::Cow, |m| m.marks.set |= NO_AI);
+        run(&shared, 200, 120);
+        assert_eq!(with(&shared, Kind::Goat, |m| m.view.quirk.horns_lost.count_ones()), 1);
+        let horns: Vec<_> = shared.drops.swept().into_iter().filter(|s| crate::drops::item_name(crate::menu::Stack::from_raw(s).item) == Some("goat_horn")).collect();
+        assert_eq!(horns.len(), 1);
+        assert!(crate::menu::Stack::from_raw(&horns[0]).data.len() > 2, "it plays a tune");
+    }
+
+    #[test]
+    fn a_llama_spits_back_once() {
+        let shared = world();
+        shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);
+        shared.mobs.summon(&shared, "llama", (15.5, -60.0, 12.5));
+        let id = with(&shared, Kind::Llama, |m| m.id);
+        shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((Uuid::from_u128(1), 99)), None);
+        run(&shared, 1, 9);
+        assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), None, "not yet");
+        run(&shared, 10, 3);
+        assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), Some((1.0, "spit")));
+        run(&shared, 13, 60);
+        assert_eq!(shared.players.take_harm_of(Uuid::from_u128(1)), None, "once is enough");
+    }
+
+    #[test]
+    fn a_turtle_that_has_mated_goes_home_and_lays_its_eggs_in_the_sand() {
+        let shared = world();
+        let sand = shared.world.blocks().state_of("sand").unwrap();
+        for x in 28..=36 {
+            for z in 28..=36 {
+                shared.edit_block((x, -61, z), sand).unwrap();
+            }
+        }
+        shared.mobs.summon(&shared, "turtle", (30.5, -60.0, 30.5));
+        shared.mobs.summon(&shared, "turtle", (31.5, -60.0, 30.5));
+        run(&shared, 1, 2);
+        for m in shared.mobs.state().list.iter_mut() {
+            m.love = 600;
+            m.view.courting = 60;
+        }
+        run(&shared, 3, 3);
+        let state = shared.mobs.state();
+        assert_eq!(state.list.iter().filter(|m| m.kind == Kind::Turtle).count(), 2, "no young there and then");
+        assert_eq!(state.list.iter().filter(|m| m.view.quirk.egg).count(), 1);
+        drop(state);
+        run(&shared, 6, 260);
+        assert_eq!(shared.mobs.state().list.iter().filter(|m| m.view.quirk.egg).count(), 0, "laid");
+        let blocks = shared.world.blocks();
+        let eggs: Vec<_> = (28..=36).flat_map(|x| (28..=36).map(move |z| (x, z))).filter_map(|(x, z)| shared.world.block_at(x, -60, z).filter(|s| blocks.name_of(*s) == "turtle_egg")).collect();
+        assert_eq!(eggs.len(), 1);
+        assert!(matches!(blocks.property(eggs[0], "eggs"), Some("1" | "2" | "3" | "4")));
+    }
+}
