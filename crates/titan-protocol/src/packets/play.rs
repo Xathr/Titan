@@ -3509,7 +3509,6 @@ impl Encode for LevelParticles {
         out.write_varint(self.particle);
         out.extend_from_slice(&self.options);
         out.write_bool(self.important);
-        out.write_bool(self.important);
         out.write_f64(self.pos.0);
         out.write_f64(self.pos.1);
         out.write_f64(self.pos.2);
