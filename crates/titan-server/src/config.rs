@@ -121,11 +121,11 @@ pub struct Config {
     pub bug_report_link: String,
 }
 
-/// Where bugs and crashes are reported: the page of Titan's website that says how.
-pub const ISSUES: &str = "https://thetitanproject.dev/titan/docs/troubleshooting/";
-/// Where that used to be: a page nobody but the author can open. A file that still has it is
-/// read as having the new one.
-const OLD_ISSUES: &str = "https://github.com/Xathr/Titan/issues";
+/// Titan's own issue page, where bugs and crashes are reported.
+pub const ISSUES: &str = "https://github.com/Xathr/Titan/issues";
+/// Where that was for a short while, before the repository was public. A file that still has
+/// it is read as having the issue page.
+const OLD_ISSUES: &str = "https://thetitanproject.dev/titan/docs/troubleshooting/";
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
 pub const PUBLIC_COMMANDS: [&str; 13] = ["help", "list", "me", "msg", "tell", "w", "r", "ping", "version", "plugins", "tps", "mspt", "uptime"];

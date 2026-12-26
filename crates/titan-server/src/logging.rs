@@ -221,7 +221,7 @@ pub fn log_panics() {
         let what = info.payload().downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         let stack = std::backtrace::Backtrace::force_capture();
         tracing::error!("thread '{}' panicked{place}: {what}\n{stack}", thread.name().unwrap_or("worker"));
-        tracing::error!("This is a bug in Titan. Please report it with logs/latest.log attached: {}", crate::config::ISSUES);
+        tracing::error!("This is a bug in Titan. Please report it at {}/new with logs/latest.log attached.", crate::config::ISSUES);
         previous(info);
     }));
 }
