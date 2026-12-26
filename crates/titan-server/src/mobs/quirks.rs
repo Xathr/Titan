@@ -749,6 +749,23 @@ mod tests {
     }
 
     #[test]
+    fn a_creature_set_alight_is_shown_burning() {
+        let shared = world();
+        shared.mobs.summon(&shared, "pig", (12.5, -60.0, 14.5));
+        let id = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Pig).unwrap().id;
+        let mut heard = shared.players.subscribe();
+        shared.mobs.ignite(&shared, id, 100);
+        // What players are told: its flags, with the burning one set.
+        let mut want = Vec::new();
+        titan_protocol::Encode::encode(&SetEntityData { entity_id: id, entries: vec![DataEntry::Byte(0, 1)] }, &mut want);
+        let mut told = false;
+        while let Ok(message) = heard.try_recv() {
+            told |= message.frame.windows(want.len()).any(|w| w == &want[..]);
+        }
+        assert!(told, "the burning flag goes out set");
+    }
+
+    #[test]
     fn a_llama_spits_back_once() {
         let shared = world();
         shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);

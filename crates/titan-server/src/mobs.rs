@@ -570,8 +570,9 @@ fn witch_drinks(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
     const HEALING: u8 = 3;
     const SWIFTNESS: u8 = 4;
     let flag = |m: &Mob, on: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(WITCH_DRINKING, on)] }), cell(m.pos.0), cell(m.pos.2));
-    if m.view.fireproof_until > ticks {
+    if m.view.fireproof_until > ticks && m.burning > 0 {
         m.burning = 0;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
     }
     m.view.swift = m.view.swift_until > ticks;
     if m.view.drinking > 0 {
@@ -3959,9 +3960,7 @@ impl Mobs {
                 }
                 _ => {}
             }
-            if !m.kind.attr().fireproof {
-                m.burning = m.burning.max(160);
-            }
+            set_alight(shared, m, 160);
         }
     }
 
@@ -6902,10 +6901,12 @@ fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
     if m.kind.attr().fireproof {
         return;
     }
-    if m.burning == 0 {
+    // (Marked first: the flags sent are read from it.)
+    let lit = m.burning == 0 && ticks > 0;
+    m.burning = m.burning.max(ticks);
+    if lit {
         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
     }
-    m.burning = m.burning.max(ticks);
 }
 
 /// A guardian's laser, the game's `GuardianAttackGoal`: it stops still and looks at

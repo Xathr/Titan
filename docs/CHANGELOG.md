@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Burning creatures look on fire.** A creature that caught fire was shown to players before it was marked as burning, so the flames never appeared; lightning and a witch's fire resistance potion now show rightly too.
 - **Slow tick warnings say more.** When the creatures make a tick run late, the warning names the kind of creature whose turn was slowest, where it stood, and whether a chunk had to be made for it. Villagers' searches for beds, workstations and bells read each chunk once instead of once for every block.
 - **Joining works again.** The list of commands sent on joining named its tab completion in a way this version of the game no longer reads, which disconnected players as they joined; `/transfer` was a field short as well. Both are fixed, and every new packet has been read back with the game's own code.
 - **Bonus chest.** `bonus_chest = true` in `titan.toml` gives a new world a chest of tools, wood and food by the spawn, with torches round it.
