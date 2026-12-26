@@ -55,6 +55,22 @@ fn nested() -> impl Iterator<Item = (&'static str, &'static str, std::str::Split
 /// The version of data packs the game reads (`data_major` in its `version.json`).
 const FORMAT: i64 = 129;
 
+/// Whether a pack's `pack.mcmeta` fits this version of the game: its
+/// `supported_formats` (a number, a `[min, max]` pair, or a `{min_inclusive,
+/// max_inclusive}` object, each possibly with a minor version) covers [`FORMAT`].
+/// A pack with no `pack.mcmeta`, or with no `supported_formats`, does not fit.
+fn pack_fits(path: &Path) -> bool {
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return false };
+    let major = |v: &Value| v.as_i64().or_else(|| v.get(0)?.as_i64());
+    let (low, high) = match &meta["pack"]["supported_formats"] {
+        Value::Object(o) => (o.get("min_inclusive").and_then(major), o.get("max_inclusive").and_then(major)),
+        Value::Array(a) => (a.first().and_then(major), a.get(1).and_then(major)),
+        one => (major(one), major(one)),
+    };
+    low.is_some_and(|l| l <= FORMAT) && high.is_some_and(|h| h >= FORMAT)
+}
+
 /// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
 /// version of the game (`overlays`) laid over the rest.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
@@ -200,9 +216,12 @@ impl Packs {
         let mut raw_tags: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut recipes = BTreeMap::new();
         for pack in found {
-            let on = !off.contains(&pack);
-            this.list.push((pack.clone(), on));
-            if on {
+            // The game refuses a pack whose `pack.mcmeta` `supported_formats` does not
+            // cover this version's format (or that has no `pack.mcmeta` at all): it is
+            // listed, but its files are never read, and `/datapack enable` reports it.
+            let (on, supported) = (!off.contains(&pack), pack_fits(&dir.join(&pack)));
+            this.list.push((pack.clone(), on && supported));
+            if on && supported {
                 for (path, raw) in files(&dir.join(&pack)) {
                     this.take_in(&pack, &path, &raw, &mut raw_tags, &mut recipes);
                 }
@@ -210,6 +229,30 @@ impl Packs {
         }
         this.settle_tags(&raw_tags);
         (this, recipes)
+    }
+
+    /// The markers the packs' timelines put on `/time set` suggestions:
+    /// `(name, ticks)`, for those with `show_in_commands`.
+    pub fn time_markers(&self) -> Vec<(String, i64)> {
+        let mut out = Vec::new();
+        for (kind, id, json) in &self.others {
+            if kind != "timeline" {
+                continue;
+            }
+            let Some(markers) = json["time_markers"].as_object() else { continue };
+            for (name, marker) in markers {
+                let (ticks, shown) = match marker {
+                    Value::Number(n) => (n.as_i64(), true),
+                    Value::Object(_) => (marker["ticks"].as_i64(), marker["show_in_commands"].as_bool().unwrap_or(false)),
+                    _ => (None, false),
+                };
+                if let Some(ticks) = ticks.filter(|_| shown) {
+                    out.push((format!("{id}:{name}"), ticks));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     /// Every tag the packs have, by kind and name.
@@ -467,6 +510,9 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let name = r.quoted()?.unwrap_or_else(|| r.rest().trim().to_owned());
     let name = name.strip_prefix("file/").unwrap_or(&name).to_owned();
     let Some(pack) = packs.list.iter().find(|p| p.0 == name) else { return Err(format!("! Unknown data pack '{name}'")) };
+    if on && script.world().is_some_and(|dir| !pack_fits(&dir.join("datapacks").join(&name))) {
+        return Err(format!("! Pack '{name}' does not support this version of the game (format {FORMAT})"));
+    }
     if pack.1 == on {
         return Err(format!("! Pack '{name}' is {} enabled!", if on { "already" } else { "not" }));
     }

@@ -665,6 +665,15 @@ fn allowed(name: &str, ctx: &Context<'_>) -> bool {
 pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
     let op = level >= 2;
     let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
+    // Timeline markers (from enabled data packs) are names `/time set` accepts.
+    let markers = server.script.packs().time_markers();
+    if !markers.is_empty() {
+        if let Some(time) = specs.iter_mut().find(|s| s.name == "time") {
+            if let Some(set) = time.next.iter_mut().find(|s| s.name == "set") {
+                set.next.extend(markers.into_iter().map(|(name, _)| Spec::word(intern(&name), vec![])));
+            }
+        }
+    }
     for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
         specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
     }
@@ -990,7 +999,10 @@ fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 "midnight" => 18000,
                 other => match number(other) {
                     Some(n) => n,
-                    None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight or a number of ticks)")],
+                    None => match server.script.packs().time_markers().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(other)) {
+                        Some((_, ticks)) => ticks,
+                        None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight, a timeline marker or a number of ticks)")],
+                    },
                 },
             };
             server.set_day_time(ticks);
