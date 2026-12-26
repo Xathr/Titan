@@ -2890,9 +2890,8 @@ fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>
     death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
 }
 
-/// The name of the weapon a player holds, for a death message: a custom name
-/// where it has one ("Killed by Steve with 'Excalibur'"), otherwise the game's
-/// own translation key for the item.
+/// The name of the weapon a player holds, for a death message, where it was given one
+/// ("slain by Steve using Excalibur"); a weapon with no name of its own is not told of.
 fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::text::TextPart> {
     use titan_protocol::text::TextPart;
     let uuid = killer.and_then(|id| shared.players.uuid_of_entity(id))?;
@@ -2903,11 +2902,8 @@ fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::t
         return None;
     }
     let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| (kind.trim_start_matches("minecraft:") == "custom_name").then_some(value).and_then(|v| v.as_str().map(str::to_owned)));
-    if let Some(name) = named {
-        return Some(TextPart::Plain(name));
-    }
-    let name = crate::drops::item_name(stack.item)?;
-    Some(TextPart::Key(format!("item.minecraft.{name}")))
+    // (Only a weapon somebody named is told of, as in the game: `DamageSource.getLocalizedDeathMessage`.)
+    named.map(TextPart::Plain)
 }
 
 /// The same for a player, with what led up to it: whoever hurt them shortly before (`foe`:

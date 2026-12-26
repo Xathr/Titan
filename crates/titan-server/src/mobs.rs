@@ -1567,6 +1567,10 @@ impl Kind {
     }
 }
 
+/// Where a panda's flags are in its data, and the one for sitting.
+const PANDA_FLAGS: u8 = 23;
+const PANDA_SITS: u8 = 8;
+
 /// What a mannequin keeps in mind of itself.
 #[derive(Default, Clone, Copy)]
 struct Mannequin {
@@ -4039,8 +4043,6 @@ impl Mobs {
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
-        // A zombie villager hurt while hunting may call reinforcements (Hard only).
-        let mut reinforce: Option<(f64, f64, f64)> = None;
         let mut reward = 0;
         // What it had on it as it died.
         let mut worn: Vec<Piece> = Vec::new();
@@ -4110,11 +4112,6 @@ impl Mobs {
         }
         m.health -= damage;
         gear::saved(shared, m, cause);
-        // On Hard, a zombie villager that is hunting and takes a blow may call
-        // reinforcements: the game's own roll is 0-10% per blow, so half of it.
-        if m.health > 0.0 && m.kind == Kind::ZombieVillager && m.target.is_some() && shared.rules.difficulty() == 3 && rng.unit() < 0.05 {
-            reinforce = Some(m.pos);
-        }
         if full {
             m.hurt = HURT_TICKS;
             let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
@@ -4268,14 +4265,6 @@ impl Mobs {
                 }
                 set_size(shared, &mut small, size);
                 list.push(small);
-            }
-        }
-        // Reinforcements ring the wounded zombie villager, as in the game.
-        if let Some(at) = reinforce {
-            for i in 0..4 {
-                let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 + 0.3;
-                let spot = (at.0 + angle.cos() * 1.5, at.1, at.2 + angle.sin() * 1.5);
-                list.push(make(shared, Kind::ZombieVillager, spot, None, rng));
             }
         }
         drop(state);
@@ -6390,7 +6379,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
                 m.view.pose = Some((5, 100 + (rng.next() % 100) as u8));
                 m.target = None;
                 m.path.clear();
-                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(5)] }), cell(m.pos.0), cell(m.pos.2));
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(PANDA_FLAGS, PANDA_SITS)] }), cell(m.pos.0), cell(m.pos.2));
                 return;
             }
         } else if let Some((_, left)) = m.view.pose {
@@ -6399,7 +6388,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
                 return;
             }
             m.view.pose = None;
-            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(PANDA_FLAGS, 0)] }), cell(m.pos.0), cell(m.pos.2));
         }
     }
     let pos = m.pos;
@@ -9709,16 +9698,21 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
 /// whether it may be moved (the game's own places and kinds of data).
 fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
     let mm = &m.view.mannequin;
-    let mut out = vec![
-        DataEntry::Int(16, mm.pose),
-        DataEntry::Byte(18, mm.hidden),
-        DataEntry::Bool(19, mm.immovable),
-    ];
+    // The game's places: 6 is every entity's pose, 16 the skin layers shown (a player's
+    // kind of data), and 18 and 19 the mannequin's own.
+    let pose = match mm.pose {
+        1 => 5, // crouching
+        2 => 3, // swimming
+        3 => 1, // gliding
+        4 => 2, // sleeping
+        _ => 0,
+    };
+    let mut out = vec![DataEntry::Pose(pose), DataEntry::Byte(16, !mm.hidden & 0x7f), DataEntry::Bool(18, mm.immovable)];
     if mm.description {
         let mut text = Vec::new();
         titan_protocol::WriteExt::write_u8(&mut text, 1); // present
         titan_protocol::text::write_component_nbt(&mut text, "NPC", None);
-        out.push(DataEntry::Raw(17, 6, text));
+        out.push(DataEntry::Raw(19, 6, text));
     }
     out
 }

@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Every packet of a play session is read back by the game.** A recorded session (every kind of entity summoned, items with data, effects, scoreboards, titles and more) is put through the game's own reading code, and each piece of a creature's data is checked to sit in a place of the right kind. It found an armadillo's rolled-up state in the wrong place, which disconnected players near one; a goat's lost horn was one place off as well.
+- **Merged changes gone over.** Goats no longer leap every few seconds, a hurt zombie villager no longer calls four more beside it, a mannequin's data sits where the game reads it, a sitting panda is shown sitting, a death message names only a weapon that was given a name, flat level presets are found where the game keeps them, and chunks are no longer searched block by block on every save for a list nothing read.
+- **Pull requests are built and tested.** A check builds each pull request for Linux and Windows and runs the tests before it can be merged.
 - **The player list shows real ping.** Everyone's bars were full whatever their connection, because the list was only ever told a ping of 0. It is now told each player's ping as it is measured, evened out the way the game does, and `/ping` gives the same figure.
 - **No more plants in place of a tree's bottom log.** Where a flower or grass from one chunk and a tree from the next wanted the same block, the plant could win and leave the tree hanging; a trunk now always stays.
 - **Multishot crossbows no longer disconnect.** The extra arrows Multishot makes carry a mark that was sent in a form the game cannot read, which disconnected the holder as the crossbow loaded and anyone who saw them holding it.

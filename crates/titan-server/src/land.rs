@@ -540,9 +540,11 @@ pub fn layers(kind: Kind) -> Option<Layers> {
             (settings["layers"].as_array().map(Vec::as_slice), settings["biome"].as_str().map(str::to_owned), limits(dim).0, name_of(dim).to_owned())
         }
         Kind::FlatPreset(name) => {
-            let preset = extras::get().land.get("flat_level_preset")?.get(name)?;
-            // A preset's layers and biome sit at the root, and its `layers`
-            // list reads from the world bottom up.
+            // (The game keeps these in `worldgen/flat_level_generator_preset`, what they lay
+            // down under `settings`, bottom layer first.)
+            let presets = extras::get();
+            let presets = presets.land.get("flat_level_generator_preset")?;
+            let preset = &presets.get(name).or_else(|| presets.get(&full(name)))?["settings"];
             (preset["layers"].as_array().map(Vec::as_slice), preset["biome"].as_str().map(str::to_owned), low_y(), full(name))
         }
         _ => return None,

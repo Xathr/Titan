@@ -126,6 +126,20 @@ fn parse_args() -> Result<Options, String> {
     Ok(o)
 }
 
+/// Keeps every packet the server sends, one a line (the state it came in, its number and
+/// its body), in the file `TITAN_BOT_RECORD` names: for reading back with the game's own code.
+fn record(state: char, packet: &titan_protocol::RawPacket) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("TITAN_BOT_RECORD").and_then(|path| std::fs::File::create(path).ok()).map(|f| std::sync::Mutex::new(std::io::BufWriter::new(f))));
+    if let Some(file) = file {
+        let mut out = file.lock().unwrap_or_else(|e| e.into_inner());
+        let body: String = packet.body.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(out, "{state} {} {body}", packet.id);
+        let _ = out.flush();
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let options = match parse_args() {
@@ -235,6 +249,7 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
     let mut threshold = None;
     loop {
         let packet = r.next_packet().await?;
+        record('L', &packet);
         match packet.id {
             LOGIN_SUCCESS => {
                 if packet.body.last().is_none_or(|options| options & 2 == 0) {
@@ -277,6 +292,7 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         // Configuration: accept the server's data packs, then finish.
         loop {
             let packet = r.next_packet().await?;
+            record('C', &packet);
             match packet.id {
                 CONFIG_KNOWN_PACKS => {
                     let request: KnownPacksRequest = packet.decode()?;
@@ -315,6 +331,7 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
             tokio::select! {
                 packet = r.next_packet() => {
                     let packet = packet?;
+                    record('P', &packet);
                     match packet.id {
                         PLAY_START_CONFIGURATION => {
                             send_raw(&mut w, CONFIGURATION_ACKNOWLEDGED, &[]).await?;
