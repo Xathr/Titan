@@ -172,6 +172,11 @@ cargo clippy --workspace --all-targets
 What changed in each release is in the [changelog](docs/CHANGELOG.md), and
 how the branches work is in [docs/BRANCHING.md](docs/BRANCHING.md).
 
+## Bugs and contributing
+
+Found something that doesn't work like the game? [Open an issue](https://github.com/Xathr/Titan/issues/new/choose).
+Want to change something yourself? [CONTRIBUTING.md](CONTRIBUTING.md) has what you need.
+
 ## License
 
 GPL-3.0. See [LICENSE](LICENSE).

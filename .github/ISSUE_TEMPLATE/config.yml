@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Docs and downloads
+    url: https://thetitanproject.dev
+    about: Setting up, settings, commands and the proxy are covered here.
