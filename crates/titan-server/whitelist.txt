@@ -1,3 +1,0 @@
-# Players allowed to join while the whitelist is on (`whitelist = true` in titan.toml,
-# or "whitelist on" in the console). One name per line.
-# "whitelist add <name>" and "whitelist remove <name>" change this file for you.

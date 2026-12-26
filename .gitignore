@@ -12,3 +12,11 @@ titan.toml
 /plugin-sdk/target
 /plugin-sdk/Cargo.lock
 /release
+# What the server writes when tests are run from its crate
+/crates/titan-server/world
+/crates/titan-server/logs
+/crates/titan-server/plugins
+/crates/titan-server/ops.txt
+/crates/titan-server/banned.txt
+/crates/titan-server/banned-ips.txt
+/crates/titan-server/whitelist.txt

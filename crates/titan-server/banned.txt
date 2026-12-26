@@ -1,2 +1,0 @@
-# Players who may not join. One name per line.
-# "ban <name>" and "pardon <name>" change this file for you.
