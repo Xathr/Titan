@@ -602,6 +602,47 @@ mod tests {
     }
 
     #[test]
+    fn a_tamed_cat_brings_its_owner_something_most_mornings() {
+        let shared = world();
+        shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);
+        shared.mobs.summon(&shared, "cat", (14.5, -60.0, 12.5));
+        // Nobody's cat brings nothing.
+        shared.mobs.morning_gifts(&shared, &[(12, -60, 12)]);
+        assert!(shared.drops.swept().is_empty());
+        with(&shared, Kind::Cat, |m| {
+            m.tamed = true;
+            m.owner = Some(Uuid::from_u128(1));
+        });
+        let mut mornings = 0;
+        for _ in 0..100 {
+            shared.mobs.morning_gifts(&shared, &[(12, -60, 12)]);
+            mornings += usize::from(!shared.drops.swept().is_empty());
+        }
+        assert!((50..=90).contains(&mornings), "{mornings} of 100");
+        // Its owner slept somewhere else: nothing.
+        shared.mobs.morning_gifts(&shared, &[(80, -60, 80)]);
+        assert!(shared.drops.swept().is_empty());
+    }
+
+    #[test]
+    fn a_charged_creeper_takes_one_head() {
+        let shared = world();
+        for x in [30.5, 31.5, 32.5] {
+            shared.mobs.summon(&shared, "zombie", (x, -60.0, 31.5));
+        }
+        shared.mobs.summon(&shared, "creeper", (31.5, -60.0, 30.5));
+        shared.drops.swept();
+        // (As the tick does it when one goes off.)
+        let at = (31.5, -60.0, 30.5);
+        let near: Vec<(i32, &'static str, (f64, f64, f64))> = shared.mobs.state().list.iter().filter_map(|m| Some((m.id, head_of(m.kind)?, m.pos))).collect();
+        assert_eq!(near.iter().filter(|n| n.1 == "zombie_head").count(), 3);
+        assert_eq!(head_of(Kind::Cow), None);
+        crate::explosion::explode(&shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER * 2.0, crate::explosion::By::Monster);
+        let dead = near.iter().filter(|(id, ..)| shared.mobs.state().list.iter().all(|m| m.id != *id || m.dead > 0)).count();
+        assert!(dead >= 3, "the blast kills what stands beside it: {dead}");
+    }
+
+    #[test]
     fn a_llama_spits_back_once() {
         let shared = world();
         shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);

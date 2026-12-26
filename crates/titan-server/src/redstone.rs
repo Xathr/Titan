@@ -756,6 +756,13 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
         return;
     }
     let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let blocks = v.shared.world.blocks();
+    let tagged = |p: Pos, tag: &str| v.state(p).is_some_and(|s| crate::script::packs::in_tag("block", tag, blocks.name_of(s)));
+    // What happens on wool or a carpet makes no sound a sensor hears.
+    let source = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+    if tagged(source, "dampens_vibrations") || tagged((source.0, (at.1 - 0.2).floor() as i32, source.2), "dampens_vibrations") {
+        return;
+    }
     for s in sensors {
         let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
         if !(0.5..=8.0).contains(&distance) {
@@ -766,6 +773,17 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
             continue;
         }
         if !v.is(s, "sculk_sensor_phase", "inactive") {
+            continue;
+        }
+        // Wool anywhere on the way between the two stops it.
+        let to = (f64::from(s.0) + 0.5, f64::from(s.1) + 0.5, f64::from(s.2) + 0.5);
+        let steps = (distance * 4.0).ceil() as i32;
+        let muffled = (1..steps).any(|i| {
+            let t = f64::from(i) / f64::from(steps);
+            let p = ((at.0 + (to.0 - at.0) * t).floor() as i32, (at.1 + (to.1 - at.1) * t).floor() as i32, (at.2 + (to.2 - at.2) * t).floor() as i32);
+            p != s && tagged(p, "occludes_vibration_signals")
+        });
+        if muffled {
             continue;
         }
         let power = (15 - (distance / 8.0 * 15.0).floor() as i32).max(1);
@@ -1696,6 +1714,16 @@ mod tests {
         assert!(s.contains("phase=active") && !s.contains("power=0"), "{s}");
         run(&shared, 45);
         assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "{}", name(&shared, (10, Y, 0)));
+        // Wool put down makes no sound, and muffles what happens behind it; from another side the sensor still hears.
+        put(&shared, (11, Y, 0), "white_wool");
+        run(&shared, 2);
+        assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "wool is silent");
+        shared.edit_block((13, Y, 0), 0).unwrap();
+        run(&shared, 2);
+        assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "behind the wool");
+        put(&shared, (10, Y, 3), "stone");
+        run(&shared, 2);
+        assert!(name(&shared, (10, Y, 0)).contains("phase=active"));
     }
 
     #[test]

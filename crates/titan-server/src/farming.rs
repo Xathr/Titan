@@ -158,11 +158,13 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     set(blocks.parse_state("water_cauldron[level=3]").ok()?);
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "lava_bucket") => {
                     set(blocks.state_of("lava_cauldron")?);
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty_lava", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "powder_snow_bucket") => {
                     set(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?);
@@ -172,21 +174,25 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     set(blocks.state_of("cauldron")?);
                     swap(stack("water_bucket")?);
                     play(shared, "item.bucket.fill", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("lava_cauldron", "bucket") => {
                     set(blocks.state_of("cauldron")?);
                     swap(stack("lava_bucket")?);
                     play(shared, "item.bucket.fill_lava", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("water_cauldron", "glass_bottle") => {
                     set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
                     swap(crate::effects::potion_stack("potion", "water", 1)?);
                     play(shared, "item.bottle.fill", click.pos);
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("cauldron" | "water_cauldron", "potion") if level < 3 && crate::effects::potion_of(&slot.held_stack().to_raw()).is_some_and(|(_, p)| crate::effects::POTIONS.get(p as usize).is_some_and(|p| p.0 == "water")) => {
                     set(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?);
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
+                    shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 // Water washes the dye out of leather, and the colour off a shulker box: a third of a cauldron each.
                 ("water_cauldron", _) => {
@@ -196,8 +202,10 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     if let Some(dye) = dye.filter(|d| patch.has(*d)) {
                         patch.take(dye);
                         washed.data = if patch.is_empty() { Vec::new() } else { patch.to_bytes() };
+                        shared.statistics.one(slot.uuid(), "clean_armor");
                     } else if held.ends_with("_shulker_box") {
                         washed.item = crate::drops::item_named("shulker_box")?;
+                        shared.statistics.one(slot.uuid(), "clean_shulker_box");
                     } else {
                         return None;
                     }
@@ -593,7 +601,9 @@ pub fn pass_night(shared: &Shared) {
     if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();
     }
-    for (_, head) in shared.players.wake_all() {
+    let woken = shared.players.wake_all();
+    shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
+    for (_, head) in woken {
         leave_bed(shared, head);
     }
 }

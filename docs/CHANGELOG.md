@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Charged creepers take heads.** A zombie, skeleton, creeper, wither skeleton or piglin killed by a charged creeper's blast drops its head, one a blast.
+- **Cats bring gifts.** A tamed cat near where its owner slept leaves them something most mornings.
+- **Wool muffles sculk sensors.** Wool between a sound and a sensor stops it, and what happens on wool or a carpet makes no sound at all.
+- **More statistics are kept:** filling and using cauldrons, washing armour and shulker boxes, playing note blocks, hitting targets and starting raids.
 - **You see other players' mining.** The cracks on a block someone else is digging now show, growing as they dig.
 - **More blocks fit their place.** Bells hang from ceilings and fix to walls (to both, between two). Coral fans grow out from the side of a block. Walls stand tall under a block and get a post where something sits on them. Ice broken by hand leaves water. A cauldron of water washes the dye out of leather armour and the colour off a shulker box.
 - **Small survival fixes.** Gliding into a wall with an elytra hurts. Armour under a Curse of Binding can't be taken off through the inventory. A turtle shell gives ten seconds of water breathing. Conduit Power quickens digging.

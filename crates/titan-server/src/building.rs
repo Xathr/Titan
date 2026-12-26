@@ -458,7 +458,12 @@ pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), at: (f64, f64, f
     let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
     let blocks = shared.world.blocks();
     match blocks.name_of(state) {
-        "target" => crate::redstone::hit_target(shared, pos, at),
+        "target" => {
+            crate::redstone::hit_target(shared, pos, at);
+            if let Some(who) = by {
+                shared.statistics.one(who, "target_hit");
+            }
+        }
         "bell" => {
             let off = (at.0 - f64::from(pos.0) - 0.5, at.2 - f64::from(pos.2) - 0.5);
             let face = if off.0.abs() > off.1.abs() { if off.0 < 0.0 { 4 } else { 5 } } else if off.1 < 0.0 { 2 } else { 3 };
@@ -1162,6 +1167,7 @@ fn set_by_hand(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
             if def.name == "note_block" {
                 shared.statistics.one(slot.uuid(), "tune_noteblock");
                 crate::redstone::play_note(shared, click.pos);
+                shared.statistics.one(slot.uuid(), "play_noteblock");
             }
             if def.name == "comparator" {
                 let on = def.get(state, "mode") == Some("compare");

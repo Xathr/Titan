@@ -2069,7 +2069,9 @@ where
                         let _ = when;
                         raid_omen = None;
                         if raid.is_some_and(|r| vitals.effects.has(r)) && shared.dim == 0 && !vitals.is_dead() {
-                            shared.raids.start(&shared, at, level);
+                            if shared.raids.start(&shared, at, level) {
+                                shared.statistics.one(slot.uuid(), "raid_trigger");
+                            }
                             if let Some(raid) = raid {
                                 take_effects(w, &shared, slot, &mut vitals, vec![crate::effects::Effect { id: raid, amplifier: 0, ticks: 0 }], 0).await?;
                             }

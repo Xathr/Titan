@@ -1946,6 +1946,18 @@ fn count_kill(shared: &Shared, by: Uuid, creature: &'static str, uuid: Uuid) {
     }
 }
 
+/// The head a charged creeper's blast takes off one of this kind.
+fn head_of(kind: Kind) -> Option<&'static str> {
+    Some(match kind {
+        Kind::Zombie => "zombie_head",
+        Kind::Skeleton => "skeleton_skull",
+        Kind::Creeper => "creeper_head",
+        Kind::WitherSkeleton => "wither_skeleton_skull",
+        Kind::Piglin => "piglin_head",
+        _ => return None,
+    })
+}
+
 /// An advancement a creature earned a player: who, the trigger, the creature, and its variety if it has them.
 pub type Earned = (Uuid, &'static str, &'static str, Option<String>);
 
@@ -3028,6 +3040,22 @@ impl Mobs {
     /// A player right-clicked a wolf or cat holding `held`: a bone (a wolf) or
     /// raw cod or salmon (a cat) tames a wild one one time in three; their own
     /// sits or stands up. Returns `Some(used_the_item)` if it was one of these.
+    /// Morning: a tamed cat near where its owner slept may have brought them something
+    /// (seven times in ten), from the game's table of cats' gifts. `beds` are the beds just left.
+    pub fn morning_gifts(&self, shared: &Shared, beds: &[(i32, i32, i32)]) {
+        let close = |a: (f64, f64, f64), b: (i32, i32, i32), reach: f64| (a.0 - f64::from(b.0)).abs() < reach && (a.1 - f64::from(b.1)).abs() < reach && (a.2 - f64::from(b.2)).abs() < reach;
+        let cats: Vec<(f64, f64, f64)> = {
+            let mut state = self.state();
+            let State { list, rng, .. } = &mut *state;
+            list.iter().filter(|m| m.kind == Kind::Cat && m.tamed && m.dead == 0 && m.baby == 0).filter(|m| m.owner.and_then(|o| shared.players.friend(o)).is_some_and(|owner| beds.iter().any(|bed| close(owner, *bed, 3.0) && close(m.pos, *bed, 10.0)))).filter(|_| rng.next() % 10 < 7).map(|m| m.pos).collect()
+        };
+        for at in cats {
+            for stack in crate::script::loot::gift(shared, "gameplay/cat_morning_gift", at) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (at.0, at.1 + 0.3, at.2), stack);
+            }
+        }
+    }
+
     /// Notes something that may earn an advancement (see [`Deed`]).
     pub fn did(&self, deed: Deed) {
         self.deeds.lock().unwrap_or_else(|e| e.into_inner()).push(deed);
@@ -5753,8 +5781,22 @@ impl Mobs {
         }
         for at in booms {
             let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else if charged.contains(&at) { CREEPER_POWER * 2.0 } else { CREEPER_POWER };
+            // What a charged creeper's blast may take the head off: those of these kinds near it now.
+            let heads: Vec<(i32, &'static str, (f64, f64, f64))> = if charged.contains(&at) {
+                let near = |p: (f64, f64, f64)| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 144.0;
+                self.state().list.iter().filter(|m| m.dead == 0 && near(m.pos)).filter_map(|m| Some((m.id, head_of(m.kind)?, m.pos))).collect()
+            } else {
+                Vec::new()
+            };
             // With mob griefing off, a creeper hurts but leaves the blocks.
             crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster);
+            // The first of them it killed leaves its head (one head a creeper, as in the game).
+            let fell = heads.iter().find(|(id, ..)| self.state().list.iter().all(|m| m.id != *id || m.dead > 0));
+            if let Some((_, head, pos)) = fell {
+                if let Some(item) = crate::drops::item_named(head) {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), (pos.0, pos.1 + 0.5, pos.2), crate::drops::stack_of(item, 1));
+                }
+            }
         }
         for at in wither_born {
             shared.players.global_event(&shared.rules, 1023, (cell(at.0), cell(at.1), cell(at.2)));
