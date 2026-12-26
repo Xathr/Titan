@@ -260,7 +260,8 @@ impl Drops {
     pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
         let at = (pos.0 + self.toss() * 0.25, pos.1 + 0.25, pos.2 + self.toss() * 0.25);
         let vel = (self.toss() * 0.1, 0.2, self.toss() * 0.1);
-        self.spawn_moving(players, id, at, vel, stack, PICKUP_DELAY);
+        // Block drops are pickable at once; only what a player throws waits.
+        self.spawn_moving(players, id, at, vel, stack, 0);
     }
 
     /// Throws a stack from a player's hands the way they are looking.
