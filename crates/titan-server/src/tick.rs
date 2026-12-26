@@ -153,7 +153,9 @@ async fn run(shared: Arc<Shared>) {
             if slowest == "creatures" {
                 // Which part of theirs.
                 let (within, within_took) = shared.mobs.slowest_part();
-                warn!(?took, slowest, ?part, within, ?within_took, "tick took longer than its budget");
+                let turn = shared.mobs.slowest_turn();
+                // (Short, so the whole of it fits a narrow window.)
+                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}", turn.whose, turn.at, turn.took, turn.chunks_made);
             } else {
                 warn!(?took, slowest, ?part, "tick took longer than its budget");
             }

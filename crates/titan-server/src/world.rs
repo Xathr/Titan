@@ -287,6 +287,17 @@ fn block_index(x: i32, y: i32, z: i32) -> usize {
     (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
 
+thread_local! {
+    /// How many chunks this thread has had to make to answer a question about a block.
+    static MADE_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many chunks the calling thread has made so far (the tick says so when it runs late:
+/// making one takes about as long as a whole tick).
+pub fn made_on_this_thread() -> u32 {
+    MADE_HERE.with(|n| n.get())
+}
+
 /// The state of the unedited superflat at height `y`.
 #[cfg(test)]
 fn flat_state(y: i32) -> u16 {
@@ -941,6 +952,7 @@ impl World {
         if let Some(found) = self.made_before(key, true) {
             return found;
         }
+        MADE_HERE.with(|n| n.set(n.get() + 1));
         let made = Arc::new(self.generator.chunk(key.0, key.1));
         if let Some(store) = &self.gen_store {
             store.put(key, &made);
@@ -1078,6 +1090,64 @@ impl World {
             *t = tick;
             sections[section].get(index)
         })
+    }
+
+    /// The blocks of a box, layer by layer from the bottom, each layer row by row from the
+    /// north and each row from the west: what [`block_at_resident`](Self::block_at_resident)
+    /// gives for each, but with one look at each chunk instead of one for every block.
+    /// (Looking a few thousand blocks over one at a time is what made villagers' searches slow.)
+    pub fn box_resident(&self, lo: (i32, i32, i32), hi: (i32, i32, i32)) -> Vec<Option<u16>> {
+        let (wide, deep, tall) = ((hi.0 - lo.0 + 1).max(0) as usize, (hi.2 - lo.2 + 1).max(0) as usize, (hi.1 - lo.1 + 1).max(0) as usize);
+        let mut out = vec![None; wide * deep * tall];
+        for cx in lo.0 >> 4..=hi.0 >> 4 {
+            for cz in lo.2 >> 4..=hi.2 >> 4 {
+                let (x0, x1, z0, z1) = (lo.0.max(cx * 16), hi.0.min(cx * 16 + 15), lo.2.max(cz * 16), hi.2.min(cz * 16 + 15));
+                let mut fill = |sections: &[Section]| {
+                    for y in lo.1..=hi.1 {
+                        if !Self::in_bounds(x0, y, z0) {
+                            continue;
+                        }
+                        let section = &sections[((y - low_y()) >> 4) as usize];
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                out[((y - lo.1) as usize * deep + (z - lo.2) as usize) * wide + (x - lo.0) as usize] = Some(section.get(block_index(x, y, z)));
+                            }
+                        }
+                    }
+                };
+                let key = (cx, cz);
+                if let Some(chunk) = self.read().get(&key) {
+                    fill(&chunk.sections);
+                    continue;
+                }
+                if !self.region_in_memory(key) {
+                    continue;
+                }
+                if let Some(flat) = &self.flat_sections {
+                    fill(flat);
+                    continue;
+                }
+                if !self.generator.kind().is_generated() {
+                    // (Worlds made no other way are asked block by block.)
+                    for y in lo.1..=hi.1 {
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                out[((y - lo.1) as usize * deep + (z - lo.2) as usize) * wide + (x - lo.0) as usize] = self.block_at_resident(x, y, z);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.tick += 1;
+                let tick = cache.tick;
+                if let Some((t, sections)) = cache.sections.get_mut(&key) {
+                    *t = tick;
+                    fill(sections);
+                }
+            }
+        }
+        out
     }
 
     /// Whether the game's trees can be made here.

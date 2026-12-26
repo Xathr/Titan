@@ -716,6 +716,39 @@ mod tests {
     }
 
     #[test]
+    fn a_box_of_blocks_read_at_once_is_what_they_are_one_by_one() {
+        let shared = world();
+        let blocks = shared.world.blocks();
+        // Some edited chunks and some never touched, and the box hangs out under the world.
+        for (pos, name) in [((3, -60, 3), "stone"), ((17, -58, -2), "oak_log"), ((-20, -61, 30), "red_bed"), ((40, -64, 40), "glass")] {
+            shared.edit_block(pos, blocks.state_of(name).unwrap()).unwrap();
+        }
+        let (lo, hi) = ((-25, -70, -9), (45, -55, 44));
+        let all = shared.world.box_resident(lo, hi);
+        let (wide, deep) = ((hi.0 - lo.0 + 1) as usize, (hi.2 - lo.2 + 1) as usize);
+        let mut some = 0;
+        for y in lo.1..=hi.1 {
+            for z in lo.2..=hi.2 {
+                for x in lo.0..=hi.0 {
+                    let got = all[((y - lo.1) as usize * deep + (z - lo.2) as usize) * wide + (x - lo.0) as usize];
+                    assert_eq!(got, shared.world.block_at_resident(x, y, z), "at {x} {y} {z}");
+                    some += usize::from(got.is_some_and(|s| !blocks.is_air(s)));
+                }
+            }
+        }
+        assert!(some > 1000);
+        // And a search finds the same bed as before.
+        assert_eq!(nearest_block(&shared, (-18, -60, 28), 16, |name, _, _| name.ends_with("_bed")), Some((-20, -61, 30)));
+        assert_eq!(nearest_block(&shared, (100, -60, 100), 16, |name, _, _| name.ends_with("_bed")), None);
+        // How long a search with nothing to find takes (it used to be milliseconds).
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            nearest_block(&shared, (0, -60, 0), 16, |name, _, _| name == "bell");
+        }
+        eprintln!("a search of 9,801 blocks: {:?}", started.elapsed() / 100);
+    }
+
+    #[test]
     fn a_llama_spits_back_once() {
         let shared = world();
         shared.players.set_game_mode_for_tests(Uuid::from_u128(1), 0);

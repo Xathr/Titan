@@ -2571,6 +2571,8 @@ pub struct Mobs {
     pathed: std::sync::atomic::AtomicBool,
     /// The slowest part of the last tick, and how long it took (for the slow tick warning).
     slowest: Mutex<(&'static str, std::time::Duration)>,
+    /// Whose turn took longest in the last tick (a kind of creature, or the villages' upkeep), and how long.
+    slowest_turn: Mutex<Turn>,
     /// Note blocks that played since the last tick, for allays to hear.
     notes: Mutex<Vec<(i32, i32, i32)>>,
     /// The creatures in the raid under way, as it was at the start of the tick.
@@ -2587,6 +2589,16 @@ pub struct Mobs {
 /// sees, rather than the tick running late.
 const PATH_NANOS_A_TICK: u64 = 3_000_000;
 
+/// The slowest turn of a tick: whose it was (a kind of creature), how long it took, where
+/// the creature stood, and how many chunks had to be made in all the turns of that tick.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Turn {
+    pub whose: &'static str,
+    pub took: std::time::Duration,
+    pub at: (i32, i32, i32),
+    pub chunks_made: u32,
+}
+
 /// How long natural spawning may take a tick.
 const SPAWN_NANOS_A_TICK: u64 = 4_000_000;
 
@@ -2601,7 +2613,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -2710,6 +2722,11 @@ impl Mobs {
     /// The slowest part of the creatures' last tick, and how long it took.
     pub fn slowest_part(&self) -> (&'static str, std::time::Duration) {
         *self.slowest.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whose turn was slowest in the creatures' last tick, and how long it took.
+    pub fn slowest_turn(&self) -> Turn {
+        *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a creature may search out a path now: see `PATH_NANOS_A_TICK`.
@@ -4408,8 +4425,13 @@ impl Mobs {
             }
             list.push(m);
         }
+        // (Whose turn takes longest is kept, for the warning when a tick runs late.)
+        let mut worst_turn = Turn::default();
+        let made_before = crate::world::made_on_this_thread();
         if ticks % 20 == 0 {
+            let started = std::time::Instant::now();
             villages(shared, list, beds, ticks, rng);
+            worst_turn = Turn { whose: "the villages' upkeep", took: started.elapsed(), ..Turn::default() };
         }
         // The beds taken are those of the villagers still about.
         if ticks % 400 == 0 {
@@ -4454,7 +4476,14 @@ impl Mobs {
         let mut charged: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
+        let mut turn: Option<(&'static str, (i32, i32, i32), std::time::Instant)> = None;
         for m in list.iter_mut() {
+            if let Some((whose, at, started)) = turn.replace((m.kind.name(), (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), std::time::Instant::now())) {
+                let took = started.elapsed();
+                if took > worst_turn.took {
+                    worst_turn = Turn { whose, took, at, ..worst_turn };
+                }
+            }
             if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && m.dead == 0 {
                 guardian_tick(shared, m, &targets, ticks);
             }
@@ -5488,6 +5517,13 @@ impl Mobs {
             look_about(m, &players, rng);
             sync(shared, m);
         }
+        if let Some((whose, at, started)) = turn {
+            if started.elapsed() > worst_turn.took {
+                worst_turn = Turn { whose, took: started.elapsed(), at, ..worst_turn };
+            }
+        }
+        worst_turn.chunks_made = crate::world::made_on_this_thread() - made_before;
+        *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner()) = worst_turn;
         part("their turns");
         hive::tick(shared, list, ticks, rng);
         parrot::tick(shared, list, rng);
@@ -6529,6 +6565,9 @@ fn set_asleep(shared: &Shared, m: &mut Mob, asleep: bool) {
 fn nearest_block(shared: &Shared, at: (i32, i32, i32), reach: i32, test: impl Fn(&'static str, u16, (i32, i32, i32)) -> bool) -> Option<(i32, i32, i32)> {
     let blocks = shared.world.blocks();
     let mut best: Option<(i32, (i32, i32, i32))> = None;
+    // (All of them at once: asked for one by one, some ten thousand blocks take milliseconds.)
+    let all = shared.world.box_resident((at.0 - reach, at.1 - 4, at.2 - reach), (at.0 + reach, at.1 + 4, at.2 + reach));
+    let wide = (2 * reach + 1) as usize;
     for dy in -4..=4 {
         for dz in -reach..=reach {
             for dx in -reach..=reach {
@@ -6537,7 +6576,7 @@ fn nearest_block(shared: &Shared, at: (i32, i32, i32), reach: i32, test: impl Fn
                     continue;
                 }
                 let pos = (at.0 + dx, at.1 + dy, at.2 + dz);
-                let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
+                let Some(state) = all[(((dy + 4) as usize) * wide + (dz + reach) as usize) * wide + (dx + reach) as usize] else { continue };
                 if test(blocks.name_of(state), state, pos) {
                     best = Some((far, pos));
                 }
