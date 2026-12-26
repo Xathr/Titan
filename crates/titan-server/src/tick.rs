@@ -150,6 +150,7 @@ async fn run(shared: Arc<Shared>) {
         shared.stats.record(started, took);
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
+            shared.stats.over_budget(slowest, part);
             if slowest == "creatures" {
                 // Which part of theirs.
                 let (within, within_took) = shared.mobs.slowest_part();
