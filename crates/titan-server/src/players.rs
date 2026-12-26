@@ -1754,11 +1754,18 @@ impl PlayerSlot<'_> {
         }
     }
 
-    /// Records how long the last keep-alive took to answer.
+    /// Takes in how long the last keep-alive took to answer, evened out against those before
+    /// it as the game does (three parts old to one part new), and tells everyone's player
+    /// list, which draws it as bars.
     pub fn set_latency(&self, milliseconds: u32) {
-        if let Some(member) = self.players.members().get_mut(&self.uuid) {
-            member.latency = Some(milliseconds);
-        }
+        let now = {
+            let mut members = self.players.members();
+            let Some(member) = members.get_mut(&self.uuid) else { return };
+            let now = member.latency.map_or(milliseconds, |before| (before * 3 + milliseconds) / 4);
+            member.latency = Some(now);
+            now
+        };
+        self.players.broadcast_everywhere(frame(&titan_protocol::packets::play::PlayerLatency { players: vec![(self.uuid, now as i32)] }));
     }
 
     pub fn latency(&self) -> Option<u32> {

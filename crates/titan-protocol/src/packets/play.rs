@@ -4165,6 +4165,29 @@ impl Encode for PlayerChatSessions {
     }
 }
 
+/// Clientbound, Play state, ID 0x48 (Player Info Update) with the one action Update
+/// Latency: how long each player's connection takes, in milliseconds, which the player
+/// list draws as bars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerLatency {
+    pub players: Vec<(Uuid, i32)>,
+}
+
+impl Packet for PlayerLatency {
+    const ID: i32 = 0x48;
+}
+
+impl Encode for PlayerLatency {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(0b1_0000);
+        out.write_varint(self.players.len() as i32);
+        for (uuid, latency) in &self.players {
+            out.write_uuid(*uuid);
+            out.write_varint(*latency);
+        }
+    }
+}
+
 /// A signature a game was sent before, by its place among those it keeps, or in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeenSignature<'a> {

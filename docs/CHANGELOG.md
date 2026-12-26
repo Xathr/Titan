@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The player list shows real ping.** Everyone's bars were full whatever their connection, because the list was only ever told a ping of 0. It is now told each player's ping as it is measured, evened out the way the game does, and `/ping` gives the same figure.
 - **No more plants in place of a tree's bottom log.** Where a flower or grass from one chunk and a tree from the next wanted the same block, the plant could win and leave the tree hanging; a trunk now always stays.
 - **Multishot crossbows no longer disconnect.** The extra arrows Multishot makes carry a mark that was sent in a form the game cannot read, which disconnected the holder as the crossbow loaded and anyone who saw them holding it.
 - **The merged work builds and runs again.** Changes merged without being built had 27 compile errors and several faults that would have stopped play: an extra step in login that the game never answers, data packs with no `supported_formats` refused, particles and entity events written in a form the game cannot read, and plugin messages given the number of container buttons. All are put right, and the packets are read back with the game's own code.
