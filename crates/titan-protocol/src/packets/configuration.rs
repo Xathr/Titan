@@ -105,7 +105,6 @@ impl Packet for PluginMessage {
 impl Encode for PluginMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_string(&self.channel);
-        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
         out.write_bytes(&self.data);
     }
 }
@@ -419,7 +418,7 @@ impl Decode for CookieResponse {
     }
 }
 
-/// Clientbound, Configuration state, ID 0x0A: store a cookie on the client.
+/// Clientbound, Configuration state, ID 0x0B: store a cookie on the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreCookie {
     pub key: String,
@@ -427,7 +426,7 @@ pub struct StoreCookie {
 }
 
 impl Packet for StoreCookie {
-    const ID: i32 = 0x0A;
+    const ID: i32 = 0x0B;
 }
 
 impl Encode for StoreCookie {

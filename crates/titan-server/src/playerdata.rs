@@ -160,12 +160,12 @@ impl PlayerData {
             let Some(slot) = item.get("Slot").and_then(Tag::as_int).and_then(network_slot) else { continue };
             // One entry Titan does not know (a data pack's item, say) must not lose the
             // rest of the inventory, or the whole player file with it. Skip that entry.
-            let Some(stack) = match item.get("titan_stack") {
+            let Some(stack) = (match item.get("titan_stack") {
                 // Files from before stacks were kept in one form may hold one from the
                 // creative inventory still in the form the game sent it in: put right.
                 Some(Tag::ByteArray(raw)) if !fixed => Some(titan_protocol::packets::play::trusted_stack(raw).filter(|t| t != raw && t.len() >= 4).unwrap_or_else(|| raw.clone())),
                 _ => item_from_tag(item),
-            } else { continue };
+            }) else { continue };
             slots.push((slot, stack));
         }
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {

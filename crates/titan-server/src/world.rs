@@ -822,7 +822,7 @@ impl World {
             match found {
                 Ok(found) => {
                     let mut chunks = self.write();
-                    for (key, sections) in found {
+                    for (key, sections, _) in found {
                         // a chunk already in memory is newer than the file
                         chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
                     }
@@ -1455,7 +1455,7 @@ impl World {
                 if name.ends_with("_bed") && self.blocks.property(state, "part") == Some("foot") {
                     continue;
                 }
-                let (lx, lz) = (index & 15, (index >> 4) & 15);
+                let (lx, lz) = ((index & 15) as i32, ((index >> 4) & 15) as i32);
                 out.push((kind.to_owned(), (key.0 * 16 + lx, base_y + (index >> 8) as i32, key.1 * 16 + lz)));
             }
         }

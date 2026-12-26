@@ -800,7 +800,7 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
         // power on that side it hears everything.
         if calibrated && let Some(facing) = v.facing(s) {
             let wanted = v.power_from(s, facing, true);
-            if wanted > 0 && u8::from(wanted) != frequency {
+            if wanted > 0 && wanted != frequency {
                 continue;
             }
         }

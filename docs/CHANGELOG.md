@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The merged work builds and runs again.** Changes merged without being built had 27 compile errors and several faults that would have stopped play: an extra step in login that the game never answers, data packs with no `supported_formats` refused, particles and entity events written in a form the game cannot read, and plugin messages given the number of container buttons. All are put right, and the packets are read back with the game's own code.
 - **Data packs respect their supported formats.** A pack whose `pack.mcmeta` `supported_formats` does not cover this version is listed but never loaded, and `/datapack enable` says why instead of pretending it worked.
 - **Timeline markers name times.** Markers a data pack's timeline declares with `show_in_commands` can be set with `/time set <timeline:marker>` and show in tab completion.
 - **Saved worlds keep their good sections.** When a world from the game or another server held a section that did not read (no `Y`, no palette, a packed index past its palette), the whole chunk was thrown away and the land regenerated. Only the bad section is dropped now; the rest of the chunk loads as saved.

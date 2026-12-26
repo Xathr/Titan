@@ -298,7 +298,7 @@ impl Mobs {
         }
         if name == "mannequin" {
             let shown = self.with(id, |m| {
-                dress_mannequin(m, nbt);
+                Self::dress_mannequin(m, nbt);
                 crate::mobs::mannequin_data(m)
             });
             if let Some(entries) = shown.filter(|e| !e.is_empty()) {

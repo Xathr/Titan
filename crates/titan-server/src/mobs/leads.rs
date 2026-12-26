@@ -625,14 +625,11 @@ impl Mobs {
             put_on(shared, m, me, entity);
             shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead") });
             hears(shared, "item.lead.tied", pos);
-            drop(m);
             // A led llama gathers the unled ones near it into a caravan,
             // each tied to the one ahead of it.
             if kind == Kind::Llama || kind == Kind::TraderLlama {
                 let mut tail = (this, target, pos);
-                loop {
-                    let Some(next) = list.iter().enumerate().find(|(_, o)| o.dead == 0 && o.id != target && (o.kind == Kind::Llama || o.kind == Kind::TraderLlama) && o.view.lead.is_none() && (o.pos.0 - tail.2.0).powi(2) + (o.pos.2 - tail.2.2).powi(2) < 100.0).map(|(i, o)| (i, o.uuid, o.id, o.pos)) else { break };
-                    let (i, uuid, id, pos) = next;
+                while let Some((i, uuid, id, pos)) = list.iter().enumerate().find(|(_, o)| o.dead == 0 && o.id != target && (o.kind == Kind::Llama || o.kind == Kind::TraderLlama) && o.view.lead.is_none() && (o.pos.0 - tail.2.0).powi(2) + (o.pos.2 - tail.2.2).powi(2) < 100.0).map(|(i, o)| (i, o.uuid, o.id, o.pos)) {
                     put_on(shared, &mut list[i], tail.0, tail.1);
                     tail = (End::Being(uuid), id, pos);
                 }

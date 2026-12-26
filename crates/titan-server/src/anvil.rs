@@ -349,7 +349,7 @@ pub fn poi_tag(pois: &[(String, (i32, i32, i32))]) -> Option<Tag> {
 fn pois_of(root: &Tag) -> Vec<(String, (i32, i32, i32))> {
     let mut out = Vec::new();
     let Some(types) = root.get("poi").and_then(|p| p.get("Types")) else { return out };
-    let Some(Tag::Compound(entries)) = types else { return out };
+    let Tag::Compound(entries) = types else { return out };
     for (kind, list) in entries {
         for position in list.as_list().unwrap_or(&[]) {
             let parts: Vec<i32> = position.as_list().unwrap_or(&[]).iter().filter_map(Tag::as_int).collect();

@@ -148,9 +148,6 @@ pub struct Shared {
     pub stats: Arc<crate::stats::Stats>,
     /// The address the server is published on, once `/publish` names it.
     pub published: std::sync::Mutex<Option<std::net::SocketAddr>>,
-    /// Cookies clients have stored (keyed by uuid, then cookie key), as the
-    /// configuration packets ask for them.
-    pub cookies: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, std::collections::HashMap<String, Vec<u8>>>>,
     /// Present when `online_mode` is on.
     #[cfg(feature = "online")]
     pub auth: Option<crate::online::Authenticator>,
@@ -335,7 +332,6 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
             published: Default::default(),
-            cookies: Default::default(),
             next_entity_id: next_id.clone(),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
@@ -469,7 +465,6 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
             published: Default::default(),
-            cookies: Default::default(),
             next_entity_id: self.next_entity_id.clone(),
             plugins: self.plugins.clone(),
             border: self.border.clone(),

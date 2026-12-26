@@ -48,7 +48,7 @@ pub mod serverbound {
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
     /// A plugin message to the server.
-    pub const PLUGIN_MESSAGE: i32 = 0x11;
+    pub const PLUGIN_MESSAGE: i32 = 0x16;
     /// The game mode switcher (F3+F4): the mode asked for.
     pub const CHANGE_GAME_MODE: i32 = 0x05;
     /// The game has seen more signed messages (and has sent none of its own since).
@@ -111,7 +111,7 @@ pub mod serverbound {
 }
 
 /// A plugin message the server sends: a channel and its bytes, as a plugin of
-/// the game's server would send. Clientbound ID 0x1A; the serverbound one is
+/// the game's server would send. Clientbound ID 0x19; the serverbound one is
 /// [`serverbound::PLUGIN_MESSAGE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMessage {
@@ -120,13 +120,13 @@ pub struct PluginMessage {
 }
 
 impl Packet for PluginMessage {
-    const ID: i32 = 0x1A;
+    const ID: i32 = 0x19;
 }
 
 impl Encode for PluginMessage {
     fn encode(&self, out: &mut Vec<u8>) {
+        // (The bytes run to the end of the packet: there is no length before them.)
         out.write_string(&self.channel);
-        out.write_varint(i32::try_from(self.data.len()).expect("plugin message length fits in a VarInt"));
         out.write_bytes(&self.data);
     }
 }
@@ -134,19 +134,14 @@ impl Encode for PluginMessage {
 impl Decode for PluginMessage {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let channel = r.read_string(32767)?;
-        let len = r.read_varint()?;
-        let len = usize::try_from(len).map_err(|_| ProtocolError::InvalidValue { what: "plugin message length", value: len })?;
-        if len > r.remaining() {
-            return Err(ProtocolError::UnexpectedEof);
-        }
-        let data = r.read_bytes(len)?.to_vec();
+        let data = r.read_bytes(r.remaining())?.to_vec();
         Ok(Self { channel, data })
     }
 }
 
 /// The serverbound kind of [`PluginMessage`], as it arrives from a client.
 /// The wire form is the same; the id differs.
-pub struct ServerboundPluginMessage(PluginMessage);
+pub struct ServerboundPluginMessage(pub PluginMessage);
 
 impl Packet for ServerboundPluginMessage {
     const ID: i32 = serverbound::PLUGIN_MESSAGE;
@@ -3284,9 +3279,8 @@ impl Packet for EntityEvent {
 
 impl Encode for EntityEvent {
     fn encode(&self, out: &mut Vec<u8>) {
-        // The id is a VarInt, as in every play packet: a fixed i32 desyncs the
-        // stream for ids of 128 or more, and the permission event is lost.
-        out.write_varint(self.entity_id);
+        // (The game writes this id as a whole int, unlike most: `ClientboundEntityEventPacket`.)
+        out.write_i32(self.entity_id);
         out.write_u8(self.event);
     }
 }
@@ -3521,6 +3515,8 @@ impl Encode for LevelParticles {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.particle);
         out.extend_from_slice(&self.options);
+        // Twice: once to pass the limit on how many are drawn, once to show them from afar.
+        out.write_bool(self.important);
         out.write_bool(self.important);
         out.write_f64(self.pos.0);
         out.write_f64(self.pos.1);
@@ -3528,6 +3524,9 @@ impl Encode for LevelParticles {
         out.write_f32(self.spread.0);
         out.write_f32(self.spread.1);
         out.write_f32(self.spread.2);
+        // The most speed along each of the three ways, which are alike here.
+        out.write_f32(self.speed);
+        out.write_f32(self.speed);
         out.write_f32(self.speed);
         out.write_varint(self.count);
         out.write_varint(0); // the ordinary way of scattering them

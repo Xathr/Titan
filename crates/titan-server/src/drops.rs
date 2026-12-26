@@ -14,8 +14,6 @@ use crate::players::{Players, frame};
 use crate::state::Shared;
 use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
-/// Ticks until a dropped item can be picked up.
-const PICKUP_DELAY: u32 = 10;
 /// How close a player has to be, sideways and up and down.
 const REACH_XZ: f64 = 1.425;
 const REACH_Y: (f64, f64) = (-0.75, 2.3);

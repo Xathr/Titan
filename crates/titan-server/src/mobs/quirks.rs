@@ -419,7 +419,7 @@ fn drop_horn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
 // ---- Llamas (`Llama.spit`) ----
 
 /// It spits once at what hurt it, if that is still within twenty blocks, and then lets it be.
-fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>) -> bool {
+fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], _blows: &mut Vec<Blow>) -> bool {
     let Some(at) = m.view.quirk.spit_at else { return false };
     let Some((pos, _, height)) = body_of(at, bodies, targets) else {
         m.view.quirk.spit_at = None;

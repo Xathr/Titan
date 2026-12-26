@@ -62,17 +62,19 @@ const FORMAT: i64 = 129;
 /// Whether a pack's `pack.mcmeta` fits this version of the game: its
 /// `supported_formats` (a number, a `[min, max]` pair, or a `{min_inclusive,
 /// max_inclusive}` object, each possibly with a minor version) covers [`FORMAT`].
-/// A pack with no `pack.mcmeta`, or with no `supported_formats`, does not fit.
+/// A pack that does not say (no `pack.mcmeta`, or no `supported_formats` in it) is taken
+/// as fitting: a server reads every pack in its folder, and only one that names a range
+/// this version is outside of is left out.
 fn pack_fits(path: &Path) -> bool {
     let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
-    let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return false };
+    let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return true };
     let major = |v: &Value| v.as_i64().or_else(|| v.get(0)?.as_i64());
     let (low, high) = match &meta["pack"]["supported_formats"] {
         Value::Object(o) => (o.get("min_inclusive").and_then(major), o.get("max_inclusive").and_then(major)),
         Value::Array(a) => (a.first().and_then(major), a.get(1).and_then(major)),
         one => (major(one), major(one)),
     };
-    low.is_some_and(|l| l <= FORMAT) && high.is_some_and(|h| h >= FORMAT)
+    low.is_none_or(|l| l <= FORMAT) && high.is_none_or(|h| h >= FORMAT)
 }
 
 /// The experimental feature flags a pack asks for, from its `pack.mcmeta`'s
@@ -240,7 +242,11 @@ impl Packs {
                 // An experimental pack's feature flags are sent to the
                 // client with the FeatureFlags packet, as the game does.
                 let flags: Vec<String> = pack_flags(&dir.join(&pack));
-                this.feature_flags.extend(flags.into_iter().filter(|f| !this.feature_flags.contains(f)));
+                for flag in flags {
+                    if !this.feature_flags.contains(&flag) {
+                        this.feature_flags.push(flag);
+                    }
+                }
             }
         }
         this.settle_tags(&raw_tags);

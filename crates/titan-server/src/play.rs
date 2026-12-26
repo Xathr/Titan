@@ -2893,7 +2893,7 @@ fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>
 /// The name of the weapon a player holds, for a death message: a custom name
 /// where it has one ("Killed by Steve with 'Excalibur'"), otherwise the game's
 /// own translation key for the item.
-fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<TextPart> {
+fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::text::TextPart> {
     use titan_protocol::text::TextPart;
     let uuid = killer.and_then(|id| shared.players.uuid_of_entity(id))?;
     let key = shared.players.held_key(uuid)?;
@@ -2902,7 +2902,7 @@ fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<TextPart> {
     if stack.is_empty() || stack.item == 0 {
         return None;
     }
-    let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| kind.trim_start_matches("minecraft:") == "custom_name".then(|| value).and_then(|v| v.as_str().map(str::to_owned)));
+    let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| (kind.trim_start_matches("minecraft:") == "custom_name").then_some(value).and_then(|v| v.as_str().map(str::to_owned)));
     if let Some(name) = named {
         return Some(TextPart::Plain(name));
     }

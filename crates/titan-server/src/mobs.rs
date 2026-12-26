@@ -1567,9 +1567,6 @@ impl Kind {
     }
 }
 
-/// What the game's `ServerEntity` keeps for a creature to tell players how it
-/// moves, and where its head points (the game's `LookControl`).
-#[derive(Default)]
 /// What a mannequin keeps in mind of itself.
 #[derive(Default, Clone, Copy)]
 struct Mannequin {
@@ -1579,6 +1576,9 @@ struct Mannequin {
     immovable: bool,
 }
 
+/// What the game's `ServerEntity` keeps for a creature to tell players how it
+/// moves, and where its head points (the game's `LookControl`).
+#[derive(Default)]
 struct View {
     /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
     quirk: quirks::Quirk,
@@ -9707,7 +9707,7 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
 
 /// What a mannequin is shown as: its pose, description, hidden layers and
 /// whether it may be moved (the game's own places and kinds of data).
-pub(super) fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
+fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
     let mm = &m.view.mannequin;
     let mut out = vec![
         DataEntry::Int(16, mm.pose),

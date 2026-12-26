@@ -9,13 +9,11 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ClientInformation, CookieRequest, CookieResponse, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
-    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage, StoreCookie,
+    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
+    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
-use titan_protocol::packets::login::{
-    ApplyOptions, LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, OptionsApplied, SetCompression,
-};
+use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, SetCompression};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
     FrameReader, FrameWriter, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
@@ -298,15 +296,8 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
     if threshold >= 0 {
-        // Switch compression on only once the client says it is ready:
-        // apply_options, then wait for options_applied.
-        write_typed(w, &ApplyOptions { options: OPTION_COMPRESSION }).await?;
-        w.flush().await.map_err(ProtocolError::from)?;
-        let applied = recv(r).await?;
-        if applied.id != OptionsApplied::ID {
-            return Err(ConnectionError::UnexpectedPacket(applied.id));
-        }
-        applied.decode::<OptionsApplied>()?;
+        // (The login packet's options byte told the game; by now it is in the
+        // configuration state, where nothing more is asked about it.)
         w.enable(threshold);
         r.enable_compression(threshold);
     }
@@ -472,7 +463,11 @@ where
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
     let mut flags = vec!["minecraft:vanilla".to_owned()];
-    flags.extend(shared.script.packs().feature_flags.iter().filter(|f| !flags.contains(f)).cloned());
+    for flag in shared.script.packs().feature_flags.iter() {
+        if !flags.contains(flag) {
+            flags.push(flag.clone());
+        }
+    }
     encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {
@@ -487,21 +482,6 @@ where
     // on another version, is sent every entry in full.
     let mut info = None;
     let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID, &mut info).await?.decode()?;
-    // Cookies: ask the client for what it holds for us, and keep the answer
-    // against this player's id, as a server keeps them between visits.
-    write_typed(w, &CookieRequest { key: "minecraft:titan".to_owned() }).await?;
-    if let Ok(Ok(packet)) = timeout(Duration::from_secs(5), expect(r, CookieResponse::ID, &mut info)).await
-        && let Ok(cookie) = packet.decode::<CookieResponse>()
-        && let Some(data) = cookie.data
-    {
-        shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).entry(slot.uuid()).or_default().insert(cookie.key, data);
-    }
-    // Hand back what we kept for this player last time, so the client has it
-    // again without being asked twice.
-    let kept: Vec<(String, Vec<u8>)> = shared.cookies.lock().unwrap_or_else(|e| e.into_inner()).get(&slot.uuid()).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-    for (key, data) in kept {
-        write_typed(w, &StoreCookie { key, data }).await?;
-    }
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
     let data = &shared.config_data;
