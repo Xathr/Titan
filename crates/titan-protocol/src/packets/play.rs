@@ -3516,8 +3516,6 @@ impl Encode for LevelParticles {
         out.write_f32(self.spread.1);
         out.write_f32(self.spread.2);
         out.write_f32(self.speed);
-        out.write_f32(self.speed);
-        out.write_f32(self.speed);
         out.write_varint(self.count);
         out.write_varint(0); // the ordinary way of scattering them
     }
