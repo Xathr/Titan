@@ -171,3 +171,47 @@ mod tests {
         assert_eq!(fit("/give Anna zzzz"), None);
     }
 }
+
+#[cfg(test)]
+mod wire {
+    /// The whole command list as players are sent it, written out for the game's own code to
+    /// read back (by hand, with the scratch harness): `TITAN_COMMANDS_OUT=<file>`.
+    #[test]
+    fn the_command_list_is_written_for_the_game_to_read() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let mut all = Vec::new();
+        for (signed, level) in [(false, 4), (false, 0)] {
+            let _ = signed;
+            let mut out = Vec::new();
+            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level) }, &mut out);
+            assert!(out.len() > 200);
+            // Nothing in it is written as the text older games used.
+            assert!(!out.windows(10).any(|w| w == b"ask_server"), "suggestions are named by number");
+            all.push(out);
+        }
+        // The other packets added lately, each by name, for the same reading back.
+        if let Ok(path) = std::env::var("TITAN_PACKETS_OUT") {
+            use titan_protocol::packets::{configuration as c, play as p};
+            use titan_protocol::Encode;
+            let hex = |name: &str, body: Vec<u8>| format!("{name} {}\n", body.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            let body = |packet: &dyn Fn(&mut Vec<u8>)| {
+                let mut out = Vec::new();
+                packet(&mut out);
+                out
+            };
+            let mut text = String::new();
+            text += &hex("suggestions", body(&|o| p::CommandSuggestions { id: 7, start: 6, length: 3, fit: vec!["armadillo".into(), "armor_stand".into()] }.encode(o)));
+            text += &hex("tab", body(&|o| p::TabList { header: "\u{a7}6My Server".into(), footer: "Have fun\nplay fair".into() }.encode(o)));
+            text += &hex("crack", body(&|o| p::BlockDestruction { entity_id: 12, pos: (10, -60, -7), stage: 4 }.encode(o)));
+            text += &hex("transfer", body(&|o| p::Transfer { host: "play.example.com".into(), port: 25566 }.encode(o)));
+            text += &hex("dialog", body(&|o| p::ShowDialog { known: Some(2), written: Vec::new() }.encode(o)));
+            text += &hex("pack", body(&|o| c::ResourcePackPush { id: 0x1234_5678_9abc_def0_1234_5678_9abc_def0, url: "https://example.com/p.zip".into(), hash: "a".repeat(40), required: true, prompt: Some("\u{a7}aPlease".into()) }.encode(o)));
+            text += &hex("pack_plain", body(&|o| c::ResourcePackPush { id: 1, url: "https://example.com/p.zip".into(), hash: String::new(), required: false, prompt: None }.encode(o)));
+            std::fs::write(path, text).unwrap();
+        }
+        if let Ok(path) = std::env::var("TITAN_COMMANDS_OUT") {
+            let text: String = all.iter().map(|p| p.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").collect();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+}

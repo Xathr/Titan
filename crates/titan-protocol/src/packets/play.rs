@@ -1315,7 +1315,8 @@ impl Encode for Commands {
                 }
             }
             if node.flags & Self::ASKS != 0 {
-                out.write_string("minecraft:ask_server");
+                // (The kind of suggestions, by its number in the game's list: 0 asks the server.)
+                out.write_varint(0);
             }
         }
         out.write_varint(0); // root index
@@ -4257,6 +4258,8 @@ impl Encode for Transfer {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_string(&self.host);
         out.write_varint(self.port);
+        // (Properties sent along to the server they go to: none.)
+        out.write_varint(0);
     }
 }
 
