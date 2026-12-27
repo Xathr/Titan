@@ -455,7 +455,7 @@ impl Sight<'_> {
         if !world.generator.kind().is_generated() {
             return Kept::Made(world.generated(key));
         }
-        world.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key).map_or(Kept::Missing, Kept::Made)
+        crate::stats::locked("the chunk cache", &world.cache).section(key).map_or(Kept::Missing, Kept::Made)
     }
 }
 
@@ -477,6 +477,11 @@ struct GenCache {
 thread_local! {
     /// Whether what this thread changes now is only the land growing by itself.
     static GROWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is changing the land as it grows by itself (see [`as_growth`]).
+pub fn growing() -> bool {
+    GROWING.get()
 }
 
 /// Does something to the land that may wait longer to be saved than what players do.
@@ -794,7 +799,7 @@ impl World {
     fn touch(&self, key: (i32, i32)) {
         let region = region_of(key.0, key.1);
         {
-            let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+            let unloaded = crate::stats::read_locked("the regions in memory", &self.unloaded);
             if unloaded.is_empty() || !unloaded.contains(&region) {
                 return;
             }
@@ -803,7 +808,7 @@ impl World {
         // enough that every look at a block would wait for it otherwise. Until it is in,
         // the region counts as not in memory, as before.
         let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.unloaded.read().unwrap_or_else(|e| e.into_inner()).contains(&region) {
+        if !crate::stats::read_locked("the regions in memory", &self.unloaded).contains(&region) {
             return; // read by another thread meanwhile
         }
         let Some(storage) = &self.storage else { return };
@@ -822,7 +827,7 @@ impl World {
             match found {
                 Ok(found) => {
                     let mut chunks = self.write();
-                    for (key, sections, _) in found {
+                    for (key, sections) in found {
                         // a chunk already in memory is newer than the file
                         chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
                     }
@@ -834,9 +839,9 @@ impl World {
         // or by Titan), where they are not known already.
         self.entities.take_in_from_game(&besides.entities);
         // what was made of these chunks before they were read is out of date
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_region(region);
+        crate::stats::locked("the chunk cache", &self.cache).forget_region(region);
         // and light worked out beside it, from what the generator would have put there
-        self.looked.lock().unwrap_or_else(|e| e.into_inner()).light.retain(|k, _| {
+        crate::stats::locked("light and biomes kept", &self.looked).light.retain(|k, _| {
             let (rx, rz) = region_of(k.0, k.1);
             (rx - region.0).abs() > 1 || (rz - region.1).abs() > 1
         });
@@ -851,7 +856,7 @@ impl World {
 
     /// Whether the saved chunks of the region holding `key` are in memory (or it has none).
     fn region_in_memory(&self, key: (i32, i32)) -> bool {
-        let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+        let unloaded = crate::stats::read_locked("the regions in memory", &self.unloaded);
         unloaded.is_empty() || !unloaded.contains(&region_of(key.0, key.1))
     }
 
@@ -890,7 +895,7 @@ impl World {
         drop(chunks);
         unloaded.extend(gone.iter().copied());
         drop(unloaded);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = crate::stats::locked("the chunk cache", &self.cache);
         for region in gone {
             cache.forget_region(region);
         }
@@ -899,7 +904,7 @@ impl World {
 
     /// Saved regions whose chunks are on disk only.
     pub fn unloaded_regions(&self) -> usize {
-        self.unloaded.read().unwrap_or_else(|e| e.into_inner()).len()
+        crate::stats::read_locked("the regions in memory", &self.unloaded).len()
     }
 
     pub fn kind(&self) -> Kind {
@@ -957,7 +962,7 @@ impl World {
         if let Some(store) = &self.gen_store {
             store.put(key, &made);
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, made.clone());
+        crate::stats::locked("the chunk cache", &self.cache).put_section(key, made.clone());
         made
     }
 
@@ -967,12 +972,12 @@ impl World {
         if let Some(flat) = &self.flat_sections {
             return Some(flat.clone());
         }
-        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key) {
+        if let Some(found) = crate::stats::locked("the chunk cache", &self.cache).section(key) {
             return Some(found);
         }
         let kept = Arc::new(self.gen_store.as_ref()?.get(key, self.blocks.state_count)?);
         if keep {
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, kept.clone());
+            crate::stats::locked("the chunk cache", &self.cache).put_section(key, kept.clone());
         }
         Some(kept)
     }
@@ -989,7 +994,7 @@ impl World {
             .flat_map(|(x, z)| (-KEEP_NEAR..=KEEP_NEAR).flat_map(move |dx| (-KEEP_NEAR..=KEEP_NEAR).map(move |dz| (x + dx, z + dz))))
             .collect();
         let mut missing: Vec<(i32, i32)> = {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = crate::stats::locked("the chunk cache", &self.cache);
             let missing = near.iter().filter(|k| !cache.sections.contains_key(k)).copied().collect();
             cache.near = near;
             missing
@@ -1007,7 +1012,7 @@ impl World {
     pub fn fetch(&self, keys: Vec<(i32, i32)>) {
         for key in keys {
             if let Some(kept) = self.gen_store.as_ref().and_then(|s| s.get(key, self.blocks.state_count)) {
-                self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, Arc::new(kept));
+                crate::stats::locked("the chunk cache", &self.cache).put_section(key, Arc::new(kept));
             }
         }
         self.fetching.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1041,12 +1046,12 @@ impl World {
     /// Those of the chunks whose blocks are in memory (see [`World::is_resident`]).
     pub fn residents(&self, keys: &[(i32, i32)]) -> Vec<(i32, i32)> {
         let made = self.generator.kind().is_generated();
-        let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+        let unloaded = crate::stats::read_locked("the regions in memory", &self.unloaded);
         let mut out: Vec<(i32, i32)> = keys.iter().filter(|k| unloaded.is_empty() || !unloaded.contains(&region_of(k.0, k.1))).copied().collect();
         drop(unloaded);
         if made {
             let edited = self.read();
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = crate::stats::locked("the chunk cache", &self.cache);
             out.retain(|k| edited.contains_key(k) || cache.sections.contains_key(k));
         }
         out
@@ -1059,7 +1064,7 @@ impl World {
         if !self.region_in_memory((cx, cz)) {
             return false;
         }
-        !self.generator.kind().is_generated() || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
+        !self.generator.kind().is_generated() || self.read().contains_key(&(cx, cz)) || crate::stats::locked("the chunk cache", &self.cache).section((cx, cz)).is_some()
     }
 
     /// The block at a place if its chunk is in memory; `None` otherwise (the
@@ -1083,7 +1088,7 @@ impl World {
         if !self.generator.kind().is_generated() {
             return self.block_at(x, y, z);
         }
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = crate::stats::locked("the chunk cache", &self.cache);
         cache.tick += 1;
         let tick = cache.tick;
         cache.sections.get_mut(&key).map(|(t, sections)| {
@@ -1138,7 +1143,7 @@ impl World {
                     }
                     continue;
                 }
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                let mut cache = crate::stats::locked("the chunk cache", &self.cache);
                 cache.tick += 1;
                 let tick = cache.tick;
                 if let Some((t, sections)) = cache.sections.get_mut(&key) {
@@ -1202,7 +1207,7 @@ impl World {
             return;
         }
         let there: Vec<_> = {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = crate::stats::locked("the chunk cache", &self.cache);
             made.iter().filter_map(|k| cache.sections.get(k).map(|s| (*k, s.1.clone()))).collect()
         };
         let mut kept = self.living.lock().unwrap_or_else(|e| e.into_inner());
@@ -1279,7 +1284,7 @@ impl World {
     pub fn trim_idle_generation(&self) {
         if self.generator.trim_if_idle(std::time::Duration::from_secs(8)) {
             // (Away from the tick, which this is called from: it can take a tenth of a second.)
-            let _ = std::thread::Builder::new().name("give back".to_owned()).stack_size(64 << 10).spawn(crate::stats::give_back_memory);
+            let _ = std::thread::Builder::new().name("give back".to_owned()).stack_size(64 << 10).spawn(crate::stats::give_back_memory_while_playing);
         }
     }
 
@@ -1291,13 +1296,13 @@ impl World {
         let _ = self.generator.trim_if_idle(std::time::Duration::ZERO);
         // With nobody here the generator itself goes too; chunks already made are on disk.
         self.generator.release();
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::stats::locked("the chunk cache", &self.cache).clear();
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         // The light and biomes kept for creatures, which do nothing with nobody here.
         {
-            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
             looked.light = Default::default();
             looked.biomes = Default::default();
         }
@@ -1386,8 +1391,7 @@ impl World {
                 let ground = self.made_before(key, false);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let pois = copied.as_ref().map(|sections| self.pois_of(key, sections));
-                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key), pois.as_deref().unwrap_or(&[])));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key)));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1441,27 +1445,6 @@ impl World {
         first_error.map_or(Ok(stats), Err)
     }
 
-    /// The points of interest of a chunk, as the game saves them with it:
-    /// bells, beds, workstations and the like, chunk-relative. Beds count by
-    /// their head half only (the one whose `part` is not `foot`).
-    fn pois_of(&self, key: (i32, i32), sections: &[crate::section::Section]) -> Vec<(String, (i32, i32, i32))> {
-        let mut out = Vec::new();
-        for (i, section) in sections.iter().enumerate() {
-            let base_y = low_y() + i as i32 * 16;
-            for index in 0..crate::section::SECTION_VOLUME {
-                let state = section.get(index);
-                let name = self.blocks.name_of(state);
-                let Some(kind) = crate::anvil::poi_type(name) else { continue };
-                if name.ends_with("_bed") && self.blocks.property(state, "part") == Some("foot") {
-                    continue;
-                }
-                let (lx, lz) = ((index & 15) as i32, ((index >> 4) & 15) as i32);
-                out.push((kind.to_owned(), (key.0 * 16 + lx, base_y + (index >> 8) as i32, key.1 * 16 + lz)));
-            }
-        }
-        out
-    }
-
     /// The chests, signs and the like of a chunk, as the game saves them with it.
     fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
         use crate::nbt::Tag;
@@ -1493,11 +1476,11 @@ impl World {
     }
 
     fn read(&self) -> RwLockReadGuard<'_, ChunkMap> {
-        self.chunks.read().unwrap_or_else(|e| e.into_inner())
+        crate::stats::read_locked("the chunks", &self.chunks)
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, ChunkMap> {
-        self.chunks.write().unwrap_or_else(|e| e.into_inner())
+        crate::stats::write_locked("the chunks (to change)", &self.chunks)
     }
 
     pub fn in_bounds(x: i32, y: i32, z: i32) -> bool {
@@ -1581,14 +1564,14 @@ impl World {
             *many = many.saturating_add(u16::from(lives(state))).saturating_sub(u16::from(lives(old)));
         }
         chunk.invalidate();
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
+        crate::stats::locked("the chunk cache", &self.cache).forget_body(key);
         // Its light has changed, and its neighbours' may have along the border; unless the
         // two blocks let light through and give it off alike (water rising or falling, a crop
         // growing, grass spreading onto dirt), when no light can have changed.
         let light_changed = self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) || light::shape_of(old) != light::shape_of(state);
         if light_changed {
             chunk.light_version += 1;
-            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
             for (dx, dz) in AROUND.into_iter().chain([(0, 0)]) {
                 let around = (key.0 + dx, key.1 + dz);
                 // Something that grew (berries that glow, say) shows a little later: only creatures
@@ -1612,7 +1595,7 @@ impl World {
                 if let Some(other) = chunks.get_mut(&neighbour) {
                     other.invalidate();
                 }
-                self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(neighbour);
+                crate::stats::locked("the chunk cache", &self.cache).forget_body(neighbour);
             }
         }
         on_change(old);
@@ -1651,7 +1634,7 @@ impl World {
     /// blocks where they are at hand (changed, or made and kept). The rest, missing here, are
     /// given by [`around_rest`](Self::around_rest), which works them out once the locks are let go.
     fn around_kept(&self, chunks: &ChunkMap, x: i32, z: i32) -> [Option<Near>; 8] {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = crate::stats::locked("the chunk cache", &self.cache);
         AROUND.map(|(dx, dz)| {
             let key = (x + dx, z + dz);
             if let Some(chunk) = chunks.get(&key) {
@@ -1762,7 +1745,7 @@ impl World {
                 }
                 self.biome_changes.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz), crate::genstore::encode_biomes(&biomes));
                 self.biomes_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.looked.lock().unwrap_or_else(|e| e.into_inner()).biomes.remove(&(cx, cz));
+                crate::stats::locked("light and biomes kept", &self.looked).biomes.remove(&(cx, cz));
                 // The chunk goes into the game's files as well, its biomes with it.
                 let made = self.generated((cx, cz));
                 self.write().entry((cx, cz)).or_insert_with(|| Chunk::from_sections((*made).clone()));
@@ -1843,7 +1826,7 @@ impl World {
         // A chunk whose biomes were changed by hand is kept block by block.
         let exact = (((y - low_y()) >> 4).clamp(0, section_count() as i32 - 1) as usize) * SECTION_VOLUME + block_index(x, y, z);
         let kept = {
-            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
             let now = looked.now;
             looked.biomes.get_mut(&key).map(|(asked, biomes)| {
                 *asked = now;
@@ -1867,7 +1850,7 @@ impl World {
                     }
                 }
                 let id = biomes.get(if changed { exact } else { cell(sections.len()) }).copied();
-                let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+                let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
                 let now = looked.now;
                 looked.biomes.insert(key, (now, biomes));
                 id
@@ -1881,7 +1864,7 @@ impl World {
 
     /// Whether a chunk's biomes have been worked out already, so asking about one costs nothing.
     pub fn biomes_kept(&self, cx: i32, cz: i32) -> bool {
-        self.looked.lock().unwrap_or_else(|e| e.into_inner()).biomes.contains_key(&(cx, cz))
+        crate::stats::locked("light and biomes kept", &self.looked).biomes.contains_key(&(cx, cz))
     }
 
     /// The sky's light and the blocks' light at a place, if its chunk's light
@@ -1890,7 +1873,7 @@ impl World {
         if !Self::in_bounds(x, y, z) {
             return None;
         }
-        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
         let now = looked.now;
         let (asked, slices) = looked.light.get_mut(&(x >> 4, z >> 4))?;
         *asked = now;
@@ -1943,7 +1926,7 @@ impl World {
         if light_versions(&chunks, key) != version {
             return;
         }
-        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
         let now = looked.now;
         looked.light.insert(key, (now, slices));
     }
@@ -1951,7 +1934,7 @@ impl World {
     /// Counts a tick, and now and then forgets the light and biomes of chunks
     /// nobody has asked about for a while (players have moved on).
     pub fn tick_looked(&self) {
-        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
         looked.now += 1;
         if looked.now % LOOKED_KEPT_FOR == 0 {
             for key in std::mem::take(&mut looked.stale) {
@@ -1973,7 +1956,7 @@ impl World {
 
     /// How many chunks have their light kept, and how many bytes that and their biomes take (for `memory`).
     pub fn looked_size(&self) -> (usize, usize) {
-        let looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let looked = crate::stats::locked("light and biomes kept", &self.looked);
         let light: usize = looked.light.values().map(|(_, slices)| slices.iter().map(|s| if matches!(s, LightSlice::Each(_)) { CELLS_PER_SECTION / 2 + 16 } else { 16 }).sum::<usize>()).sum();
         (looked.light.len(), light + looked.biomes.values().map(|(_, b)| b.len()).sum::<usize>())
     }
@@ -2019,18 +2002,18 @@ impl World {
     /// Whether the structures touching a chunk are known already, so `haunt_at` there
     /// costs nothing (working them out can take tens of milliseconds).
     pub fn haunts_known(&self, cx: i32, cz: i32) -> bool {
-        self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.contains_key(&(cx, cz))
+        crate::stats::locked("light and biomes kept", &self.looked).haunts.contains_key(&(cx, cz))
     }
 
     pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
         const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
         let chunk = (pos.0 >> 4, pos.2 >> 4);
-        let known = self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.get(&chunk).copied();
+        let known = crate::stats::locked("light and biomes kept", &self.looked).haunts.get(&chunk).copied();
         let any = match known {
             Some(any) => any,
             None => {
                 let any = self.generator.structures_touching(chunk.0, chunk.1).iter().any(|n| HAUNTS.contains(&n.as_str()));
-                self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.insert(chunk, any);
+                crate::stats::locked("light and biomes kept", &self.looked).haunts.insert(chunk, any);
                 any
             }
         };
@@ -2089,7 +2072,7 @@ impl World {
         if let Some(c) = self.read().get(&chunk) {
             *c.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(chunk);
+        crate::stats::locked("the chunk cache", &self.cache).forget_body(chunk);
     }
 
     /// The block entities sent with a chunk: those kept for it, and the
@@ -2210,7 +2193,7 @@ impl World {
         if let Some(flat) = &self.flat_body {
             return flat.clone();
         }
-        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
+        if let Some(found) = crate::stats::locked("the chunk cache", &self.cache).body((x, z)) {
             return found;
         }
         let kept = self.around_kept(&self.read(), x, z);
@@ -2221,7 +2204,7 @@ impl World {
         if self.read().contains_key(&(x, z)) {
             return self.chunk_body(x, z);
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_body((x, z), body.clone());
+        crate::stats::locked("the chunk cache", &self.cache).put_body((x, z), body.clone());
         body
     }
 
@@ -2237,7 +2220,7 @@ impl World {
         }
         let missing: Vec<(i32, i32)> = {
             let chunks = self.read();
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = crate::stats::locked("the chunk cache", &self.cache);
             keys.iter().copied().filter(|k| !chunks.contains_key(k) && cache.body(*k).is_none()).collect()
         };
         if let [(x, z)] = missing[..] {
@@ -2267,7 +2250,7 @@ impl World {
         if let Some(made) = made {
             let edited = self.read().contains_key(&key);
             let gone = !edited && {
-                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                let cache = crate::stats::locked("the chunk cache", &self.cache);
                 !cache.sections.contains_key(&key) && !cache.bodies.contains_key(&key)
             };
             if gone && self.region_in_memory(key) {

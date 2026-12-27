@@ -206,6 +206,7 @@ mod wire {
             text += &hex("particles", body(&|o| p::LevelParticles { particle: 0, options: Vec::new(), pos: (1.0, 2.0, 3.0), spread: (0.1, 0.2, 0.3), speed: 0.5, count: 7, important: true }.encode(o)));
             text += &hex("event", body(&|o| p::EntityEvent { entity_id: 300, event: 3 }.encode(o)));
             text += &hex("payload", body(&|o| p::PluginMessage { channel: "titan:test".into(), data: vec![1, 2, 3] }.encode(o)));
+            text += &hex("latency", body(&|o| p::PlayerLatency { players: vec![(uuid::Uuid::from_u128(7), 202)] }.encode(o)));
             text += &hex("transfer", body(&|o| p::Transfer { host: "play.example.com".into(), port: 25566 }.encode(o)));
             text += &hex("dialog", body(&|o| p::ShowDialog { known: Some(2), written: Vec::new() }.encode(o)));
             text += &hex("pack", body(&|o| c::ResourcePackPush { id: 0x1234_5678_9abc_def0_1234_5678_9abc_def0, url: "https://example.com/p.zip".into(), hash: "a".repeat(40), required: true, prompt: Some("\u{a7}aPlease".into()) }.encode(o)));
