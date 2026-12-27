@@ -407,23 +407,44 @@ without them is.
 
 - Plugins load in the order their `plugin.yml` asks for (`depend`, `softdepend`), with
   their own data folder and `config.yml`.
-- Commands from `plugin.yml`, with their aliases, for players and the console, and tab
-  completion of them.
-- Events: a player joining, leaving, speaking (which a plugin may change or stop) and
-  typing a command (likewise).
-- The scheduler: tasks now, later and repeating, on the tick or on another thread.
-- Players: their name and id, messages, kicking, where they are, teleporting, whether
-  they are an operator, running a command as them.
+- Commands, from `plugin.yml` or added while the plugin starts, with their aliases, for
+  players and the console, and tab completion of them.
+- Permissions as `plugin.yml` gives them: for everyone, for operators only, and the
+  ones that come with another.
+- Events: a player joining, leaving, speaking (which a plugin may change or stop),
+  typing a command (likewise), breaking or placing a block or using one (which a plugin
+  may stop), moving, dying and coming back.
+- The scheduler, Bukkit's and Paper's newer ones: tasks now, later and repeating, on
+  the tick or on another thread.
+- Players: their name and id, messages, the action bar, titles, sounds, kicking, where
+  they are, teleporting, health, food, game mode, whether they are an operator, running
+  a command as them.
+- What a player carries: reading it, giving items, setting a slot, clearing it.
+- Items a plugin makes: what, how many, and a name and lore.
+- Blocks of the overworld: what one is, and setting it.
+- The game's lists of things (sounds, enchantments, effects, biomes and the rest), so
+  that a plugin can name one.
 - The console as a sender, the server's settings, broadcasting, and services plugins
   offer each other.
 
 ### What does not, yet
 
-Everything else: blocks and worlds, inventories and items, entities, most events,
-permissions beyond "operators may do everything", scoreboards, and anything that reaches
-into the game's own code (often called NMS), which Titan does not have at all. A plugin
-that asks for one of these is given nothing back, and the log says what it asked for, once:
+A good deal: block states and their properties, the nether and the end as worlds, chests
+and other inventories, entities other than players, scoreboards and boss bars, offline
+players, most of the rarer events, permissions set by a permissions plugin, and anything
+that reaches into the game's own code (often called NMS), which Titan does not have at
+all. A plugin that asks for one of these is given nothing back, and the log says what it
+asked for, once:
 
     A Java plugin used Player.getInventory, which Titan does not have yet
+
+### Plugins tried
+
+| Plugin | How it does |
+|---|---|
+| PlaceholderAPI | Loads and runs; its commands work. |
+| LuckPerms | Loads, opens its storage and runs; it cannot yet put its permissions on players. |
+| WorldEdit | Loads and adds its commands; it stops when it asks for every block's properties. |
+| EssentialsX | Stops while starting, at working out which version of the game it is on. |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

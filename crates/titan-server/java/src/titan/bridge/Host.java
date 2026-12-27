@@ -54,8 +54,14 @@ public final class Host {
         while ((t instanceof java.lang.reflect.InvocationTargetException || t instanceof ExceptionInInitializerError) && t.getCause() != null) {
             t = t.getCause();
         }
+        backend.log(2, "The Java plugin " + name + " failed while " + doing + ": " + t + trace(t));
+    }
+
+    /** Where something went wrong, and what was behind it: the first few steps of each. */
+    static String trace(Throwable t) {
         StringBuilder trace = new StringBuilder();
-        for (Throwable at = t; at != null; at = at.getCause()) {
+        int deep = 0;
+        for (Throwable at = t; at != null && deep < 6; at = at.getCause(), deep++) {
             if (at != t) {
                 trace.append("\n  because of ").append(at);
             }
@@ -64,13 +70,30 @@ public final class Host {
                 trace.append("\n    at ").append(frames[i]);
             }
         }
-        backend.log(2, "The Java plugin " + name + " failed while " + doing + ": " + t + trace);
+        return trace.toString();
     }
 
-    /** What a permission no plugin has said anything about is taken as: not given. */
-    static boolean allowedByDefault(String permission) {
-        org.bukkit.permissions.Permission known = plugins.getPermission(permission);
-        return known != null && known.getDefault().getValue(false);
+    /**
+     * Whether somebody has a permission, going by what plugins say of it: its own default (for
+     * everyone, for operators, for those who are not), or that of a permission it comes with.
+     * One no plugin has named is an operator's alone.
+     */
+    static boolean allowed(String permission, boolean op) {
+        if (permission == null || permission.isEmpty()) {
+            return true;
+        }
+        String wanted = permission.toLowerCase(java.util.Locale.ROOT);
+        org.bukkit.permissions.Permission known = plugins.getPermission(wanted);
+        if (known != null) {
+            return known.getDefault().getValue(op);
+        }
+        for (org.bukkit.permissions.Permission parent : plugins.getPermissions()) {
+            Boolean given = parent.getChildren().get(wanted);
+            if (given != null && parent.getDefault().getValue(op)) {
+                return given;
+            }
+        }
+        return op;
     }
 
     static void announce(Command command) {
@@ -109,7 +132,7 @@ public final class Host {
                         }
                     }
                     if (record.getThrown() != null) {
-                        text = text + ": " + record.getThrown();
+                        text = text + ": " + record.getThrown() + trace(record.getThrown());
                     }
                     backend.log(level, who + text);
                 }
@@ -121,12 +144,23 @@ public final class Host {
                 public void close() { }
             });
             scheduler = new Scheduler();
-            plugins = new Plugins();
             console = new TitanConsole();
             world = new TitanWorld();
             serverImpl = new TitanServer();
             server = serverImpl.api;
-            commands = new SimpleCommandMap(server, new HashMap<>());
+            // Whatever is added to the command map, when a plugin starts or later, the server is told of.
+            commands = new SimpleCommandMap(server, new HashMap<>()) {
+                @Override
+                public boolean register(String label, String fallbackPrefix, Command command) {
+                    boolean done = super.register(label, fallbackPrefix, command);
+                    if (Plugins.ours(command)) {
+                        announce(command);
+                        backend.registerCommand(label, command.getDescription());
+                    }
+                    return done;
+                }
+            };
+            plugins = new Plugins();
             Bukkit.setServer(server);
             for (String line : backend.online()) {
                 String[] parts = line.split(" ");
@@ -207,11 +241,88 @@ public final class Host {
                 }
                 AsyncPlayerChatEvent event = new AsyncPlayerChatEvent(false, player.api, text, new java.util.HashSet<>(server.getOnlinePlayers()));
                 plugins.callEvent(event);
-                return event.isCancelled() ? null : event.getMessage();
+                if (event.isCancelled()) {
+                    return null;
+                }
+                // And the newer event of the same thing, which Paper plugins listen for instead.
+                net.kyori.adventure.text.Component words = net.kyori.adventure.text.Component.text(event.getMessage());
+                io.papermc.paper.event.player.AsyncChatEvent modern = new io.papermc.paper.event.player.AsyncChatEvent(false, player.api, new java.util.HashSet<>(server.getOnlinePlayers()), io.papermc.paper.chat.ChatRenderer.defaultRenderer(), words, words, null);
+                plugins.callEvent(modern);
+                return modern.isCancelled() ? null : TitanPlayer.plain(modern.message());
             } finally {
                 holder = null;
             }
         }
+    }
+
+    private interface Told {
+        boolean of(TitanPlayer player);
+    }
+
+    /** Tells the plugins of something a player did; true if one of them stopped it. */
+    private static boolean tell(String uuid, Told what) {
+        synchronized (TURN) {
+            holder = Thread.currentThread();
+            try {
+                TitanPlayer player = players.get(UUID.fromString(uuid));
+                return player != null && what.of(player);
+            } catch (Throwable t) {
+                failed("a plugin", "being told of what a player did", t);
+                return false;
+            } finally {
+                holder = null;
+            }
+        }
+    }
+
+    public static boolean blockBroken(String uuid, int x, int y, int z) {
+        return tell(uuid, player -> {
+            org.bukkit.event.block.BlockBreakEvent event = new org.bukkit.event.block.BlockBreakEvent(new TitanBlock(x, y, z).api, player.api);
+            plugins.callEvent(event);
+            return event.isCancelled();
+        });
+    }
+
+    public static boolean blockPlaced(String uuid, int x, int y, int z, String block) {
+        return tell(uuid, player -> {
+            org.bukkit.block.Block placed = new TitanBlock(x, y, z).api;
+            org.bukkit.event.block.BlockPlaceEvent event = new org.bukkit.event.block.BlockPlaceEvent(placed, null, placed.getRelative(0, -1, 0), Items.stack(TitanBlock.material(block), 1), player.api, true, org.bukkit.inventory.EquipmentSlot.HAND);
+            plugins.callEvent(event);
+            return event.isCancelled() || !event.canBuild();
+        });
+    }
+
+    public static boolean interacted(String uuid, int x, int y, int z) {
+        return tell(uuid, player -> {
+            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(x, y, z).api, org.bukkit.block.BlockFace.UP);
+            plugins.callEvent(event);
+            return event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
+        });
+    }
+
+    /** A player stepped into another block. */
+    public static void moved(String uuid, int x, int y, int z) {
+        tell(uuid, player -> {
+            org.bukkit.Location to = player.getLocation();
+            org.bukkit.Location from = player.last == null ? to : player.last;
+            player.last = to;
+            plugins.callEvent(new org.bukkit.event.player.PlayerMoveEvent(player.api, from, to));
+            return false;
+        });
+    }
+
+    public static void died(String uuid) {
+        tell(uuid, player -> {
+            plugins.callEvent(new org.bukkit.event.entity.PlayerDeathEvent(player.api, null, new java.util.ArrayList<>(), 0, net.kyori.adventure.text.Component.text(player.name + " died"), false));
+            return false;
+        });
+    }
+
+    public static void respawned(String uuid) {
+        tell(uuid, player -> {
+            plugins.callEvent(new org.bukkit.event.player.PlayerRespawnEvent(player.api, player.getLocation(), false));
+            return false;
+        });
     }
 
     /**
@@ -241,10 +352,14 @@ public final class Host {
                 if (known == null || !Plugins.ours(known)) {
                     return false;
                 }
+                // (A plugin that would not start has no say: the server's own command of that name, if any, is run.)
+                if (known instanceof org.bukkit.command.PluginIdentifiableCommand pc && !pc.getPlugin().isEnabled()) {
+                    return false;
+                }
                 try {
                     commands.dispatch(sender, line);
                 } catch (Throwable t) {
-                    failed(known instanceof org.bukkit.command.PluginCommand pc ? pc.getPlugin() : word, "running /" + word, t.getCause() != null ? t.getCause() : t);
+                    failed(known instanceof org.bukkit.command.PluginIdentifiableCommand pc ? pc.getPlugin() : word, "running /" + word, t.getCause() != null ? t.getCause() : t);
                     sender.sendMessage("\u00a7cThat command failed; the server's log says why.");
                 }
                 return true;

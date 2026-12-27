@@ -1,0 +1,209 @@
+package titan.bridge;
+
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.TypeKind;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * {@link Stub} for the game's abstract classes, which nothing but a real subclass can stand in
+ * for: one is made (once for each class) whose every abstract method hands the call on to
+ * {@link #call}, and so to the object behind it as a stub's would be.
+ */
+public final class Subclass {
+    private static final Map<Class<?>, Class<?>> MADE = new ConcurrentHashMap<>();
+    private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+    /** The field of every made class that holds where its calls go. */
+    private static final String FIELD = "titan$behind";
+
+    private Subclass() { }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T of(Class<T> type, Object target) {
+        try {
+            Class<?> made = MADE.computeIfAbsent(type, t -> make(null, t, !Modifier.isAbstract(t.getModifiers())));
+            Object one = made.getDeclaredConstructor().newInstance();
+            one.getClass().getField(FIELD).set(one, Stub.over(target, type.getSimpleName()));
+            return (T) one;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Titan could not stand in for " + type.getName(), e);
+        }
+    }
+
+    /**
+     * A stand-in for an interface under a class name of Titan's choosing. Plugins tell what kind
+     * of server they are on (and which version of the game) from the name of the server's class,
+     * so that one has to be the name they know.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T named(String name, Class<T> type, Object target) {
+        try {
+            Object one = make(name, type, false).getDeclaredConstructor().newInstance();
+            one.getClass().getField(FIELD).set(one, Stub.over(target, type.getSimpleName()));
+            return (T) one;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Titan could not stand in for " + type.getName(), e);
+        }
+    }
+
+    /** Defines classes in packages that are not the bridge's own. */
+    private static final class Definer extends ClassLoader {
+        Definer() {
+            super(Subclass.class.getClassLoader());
+        }
+
+        Class<?> define(String name, byte[] bytes) {
+            return defineClass(name, bytes, 0, bytes.length);
+        }
+    }
+
+    /** What a stand-in was made over. */
+    static Object behind(Object one) {
+        if (one == null || !MINE.contains(one.getClass())) {
+            return one;
+        }
+        try {
+            return Stub.behind(one.getClass().getField(FIELD).get(one));
+        } catch (ReflectiveOperationException e) {
+            return one;
+        }
+    }
+
+    private static final java.util.Set<Class<?>> MINE = ConcurrentHashMap.newKeySet();
+
+    /** What every method of a made class calls, with where its calls go. */
+    public static Object call(Object self, Object behind, String key, Object[] args) throws Throwable {
+        Method method = METHODS.get(key);
+        if (!(behind instanceof Stub stub) || method == null) {
+            return Stub.nothing(method == null ? Object.class : method.getReturnType());
+        }
+        return stub.invoke(self, method, args == null ? new Object[0] : args);
+    }
+
+    /**
+     * The subclass of a class: of an abstract one, with every method still abstract filled in; of
+     * one that is whole already (`whole`), with every method that can be taken over, since what
+     * the class does itself is ask a server that is not there.
+     */
+    private static Class<?> make(String named, Class<?> type, boolean whole) {
+        Map<String, Method> todo = new LinkedHashMap<>();
+        java.util.Set<String> done = new java.util.HashSet<>();
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                String sign = m.getName() + MethodTypeDesc.ofDescriptor(descriptor(m)).descriptorString();
+                boolean open = (Modifier.isPublic(m.getModifiers()) || Modifier.isProtected(m.getModifiers())) && !Modifier.isFinal(m.getModifiers()) && !Modifier.isStatic(m.getModifiers()) && !m.isSynthetic();
+                if (Modifier.isAbstract(m.getModifiers()) || (whole && open)) {
+                    if (!done.contains(sign)) {
+                        todo.putIfAbsent(sign, m);
+                    }
+                } else if (!Modifier.isStatic(m.getModifiers())) {
+                    done.add(sign);
+                }
+            }
+        }
+        // (What an interface does for itself by default is left to it.)
+        for (Method m : type.getMethods()) {
+            if (m.isDefault()) {
+                done.add(m.getName() + descriptor(m));
+            }
+        }
+        for (Method m : type.getMethods()) {
+            String sign = m.getName() + descriptor(m);
+            if (Modifier.isAbstract(m.getModifiers()) && !done.contains(sign)) {
+                todo.putIfAbsent(sign, m);
+            }
+        }
+        // toString, equals and hashCode are the object's behind it, too.
+        try {
+            for (Method m : new Method[] {Object.class.getMethod("toString"), Object.class.getMethod("hashCode"), Object.class.getMethod("equals", Object.class)}) {
+                todo.putIfAbsent(m.getName() + descriptor(m), m);
+            }
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        ClassDesc parent = type.isInterface() ? ConstantDescs.CD_Object : type.describeConstable().orElseThrow();
+        ClassDesc mine = ClassDesc.of(named != null ? named : "titan.bridge.Made$" + type.getName().replace('.', '_').replace('$', '_'));
+        ClassDesc here = ClassDesc.of("titan.bridge.Subclass");
+        byte[] bytes = ClassFile.of().build(mine, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_SUPER).withSuperclass(parent);
+            if (type.isInterface()) {
+                cb.withInterfaceSymbols(type.describeConstable().orElseThrow());
+            }
+            cb.withField(FIELD, ConstantDescs.CD_Object, ClassFile.ACC_PUBLIC);
+            cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> code.aload(0).invokespecial(parent, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void).return_());
+            for (Map.Entry<String, Method> e : todo.entrySet()) {
+                Method m = e.getValue();
+                String key = type.getName() + "#" + e.getKey();
+                METHODS.put(key, m);
+                MethodTypeDesc desc = MethodTypeDesc.ofDescriptor(descriptor(m));
+                cb.withMethodBody(m.getName(), desc, ClassFile.ACC_PUBLIC, code -> {
+                    code.aload(0).aload(0).getfield(mine, FIELD, ConstantDescs.CD_Object).ldc(key);
+                    Class<?>[] params = m.getParameterTypes();
+                    code.loadConstant(params.length).anewarray(ConstantDescs.CD_Object);
+                    int slot = 1;
+                    for (int i = 0; i < params.length; i++) {
+                        code.dup().loadConstant(i);
+                        TypeKind kind = TypeKind.from(params[i]);
+                        code.loadLocal(kind, slot);
+                        box(code, params[i]);
+                        code.aastore();
+                        slot += kind.slotSize();
+                    }
+                    code.invokestatic(here, "call", MethodTypeDesc.of(ConstantDescs.CD_Object, ConstantDescs.CD_Object, ConstantDescs.CD_Object, ConstantDescs.CD_String, ConstantDescs.CD_Object.arrayType()));
+                    Class<?> back = m.getReturnType();
+                    if (back == void.class) {
+                        code.pop().return_();
+                    } else if (back.isPrimitive()) {
+                        unbox(code, back);
+                        code.return_(TypeKind.from(back));
+                    } else {
+                        code.checkcast(back.describeConstable().orElseThrow()).areturn();
+                    }
+                });
+            }
+        });
+        if (named != null) {
+            Class<?> made = new Definer().define(named, bytes);
+            MINE.add(made);
+            return made;
+        }
+        try {
+            Class<?> made = MethodHandles.lookup().defineClass(bytes);
+            MINE.add(made);
+            return made;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String descriptor(Method m) {
+        StringBuilder out = new StringBuilder("(");
+        for (Class<?> p : m.getParameterTypes()) {
+            out.append(p.descriptorString());
+        }
+        return out.append(')').append(m.getReturnType().descriptorString()).toString();
+    }
+
+    private static ClassDesc wrapper(Class<?> primitive) {
+        return java.lang.invoke.MethodType.methodType(primitive).wrap().returnType().describeConstable().orElseThrow();
+    }
+
+    private static void box(CodeBuilder code, Class<?> type) {
+        if (type.isPrimitive()) {
+            code.invokestatic(wrapper(type), "valueOf", MethodTypeDesc.of(wrapper(type), type.describeConstable().orElseThrow()));
+        }
+    }
+
+    private static void unbox(CodeBuilder code, Class<?> type) {
+        ClassDesc w = wrapper(type);
+        code.checkcast(w).invokevirtual(w, type.getName() + "Value", MethodTypeDesc.of(type.describeConstable().orElseThrow()));
+    }
+}

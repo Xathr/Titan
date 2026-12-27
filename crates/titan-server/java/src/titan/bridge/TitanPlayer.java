@@ -14,6 +14,9 @@ public final class TitanPlayer {
     final String name;
     final UUID uuid;
     final Player api;
+    final TitanInventory inventory = new TitanInventory(this);
+    /** Where the player was when last heard of moving. */
+    Location last;
 
     TitanPlayer(String name, UUID uuid) {
         this.name = name;
@@ -47,7 +50,8 @@ public final class TitanPlayer {
     public void sendMessage(UUID from, String... lines) { sendMessage(lines); }
     public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
     public void sendRawMessage(String text) { sendMessage(text); }
-    public void sendActionBar(Component text) { sendMessage(text); }
+    public void sendActionBar(Component text) { Host.backend.actionBar(name, plain(text)); }
+    public void sendActionBar(String text) { Host.backend.actionBar(name, text == null ? "" : text); }
     public void sendPlainMessage(String text) { sendMessage(text); }
 
     public void kickPlayer(String reason) { Host.backend.kick(name, reason == null ? "" : reason); }
@@ -55,9 +59,9 @@ public final class TitanPlayer {
     public void kick(Component reason) { Host.backend.kick(name, plain(reason)); }
 
     public boolean isOp() { return Host.backend.isOp(name); }
-    // Until Titan has permissions of its own, an operator may do everything and others what the game lets anyone do.
-    public boolean hasPermission(String permission) { return isOp() || Host.allowedByDefault(permission); }
-    public boolean hasPermission(org.bukkit.permissions.Permission permission) { return isOp() || permission.getDefault().getValue(false); }
+    // Until Titan has permissions of its own, plugins' own defaults decide: see Host.allowed.
+    public boolean hasPermission(String permission) { return Host.allowed(permission, isOp()); }
+    public boolean hasPermission(org.bukkit.permissions.Permission permission) { return permission.getDefault().getValue(isOp()); }
     public boolean isPermissionSet(String permission) { return false; }
     public boolean isPermissionSet(org.bukkit.permissions.Permission permission) { return false; }
 
@@ -77,9 +81,67 @@ public final class TitanPlayer {
     public World getWorld() { return Host.world.api; }
 
     public Location getLocation() {
-        double[] at = Host.backend.position(name);
+        double[] at = Host.backend.state(name);
         return at == null ? new Location(Host.world.api, 0, 0, 0) : new Location(Host.world.api, at[0], at[1], at[2], (float) at[3], (float) at[4]);
     }
+
+    private double state(int which, double otherwise) {
+        double[] all = Host.backend.state(name);
+        return all == null ? otherwise : all[which];
+    }
+
+    public double getHealth() { return state(5, 20); }
+    public double getMaxHealth() { return 20; }
+    public int getFoodLevel() { return (int) state(6, 20); }
+    public void setHealth(double to) { Host.backend.command("damage " + name + " " + Math.max(0, getHealth() - to)); }
+
+    public org.bukkit.GameMode getGameMode() {
+        return switch ((int) state(7, 0)) {
+            case 1 -> org.bukkit.GameMode.CREATIVE;
+            case 2 -> org.bukkit.GameMode.ADVENTURE;
+            case 3 -> org.bukkit.GameMode.SPECTATOR;
+            default -> org.bukkit.GameMode.SURVIVAL;
+        };
+    }
+
+    public void setGameMode(org.bukkit.GameMode mode) {
+        Host.backend.setGameMode(name, switch (mode) {
+            case CREATIVE -> 1;
+            case ADVENTURE -> 2;
+            case SPECTATOR -> 3;
+            default -> 0;
+        });
+    }
+
+    public void setOp(boolean op) { Host.backend.command((op ? "op " : "deop ") + name); }
+    public boolean isSneaking() { return false; }
+    public boolean isFlying() { return false; }
+    public int getPing() { return 0; }
+    public java.util.Locale locale() { return java.util.Locale.ENGLISH; }
+    public String getLocale() { return "en_us"; }
+
+    public void sendTitle(String title, String subtitle) { sendTitle(title, subtitle, 10, 70, 20); }
+    public void sendTitle(String title, String subtitle, int in, int stay, int out) { Host.backend.title(name, title == null ? "" : title, subtitle == null ? "" : subtitle, in, stay, out); }
+
+    public void showTitle(net.kyori.adventure.title.Title title) {
+        net.kyori.adventure.title.Title.Times times = title.times();
+        int in = times == null ? 10 : (int) (times.fadeIn().toMillis() / 50);
+        int stay = times == null ? 70 : (int) (times.stay().toMillis() / 50);
+        int out = times == null ? 20 : (int) (times.fadeOut().toMillis() / 50);
+        Host.backend.title(name, plain(title.title()), plain(title.subtitle()), in, stay, out);
+    }
+
+    public void playSound(Location at, org.bukkit.Sound sound, float volume, float pitch) { Host.backend.sound(name, sound.getKey().toString(), volume, pitch); }
+    public void playSound(Location at, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound, volume, pitch); }
+    public void playSound(Location at, String sound, float volume, float pitch) { Host.backend.sound(name, sound, volume, pitch); }
+    public void playSound(Location at, String sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity at, org.bukkit.Sound sound, float volume, float pitch) { Host.backend.sound(name, sound.getKey().toString(), volume, pitch); }
+    public void playSound(net.kyori.adventure.sound.Sound sound) { Host.backend.sound(name, sound.name().asString(), sound.volume(), sound.pitch()); }
+
+    public org.bukkit.inventory.PlayerInventory getInventory() { return inventory.api; }
+    public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
+    public void updateInventory() { }
+    public void closeInventory() { }
 
     public Location getEyeLocation() { return getLocation().add(0, 1.62, 0); }
 

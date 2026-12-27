@@ -41,7 +41,15 @@ public final class Stub implements InvocationHandler {
         if (proxy != null && Proxy.isProxyClass(proxy.getClass()) && Proxy.getInvocationHandler(proxy) instanceof Stub stub) {
             return stub.target;
         }
+        if (proxy instanceof Stub stub) {
+            return stub.target;
+        }
         return proxy;
+    }
+
+    /** Where a call on a stand-in goes, for the kinds of stand-in that are not made here. */
+    static Stub over(Object target, String name) {
+        return new Stub(target, name);
     }
 
     @Override
@@ -80,7 +88,7 @@ public final class Stub implements InvocationHandler {
                 break;
             default:
         }
-        if (method.isDefault()) {
+        if (method.isDefault() && Proxy.isProxyClass(proxy.getClass())) {
             return InvocationHandler.invokeDefault(proxy, method, args);
         }
         if (SAID.add(name + "." + method.getName())) {

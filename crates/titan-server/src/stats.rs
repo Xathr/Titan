@@ -260,6 +260,28 @@ pub fn background_thread() {
     }
 }
 
+/// Raises the priority of the calling thread: for the tick, which needs a few milliseconds
+/// in every fifty and must not wait its turn for them. On a computer that also runs the game
+/// (which uses every core, and as the window in front is given longer turns), a tick thread
+/// of ordinary priority is kept waiting a whole turn now and then: a tick fifty milliseconds
+/// late with nothing in it slow. Only Windows is asked; elsewhere it takes rights a server
+/// is not run with.
+pub fn tick_thread() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // SAFETY: `GetCurrentThread` returns a pseudo-handle for the calling thread
+        // that needs no closing; 2 is THREAD_PRIORITY_HIGHEST.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), 2);
+        }
+    }
+}
+
 /// What the allocator has given out and what it holds freed but has not handed back to the
 /// system, in bytes (Linux with glibc only).
 pub fn heap() -> Option<(u64, u64)> {

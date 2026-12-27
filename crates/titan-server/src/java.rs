@@ -321,6 +321,62 @@ pub fn command(name: &str, line: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Tells the plugins of something a player did at a block; true if one of them stopped it.
+fn at_block(name: &str, what: &str, pos: (i32, i32, i32), block: Option<&str>) -> bool {
+    if !running() {
+        return false;
+    }
+    let Some(id) = uuid_of(name) else { return false };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        let place = [JValue::Object(&id), JValue::Int(pos.0), JValue::Int(pos.1), JValue::Int(pos.2)];
+        match block {
+            Some(block) => {
+                let block = text(env, block)?;
+                env.call_static_method(host, what, "(Ljava/lang/String;IIILjava/lang/String;)Z", &[place[0], place[1], place[2], place[3], JValue::Object(&block)])?.z()
+            }
+            None => env.call_static_method(host, what, "(Ljava/lang/String;III)Z", &place)?.z(),
+        }
+    })
+    .unwrap_or(false)
+}
+
+pub fn block_broken(name: &str, pos: (i32, i32, i32)) -> bool {
+    at_block(name, "blockBroken", pos, None)
+}
+
+pub fn block_placed(name: &str, pos: (i32, i32, i32), block: &str) -> bool {
+    at_block(name, "blockPlaced", pos, Some(block))
+}
+
+pub fn interacted(name: &str, pos: (i32, i32, i32)) -> bool {
+    at_block(name, "interacted", pos, None)
+}
+
+/// A player stepped into another block.
+pub fn moved(name: &str, pos: (i32, i32, i32)) {
+    if !running() {
+        return;
+    }
+    let Some(id) = uuid_of(name) else { return };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        env.call_static_method(host, "moved", "(Ljava/lang/String;III)V", &[JValue::Object(&id), JValue::Int(pos.0), JValue::Int(pos.1), JValue::Int(pos.2)]).map(|_| ())
+    });
+}
+
+/// A player died (`died`) or came back (`respawned`).
+pub fn told(name: &str, what: &str) {
+    if !running() {
+        return;
+    }
+    let Some(id) = uuid_of(name) else { return };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        env.call_static_method(host, what, "(Ljava/lang/String;)V", &[JValue::Object(&id)]).map(|_| ())
+    });
+}
+
 /// The plugins there are: each one's name, version and whether it is on.
 pub fn list() -> Vec<(String, String, bool)> {
     with(|env, host| {
@@ -397,12 +453,88 @@ extern "system" fn native_is_op<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, pla
     u8::from(crate::access::is_op(&said(&mut env, &player)))
 }
 
-extern "system" fn native_position<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jdoubleArray {
+extern "system" fn native_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jdoubleArray {
     let name = said(&mut env, &player);
-    let Some((_, at)) = shared().and_then(|s| s.players.position_of(&name)) else { return std::ptr::null_mut() };
-    let Ok(array) = env.new_double_array(5) else { return std::ptr::null_mut() };
-    let _ = env.set_double_array_region(&array, 0, &[at.0, at.1, at.2, 0.0, 0.0]);
+    let Some(shared) = shared() else { return std::ptr::null_mut() };
+    let Some((_, at)) = shared.players.position_of(&name) else { return std::ptr::null_mut() };
+    let view = shared.players.plugin_view(&name);
+    let (yaw, pitch, health, food, mode, dim) = view.map_or((0.0, 0.0, 20.0, 20.0, 0.0, 0.0), |v| (f64::from(v.yaw), f64::from(v.pitch), f64::from(v.health), f64::from(v.food), f64::from(v.game_mode), f64::from(v.dim)));
+    let Ok(array) = env.new_double_array(9) else { return std::ptr::null_mut() };
+    let _ = env.set_double_array_region(&array, 0, &[at.0, at.1, at.2, yaw, pitch, health, food, mode, dim]);
     array.into_raw()
+}
+
+extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+    // (Only what is in memory: a plugin asking about far land must not have it made on the spot.)
+    let name = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
+    name.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+extern "system" fn native_set_block<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint, block: JString<'l>) {
+    let state = said(&mut env, &block);
+    act(Action::SetBlock { pos: (x, y, z), state });
+}
+
+extern "system" fn native_set_game_mode<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, mode: jint) {
+    let player = said(&mut env, &player);
+    if (0..=3).contains(&mode) {
+        act(Action::GameMode { player, mode });
+    }
+}
+
+extern "system" fn native_give<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, item: JString<'l>, count: jint) {
+    let (player, item) = (said(&mut env, &player), said(&mut env, &item));
+    act(Action::Give { player, item, count });
+}
+
+extern "system" fn native_action_bar<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, words: JString<'l>) {
+    let (player, text) = (said(&mut env, &player), said(&mut env, &words));
+    act(Action::Hotbar { player, text });
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_title<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, title: JString<'l>, subtitle: JString<'l>, fade_in: jint, stay: jint, fade_out: jint) {
+    let (player, title, subtitle) = (said(&mut env, &player), said(&mut env, &title), said(&mut env, &subtitle));
+    act(Action::Title { player, title, subtitle, times: (fade_in, stay, fade_out) });
+}
+
+extern "system" fn native_sound<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, sound: JString<'l>, volume: jfloat, pitch: jfloat) {
+    let (player, sound) = (said(&mut env, &player), said(&mut env, &sound));
+    act(Action::Sound { player, sound: sound.trim_start_matches("minecraft:").to_owned(), volume, pitch });
+}
+
+extern "system" fn native_particle<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>, x: jdouble, y: jdouble, z: jdouble, count: jint) {
+    let name = said(&mut env, &name);
+    act(Action::Particle { name: name.trim_start_matches("minecraft:").to_owned(), pos: (x, y, z), count });
+}
+
+extern "system" fn native_inventory<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jobjectArray {
+    let name = said(&mut env, &player);
+    let mut lines = Vec::new();
+    if let Some((shared, (uuid, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|id| (s, id))) {
+        for index in 0..=40 {
+            let Some(raw) = crate::players::window_key(index).and_then(|key| shared.players.slot_of(uuid, key)) else { continue };
+            if let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name) {
+                lines.push(format!("{index} minecraft:{item} {}", crate::drops::count_of(&raw)));
+            }
+        }
+    }
+    let Ok(array) = env.new_object_array(lines.len() as i32, "java/lang/String", JObject::null()) else { return std::ptr::null_mut() };
+    for (i, line) in lines.iter().enumerate() {
+        if let Ok(one) = env.new_string(line) {
+            let _ = env.set_object_array_element(&array, i as i32, one);
+        }
+    }
+    array.into_raw()
+}
+
+extern "system" fn native_set_slot<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, slot: jint, item: JString<'l>, count: jint) {
+    let (player, item) = (said(&mut env, &player), said(&mut env, &item));
+    act(Action::SetSlot { player, index: slot, item, count });
+}
+
+extern "system" fn native_time<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) -> jni::sys::jlong {
+    shared().map_or(0, |s| s.day_time())
 }
 
 extern "system" fn native_teleport<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, x: jdouble, y: jdouble, z: jdouble, _yaw: jfloat, _pitch: jfloat) {
@@ -448,7 +580,18 @@ fn natives() -> Vec<NativeMethod> {
         one("commandAs", &format!("({S}{S})V"), native_command_as as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("isOp", &format!("({S})Z"), native_is_op as *mut _),
-        one("position", &format!("({S})[D"), native_position as *mut _),
+        one("state", &format!("({S})[D"), native_state as *mut _),
+        one("block", &format!("(III){S}"), native_block as *mut _),
+        one("setBlock", &format!("(III{S})V"), native_set_block as *mut _),
+        one("setGameMode", &format!("({S}I)V"), native_set_game_mode as *mut _),
+        one("give", &format!("({S}{S}I)V"), native_give as *mut _),
+        one("actionBar", &format!("({S}{S})V"), native_action_bar as *mut _),
+        one("title", &format!("({S}{S}{S}III)V"), native_title as *mut _),
+        one("sound", &format!("({S}{S}FF)V"), native_sound as *mut _),
+        one("particle", &format!("({S}DDDI)V"), native_particle as *mut _),
+        one("inventory", &format!("({S})[{S}"), native_inventory as *mut _),
+        one("setSlot", &format!("({S}I{S}I)V"), native_set_slot as *mut _),
+        one("time", "()J", native_time as *mut _),
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),

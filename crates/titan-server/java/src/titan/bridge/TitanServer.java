@@ -23,7 +23,8 @@ import org.bukkit.scheduler.BukkitScheduler;
 
 /** The server, as plugins see it. */
 public final class TitanServer {
-    final Server api = Stub.of(Server.class, this);
+    // (Under the name Paper's own server goes by: plugins look at it to tell where they are.)
+    final Server api = Subclass.named("org.bukkit.craftbukkit.CraftServer", Server.class, this);
     private final ServicesManager services = new SimpleServicesManager();
     private final Messenger messenger = new StandardMessenger();
     private final Logger logger = Logger.getLogger("Titan");
@@ -36,10 +37,19 @@ public final class TitanServer {
     public Logger getLogger() { return logger; }
     public PluginManager getPluginManager() { return Host.plugins.api; }
     public BukkitScheduler getScheduler() { return Host.scheduler.api; }
+    public io.papermc.paper.threadedregions.scheduler.AsyncScheduler getAsyncScheduler() { return Host.scheduler.modern.async; }
+    public io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler getGlobalRegionScheduler() { return Host.scheduler.modern.global; }
+    public io.papermc.paper.threadedregions.scheduler.RegionScheduler getRegionScheduler() { return Host.scheduler.modern.region; }
+    public boolean isOwnedByCurrentRegion(org.bukkit.World world, int cx, int cz) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.Location at) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.entity.Entity entity) { return Host.onMain(); }
+    public boolean isGlobalTickThread() { return Host.onMain(); }
     public ServicesManager getServicesManager() { return services; }
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
+    private final org.bukkit.help.HelpMap help = Stub.of(org.bukkit.help.HelpMap.class, new Object());
+    public org.bukkit.help.HelpMap getHelpMap() { return help; }
     public File getWorldContainer() { return new File("."); }
     public File getPluginsFolder() { return Host.folder; }
     public File getUpdateFolderFile() { return new File(Host.folder, "update"); }
@@ -135,6 +145,10 @@ public final class TitanServer {
     public PluginCommand getPluginCommand(String name) {
         return Host.commands.getCommand(name) instanceof PluginCommand command ? command : null;
     }
+
+    public Component permissionMessage() { return Component.text("You do not have permission to use this command.", net.kyori.adventure.text.format.NamedTextColor.RED); }
+    public String getPermissionMessage() { return "\u00a7cYou do not have permission to use this command."; }
+    public org.bukkit.inventory.ItemFactory getItemFactory() { return Items.FACTORY; }
 
     public void shutdown() { Host.backend.command("stop"); }
     public void savePlayers() { Host.backend.command("save-all"); }

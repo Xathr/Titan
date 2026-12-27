@@ -23,8 +23,33 @@ public interface Backend {
 
     boolean isOp(String player);
 
-    /** x, y, z, yaw, pitch; null for nobody. */
-    double[] position(String player);
+    /** x, y, z, yaw, pitch, health, food, game mode (0 to 3) and dimension (0 to 2); null for nobody. */
+    double[] state(String player);
+
+    /** The block at a place of the overworld, as "minecraft:oak_log"; null where there is none to tell of. */
+    String block(int x, int y, int z);
+
+    void setBlock(int x, int y, int z, String block);
+
+    void setGameMode(String player, int mode);
+
+    void give(String player, String item, int count);
+
+    void actionBar(String player, String text);
+
+    void title(String player, String title, String subtitle, int in, int stay, int out);
+
+    void sound(String player, String sound, float volume, float pitch);
+
+    void particle(String name, double x, double y, double z, int count);
+
+    /** What a player carries: "slot item count" for each slot with something in it (0 to 8 the hotbar). */
+    String[] inventory(String player);
+
+    void setSlot(String player, int slot, String item, int count);
+
+    /** The time of day, in ticks. */
+    long time();
 
     void teleport(String player, double x, double y, double z, float yaw, float pitch);
 

@@ -30,7 +30,19 @@ import org.bukkit.plugin.java.JavaPlugin;
 public final class Plugins {
     private final Map<String, Plugin> byName = new LinkedHashMap<>();
     private final Map<String, Permission> permissions = new ConcurrentHashMap<>();
-    final PluginManager api = Stub.of(PluginManager.class, this);
+    private final Set<String> broken = new java.util.HashSet<>();
+    /**
+     * What plugins are handed as the plugin manager: Bukkit's own class of that name, which hands
+     * every call on to this one (as it does to Paper's on a Paper server). Plugins look inside
+     * that class for the command map and the permission tables, so it has to be the real one.
+     */
+    final PluginManager api;
+
+    Plugins() {
+        org.bukkit.plugin.SimplePluginManager real = new org.bukkit.plugin.SimplePluginManager(Host.server, Host.commands);
+        real.paperPluginManager = Stub.of(PluginManager.class, this);
+        api = real;
+    }
 
     /** Reads every plugin jar of a folder, in an order that puts each after those it depends on. */
     void loadAll(File folder) {
@@ -94,9 +106,15 @@ public final class Plugins {
                 Class<?> main = Class.forName(loader.description.getMain(), true, loader);
                 JavaPlugin plugin = (JavaPlugin) main.getDeclaredConstructor().newInstance();
                 byName.put(name, plugin);
+                // The permissions it names, with who has each to begin with.
+                for (Permission permission : loader.description.getPermissions()) {
+                    permissions.putIfAbsent(permission.getName().toLowerCase(java.util.Locale.ROOT), permission);
+                }
                 addCommands(plugin);
                 plugin.onLoad();
             } catch (Throwable t) {
+                // (One that would not load is not started either.)
+                broken.add(name);
                 Host.failed(name, "loading", t);
             }
         }
@@ -130,7 +148,6 @@ public final class Plugins {
                 command.setAliases(List.of(aliases.toString()));
             }
             Host.commands.register(plugin.getName(), command);
-            Host.announce(command);
         }
     }
 
@@ -168,7 +185,7 @@ public final class Plugins {
     }
 
     public void enablePlugin(Plugin plugin) {
-        if (plugin.isEnabled() || !(plugin instanceof JavaPlugin java)) {
+        if (plugin.isEnabled() || !(plugin instanceof JavaPlugin java) || broken.contains(plugin.getName())) {
             return;
         }
         try {
@@ -292,6 +309,7 @@ public final class Plugins {
 
     /** Whether a command of a plugin, and so worth telling the server of. */
     static boolean ours(Command command) {
-        return command instanceof PluginCommand;
+        // (Not the few the API itself puts in every command map, which Titan has its own of.)
+        return command instanceof PluginCommand || command.getClass().getClassLoader() instanceof PluginLoader;
     }
 }

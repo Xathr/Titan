@@ -33,6 +33,8 @@ public final class Scheduler {
         long due;
         volatile boolean cancelled;
         final BukkitTask api = Stub.of(BukkitTask.class, this);
+        final io.papermc.paper.threadedregions.scheduler.ScheduledTask modern = Stub.of(io.papermc.paper.threadedregions.scheduler.ScheduledTask.class, this);
+        Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> modernWork;
 
         Task(Plugin owner, Consumer<BukkitTask> work, boolean async, long delay, long period) {
             this.owner = owner;
@@ -63,8 +65,24 @@ public final class Scheduler {
             tasks.remove(this);
         }
 
+        public Plugin getOwningPlugin() {
+            return owner;
+        }
+
+        public boolean isRepeatingTask() {
+            return period > 0;
+        }
+
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState getExecutionState() {
+            return cancelled ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.CANCELLED : io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.IDLE;
+        }
+
         void run() {
             try {
+                if (modernWork != null) {
+                    modernWork.accept(modern);
+                    return;
+                }
                 work.accept(api);
             } catch (Throwable t) {
                 Host.failed(owner, "a task", t);
@@ -100,6 +118,56 @@ public final class Scheduler {
             }
         }
     }
+
+    /**
+     * Paper's newer schedulers (made for servers that tick regions of the world apart). Titan
+     * ticks the world as one, so they are all this scheduler: the tick for the ones tied to a
+     * place or an entity, other threads for the one that asks for them.
+     */
+    public final class Modern {
+        final io.papermc.paper.threadedregions.scheduler.AsyncScheduler async = Stub.of(io.papermc.paper.threadedregions.scheduler.AsyncScheduler.class, new Async());
+        final io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler global = Stub.of(io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler.class, this);
+        final io.papermc.paper.threadedregions.scheduler.RegionScheduler region = Stub.of(io.papermc.paper.threadedregions.scheduler.RegionScheduler.class, this);
+        final io.papermc.paper.threadedregions.scheduler.EntityScheduler entity = Stub.of(io.papermc.paper.threadedregions.scheduler.EntityScheduler.class, this);
+
+        io.papermc.paper.threadedregions.scheduler.ScheduledTask add(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> work, boolean other, long delay, long period) {
+            Task task = new Task(p, t -> { }, other, delay, period);
+            task.modernWork = work;
+            tasks.add(task);
+            return task.modern;
+        }
+
+        public void execute(Plugin p, Runnable r) { add(p, t -> r.run(), false, 0, 0); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask run(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c) { return add(p, c, false, 0, 0); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runDelayed(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay) { return add(p, c, false, delay, 0); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runAtFixedRate(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay, long period) { return add(p, c, false, delay, Math.max(1, period)); }
+        // The same, for a place in the world.
+        public void execute(Plugin p, org.bukkit.World w, int cx, int cz, Runnable r) { execute(p, r); }
+        public void execute(Plugin p, org.bukkit.Location at, Runnable r) { execute(p, r); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask run(Plugin p, org.bukkit.World w, int cx, int cz, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c) { return run(p, c); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask run(Plugin p, org.bukkit.Location at, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c) { return run(p, c); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runDelayed(Plugin p, org.bukkit.World w, int cx, int cz, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay) { return runDelayed(p, c, delay); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runDelayed(Plugin p, org.bukkit.Location at, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay) { return runDelayed(p, c, delay); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runAtFixedRate(Plugin p, org.bukkit.World w, int cx, int cz, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay, long period) { return runAtFixedRate(p, c, delay, period); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runAtFixedRate(Plugin p, org.bukkit.Location at, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay, long period) { return runAtFixedRate(p, c, delay, period); }
+        // And for an entity, which may be gone by then (`retired` is what to do if it is; Titan's players are not).
+        public boolean execute(Plugin p, Runnable r, Runnable retired, long delay) { add(p, t -> r.run(), false, delay, 0); return true; }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask run(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, Runnable retired) { return run(p, c); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runDelayed(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, Runnable retired, long delay) { return runDelayed(p, c, delay); }
+        public io.papermc.paper.threadedregions.scheduler.ScheduledTask runAtFixedRate(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, Runnable retired, long delay, long period) { return runAtFixedRate(p, c, delay, period); }
+        public void cancelTasks(Plugin p) { Scheduler.this.cancelTasks(p); }
+
+        /** The one that runs on other threads, and counts in real time, not ticks. */
+        public final class Async {
+            private long ticks(long time, java.util.concurrent.TimeUnit unit) { return Math.max(0, unit.toMillis(time) / 50); }
+            public io.papermc.paper.threadedregions.scheduler.ScheduledTask runNow(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c) { return add(p, c, true, 0, 0); }
+            public io.papermc.paper.threadedregions.scheduler.ScheduledTask runDelayed(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay, java.util.concurrent.TimeUnit unit) { return add(p, c, true, ticks(delay, unit), 0); }
+            public io.papermc.paper.threadedregions.scheduler.ScheduledTask runAtFixedRate(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> c, long delay, long period, java.util.concurrent.TimeUnit unit) { return add(p, c, true, ticks(delay, unit), Math.max(1, ticks(period, unit))); }
+            public void cancelTasks(Plugin p) { Scheduler.this.cancelTasks(p); }
+        }
+    }
+
+    final Modern modern = new Modern();
 
     void stop() {
         tasks.clear();

@@ -33,6 +33,7 @@ impl Ticker {
         let (over, halted) = tokio::sync::oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("tick".to_owned()).spawn(move || {
+            crate::stats::tick_thread();
             runtime.block_on(async {
                 tokio::select! {
                     biased;
