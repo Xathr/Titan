@@ -5073,6 +5073,15 @@ impl Mobs {
                     if m.kind == Kind::SulfurCube {
                         set_size(shared, m, 2);
                     }
+                    // A turtle that grows up leaves a scute behind, from the game's own table.
+                    if m.kind == Kind::Turtle {
+                        let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
+                        if let Some(stacks) = crate::script::loot::named("gameplay/turtle_grow", &crate::script::loot::Case::at(shared, at)) {
+                            for stack in stacks {
+                                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+                            }
+                        }
+                    }
                 }
             }
             if m.angry > 0 {
