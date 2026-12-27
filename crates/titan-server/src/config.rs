@@ -11,7 +11,7 @@ pub enum ConfigError {
     Read { path: String, source: std::io::Error },
     #[error("could not write default config file {path}: {source}")]
     Write { path: String, source: std::io::Error },
-    #[error("invalid config file {path}: {source}")]
+    #[error("invalid config file {path}: {source}{}", hint(source))]
     Parse { path: String, source: toml::de::Error },
     #[error("invalid configuration: {0}")]
     Invalid(String),
@@ -237,6 +237,15 @@ impl Default for Config {
             bug_report_link: ISSUES.to_owned(),
             plugin_network: Vec::new(),
         }
+    }
+}
+
+/// A word of help for the mistakes that are easy to make in the file.
+fn hint(source: &toml::de::Error) -> &'static str {
+    if source.to_string().contains("invalid escape sequence") {
+        "\nA backslash inside double quotes starts an escape. For a Windows path, use forward slashes (\"C:/Program Files/Java\") or single quotes ('C:\\Program Files\\Java')."
+    } else {
+        ""
     }
 }
 
@@ -468,7 +477,8 @@ simulation_distance = {simulation_distance}
 java_plugins = {java_plugins}
 
 # Where that Java is, if not the one a terminal runs: the folder holding its
-# bin folder, e.g. "C:/Program Files/Java/jdk-25". "" = find it.
+# bin folder. On Windows write it with forward slashes or in single quotes:
+# "C:/Program Files/Java/jdk-25" or 'C:\Program Files\Java\jdk-25'. "" = find it.
 java_home = {java_home}
 
 # The most memory Java may take for the plugins, in megabytes.
