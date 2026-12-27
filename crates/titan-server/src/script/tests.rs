@@ -482,6 +482,8 @@ fn data_packs_functions_tags_loot_and_recipes_are_taken_in() {
     write("data/t/function/macro.mcfunction", "$scoreboard players set $(who) n $(value)\n$say $(who) \\\n  has it\n");
     write("data/t/tags/block/soft.json", r##"{"values":["#minecraft:wool","minecraft:sponge"]}"##);
     write("data/t/tags/item/gems.json", r#"{"values":["diamond",{"id":"emerald","required":false}]}"#);
+    write("data/t/tags/point_of_interest_type/books.json", r#"{"values":["minecraft:librarian","minecraft:cartographer"]}"#);
+    write("data/t/tags/worldgen/feature/mine.json", r#"{"values":["minecraft:oak"]}"#);
     write("data/t/predicate/amy.json", r#"{"condition":"minecraft:entity_scores","entity":"this","scores":{"n":{"min":3}}}"#);
     write("data/t/loot_table/x.json", r#"{"pools":[{"rolls":2,"entries":[{"type":"item","name":"stick","functions":[{"function":"set_count","count":3}]}]}]}"#);
     write("data/t/recipe/gem.json", r##"{"type":"minecraft:crafting_shaped","pattern":["GG","G "],"key":{"G":"#t:gems"},"result":{"id":"dragon_egg"}}"##);
@@ -490,6 +492,18 @@ fn data_packs_functions_tags_loot_and_recipes_are_taken_in() {
     let shared = flat(Some(&dir));
     let packs = shared.script.packs();
     assert_eq!((packs.list.len(), packs.functions.len()), (1, 7));
+    // The rarer lists are kept too: kinds of point of interest, and the generator's features.
+    assert_eq!(packs.tag("point_of_interest_type", "t:books"), Some(vec!["librarian".to_owned(), "cartographer".to_owned()]));
+    assert_eq!(packs.tag("worldgen/feature", "t:mine"), Some(vec!["oak".to_owned()]));
+    // `/locate poi #t:books` goes by it: a lectern is found, a bell is not.
+    shared.edit_block((20, -60, 5), shared.world.blocks().state_of("bell").unwrap()).unwrap();
+    {
+        let ctx = crate::commands::Context { players: &shared.players, name: crate::commands::CONSOLE, world: &shared.world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let locate = |line: &str| crate::commands::run(line, &ctx).join(" ");
+        assert!(locate("locate poi #t:books").contains("Could not find"), "{}", locate("locate poi #t:books"));
+        shared.edit_block((6, -60, 0), shared.world.blocks().state_of("lectern").unwrap()).unwrap();
+        assert!(locate("locate poi #t:books").contains("6 -60 0"), "{}", locate("locate poi #t:books"));
+    }
     run_functions(&shared, 1);
     run_functions(&shared, 2);
     assert_eq!((score(&shared, "loaded"), score(&shared, "ticks")), (Some(1), Some(2)));

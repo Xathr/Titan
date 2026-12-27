@@ -9263,6 +9263,10 @@ fn spawn_try(shared: &Shared, players: &[(f64, f64, f64)], (category, table, _):
             if nearest > DESPAWN_DISTANCE * DESPAWN_DISTANCE || !may_come(shared, kind, (px, y, pz), light, rng) {
                 continue;
             }
+            // In two of the nether's biomes creatures crowd each other out (their `spawn_costs`).
+            if shared.like() == 1 && !room_by_cost(block_here(shared, px, y - 1, pz), kind, (px, y, pz), list) {
+                continue;
+            }
             put_wild(shared, kind, (px, y, pz), list, rng);
             made += 1;
             cluster += 1;
@@ -9543,6 +9547,36 @@ fn nether_spawns(ground: &str) -> &'static [(Kind, u32, u32, u32)] {
         "basalt" | "blackstone" | "magma_block" => &[(Kind::Ghast, 40, 1, 1), (Kind::MagmaCube, 100, 2, 5)],
         _ => &[(Kind::Ghast, 50, 4, 4), (Kind::ZombifiedPiglin, 100, 4, 4), (Kind::MagmaCube, 2, 4, 4), (Kind::Enderman, 1, 4, 4), (Kind::Piglin, 15, 4, 4)],
     }
+}
+
+/// What a creature costs to bring in the soul sand valley and the warped forest (the biomes'
+/// `spawn_costs`): the charge it lays on the place, and how much the place may bear.
+fn spawn_cost(ground: &str, kind: Kind) -> Option<(f64, f64)> {
+    match ground {
+        "soul_sand" | "soul_soil" if matches!(kind, Kind::Enderman | Kind::Ghast | Kind::Skeleton | Kind::Strider) => Some((0.7, 0.15)),
+        "warped_nylium" | "warped_wart_block" | "warped_stem" if kind == Kind::Enderman => Some((1.0, 0.12)),
+        _ => None,
+    }
+}
+
+/// Whether one more of a kind may come at a place, by what those already about cost: each
+/// lays its charge on the place, less the further off it is, and the new one's charge times
+/// all of that must stay within what the biome bears (the game's `PotentialCalculator`).
+/// So ghasts and skeletons thin out in a soul sand valley and endermen in a warped forest.
+/// (Those about are taken to stand in the same biome, which near enough to count they do.)
+fn room_by_cost(ground: &str, kind: Kind, at: (i32, i32, i32), list: &[Mob]) -> bool {
+    let Some((charge, budget)) = spawn_cost(ground, kind) else { return true };
+    let mut felt = 0.0;
+    for m in list.iter().filter(|m| m.dead == 0) {
+        let Some((theirs, _)) = spawn_cost(ground, m.kind) else { continue };
+        let (dx, dy, dz) = (f64::from(cell(m.pos.0) - at.0), f64::from(cell(m.pos.1) - at.1), f64::from(cell(m.pos.2) - at.2));
+        let apart = (dx * dx + dy * dy + dz * dz).sqrt();
+        if apart == 0.0 {
+            return false;
+        }
+        felt += theirs / apart;
+    }
+    felt * charge <= budget
 }
 
 /// What the end's biomes bring: endermen, in fours.
@@ -10460,6 +10494,18 @@ pub(crate) mod tests {
         // Each biome's table, known by its ground.
         assert!(nether_spawns("crimson_nylium").iter().any(|e| e.0 == Kind::Hoglin));
         assert!(nether_spawns("soul_sand").iter().any(|e| e.0 == Kind::Skeleton));
+        // Spawn costs: one ghast ten blocks off leaves room in a soul sand valley; four near by do not.
+        let ghast = |x: f64| Mob { kind: Kind::Ghast, ..pig((x, 40.0, 0.5)) };
+        assert!(room_by_cost("soul_sand", Kind::Skeleton, (0, 40, 0), &[ghast(10.5)]));
+        assert!(!room_by_cost("soul_sand", Kind::Skeleton, (0, 40, 0), &[ghast(10.5), ghast(-8.5), ghast(6.5), ghast(-5.5)]));
+        assert!(!room_by_cost("soul_sand", Kind::Ghast, (0, 40, 0), &[ghast(0.5)]), "not on top of another");
+        // Kinds and biomes with no cost are not held back, nor by creatures that cost nothing.
+        assert!(room_by_cost("netherrack", Kind::Ghast, (0, 40, 0), &[ghast(1.5), ghast(2.5)]));
+        assert!(room_by_cost("soul_sand", Kind::Skeleton, (0, 40, 0), &[pig((1.5, 40.0, 0.5)), pig((2.5, 40.0, 0.5))]));
+        // One enderman within eight blocks is enough to keep another out of a warped forest.
+        let enderman = |x: f64| Mob { kind: Kind::Enderman, ..pig((x, 40.0, 0.5)) };
+        assert!(!room_by_cost("warped_nylium", Kind::Enderman, (0, 40, 0), &[enderman(8.5)]));
+        assert!(room_by_cost("warped_nylium", Kind::Enderman, (0, 40, 0), &[enderman(9.5)]));
         assert!(nether_spawns("basalt").iter().any(|e| e.0 == Kind::MagmaCube));
         assert_eq!(nether_spawns("netherrack").iter().map(|e| e.1).sum::<u32>(), 168);
     }

@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Creatures crowd each other out in the soul sand valley and the warped forest.** These two biomes' spawn costs are heeded: each ghast, skeleton, enderman and strider already about makes another less likely to come near it, so they thin out as in the game instead of filling the place.
+- **Data packs' rarer tags are kept.** Tags of points of interest, block sound sets, the generator's features, world presets and flat world presets are read where they used to be dropped, and `/locate poi #tag` goes by a pack's tag of points of interest.
 - **Data packs' enchantment providers are read.** What creatures come enchanted with (`mob_spawn_equipment`), a pillager's rare piercing crossbow and what raiders gain in later waves now go by the game's providers, and a data pack's file of the same name under `enchantment_provider/` takes its place. The three kinds are understood: one enchantment at a level, what so many levels buy from a list, and the same worth more the harder the place is.
 - **Every loot table is used.** A shorn mooshroom and a charged creeper's kill now go through the game's two tables that choose by the creature (its colour, its kind), the last two that were passed over.
 - **A bed in the Nether kills by "intentional game design".** A bed or a respawn anchor blowing up where it cannot be used deals its own kind of harm (`bad_respawn_point`), with the game's death message for it.

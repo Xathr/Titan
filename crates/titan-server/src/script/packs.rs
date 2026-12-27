@@ -43,7 +43,8 @@ pub struct Packs {
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 17] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
+// (The last five are lists only the server goes by, or only the game's own screens: kept, so a pack's are not lost.)
+const TAGS: [&str; 22] = ["point_of_interest_type", "block_sound_set", "worldgen/feature", "worldgen/world_preset", "worldgen/flat_level_generator_preset", "function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
 
 /// Stands first in a tag that takes the place of the game's (`replace`).
 const INSTEAD: &str = "!";
