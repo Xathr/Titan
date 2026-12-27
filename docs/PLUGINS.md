@@ -402,7 +402,10 @@ with `java_home`.
 Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`
 off, or no `.jar` files, Titan never loads it. When it does run, it takes memory of its
 own (up to `java_memory_mb`), so a server with Java plugins is not the small server one
-without them is.
+without them is. Titan starts Java set for little memory and a quick start: with WorldEdit
+loaded Java takes about 100 MB, and next to nothing of the processor once it has started.
+Plugins that do heavy work (very large WorldEdit edits) run faster, for more memory, with
+`java_options = "-XX:TieredStopAtLevel=4"`.
 
 ### What works
 

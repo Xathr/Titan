@@ -127,6 +127,8 @@ pub struct Config {
     pub java_home: String,
     /// The most memory Java may take for them, in megabytes.
     pub java_memory_mb: u32,
+    /// Further options for Java, as on its command line; they come after Titan's own, so they win.
+    pub java_options: String,
     /// Lines shown above and below the player list (Tab); `\n` starts a new line.
     pub tab_header: String,
     pub tab_footer: String,
@@ -219,6 +221,7 @@ impl Default for Config {
             java_plugins: false,
             java_home: String::new(),
             java_memory_mb: 512,
+            java_options: String::new(),
             tab_header: String::new(),
             tab_footer: String::new(),
             resource_pack: String::new(),
@@ -484,6 +487,12 @@ java_home = {java_home}
 # The most memory Java may take for the plugins, in megabytes.
 java_memory_mb = {java_memory_mb}
 
+# More options for Java, with spaces between, as on its command line. Titan
+# starts Java set for little memory and a quick start. A server whose plugins
+# do heavy work (very large WorldEdit edits, say) may run them faster, for more
+# memory, with "-XX:TieredStopAtLevel=4".
+java_options = {java_options}
+
 # Text above and below the list of players shown while Tab is held. Colour
 # codes work, and \\n starts a new line. "" = nothing.
 tab_header = {tab_header}
@@ -627,6 +636,7 @@ seed = {seed}
             java_plugins = self.java_plugins,
             java_home = toml::Value::String(self.java_home.clone()),
             java_memory_mb = self.java_memory_mb,
+            java_options = toml::Value::String(self.java_options.clone()),
             tab_header = toml::Value::String(self.tab_header.clone()),
             tab_footer = toml::Value::String(self.tab_footer.clone()),
             resource_pack = toml::Value::String(self.resource_pack.clone()),

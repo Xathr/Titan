@@ -187,6 +187,8 @@ public final class Host {
             plugins.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
             holder = null;
         }
+        // What starting left behind is cleared, and the memory it took handed back.
+        System.gc();
     }
 
     public static int count() {
@@ -248,6 +250,10 @@ public final class Host {
                 players.remove(player.uuid);
             }
             holder = null;
+        }
+        // With nobody on, there is time to tidy up, and nothing to hold on to memory for.
+        if (players.isEmpty()) {
+            System.gc();
         }
     }
 

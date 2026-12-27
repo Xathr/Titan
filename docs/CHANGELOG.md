@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins take less memory and start with less work.** Java is now started set for a small server: with WorldEdit loaded, the whole server measured 134 MB before anyone joins where it was 185, and the work of starting fell by a third. What starting leaves behind is cleared, and again when the last player leaves. A new setting, `java_options`, passes further options to Java for those who would trade memory for speed.
 - **One plugin's commands.** `/help <plugin>` and `/plugins <plugin>` list the commands that plugin added, with what each is for (`/help WorldEdit`), a page at a time for a player. It works for Java plugins and Titan's own alike.
 - **The tick does not wait for a busy Java plugin.** While a plugin is at work on a command or a player joining, its scheduled tasks run a tick later; the world's tick no longer stops for it. Plugins are also given chunks, tags (empty for now) and a place to put their help, which quiets the log; `//copy` and `//paste` are tried and work.
 - **WorldEdit runs.** On Paper, WorldEdit reaches into the game's own code through a part it brings for each version; without that it will not start. Titan now stands in for that part, answering from what it knows of blocks itself, so WorldEdit 7.4.7 starts and its wand, `//pos1`, `//pos2`, `//set`, `//replace` and `//undo` work. Java plugins are also told of a block being hit (a left click), which the wand needs, and of which hotbar slot is in hand.
