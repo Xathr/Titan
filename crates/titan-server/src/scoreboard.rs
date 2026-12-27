@@ -118,15 +118,28 @@ pub struct Team {
     /// 0 always, 1 never, 2 push other teams, 3 push its own.
     pub collision: i32,
     pub members: Vec<String>,
+    /// Who is told when a member dies: 0 everyone, 1 nobody, 2 only its own team, 3 only the others.
+    pub death: i32,
 }
 
 impl Team {
     fn new(name: &str) -> Self {
-        Self { display: name.to_owned(), prefix: String::new(), suffix: String::new(), color: None, friendly_fire: true, see_invisible: true, nametag: 0, collision: 0, members: Vec::new() }
+        Self { display: name.to_owned(), prefix: String::new(), suffix: String::new(), color: None, friendly_fire: true, see_invisible: true, nametag: 0, collision: 0, members: Vec::new(), death: 0 }
     }
 
     fn settings(&self) -> TeamSettings {
         TeamSettings { display: self.display.clone(), prefix: self.prefix.clone(), suffix: self.suffix.clone(), nametag: self.nametag, collision: self.collision, color: self.color, options: u8::from(self.friendly_fire) | (u8::from(self.see_invisible) << 1) }
+    }
+
+    /// Whether a player is told that a member of this team died (`deathMessageVisibility`).
+    pub fn tells_of_death(&self, to: &str) -> bool {
+        let own = self.members.iter().any(|m| m == to);
+        match self.death {
+            1 => false,
+            2 => own,
+            3 => !own,
+            _ => true,
+        }
     }
 
     /// A member's name as chat shows it: the prefix, the name in the team's colour, the suffix.
@@ -225,7 +238,7 @@ impl Board {
                 ("MemberNamePrefix".to_owned(), to_tag(&t.prefix)),
                 ("MemberNameSuffix".to_owned(), to_tag(&t.suffix)),
                 text("NameTagVisibility", NAMETAGS[t.nametag.clamp(0, 3) as usize]),
-                text("DeathMessageVisibility", "always"),
+                text("DeathMessageVisibility", NAMETAGS[t.death.clamp(0, 3) as usize]),
                 text("CollisionRule", COLLISIONS[t.collision.clamp(0, 3) as usize]),
                 ("Players".to_owned(), Tag::List(t.members.iter().map(|m| Tag::String(m.clone())).collect())),
             ];
@@ -288,6 +301,7 @@ impl Board {
                 nametag: place("NameTagVisibility", &NAMETAGS),
                 collision: place("CollisionRule", &COLLISIONS),
                 members: t.get("Players").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|m| m.as_str().map(str::to_owned)).collect(),
+                death: place("DeathMessageVisibility", &NAMETAGS),
             });
         }
         board
@@ -374,6 +388,7 @@ impl Scoreboard {
                         nametag: num(nametag),
                         collision: num(collision),
                         members: members.split(',').filter(|m| !m.is_empty()).map(str::to_owned).collect(),
+                        death: 0,
                     });
                 }
                 _ => {}
@@ -854,7 +869,8 @@ pub fn team_command(command: &str, ctx: &crate::commands::Context<'_>) -> Result
                     "seeFriendlyInvisibles" => t.see_invisible = flag(&value)?,
                     "nametagVisibility" => t.nametag = pick(&["always", "never", "hideForOtherTeams", "hideForOwnTeam"], &value)?,
                     "collisionRule" => t.collision = pick(&["always", "never", "pushOtherTeams", "pushOwnTeam"], &value)?,
-                    other => return Err(format!("! {other}? Options: displayName, color, prefix, suffix, friendlyFire, seeFriendlyInvisibles, nametagVisibility, collisionRule")),
+                    "deathMessageVisibility" => t.death = pick(&NAMETAGS, &value)?,
+                    other => return Err(format!("! {other}? Options: displayName, color, prefix, suffix, friendlyFire, seeFriendlyInvisibles, nametagVisibility, deathMessageVisibility, collisionRule")),
                 }
                 Ok(())
             })?;

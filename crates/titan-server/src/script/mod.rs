@@ -333,8 +333,8 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 53] = [
-    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 55] = [
+    "posteffect", "compute", "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
@@ -380,6 +380,8 @@ pub fn run(src: &Source, line: &str) -> Out {
         "stopsound" => deeds::stop_sound(src, r),
         "dialog" => deeds::dialog(src, r),
         "swing" => deeds::swing(src, r),
+        "posteffect" => deeds::post_effect(src, r),
+        "compute" => deeds::compute(src, r),
         "spectate" => deeds::spectate(src, r),
         "advancement" => deeds::advancement(src, r),
         "recipe" => deeds::recipe(src, r),

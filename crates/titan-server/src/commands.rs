@@ -224,7 +224,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     Spec::word_then("empty", vec![Spec::arg("team", ArgType::Word, vec![])]),
                     Spec::word_then("join", vec![Spec::arg_then("team", ArgType::Word, vec![Spec::arg("members", ArgType::Text, vec![])])]),
                     Spec::word_then("leave", vec![Spec::arg("members", ArgType::Text, vec![])]),
-                    Spec::word_then("modify", vec![Spec::arg_then("team", ArgType::Word, ["displayName", "color", "prefix", "suffix", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "collisionRule"].into_iter().map(|o| Spec::word_then(o, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
+                    Spec::word_then("modify", vec![Spec::arg_then("team", ArgType::Word, ["displayName", "color", "prefix", "suffix", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "deathMessageVisibility", "collisionRule"].into_iter().map(|o| Spec::word_then(o, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
                 ],
             ),
             "bossbar" => Spec::word_then(
@@ -254,9 +254,12 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 ["run", "runmultiple", "verify", "locate", "create"].into_iter().map(then).chain(["runthese", "runclosest", "runthat", "runfailed", "clearall"].into_iter().map(|w| Spec::word(w, rest()))).chain(["resetclosest", "resetthese", "resetthat", "clearthat", "clearthese", "stop"].into_iter().map(simple)).chain([Spec::word("pos", vec![Spec::arg("var", ArgType::Word, vec![])])]).collect(),
             ),
             "stopwatch" => Spec::word_then(name, ["create", "query", "restart", "remove"].into_iter().map(then).collect()),
+            "posteffect" => Spec::word_then(name, ["add", "remove", "clear", "list"].into_iter().map(then).collect()),
+            "compute" => Spec::word_then(name, ["default", "block", "entity"].into_iter().map(then).collect()),
+            "unpublish" => simple(name),
             "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
-            "item" => Spec::word_then(name, vec![then("replace")]),
-            "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable")]),
+            "item" => Spec::word_then(name, ["replace", "fill", "override", "modify"].into_iter().map(then).collect()),
+            "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable"), then("create")]),
             "experience" => Spec::word_then(name, ["add", "set", "query"].into_iter().map(then).collect()),
             "clone" | "fillbiome" | "tag" | "damage" | "ride" | "rotate" | "playsound" | "stopsound" | "trigger" | "attribute" | "function" | "spreadplayers" => Spec::word_then(name, rest()),
             "spectate" | "swing" => Spec::word(name, rest()),
@@ -266,10 +269,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 118] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "publish", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
+pub const NAMES: [&str; 121] = ["posteffect", "compute", "unpublish", "waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "publish", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 94] = [
+const HELP: [(&str, &str, &str, &str); 97] = [
     ("Player", "/dialog <show|clear> <players> [dialog]", "put one of the game's screens before players, e.g. /dialog show @a server_links", ""),
     ("Admin", "/ban-ip <address|player> [reason]", "let nobody join from an address", "/pardon-ip <address>, /banlist ips"),
     ("Admin", "/setidletimeout <minutes>", "kick players who do nothing for that long (0 = never)", ""),
@@ -322,7 +325,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Player", "/damage <target> <amount> [type]", "hurt a player or a creature", ""),
     ("Player", "/attribute <target> <attribute> <get|base|modifier> ...", "speed, scale, gravity and such", ""),
     ("Player", "/advancement <grant|revoke> <targets> <only|everything|...> ...", "give or take advancements", ""),
-    ("Player", "/item replace <block|entity> ... <slot> with <item>", "put an item in a slot", ""),
+    ("Player", "/item <replace|fill|override|modify> <block|entity> ... <slots> ...", "put items in slots, or change what is there", ""),
     ("Player", "/ride <target> <mount|dismount> [vehicle]", "seat a player or a creature on another", ""),
     ("Player", "/rotate <target> <rotation | facing ...>", "turn a player or a creature", ""),
     ("Player", "/spectate [target] [player]", "see with another's eyes (spectators)", ""),
@@ -337,10 +340,12 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Scripts", "/function <name> [arguments]", "run a data pack's function", ""),
     ("Scripts", "/schedule <function|clear> <name> [time]", "run a function later", ""),
     ("Scripts", "/return <value|fail|run ...>", "end a function", ""),
-    ("Scripts", "/datapack <list|enable|disable> [name]", "the data packs of this world", ""),
+    ("Scripts", "/datapack <list|enable|disable|create> [name]", "the data packs of this world", ""),
     ("Scripts", "/random <value|roll> <range>", "a random number, e.g. /random value 1..6", ""),
     ("Scripts", "/waypoint <list|modify <player> <color|style>>", "how players show on the locator bar", ""),
     ("Scripts", "/stopwatch <create|query|restart|remove> <id>", "time things", ""),
+    ("Scripts", "/posteffect <add|remove|clear|list> <players> [effect]", "screen effects a player's game draws with", ""),
+    ("Scripts", "/compute <default|block <pos>|entity <who>> <integer|float> <number> [scale]", "work a number out, as loot tables do", ""),
     ("Server", "/tick <query|rate|freeze|unfreeze|step|sprint> ...", "slow, stop or speed up the world", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
     ("Server", "/mspt", "how long ticks take (under 50 ms keeps up)", ""),
@@ -349,8 +354,9 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/uptime", "how long the server has been running", ""),
     ("Server", "/ping", "your connection delay", ""),
     ("Server", "/perf", "the server's health figures, as /lag gives them", ""),
-    ("Server", "/debug <start|stop|report>", "the server's own diagnostics", ""),
+    ("Server", "/debug <start|stop|report|function <name>>", "the server's own diagnostics, or a function run and written down", ""),
     ("Server", "/jfr <start|stop>", "the game's profiler, which Titan has no use for", ""),
+    ("Server", "/unpublish", "close a player's game to the network, which a server is not", ""),
     ("Server", "/fetchprofile", "where a player's skin comes from", ""),
     ("Server", "/publish", "the address the server listens on", ""),
     ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
@@ -684,6 +690,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "lag" => lag(ctx),
         "perf" => perf(ctx),
         "publish" => publish(command, ctx),
+        // (A server is not a game opened to the network by one of its players: there is nothing to close.)
+        "unpublish" => vec!["! No multiplayer game published".to_owned()],
         "debug" => debug(command, ctx),
         "jfr" => jfr(command, ctx),
         "fetchprofile" => fetchprofile(ctx),
@@ -1648,7 +1656,23 @@ fn publish(command: &str, ctx: &Context<'_>) -> Vec<String> {
 fn debug(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let what = command.split_whitespace().nth(1).unwrap_or("").to_ascii_lowercase();
     match what.as_str() {
-        "" => vec!["! Usage: /debug <start|stop|report>".to_owned()],
+        "" => vec!["! Usage: /debug <start|stop|report|function <name>>".to_owned()],
+        // `/debug function <name>`: the function is run, and what it ran is written down.
+        "function" => {
+            let Some(name) = command.split_whitespace().nth(2) else { return vec!["! Usage: /debug function <name>".to_owned()] };
+            let Some(src) = crate::script::Source::of(ctx) else { return needs_server() };
+            let Some(lines) = src.shared.script.packs().functions.get(&crate::script::full(name)).cloned() else { return vec![format!("! There is no function {name}")] };
+            let out = crate::script::run(&src, &format!("function {name}"));
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let file = std::path::Path::new("debug").join(format!("debug-trace-{stamp}.txt"));
+            let mut text = format!("{name}\n");
+            text.extend(lines.iter().map(|line| format!("    [C] {line}\n")));
+            text.push_str(&format!("    [R] {}\n", out.lines.join(" | ")));
+            if std::fs::create_dir_all("debug").and_then(|()| std::fs::write(&file, text)).is_err() {
+                return vec!["! Failed to trace function".to_owned()];
+            }
+            vec![format!("Traced {} command(s) from function '{name}' to output file {}", lines.len(), file.display())]
+        }
         "start" => vec!["§aDebug sampling started (read it with /perf).".to_owned()],
         "stop" => vec!["Debug sampling stopped.".to_owned()],
         "report" => {
@@ -1657,15 +1681,15 @@ fn debug(command: &str, ctx: &Context<'_>) -> Vec<String> {
             lines.extend(memory(ctx).into_iter().skip(1));
             lines
         }
-        other => vec![format!("! {other}? Use start, stop or report")],
+        other => vec![format!("! {other}? Use start, stop, report or function")],
     }
 }
 
 /// `/jfr` (vanilla's Java Flight Recorder): Rust has no JFR, so this says so.
 fn jfr(command: &str, _ctx: &Context<'_>) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    if words.is_empty() || words[0] != "dump" {
-        return vec!["! Usage: /jfr dump [path]".to_owned()];
+    if !matches!(words.first().copied(), Some("start" | "stop" | "dump")) {
+        return vec!["! Usage: /jfr <start|stop>".to_owned()];
     }
     vec!["§eJFR is a Java tool; Titan runs on Rust and has no flight recorder. §7Use /perf for the tick breakdown.".to_owned()]
 }

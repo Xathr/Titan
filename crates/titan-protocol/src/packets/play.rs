@@ -2784,6 +2784,26 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state, ID 0x54 (Post Effects): the screen effects a player's game is to
+/// draw with (shaders, by name), all of them at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostEffects {
+    pub effects: Vec<String>,
+}
+
+impl Packet for PostEffects {
+    const ID: i32 = 0x54;
+}
+
+impl Encode for PostEffects {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.effects.len() as i32);
+        for effect in &self.effects {
+            out.write_string(effect);
+        }
+    }
+}
+
 /// How the number beside a scoreboard line shows, when not as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NumberFormat {

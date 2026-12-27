@@ -520,16 +520,38 @@ pub fn item_tag(shared: &Shared, name: &str) -> Option<Vec<i32>> {
 pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let script = &src.shared.script;
     let packs = script.packs();
-    let what = word(r, "list, enable or disable")?;
+    let what = word(r, "list, enable, disable or create")?;
     if what == "list" {
         let on: Vec<&str> = packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str()).collect();
         let off: Vec<&str> = packs.list.iter().filter(|p| !p.1).map(|p| p.0.as_str()).collect();
         return Ok((on.len() as i32, if packs.list.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
     }
+    // `/datapack create <name> <description>`: a new, empty pack in the world's folder, in use at once.
+    if what == "create" {
+        r.space();
+        let name = r.quoted()?.map_or_else(|| word(r, "The pack's name").map(str::to_owned), Ok)?;
+        let description = crate::admin::text_of(r.rest());
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.')) {
+            return Err(format!("! Invalid characters in new pack name '{name}'"));
+        }
+        let Some(dir) = script.world() else { return Err("! This world is not saved, so it has no data packs".to_owned()) };
+        let pack = dir.join("datapacks").join(&name);
+        if pack.exists() || packs.list.iter().any(|p| p.0 == name) {
+            return Err(format!("! Pack with name '{name}' already exists"));
+        }
+        let meta = serde_json::json!({ "pack": { "description": description, "min_format": FORMAT, "max_format": FORMAT } });
+        let made = std::fs::create_dir_all(pack.join("data")).and_then(|()| std::fs::write(pack.join("pack.mcmeta"), serde_json::to_string_pretty(&meta).unwrap_or_default()));
+        if let Err(err) = made {
+            tracing::warn!(%err, "could not create the data pack {name}");
+            return Err(format!("! Can't create pack with name '{name}'. Check logs"));
+        }
+        super::function::reload(&src.shared);
+        return Ok((1, format!("Created new empty pack with name '{name}'")));
+    }
     let on = match what {
         "enable" => true,
         "disable" => false,
-        other => return Err(format!("! {other}? Use list, enable or disable")),
+        other => return Err(format!("! {other}? Use list, enable, disable or create")),
     };
     r.space();
     let name = r.quoted()?.unwrap_or_else(|| r.rest().trim().to_owned());

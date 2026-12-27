@@ -34,6 +34,93 @@ fn score(shared: &Shared, who: &str) -> Option<i32> {
     shared.scoreboard.get(who, "n")
 }
 
+/// The audit of the commands: with `TITAN_AUDIT` set to a file of command lines (one of each
+/// form the game's own command tree has), each is run as an operator and what came of it is
+/// written beside the file, so the forms Titan does not take can be read off. Does nothing otherwise.
+#[test]
+fn every_form_of_every_command_is_tried() {
+    let Some(file) = std::env::var_os("TITAN_AUDIT") else { return };
+    let lines = std::fs::read_to_string(&file).unwrap();
+    let shared = flat(None);
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    for setup in ["scoreboard objectives add obj dummy", "team add red", "bossbar add test:x \"x\"", "summon pig 2 -60 0 {Tags:[\"p\"],NoAI:1b}", "data merge storage test:x {foo:1}", "stopwatch create test:x", "scoreboard players set Amy obj 1", "setblock 0 -60 0 chest{Items:[{Slot:0b,id:\"minecraft:stone\",count:3}]}", "gamemode spectator Amy"] {
+        let _ = say(&shared, setup);
+    }
+    let mut out = String::new();
+    for line in lines.lines().filter(|l| !l.trim().is_empty()) {
+        // (The chest and the pig are put back if a command took them away.)
+        if shared.world.block_at(0, -60, 0).is_some_and(|b| shared.world.blocks().name_of(b) != "chest") {
+            let _ = say(&shared, "setblock 0 -60 0 chest{Items:[{Slot:0b,id:\"minecraft:stone\",count:3}]}");
+        }
+        if shared.mobs.seen().iter().all(|m| m.kind != "pig") {
+            let _ = say(&shared, "summon pig 2 -60 0 {Tags:[\"p\"],NoAI:1b}");
+        }
+        let ctx = crate::commands::Context { players: &shared.players, name: "Amy", world: &shared.world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::commands::run(line, &ctx))).unwrap_or_else(|_| vec!["! PANIC".to_owned()]);
+        let first = said.first().cloned().unwrap_or_default().replace(['\n', '\t'], " ");
+        out.push_str(&format!("{}\t{line}\t{first}\n", if first.starts_with('!') { "ERR" } else { "ok" }));
+    }
+    std::fs::write(std::path::Path::new(&file).with_extension("out"), out).unwrap();
+}
+
+#[test]
+fn the_newer_commands_and_forms_are_taken() {
+    let shared = flat(None);
+    let amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let said = |line: &str| titan_protocol::text::strip_codes(&run(&Source::server(&shared, "Server"), line).lines.join(" "));
+    // `/item`: one thing after another (`replace`), round and round (`fill`), or the rest emptied (`override`).
+    say(&shared, "setblock 2 -60 2 chest").unwrap();
+    assert_eq!(say(&shared, "item replace block 2 -60 2 container.* with stone 3"), Ok(1), "one stack, so one slot");
+    assert_eq!(say(&shared, "execute if items block 2 -60 2 container.* stone"), Ok(3));
+    assert_eq!(say(&shared, "item fill block 2 -60 2 container.* with dirt 2"), Ok(27));
+    assert_eq!(say(&shared, "execute if items block 2 -60 2 container.* dirt"), Ok(54));
+    say(&shared, "setblock 4 -60 2 chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:5},{Slot:9b,id:\"minecraft:emerald\",count:1}]}").unwrap();
+    // (The two things the other chest holds, and nothing in the slots after them.)
+    assert!(say(&shared, "item override block 2 -60 2 container.* from block 4 -60 2 container.*").is_ok());
+    assert_eq!(say(&shared, "execute if items block 2 -60 2 container.* *"), Ok(6));
+    assert_eq!((say(&shared, "execute if items block 2 -60 2 container.0 diamond"), say(&shared, "execute if items block 2 -60 2 container.1 emerald")), (Ok(5), Ok(1)));
+    // What is taken from somewhere may be changed on the way.
+    assert!(say(&shared, "item replace block 2 -60 2 container.5 from block 4 -60 2 container.0 {function:\"set_count\",count:9}").is_ok());
+    assert_eq!(say(&shared, "execute if items block 2 -60 2 container.5 diamond"), Ok(9));
+    assert!(said("item replace block 2 -60 2 container.6 from block 4 -60 2 container.20").starts_with("! The source does not have"));
+    assert!(said("item shuffle block 2 -60 2 container.0 with stone").starts_with("! shuffle? Use replace, fill, override or modify"));
+    // `/execute if slots` counts the slots named; a predicate may be written out there and then.
+    assert_eq!(say(&shared, "execute if slots block 2 -60 2 container.*"), Ok(27));
+    assert_eq!(say(&shared, "execute if slots block 2 -60 2 container.3"), Ok(1));
+    assert!(say(&shared, "execute if predicate {condition:\"minecraft:random_chance\",chance:1} run seed").is_ok());
+    assert!(say(&shared, "execute if predicate {condition:\"minecraft:random_chance\",chance:0} run seed").is_err());
+    assert!(say(&shared, "execute unless predicate {condition:\"minecraft:random_chance\",chance:0} run seed").is_ok());
+    // `/compute`: a number as loot tables work theirs out, and into data with `data modify … compute`.
+    assert_eq!(say(&shared, "compute default integer 7"), Ok(7));
+    assert_eq!(say(&shared, "compute default float 2.5 4"), Ok(10));
+    assert_eq!(say(&shared, "compute entity Amy integer {type:\"minecraft:constant\",value:3}"), Ok(3));
+    assert!((2..=5).contains(&say(&shared, "compute block 2 -60 2 integer {type:\"minecraft:uniform\",min:2,max:5}").unwrap()));
+    assert!(said("compute default float 2.5").contains("taken as"), "{}", said("compute default float 2.5"));
+    assert!(said("compute default integer t:none").starts_with("! There is no number provider"));
+    say(&shared, "data modify storage t:s n set compute default integer 12").unwrap();
+    assert_eq!(say(&shared, "data get storage t:s n"), Ok(12));
+    // `/posteffect`: what a player's game draws its screen with.
+    assert_eq!(said("posteffect add Amy creeper"), "Added post effect minecraft:creeper to Amy");
+    assert!(said("posteffect add Amy minecraft:creeper").starts_with("! Player already has"));
+    assert_eq!(say(&shared, "posteffect add Amy t:blur"), Ok(1));
+    assert_eq!(said("posteffect list Amy"), "Player Amy has 2 post effect(s): minecraft:creeper, t:blur");
+    assert_eq!(said("posteffect remove Amy creeper"), "Removed post effect minecraft:creeper from Amy");
+    assert_eq!(said("posteffect clear Amy"), "Removed all post effects from Amy");
+    assert!(said("posteffect clear Amy").starts_with("! Player does not have any"));
+    assert_eq!(said("posteffect list Amy"), "Player Amy does not have any post effects");
+    // A team may keep its deaths to itself, or from itself.
+    say(&shared, "team add red").unwrap();
+    say(&shared, "team join red Amy").unwrap();
+    say(&shared, "team modify red deathMessageVisibility hideForOtherTeams").unwrap();
+    let (_, red) = shared.scoreboard.team_of("Amy").unwrap();
+    assert!(red.tells_of_death("Amy") && !red.tells_of_death("Bob"));
+    say(&shared, "team modify red deathMessageVisibility hideForOwnTeam").unwrap();
+    let (_, red) = shared.scoreboard.team_of("Amy").unwrap();
+    assert!(!red.tells_of_death("Amy") && red.tells_of_death("Bob"));
+    assert!(said("team modify red deathMessageVisibility sometimes").starts_with("! Use one of"));
+    let _ = amy;
+}
+
 #[test]
 fn a_shulker_keeps_its_colour() {
     let shared = flat(None);
@@ -492,6 +579,13 @@ fn data_packs_functions_tags_loot_and_recipes_are_taken_in() {
     let shared = flat(Some(&dir));
     let packs = shared.script.packs();
     assert_eq!((packs.list.len(), packs.functions.len()), (1, 7));
+    // `/datapack create`: a new, empty pack in the world's folder, in use at once.
+    assert_eq!(say(&shared, "datapack create \"mine\" \"My own pack\""), Ok(1));
+    assert!(dir.join("datapacks/mine/pack.mcmeta").exists() && dir.join("datapacks/mine/data").is_dir());
+    assert!(shared.script.packs().list.iter().any(|p| p.0 == "mine" && p.1));
+    assert!(say(&shared, "datapack create mine again").unwrap_err().contains("already exists"));
+    assert!(say(&shared, "datapack create \"Bad Name\" x").unwrap_err().contains("Invalid characters"));
+    let packs = shared.script.packs();
     // The rarer lists are kept too: kinds of point of interest, and the generator's features.
     assert_eq!(packs.tag("point_of_interest_type", "t:books"), Some(vec!["librarian".to_owned(), "cartographer".to_owned()]));
     assert_eq!(packs.tag("worldgen/feature", "t:mine"), Some(vec!["oak".to_owned()]));

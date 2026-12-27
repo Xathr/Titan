@@ -3243,7 +3243,18 @@ async fn hurt<W: AsyncWrite + Unpin>(
         vitals.foe = None;
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
-            shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
+            let told = frame(&titan_protocol::packets::play::SystemChatTranslated { key, args });
+            // A team may keep its deaths to itself, or from itself (`deathMessageVisibility`).
+            match shared.scoreboard.team_of(name).filter(|(_, team)| team.death != 0) {
+                None => shared.players.broadcast_everywhere(told),
+                Some((_, team)) => {
+                    for other in shared.players.names().into_iter().filter(|other| other != name && team.tells_of_death(other)) {
+                        if let Some((entity, _)) = shared.players.entity_of(&other) {
+                            shared.players.send_to(entity, told.clone());
+                        }
+                    }
+                }
+            }
         }
         if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
             // Everything carried falls where the player died.

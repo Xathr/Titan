@@ -356,8 +356,14 @@ fn values(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Tag>> {
         super::end(r)?;
         return Ok(vec![tag]);
     }
+    // A number worked out as loot tables work theirs out: kept as an int, or a float.
+    if how == "compute" {
+        let (value, whole, _) = super::deeds::computed(src, r)?;
+        super::end(r)?;
+        return Ok(vec![if whole { Tag::Int(value as i32) } else { Tag::Float(value as f32) }]);
+    }
     if !matches!(how, "from" | "string") {
-        return Err(format!("! {how}? Use value, from or string"));
+        return Err(format!("! {how}? Use value, from, string or compute"));
     }
     let kind = word(r, "block, entity or storage")?;
     let from = Place::read(src, kind, r)?;
