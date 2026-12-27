@@ -292,3 +292,98 @@ fn a_fox_is_whisked_off_by_what_it_eats_and_a_totem_saves() {
     fox.health = 0.0;
     assert!(!saved(&shared, &mut fox, "magic"));
 }
+
+#[test]
+fn new_creatures_pick_up_as_the_game_has_them() {
+    let mut rng = Rng(7);
+    assert!(picks_up(Kind::Piglin, true, 0.0, &mut rng));
+    assert!(picks_up(Kind::PiglinBrute, true, 0.0, &mut rng));
+    assert!(picks_up(Kind::Villager, true, 0.0, &mut rng));
+    assert!(picks_up(Kind::Dolphin, true, 0.0, &mut rng));
+    assert!(picks_up(Kind::Fox, true, 0.0, &mut rng));
+    assert!(picks_up(Kind::Panda, true, 0.0, &mut rng));
+    assert!(!picks_up(Kind::Panda, false, 1.0, &mut rng));
+    assert!(!picks_up(Kind::Pillager, true, 1.0, &mut rng));
+    assert!(!picks_up(Kind::Allay, true, 1.0, &mut rng));
+    assert!(!picks_up(Kind::Zombie, true, 0.0, &mut rng));
+    assert!((0..500).any(|_| picks_up(Kind::Zombie, true, 1.0, &mut rng)));
+    assert!((0..500).any(|_| picks_up(Kind::Skeleton, true, 1.0, &mut rng)));
+    // Loading from a save has its own defaults: pillagers always pick up; piglins and brutes unless told not to.
+    let none = crate::nbt::Tag::Compound(Vec::new());
+    assert!(Marks::from_game(&none, Kind::Pillager).has(PICKS_UP));
+    assert!(Marks::from_game(&none, Kind::Piglin).has(PICKS_UP));
+    assert!(Marks::from_game(&none, Kind::PiglinBrute).has(PICKS_UP));
+    assert!(!Marks::from_game(&none, Kind::Zombie).has(PICKS_UP));
+    let off = crate::nbt::compound([("CanPickUpLoot", crate::nbt::Tag::Int(0))]);
+    assert!(!Marks::from_game(&off, Kind::Piglin).has(PICKS_UP));
+    assert!(Marks::from_game(&off, Kind::Pillager).has(PICKS_UP));
+}
+
+#[test]
+fn dispensers_dress_by_the_equippable_component() {
+    let shared = flat(None);
+    let helmet = item("iron_helmet", &[]);
+    assert_eq!(equipped_slot(&helmet), Some(HEAD));
+    assert_eq!(equipped_slot(&item("saddle", &[])), Some(7));
+    assert_eq!(slot_for(&item("saddle", &[])), None);
+    assert_eq!(slot_for(&item("dirt", &[])), Some(MAIN));
+
+    let mut zombie = make(&shared, Kind::Zombie, (0.5, -60.0, 0.5), None, &mut Rng(4));
+    zombie.marks = Marks::default();
+    assert!(!dressed_by_dispenser(&shared, &mut zombie, &helmet));
+    zombie.marks.set |= PICKS_UP;
+    assert!(dressed_by_dispenser(&shared, &mut zombie, &helmet));
+    assert_eq!(zombie.gear.len(), 1);
+    assert_eq!((zombie.gear[0].0, zombie.gear[0].1, zombie.gear[0].chance()), (HEAD, "iron_helmet", KEPT));
+    assert!(zombie.marks.has(STAYS));
+    assert!(!dressed_by_dispenser(&shared, &mut zombie, &helmet), "already wearing one");
+    assert!(!dressed_by_dispenser(&shared, &mut zombie, &item("shears", &[])));
+
+    // Body wear is not put on here, and foxes, dolphins and pandas only take a main-hand item.
+    let mut wolf = make(&shared, Kind::Wolf, (0.5, -60.0, 1.5), None, &mut Rng(4));
+    wolf.marks.set |= PICKS_UP;
+    assert!(!dressed_by_dispenser(&shared, &mut wolf, &item("wolf_armor", &[])));
+    let mut fox = make(&shared, Kind::Fox, (0.5, -60.0, 2.5), None, &mut Rng(4));
+    fox.marks.set |= PICKS_UP;
+    assert!(!dressed_by_dispenser(&shared, &mut fox, &helmet));
+    assert!(dispenser_slot(&fox, MAIN) && !dispenser_slot(&fox, HEAD));
+    let allay = make(&shared, Kind::Allay, (0.5, -60.0, 3.5), None, &mut Rng(4));
+    assert!(!dispenser_slot(&allay, MAIN));
+
+    // Piglins have their own pickiness: brutes only take a golden axe, and babies ignore leather.
+    let mut brute = make(&shared, Kind::PiglinBrute, (0.5, -60.0, 4.5), None, &mut Rng(2));
+    assert!(wants(&brute, &item("golden_axe", &[])));
+    assert!(!wants(&brute, &item("golden_sword", &[])));
+    let mut piglin = make(&shared, Kind::Piglin, (0.5, -60.0, 5.5), None, &mut Rng(2));
+    piglin.baby = 0;
+    assert!(!wants(&piglin, &item("soul_lantern", &[])));
+    assert!(!wants(&piglin, &item("soul_torch", &[])));
+    assert!(wants(&piglin, &item("leather", &[])));
+    piglin.baby = ALWAYS_A_BABY;
+    assert!(!wants(&piglin, &item("leather", &[])));
+    assert!(wants(&piglin, &item("gold_ingot", &[])));
+}
+
+#[test]
+fn armour_does_not_wear_from_blows_and_innate_armour_shields() {
+    let shared = flat(None);
+    let id = one(&shared, Kind::Zombie, (0.5, -60.0, 0.5), vec![piece(4, "diamond_chestplate", &[], USUAL)]);
+    assert_eq!(crate::enchant::damage(&gear_of(&shared, id)[0].stack()), 0);
+    shared.mobs.harm(&shared, id, 6.0, "mob_attack", None, None);
+    assert_eq!(crate::enchant::damage(&gear_of(&shared, id)[0].stack()), 0);
+    assert!(shared.mobs.with(id, |m| m.health < 20.0 && m.health > 10.0).unwrap());
+
+    // A zombie's own armour applies with nothing on, unless the harm goes through armour.
+    let z = one(&shared, Kind::Zombie, (0.5, -60.0, 1.5), Vec::new());
+    let sk = one(&shared, Kind::Skeleton, (0.5, -60.0, 2.5), Vec::new());
+    shared.mobs.harm(&shared, z, 10.0, "mob_attack", None, None);
+    shared.mobs.harm(&shared, sk, 10.0, "mob_attack", None, None);
+    let (zh, sh) = (shared.mobs.with(z, |m| m.health).unwrap(), shared.mobs.with(sk, |m| m.health).unwrap());
+    assert!(zh > sh, "{zh} {sh}");
+    let z2 = one(&shared, Kind::Zombie, (0.5, -60.0, 3.5), Vec::new());
+    let sk2 = one(&shared, Kind::Skeleton, (0.5, -60.0, 4.5), Vec::new());
+    shared.mobs.harm(&shared, z2, 10.0, "magic", None, None);
+    shared.mobs.harm(&shared, sk2, 10.0, "magic", None, None);
+    let (zh2, sh2) = (shared.mobs.with(z2, |m| m.health).unwrap(), shared.mobs.with(sk2, |m| m.health).unwrap());
+    assert!((zh2 - sh2).abs() < 1e-4, "{zh2} {sh2}");
+}

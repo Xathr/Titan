@@ -241,7 +241,7 @@ pub fn colour_of(effects: &[Effect]) -> i32 {
 }
 
 /// One effect: which, how strong (0 for level I) and how many ticks are left (-1: for ever).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Effect {
     pub id: u8,
     pub amplifier: u8,

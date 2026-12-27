@@ -104,6 +104,7 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64)
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
+        Kind::Panda if m.baby != 0 && m.baby != ALWAYS_A_BABY => panda_sneeze(shared, m, rng),
         Kind::Villager => {
             gift(shared, m, ticks, rng);
             false
@@ -158,6 +159,30 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         _ => {}
     }
+}
+
+// ---- Pandas (`Panda.sneeze`) ----
+
+/// A baby panda sneezes now and then (1 in 6000 a tick, 1 in 500 for a weak one),
+/// waking the adult pandas round it and rarely leaving a slimeball behind.
+fn panda_sneeze(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    const GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"];
+    let weak = |g: i32| GENES.get(g as usize).is_some_and(|n| *n == "weak");
+    let weak = weak(m.look & 0xFF) || weak((m.look >> 8) & 0xFF);
+    let odds = if weak { 500 } else { 6000 };
+    if rng.next() % odds != 0 {
+        return false;
+    }
+    says(shared, m, "entity.panda.pre_sneeze");
+    // The sneeze itself comes a few ticks on; here it is simply sounded and worked out.
+    says(shared, m, "entity.panda.sneeze");
+    let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
+    if let Some(stacks) = crate::script::loot::named("gameplay/panda_sneeze", &crate::script::loot::Case::at(shared, at)) {
+        for stack in stacks {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+        }
+    }
+    false
 }
 
 // ---- Armadillos (`Armadillo`, `ArmadilloAi`) ----

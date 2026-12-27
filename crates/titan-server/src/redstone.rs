@@ -189,10 +189,15 @@ pub struct Redstone {
     detectors: Mutex<BTreeSet<Pos>>,
     /// Sculk sensors, which listen for vibrations.
     sensors: Mutex<BTreeSet<Pos>>,
-    /// Where players and creatures were last tick (their steps make vibrations).
-    walkers: Mutex<Vec<(f64, f64, f64)>>,
+    /// Where players and creatures were last tick, with player ids (their steps make vibrations).
+    walkers: Mutex<Vec<(Option<uuid::Uuid>, (f64, f64, f64))>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
+    /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
+    /// more than eight times in sixty ticks burns out for six seconds (`RedstoneTorch`).
+    toggles: Mutex<HashMap<Pos, Vec<i64>>>,
+    /// Torches that burned out: when they may light again.
+    burned: Mutex<HashMap<Pos, i64>>,
 }
 
 impl Redstone {
@@ -280,14 +285,19 @@ fn plain_to_redstone(name: &str, role: Role) -> bool {
 struct View<'a> {
     shared: &'a Shared,
     roles: &'a [Role],
+    /// A block to read as another state: a wire about to be placed, before it is there.
+    spot: Option<(Pos, u16)>,
 }
 
 impl<'a> View<'a> {
     fn new(shared: &'a Shared) -> Self {
-        Self { shared, roles: shared.redstone.role_table(shared) }
+        Self { shared, roles: shared.redstone.role_table(shared), spot: None }
     }
 
     fn state(&self, p: Pos) -> Option<u16> {
+        if let Some((_, state)) = self.spot.filter(|(at, _)| *at == p) {
+            return Some(state);
+        }
         self.shared.world.block_at_resident(p.0, p.1, p.2)
     }
 
@@ -501,6 +511,16 @@ impl<'a> View<'a> {
     }
 }
 
+/// Redstone wire at `p` as it should be the moment it is placed: its power and its shape taken
+/// from what is already beside it, so the client is never shown a cross that the first redstone
+/// tick then takes away (which flickers).
+pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
+    let view = View { shared, roles: shared.redstone.role_table(shared), spot: Some((p, state)) };
+    let (power, shape) = view.wire_wanted(p);
+    let power = power.to_string();
+    shared.world.blocks().changed(state, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])])
+}
+
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
     let view = View::new(shared);
@@ -575,9 +595,11 @@ fn update(v: &View<'_>, p: Pos) {
             v.set(p, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])]);
         }
         Role::Torch | Role::WallTorch => {
+            // A burned-out torch stays dark, whatever its signal, until its time is up.
+            let dark = shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner()).get(&p).is_some_and(|until| *until > shared.world_ticks());
             let Some(at) = v.attached(p) else { return };
             let off = v.power_from(p, at, true) > 0;
-            if off == v.is(p, "lit", "true") {
+            if !dark && off == v.is(p, "lit", "true") {
                 shared.schedule(2, p);
             }
         }
@@ -849,14 +871,70 @@ pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) -> i32 {
     power
 }
 
+/// Redstone ore that was just mined or stepped on glows for four ticks.
+pub fn lit_ore(shared: &Shared, p: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(p.0, p.1, p.2) else { return };
+    if !matches!(blocks.name_of(state), "redstone_ore" | "deepslate_redstone_ore") || blocks.property(state, "lit") == Some("true") {
+        return;
+    }
+    let lit = blocks.changed(state, &[("lit", "true")]);
+    if shared.edit_block(p, lit).unwrap_or(false) {
+        shared.schedule(4, p);
+    }
+}
+
 /// A part whose time came (from the world's schedule). Returns whether `pos`
 /// was a redstone part.
 pub fn scheduled(shared: &Shared, p: Pos) -> bool {
     let v = View::new(shared);
+    // Redstone ore stopped glowing four ticks after it was mined or stepped on.
+    if v.state(p).is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
+        v.set(p, &[("lit", "false")]);
+        return true;
+    }
+    // A torch that has burned out lies dark until its time is up.
+    let now = shared.world_ticks();
+    let dark_until = {
+        let mut burned = shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner());
+        match burned.get(&p).copied() {
+            Some(until) if until > now => Some(until),
+            Some(_) => {
+                burned.remove(&p);
+                shared.redstone.toggles.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+                None
+            }
+            None => None,
+        }
+    };
+    if let Some(until) = dark_until {
+        v.set(p, &[("lit", "false")]);
+        shared.schedule(until - now, p);
+        return true;
+    }
     match v.role(p) {
         Role::Torch | Role::WallTorch => {
             if let Some(at) = v.attached(p) {
                 let lit = v.power_from(p, at, true) == 0;
+                // More than eight toggles within sixty ticks burns the torch out for six seconds
+                // (`RedstoneTorch`): it goes dark and stays so until its time is up.
+                let toggled = lit != v.is(p, "lit", "true");
+                let mut toggles = shared.redstone.toggles.lock().unwrap_or_else(|e| e.into_inner());
+                let list = toggles.entry(p).or_default();
+                list.retain(|t| now - *t < 60);
+                if toggled {
+                    list.push(now);
+                }
+                if list.len() > 8 {
+                    list.clear();
+                    drop(toggles);
+                    let until = now + 160;
+                    shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner()).insert(p, until);
+                    v.set(p, &[("lit", "false")]);
+                    shared.schedule(until - now, p);
+                    return true;
+                }
+                drop(toggles);
                 v.set(p, &[("lit", if lit { "true" } else { "false" })]);
             }
         }
@@ -1350,22 +1428,64 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
     }
 }
 
+/// A sneaking player's step is quiet: a listening sculk sensor or warden that
+/// would have heard it reports `avoid_vibration` for them instead.
+fn sneak_step(v: &View<'_>, player: uuid::Uuid, at: (f64, f64, f64)) {
+    if v.shared.mobs.nearby(at, 16.0).iter().any(|(_, kind, _)| *kind == "warden") {
+        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
+        return;
+    }
+    let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let blocks = v.shared.world.blocks();
+    for s in sensors {
+        let calibrated = v.state(s).is_some_and(|st| blocks.name_of(st) == "calibrated_sculk_sensor");
+        let reach = if calibrated { 16.0 } else { 8.0 };
+        let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
+        if !(0.5..=reach).contains(&distance) {
+            continue;
+        }
+        if v.role(s) != Role::Sensor {
+            v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&s);
+            continue;
+        }
+        if !v.is(s, "sculk_sensor_phase", "inactive") {
+            continue;
+        }
+        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
+        return;
+    }
+}
+
 /// Pressure plates under players and creatures go down.
 fn plates(v: &View<'_>) {
+    let bodies = v.shared.players.solid_bodies();
     let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
     for at in &spots {
         crate::nature::changing::stood_on(v.shared, *at, None);
     }
+    let mut walkers: Vec<(Option<uuid::Uuid>, bool, (f64, f64, f64))> = bodies.iter().map(|(id, at, sneaking)| (Some(*id), *sneaking, *at)).collect();
     for (kind, at) in v.shared.mobs.walking() {
         crate::nature::changing::stood_on(v.shared, at, Some(kind));
         spots.push(at);
+        walkers.push((None, false, at));
     }
-    // Steps make vibrations, heard by sculk sensors.
+    // Steps make vibrations, heard by sculk sensors; a sneaking player's are quiet.
     if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), spots.clone());
-        for at in &spots {
-            let moved = before.iter().all(|b| (b.0 - at.0).hypot(b.2 - at.2) > 0.05 || (b.1 - at.1).abs() > 0.05);
-            if moved && !before.is_empty() {
+        let now: Vec<(Option<uuid::Uuid>, (f64, f64, f64))> = walkers.iter().map(|(id, _, at)| (*id, *at)).collect();
+        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), now);
+        for (id, sneaking, at) in &walkers {
+            let close = |b: &(f64, f64, f64)| (b.0 - at.0).hypot(b.2 - at.2) <= 0.05 && (b.1 - at.1).abs() <= 0.05;
+            let moved = !before.is_empty()
+                && match *id {
+                    Some(player) => !before.iter().any(|(b, old)| *b == Some(player) && close(old)),
+                    None => before.iter().all(|(_, old)| !close(old)),
+                };
+            if !moved {
+                continue;
+            }
+            if let (Some(player), true) = (*id, *sneaking) {
+                sneak_step(v, player, *at);
+            } else {
                 vibration(v, *at, 1);
             }
         }
@@ -1559,6 +1679,30 @@ mod tests {
         assert_eq!(blocks.name_of(dust), "redstone_wire");
         let string = blocks.state_for_item(crate::drops::item_named("string").unwrap()).unwrap();
         assert_eq!(blocks.name_of(string), "tripwire");
+    }
+
+    #[test]
+    fn wire_is_placed_already_shaped_not_as_a_cross() {
+        let shared = flat();
+        // A straight run of wire east to west, then one placed against its side.
+        put(&shared, (0, Y, 0), "redstone_wire[north=none,south=none,east=side,west=none,power=0]");
+        let wire = shared.world.blocks().parse_state("redstone_wire[north=none,south=none,east=none,west=none,power=0]").unwrap();
+        let shaped = placed(&shared, (0, Y, 1), wire);
+        let text = shared.world.blocks().describe(shaped);
+        assert!(text.contains("north=side") && !text.contains("east=side"), "took its shape from the wire beside it: {text}");
+    }
+
+    #[test]
+    fn a_torch_toggled_too_often_burns_out_for_a_while() {
+        let shared = flat();
+        // A torch on a stone block, with a lever on that block's wall: flick the lever.
+        put(&shared, (1, Y, 0), "stone");
+        put(&shared, (0, Y, 0), "lever[face=wall,facing=west,powered=false]");
+        put(&shared, (1, Y + 1, 0), "redstone_torch[lit=true]");
+        for i in 0..10 {
+            put(&shared, (0, Y, 0), if i % 2 == 0 { "lever[face=wall,facing=west,powered=true]" } else { "lever[face=wall,facing=west,powered=false]" }); run(&shared, 3); }
+        // After more than eight toggles in a minute it is dark, and stays so.
+        assert!(name(&shared, (1, Y + 1, 0)).contains("lit=false"), "{}", name(&shared, (1, Y + 1, 0)));
     }
 
     #[test]

@@ -421,7 +421,9 @@ fn shelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: 
     }
     let row = row_of(shared, at);
     let mut any = false;
-    for (i, shelf) in row.iter().enumerate() {
+    // Only the last three shelves fit the nine hotbar slots; a longer row's earlier shelves have
+    // no hotbar slots, and computing keys for them would write into the main inventory.
+    for (i, shelf) in row.iter().enumerate().skip(row.len().saturating_sub(3)) {
         kept.create_box(*shelf, 3);
         for place in 0..3 {
             let key = (36 + 9 - (row.len() - i) * 3 + place) as u8;

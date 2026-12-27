@@ -327,6 +327,8 @@ struct Member {
     tired: f32,
     /// Where a gust of wind (or a mace) caught them: they fall from no higher than that.
     softened: Option<f64>,
+    /// Where an explosion caught them, and what caused it, for `fall_after_explosion`.
+    explosion_impact: Option<((f64, f64, f64), Option<&'static str>)>,
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -1082,7 +1084,7 @@ impl Players {
         }
         let (entity, dim) = (m.entity_id, m.dim);
         let seen = key == 36 + m.selected || matches!(key, 5..=8 | 45);
-        let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
+        let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0]), (1, vec![0]), (2, vec![0]), (3, vec![0]), (4, vec![0]), (5, vec![0])] });
         drop(members);
         if let Some(index) = inventory_index(key) {
             let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim), chat: None });
@@ -1320,6 +1322,19 @@ impl Players {
         if let Some(m) = self.members().get_mut(&uuid) {
             m.softened = Some(m.motion.y);
         }
+    }
+
+    /// An explosion caught a player here; `cause` is the entity type that set it
+    /// off (a wind charge), if any, for `fall_after_explosion`.
+    pub fn note_explosion_impact(&self, uuid: Uuid, at: (f64, f64, f64), cause: Option<&'static str>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.explosion_impact = Some((at, cause));
+        }
+    }
+
+    /// Takes where an explosion last caught a player, as they start to fall.
+    pub fn take_explosion_impact(&self, uuid: Uuid) -> Option<((f64, f64, f64), Option<&'static str>)> {
+        self.members().get_mut(&uuid).and_then(|m| m.explosion_impact.take())
     }
 
     /// Tires a player (`causeFoodExhaustion`).
@@ -1673,6 +1688,7 @@ impl Players {
                 fell: 0.0,
                 tired: 0.0,
                 softened: None,
+                explosion_impact: None,
                 travel: None,
                 xp,
                 xp_changed: false,

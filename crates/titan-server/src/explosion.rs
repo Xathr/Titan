@@ -238,7 +238,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // Everyone near enough is hurt and pushed away, while the blocks still stand.
     let harm = Harm { cause: if who.is_some() { "player_explosion" } else { "explosion" }, monster: by_monster };
-    blow(shared, center, power, Some(&harm), 1.0, who, false);
+    blow(shared, center, power, Some(&harm), 1.0, who, false, None);
     if breaks_blocks {
         shared.props.blast(shared, center, power);
     }
@@ -335,7 +335,7 @@ fn open_way(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool
 }
 
 /// Hurts and throws players and creatures as an explosion does (`ServerExplosion.hurtEntities`).
-fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool) {
+fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool, cause: Option<&'static str>) {
     let reach = f64::from(power) * 2.0;
     if reach <= 0.0 {
         return;
@@ -356,6 +356,7 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
     for (uuid, at) in shared.players.targets_all() {
         let Some((damage, thrown)) = caught(at, 1.62, 0.6, 1.8) else { continue };
         let Some(me) = crate::script::select::player_of(shared, uuid).filter(|p| p.mode != 3) else { continue };
+        shared.players.note_explosion_impact(uuid, at, cause);
         if let Some(harm) = harm {
             let damage = if harm.monster { shared.rules.monster_damage(damage) } else { damage };
             shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm.cause, by: by.map_or(0, |b| b.1), ..Default::default() });
@@ -406,13 +407,15 @@ pub struct Burst {
     pub by: Option<(uuid::Uuid, i32)>,
     /// Whether those it throws come down unharmed, to where they were.
     pub soft: bool,
+    /// The entity type that set it off, for `fall_after_explosion`.
+    pub cause: Option<&'static str>,
 }
 
 impl Burst {
     /// A wind charge's, which pushes this hard.
     pub fn of_wind(push: f64, sound: &str) -> Self {
         let immune = crate::script::game_block_tag("blocks_wind_charge_explosions").into_iter().collect();
-        Self { harms: None, push, immune, blocks: Touch::Trigger, fire: false, particle: Some("gust_emitter_small".to_owned()), large: Some("gust_emitter_large".to_owned()), sound: Some(sound.to_owned()), by: None, soft: false }
+        Self { harms: None, push, immune, blocks: Touch::Trigger, fire: false, particle: Some("gust_emitter_small".to_owned()), large: Some("gust_emitter_large".to_owned()), sound: Some(sound.to_owned()), by: None, soft: false, cause: None }
     }
 }
 
@@ -426,7 +429,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
         let pitch = (1.0 + (shared.drops.roll() - shared.drops.roll()) as f32 * 0.2) * 0.7;
         crate::sounds::play(shared, sound, titan_protocol::packets::play::sound_source::BLOCKS, center, 4.0, pitch);
     }
-    blow(shared, center, power, how.harms.map(|cause| Harm { cause, monster: false }).as_ref(), how.push, how.by, how.soft);
+    blow(shared, center, power, how.harms.map(|cause| Harm { cause, monster: false }).as_ref(), how.push, how.by, how.soft, how.cause);
     let blocks = shared.world.blocks();
     for pos in &hit {
         let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| !blocks.is_air(*s)) else { continue };

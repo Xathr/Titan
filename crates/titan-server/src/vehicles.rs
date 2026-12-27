@@ -446,6 +446,7 @@ impl Vehicles {
         if !riding && v.riders.len() < v.room() && !v.sunk() {
             v.take_player(rider);
             v.tell_riders(shared);
+            shared.mobs.did(crate::mobs::Deed { who: rider.0, trigger: "started_riding", creature: Some(v.kind), variety: None, item: None });
         }
         Some(false)
     }

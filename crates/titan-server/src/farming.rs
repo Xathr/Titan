@@ -454,6 +454,17 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         };
         if let Some(tilled) = tilled {
             if shared.edit_block(click.pos, tilled).is_ok() {
+                // Tilling rooted dirt leaves its hanging roots behind on the ground.
+                if name == "rooted_dirt"
+                    && let Some(roots) = crate::drops::item_named("hanging_roots")
+                {
+                    shared.drops.spawn(
+                        &shared.players,
+                        shared.next_entity_id(),
+                        (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.0, f64::from(click.pos.2) + 0.5),
+                        crate::drops::stack_of(roots, 1),
+                    );
+                }
                 play(shared, "item.hoe.till", click.pos);
                 if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);

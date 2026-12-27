@@ -46,7 +46,7 @@ fn float(tag: &Tag, key: &str, or: f32) -> f32 {
     tag.get(key).and_then(number).map_or(or, |n| n as f32)
 }
 
-fn yes(tag: &Tag, key: &str, or: bool) -> bool {
+pub(crate) fn yes(tag: &Tag, key: &str, or: bool) -> bool {
     tag.get(key).and_then(number).map_or(or, |n| n != 0.0)
 }
 
@@ -64,7 +64,7 @@ pub fn among(set: &Tag, registry: &str, name: &str) -> bool {
 }
 
 /// The name of a sound as components write it.
-fn sound_of(tag: Option<&Tag>) -> Option<String> {
+pub(crate) fn sound_of(tag: Option<&Tag>) -> Option<String> {
     let tag = tag?;
     let name = tag.as_str().or_else(|| tag.get("sound_id")?.as_str())?;
     Some(name.trim_start_matches("minecraft:").to_owned())

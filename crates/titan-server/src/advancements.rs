@@ -902,6 +902,47 @@ mod tests {
         adv.trigger(p, "entity_hurt_player", &Event::default());
         adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
         assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
+        // Channeled lightning frightens only villagers it strikes.
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("zombie"), ..Default::default() });
+        assert!(!has(&adv, "adventure/very_very_frightening"));
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/very_very_frightening"));
+        // Walking quietly near a listening sculk sensor or warden.
+        adv.trigger(p, "avoid_vibration", &Event::default());
+        assert!(has(&adv, "adventure/avoid_vibration"));
+        // An allay bringing cake to a note block.
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("bread"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("stone"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        // Falling seven blocks after a wind charge launched you.
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("breeze_wind_charge"), amount: Some(8.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(6.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(7.1), ..Default::default() });
+        assert!(has(&adv, "adventure/who_needs_rockets"));
+        // Fifty blocks ridden on a strider in overworld lava.
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(49.9), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("the_nether"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("pig"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(has(&adv, "nether/ride_strider_in_overworld_lava"));
+        // A lightning strike with a villager standing by, and no fire.
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("cow"), ..Default::default() });
+        assert!(!has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
+        // Powder snow only counts when stepped on in leather boots.
+        adv.trigger(p, "location", &Event { item: Some("iron_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
+        adv.trigger(p, "location", &Event { item: Some("leather_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
         // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
         assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));

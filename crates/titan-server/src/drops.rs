@@ -331,8 +331,8 @@ impl Drops {
 
     /// What lies ready to be picked up beside a creature: within `half` of it across, and from its
     /// feet to `tall` above them.
-    pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>)> {
-        self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone())).collect()
+    pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>, Option<Uuid>)> {
+        self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone(), d.thrower)).collect()
     }
 
     /// Somebody took a dropped stack (one of it, if `one`, and the rest stays).
@@ -440,6 +440,12 @@ impl Drops {
             if d.only.is_none_or(|o| o == uuid) && players.give(uuid, &d.stack) {
                 players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
                 shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
+                // A thrown item picked up by a player: the picker earns it, as the game gives it.
+                if d.thrower.is_some()
+                    && let Some(name) = crate::container::item_of(&d.stack).and_then(crate::drops::item_name)
+                {
+                    crate::advancements::award(shared, uuid, "thrown_item_picked_up_by_player", &crate::advancements::Event { item: Some(name), ..Default::default() });
+                }
                 gone.push(d.id);
                 return false;
             }

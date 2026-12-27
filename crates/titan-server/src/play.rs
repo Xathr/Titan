@@ -475,6 +475,10 @@ where
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
+    // Where riding a vehicle in lava began (`ServerPlayer.trackEnteredOrExitedLavaOnVehicle`).
+    let mut entered_lava_on_vehicle: Option<(f64, f64, f64)> = None;
+    // Where a fall began (`ServerPlayer.trackStartFallingPosition`), while falling.
+    let mut starting_fall: Option<(f64, f64, f64)> = None;
     // The latest step, in any game mode: where it ended, when, how far across, and whether on the ground.
     type Stride = ((f64, f64, f64), Instant, f64, bool);
     let mut stride: Option<Stride> = None;
@@ -736,12 +740,32 @@ where
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                                 let blocks = shared.world.blocks();
                                 let at_feet = shared.world.block_at(bx, by, bz);
+                                // Riding a strider across overworld lava for fifty blocks (`ride_entity_in_lava`).
+                                let riding = shared.mobs.ridden_kind(slot.uuid());
+                                let riding_in_lava = riding.is_some() && at_feet.is_some_and(|s| blocks.liquid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava));
+                                if riding_in_lava {
+                                    if let Some((fx, _, fz)) = entered_lava_on_vehicle {
+                                        if riding == Some("strider") && shared.dim == 0 {
+                                            let across = ((x - fx).powi(2) + (z - fz).powi(2)).sqrt();
+                                            let dimension = shared.dimension_name();
+                                            let dimension = dimension.trim_start_matches("minecraft:");
+                                            crate::advancements::award(&shared, slot.uuid(), "ride_entity_in_lava", &crate::advancements::Event { amount: Some(across), dimension: Some(dimension), entity: Some("strider"), ..Default::default() });
+                                        }
+                                    } else {
+                                        entered_lava_on_vehicle = Some((x, y, z));
+                                    }
+                                } else {
+                                    entered_lava_on_vehicle = None;
+                                }
                                 // Water and lava, ladders, vines and scaffolding, cobwebs and powder snow break a fall,
                                 // as do slow falling and levitation.
                                 let soft = at_feet.is_some_and(|s| {
                                     let name = blocks.name_of(s);
                                     blocks.fluid_of(s).is_some() || matches!(name, "ladder" | "vine" | "scaffolding" | "cobweb" | "powder_snow" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant" | "sweet_berry_bush" | "bubble_column")
                                 }) || vitals.effects.has(crate::effects::id::SLOW_FALLING) || vitals.effects.has(crate::effects::id::LEVITATION);
+                                if mv.on_ground || soft {
+                                    starting_fall = None;
+                                }
                                 if let Some(((px, py, pz), was_on_ground)) = last_move {
                                     let (dx, dy, dz) = (x - px, y - py, z - pz);
                                     if was_on_ground && !mv.on_ground && dy > 0.2 {
@@ -815,8 +839,23 @@ where
                                         }
                                         if !mv.on_ground && y < py && !soft {
                                             shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::FALL_ONE_CM, ((py - y) * 100.0).round() as i32);
+                                            // A fall from an explosion, if the player rose first (`fall_after_explosion`).
+                                            if starting_fall.is_none() {
+                                                starting_fall = Some((x, y, z));
+                                                if let Some((impact, cause)) = shared.players.take_explosion_impact(slot.uuid())
+                                                    && impact.1 <= y
+                                                {
+                                                    crate::advancements::award(&shared, slot.uuid(), "fall_after_explosion", &crate::advancements::Event { entity: cause, amount: Some(y - impact.1), ..Default::default() });
+                                                }
+                                            }
                                         }
                                     }
+                                }
+                                // Stepping on redstone ore (moved onto it) makes it glow for a moment.
+                                if mv.on_ground
+                                    && last_move.is_none_or(|((px, _, pz), _)| (x - px).abs() > 1.0e-4 || (z - pz).abs() > 1.0e-4)
+                                {
+                                    crate::redstone::lit_ore(&shared, (bx, by - 1, bz));
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
@@ -834,9 +873,10 @@ where
                                 let soft = soft || slot.is_gliding();
                                 // What is landed on takes some of the fall: slime all of it (unless sneaking),
                                 // hay bales and honey four fifths, beds half.
-                                let under = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).map_or("", |s| blocks.name_of(s));
+                                let ground = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz);
+                                let under = ground.map_or("", |s| blocks.name_of(s));
                                 // Landing on the point of a stalagmite hurts twice over, and from lower down.
-                                let spike = under == "pointed_dripstone" && shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
+                                let spike = under == "pointed_dripstone" && ground.is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
                                 let multiplier = match under {
                                     _ if spike => 2.0,
                                     "slime_block" if !slot.is_sneaking() => 0.0,
@@ -851,6 +891,14 @@ where
                                 // From the top of the world to the bottom of it, and alive to tell of it.
                                 if mv.on_ground && fell >= 379.0 && y + fell >= 319.0 && y <= -59.0 {
                                     crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
+                                }
+                                // Sliding down a honey block while sneaking: `slide_down_block`.
+                                let fell_onto = last_move.is_some_and(|((_, p_y, _), _)| y < p_y);
+                                if mv.on_ground && fell_onto && ground.is_some_and(|s| blocks.name_of(s) == "honey_block") && slot.is_sneaking()
+                                    && let Some(state) = ground
+                                {
+                                    let blocks = shared.world.blocks();
+                                    crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event { block: Some((blocks, state)), ..Default::default() });
                                 }
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
@@ -1284,6 +1332,8 @@ where
                         // A teleport is not a fall, whatever height it started from.
                         vitals.forget_fall();
                         last_move = None;
+                        entered_lava_on_vehicle = None;
+                        starting_fall = None;
                         awaiting_teleport = false;
                         slot.take_put();
                         moves.reset();
@@ -2431,6 +2481,8 @@ where
             ready = 0;
             hotbar.leave();
             last_move = None;
+            entered_lava_on_vehicle = None;
+            starting_fall = None;
             vitals.forget_fall();
         }
     }
@@ -2479,6 +2531,15 @@ fn look_for_advancements(shared: &Shared, slot: &PlayerSlot<'_>, carried: &mut V
     let structure = shared.world.structure_at(at);
     let dimension = shared.dimension_name().trim_start_matches("minecraft:");
     crate::advancements::award(shared, slot.uuid(), "location", &crate::advancements::Event { biome: Some(&biome), structure: structure.as_deref(), dimension: Some(dimension), ..Default::default() });
+    // Walking on powder snow in leather boots: the location trigger also checks
+    // what the player stands on (the block just below their feet) and wears.
+    let feet = shared.players.slot_of(slot.uuid(), 8).and_then(|raw| crate::container::item_of(&raw)).and_then(crate::drops::item_name);
+    if feet == Some("leather_boots")
+        && let Some(state) = shared.world.block_at_resident(at.0, (y - 0.500001).floor() as i32, at.2)
+        && shared.world.blocks().name_of(state) == "powder_snow"
+    {
+        crate::advancements::award(shared, slot.uuid(), "location", &crate::advancements::Event { block: Some((shared.world.blocks(), state)), item: Some("leather_boots"), ..Default::default() });
+    }
 }
 
 /// What a player arriving in `shared` at `to` is sent (after death, or through
@@ -2998,9 +3059,11 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let unsoftened = amount;
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
-    // What resistance and absorption kept off them is counted.
-    for (name, kept) in [("damage_resisted", unsoftened - amount), ("damage_absorbed", amount.min(vitals.absorption()))] {
-        if let Some(stat) = crate::statistics::custom_id(name).filter(|_| kept > 0.0) {
+    let soaked = amount.min(vitals.absorption());
+    // What resistance and absorption kept off them is counted. Only the Resistance effect is
+    // `damage_resisted`; armour and enchantments are not either statistic.
+    for (stat, kept) in [(crate::statistics::custom::DAMAGE_RESISTED, unsoftened - amount), (crate::statistics::custom::DAMAGE_ABSORBED, soaked)] {
+        if kept > 0.0 {
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
         }
     }
@@ -3036,7 +3099,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
     {
         use crate::statistics::{custom, kind};
         let stats = &shared.statistics;
-        stats.add(slot.uuid(), kind::CUSTOM, custom::DAMAGE_TAKEN, (amount * 10.0).round() as i32);
+        let to_health = amount - soaked;
+        if to_health > 0.0 {
+            stats.add(slot.uuid(), kind::CUSTOM, custom::DAMAGE_TAKEN, (to_health * 10.0).round() as i32);
+        }
         if died {
             stats.add(slot.uuid(), kind::CUSTOM, custom::DEATHS, 1);
             stats.set(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_DEATH, 0);
