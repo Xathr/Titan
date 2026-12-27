@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **A hundred-damage mace smash earns Overkill, over and over.** A `mace_smash` blow from a mace reports its damage to `player_hurt_entity`, and `adventure/overoverkill` asks for 100 or more.
+- **Spyglasses earn their three advancements.** Looking through a spyglass at a ghast, a parrot or the ender dragon fires `using_item` with the target's entity type, meeting `spyglass_at_ghast`, `spyglass_at_parrot` and `spyglass_at_dragon`.
+- **Trading at the build limit earns Trade at the World Height.** Villager trades now report the player's height to `villager_trade`, and its criterion asks for y 319 or higher, granting `adventure/trade_at_world_height`.
+- **Items an allay throws are marked as thrown by an allay.** Picking one up now reports `thrown_item_picked_up_by_player` with the `allay` entity type, so `husbandry/allay_deliver_item_to_player` is met (its criterion now only asks for an allay).
 - **Join and quit messages are the plugins' to change.** Where a Java plugin listens for players coming or going, what is said of it in chat is what the plugin leaves it as: its own words, the server's, or nothing. Plugins can also give a player's game words to offer while typing in chat (a chat plugin's emoji), and what a Java plugin says to everybody is logged without a label before it.
 - **Chat plugins shape chat.** A Java plugin that gives chat its own look, or keeps channels only some players are in, now has its way: each player it chooses is shown the line as the plugin drew it for them (the older pattern-and-recipients way too). Where no plugin changes anything, chat goes out as before, signed where it is. The Strings chat plugin runs this way.
 - **What Java plugins say arrives whole.** A plugin's message keeps what shows when the pointer rests on it, what a click does, any colour, and a player's head, where before it was flattened to coloured text.

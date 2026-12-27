@@ -910,6 +910,29 @@ mod tests {
         // Walking quietly near a listening sculk sensor or warden.
         adv.trigger(p, "avoid_vibration", &Event::default());
         assert!(has(&adv, "adventure/avoid_vibration"));
+        // A hundred damage in one mace smash earns Overkill, over and over.
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(99.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/overoverkill"));
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(100.0), ..Default::default() });
+        assert!(has(&adv, "adventure/overoverkill"));
+        // Looking through a spyglass at the three creatures it asks about.
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ghast"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_ghast") && !has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("stick"), entity: Some("parrot"), ..Default::default() });
+        assert!(!has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("parrot"), ..Default::default() });
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ender_dragon"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_parrot") && has(&adv, "adventure/spyglass_at_dragon"));
+        // A trade high above the world: at build limit 319, not just below it.
+        adv.trigger(p, "villager_trade", &Event { amount: Some(318.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/trade_at_world_height"));
+        adv.trigger(p, "villager_trade", &Event { amount: Some(319.0), ..Default::default() });
+        assert!(has(&adv, "adventure/trade_at_world_height"));
+        // A player picking up what an allay threw them.
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_item_to_player"));
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), entity: Some("allay"), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_item_to_player"));
         // An allay bringing cake to a note block.
         adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("bread"), block: Some((&blocks, on("note_block"))), ..Default::default() });
         assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
@@ -945,7 +968,7 @@ mod tests {
         assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
         // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
-        assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));
+        assert!(!has(&adv, "husbandry/kill_axolotl_target"));
     }
 
     #[test]

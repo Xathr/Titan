@@ -799,6 +799,31 @@ fn swap_held(shared: &Shared, slot: &PlayerSlot<'_>, item: &str) {
     shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hand), stack }));
 }
 
+/// A water bottle emptied on a block that turns to mud does that, leaving the bottle behind.
+fn use_water_bottle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2) else { return false };
+    if !crate::script::packs::in_tag("block", "convertible_to_mud", blocks.name_of(state)) {
+        return false;
+    }
+    let held = slot.held_stack();
+    if !crate::effects::is_water(&held) || !slot.reaches(click.pos) {
+        return false;
+    }
+    let Some(mud) = blocks.state_of("mud") else { return false };
+    if shared.edit_block(click.pos, mud).is_err() {
+        return false;
+    }
+    let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.0, f64::from(click.pos.2) + 0.5);
+    crate::particles::show(shared, "splash", at, (0.25, 0.0, 0.25), 1.0, 5);
+    others_hear(shared, slot, "item.bottle.empty", click.pos);
+    shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(held.item), 1);
+    if slot.spends() {
+        swap_held(shared, slot, "glass_bottle");
+    }
+    true
+}
+
 /// Handles right-clicking a block: place the block in hand next to it.
 pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
     // A plugin may stop the click (on a door, a chest, a lever...).
@@ -852,7 +877,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
+    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click) || use_water_bottle(shared, slot, click));
     let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
     if used || opened {

@@ -119,7 +119,7 @@ fn throw(shared: &Shared, m: &Mob, stack: Vec<u8>, to: V3) {
     let d = (to.0 - m.pos.0, to.1 - m.pos.1, to.2 - m.pos.2);
     let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
     let k = if far < 1e-5 { 0.0 } else { 1.0 / far };
-    shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), from, (d.0 * k * 0.2, d.1 * k * 0.3, d.2 * k * 0.2), stack, 10);
+    shared.drops.spawn_thrown_by(&shared.players, shared.next_entity_id(), from, (d.0 * k * 0.2, d.1 * k * 0.3, d.2 * k * 0.2), stack, 10, "allay");
 }
 
 /// A tick of an allay: what it does, and its flight.

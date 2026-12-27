@@ -98,6 +98,27 @@ pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
             if !wet(&here, p) {
                 shared.schedule(60 + i64::from(chance(40)), p);
             }
+        } else if matches!(here.name(p), "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem") {
+            // A huge mushroom block shows its pores on each side that is not another mushroom
+            // block of its own kind (`HugeMushroomBlock.updateShape`).
+            const FACES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+            let mushroom = |n: &str| matches!(n, "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem");
+            let mut changes: Vec<(&str, &str)> = Vec::new();
+            for (d, face) in FACES {
+                let n = here.name(add(p, d)).to_owned();
+                let solid = mushroom(&n) && n == here.name(p);
+                let now = blocks.property(s, face) == Some("true");
+                if now != !solid {
+                    changes.push((face, if solid { "false" } else { "true" }));
+                }
+            }
+            if !changes.is_empty() {
+                here.set(p, here.with(s, &changes));
+            }
+        } else if name == "wet_sponge" && shared.like() == 1 {
+            // A wet sponge dries out in the Nether (any block update by it sets it off).
+            here.set(p, here.plain("sponge"));
+            crate::particles::show(shared, "cloud", (f64::from(p.0) + 0.5, f64::from(p.1) + 1.0, f64::from(p.2) + 0.5), (0.3, 0.1, 0.3), 0.05, 8);
         } else if name == "potent_sulfur" {
             let new = sulfur_state(&here, p, s);
             if new != s {

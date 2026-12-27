@@ -2670,6 +2670,52 @@ impl Default for Mobs {
 }
 
 /// Whether an animal can walk through the block (air and small plants).
+/// A creaking heart grows a resin clump on a pale oak log beside it, on the face towards the heart.
+fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) {
+    let blocks = shared.world.blocks();
+    let Some(clump) = blocks.state_of("resin_clump") else { return };
+    const SIDES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+    let start = (rng.next() % 6) as usize;
+    for n in 0..6 {
+        let (d, face) = SIDES[(start + n) % 6];
+        let q = (heart.0 + d.0, heart.1 + d.1, heart.2 + d.2);
+        let Some(state) = shared.world.block_at_resident(q.0, q.1, q.2) else { continue };
+        if blocks.name_of(state) != "pale_oak_log" {
+            continue;
+        }
+        // A resin clump grows on the log's face that is open to air (on the heart's side
+        // when it is free), facing out that way (`CreakingHeartBlockEntity.spawnResinClump`).
+        let away = match face {
+            "down" => "down",
+            "up" => "up",
+            "north" => "north",
+            "south" => "south",
+            "west" => "west",
+            _ => "east",
+        };
+        let mut order: Vec<&str> = vec![away];
+        order.extend(["down", "up", "north", "south", "west", "east"].into_iter().filter(|f| *f != away));
+        for side in order {
+            let off = match side {
+                "down" => (0, -1, 0),
+                "up" => (0, 1, 0),
+                "north" => (0, 0, -1),
+                "south" => (0, 0, 1),
+                "west" => (-1, 0, 0),
+                _ => (1, 0, 0),
+            };
+            let at = (q.0 + off.0, q.1 + off.1, q.2 + off.2);
+            if at != heart
+                && shared.world.block_at_resident(at.0, at.1, at.2).is_some_and(|s| blocks.is_air(s))
+            {
+                let _ = shared.edit_block(at, blocks.changed(clump, &[(side, "true")]));
+                return;
+            }
+        }
+        return;
+    }
+}
+
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     cell_flags(shared, x, y, z) & PASS != 0
 }
@@ -3937,6 +3983,10 @@ impl Mobs {
             // Statistics: damage dealt, in tenths.
             use crate::statistics::{custom, kind};
             shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, (took * 10.0).round() as i32);
+            // A mace smash dealing a hundred damage or more in one blow: Overkill, over and over.
+            if cause == "mace_smash" && crate::drops::item_name(weapon.item).is_some_and(|n| n == "mace") && damage >= 100.0 {
+                crate::advancements::award(shared, by.0, "player_hurt_entity", &crate::advancements::Event { amount: Some(f64::from(damage)), ..Default::default() });
+            }
             // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
             if boost > 0.0 {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
@@ -5883,7 +5933,13 @@ impl Mobs {
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
                         hearts.insert(heart, None);
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        // An awake heart with its creaking about now and then grows resin on the
+                        // pale oak logs round it (`CreakingHeartBlockEntity`).
+                        if rng.next() % 40 == 0 {
+                            resin(shared, heart, rng);
+                        }
+                    }
                     None if alive_heart && dark_sky && near && monsters => {
                         let spot = (0..12).find_map(|_| {
                             let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);

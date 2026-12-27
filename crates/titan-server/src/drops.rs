@@ -168,6 +168,8 @@ struct Drop {
     /// The player who threw it, and the only one who may have it, if there is one.
     thrower: Option<Uuid>,
     only: Option<Uuid>,
+    /// The creature kind that threw it (an allay bringing items), for advancement triggers.
+    from: Option<&'static str>,
 }
 
 crate::things::has_core!(Drop);
@@ -282,7 +284,24 @@ impl Drops {
         let core = Core::with_id(id, pos, vel);
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid: core.uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { core, stack, age: 0, delay: delay as i32, health: 5, thrower: None, only: None });
+        self.list().push(Drop { core, stack, age: 0, delay: delay as i32, health: 5, thrower: None, only: None, from: None });
+    }
+
+    /// Throws a stack from a creature (an allay): like [`Self::spawn_moving`], remembering the kind.
+    pub fn spawn_thrown_by(
+        &self,
+        players: &Players,
+        id: i32,
+        pos: (f64, f64, f64),
+        vel: (f64, f64, f64),
+        stack: Vec<u8>,
+        delay: u32,
+        from: &'static str,
+    ) {
+        self.spawn_moving(players, id, pos, vel, stack, delay);
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            d.from = Some(from);
+        }
     }
 
     /// The nearest item lying within `reach` of `pos` (and ready to be picked up)
@@ -441,10 +460,10 @@ impl Drops {
                 players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
                 shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
                 // A thrown item picked up by a player: the picker earns it, as the game gives it.
-                if d.thrower.is_some()
+                if (d.thrower.is_some() || d.from.is_some())
                     && let Some(name) = crate::container::item_of(&d.stack).and_then(crate::drops::item_name)
                 {
-                    crate::advancements::award(shared, uuid, "thrown_item_picked_up_by_player", &crate::advancements::Event { item: Some(name), ..Default::default() });
+                    crate::advancements::award(shared, uuid, "thrown_item_picked_up_by_player", &crate::advancements::Event { item: Some(name), entity: d.from, ..Default::default() });
                 }
                 gone.push(d.id);
                 return false;
@@ -660,7 +679,7 @@ impl Keeper for Drops {
         if kind != "item" {
             return false;
         }
-        let mut d = Drop { core, stack: vec![0], age: 0, delay: 0, health: 5, thrower: None, only: None };
+        let mut d = Drop { core, stack: vec![0], age: 0, delay: 0, health: 5, thrower: None, only: None, from: None };
         if set(&mut d) {
             self.list().push(d);
         }
@@ -700,6 +719,15 @@ mod tests {
         assert_eq!(one_less(&stack_of(1, 5)), Some(Some(stack_of(1, 4))));
         assert_eq!(one_less(&stack_of(1, 1)), Some(None));
         assert_eq!(one_less(&[0]), None);
+    }
+
+    #[test]
+    fn an_allays_throw_is_marked_with_the_creature_kind() {
+        let players = Players::new(1);
+        let drops = Drops::default();
+        drops.spawn_thrown_by(&players, 77, (0.0, 0.0, 0.0), (0.0, 0.1, 0.0), stack_of(1, 1), 10, "allay");
+        let list = drops.list();
+        assert_eq!(list.iter().find(|d| d.id == 77).and_then(|d| d.from), Some("allay"));
     }
 
     #[test]
