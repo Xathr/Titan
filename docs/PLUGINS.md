@@ -373,12 +373,85 @@ and exported functions works; the module must not need WASI. Some notes:
 
 ## What about Bukkit, Spigot or Paper plugins?
 
-Those are Java programs written against the Bukkit API: thousands of Java
-classes describing worlds, entities, inventories and events exactly as the
-Java server holds them. Running them would mean starting a Java virtual
-machine inside Titan (hundreds of megabytes of memory where Titan uses a few)
-and re-creating that whole API on top of Titan's own world. That is a second
-server's worth of work and would give up what makes Titan light, so Titan
-does not run them. WebAssembly plugins do the common jobs (commands, chat,
-welcome messages, protection, building) in a few kilobytes, and any language
-can make them.
+Titan can run some of them: see [Java plugins](#java-plugins) below. They are Java
+programs written against the Bukkit API (thousands of Java classes describing worlds,
+entities, inventories and events as the Java server holds them), so running them means
+loading a Java runtime into Titan and standing in for that API. Titan does that only
+when asked, and so far for a small part of the API. Where a WebAssembly plugin can do
+the job (commands, chat, welcome messages, protection, building), it does it in a few
+kilobytes and without Java, and any language can make one.
+
+## Java plugins
+
+Titan can also run plugins made for Paper, Spigot and Bukkit: the `.jar` files those
+servers use. This is new and far from complete; read "What works" before counting on it.
+
+To turn it on:
+
+1. Install Java 25 or newer on the computer the server runs on.
+2. Set `java_plugins = true` in `titan.toml`.
+3. Put the plugins' `.jar` files in the `plugins` folder, beside Titan's own `.wasm` ones.
+4. Start the server. The first time, it fetches what the plugins are written against
+   (the Paper API, about 35 MB) into a `libraries` folder.
+
+`/plugins` lists them after Titan's own: green for running, red for one that would not
+start, and the log says why. `/plugins <name>` or `/help <name>` lists the commands one
+plugin added. If Titan finds the wrong Java, or none, name the right one
+with `java_home`.
+
+Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`
+off, or no `.jar` files, Titan never loads it. When it does run, it takes memory of its
+own (up to `java_memory_mb`), so a server with Java plugins is not the small server one
+without them is. Titan starts Java set for little memory and a quick start: with WorldEdit
+loaded Java takes about 100 MB, and next to nothing of the processor once it has started.
+Plugins that do heavy work (very large WorldEdit edits) run faster, for more memory, with
+`java_options = "-XX:TieredStopAtLevel=4"`.
+
+### What works
+
+- Plugins load in the order their `plugin.yml` asks for (`depend`, `softdepend`), with
+  their own data folder and `config.yml`.
+- Commands, from `plugin.yml` or added while the plugin starts, with their aliases, for
+  players and the console, and tab completion of them.
+- Permissions as `plugin.yml` gives them: for everyone, for operators only, and the
+  ones that come with another.
+- Events: a player joining, leaving, speaking (which a plugin may change or stop),
+  typing a command (likewise), hitting, breaking or placing a block or using one (which
+  a plugin may stop), moving, dying and coming back.
+- The scheduler, Bukkit's and Paper's newer ones: tasks now, later and repeating, on
+  the tick or on another thread.
+- Players: their name and id, messages, the action bar, titles, sounds, kicking, where
+  they are, teleporting, health, food, game mode, whether they are an operator, running
+  a command as them.
+- What a player carries: reading it, giving items, setting a slot, clearing it.
+- Items a plugin makes: what, how many, and a name and lore.
+- Blocks of the overworld: what one is, with its properties, and setting it.
+- The game's lists of things (sounds, enchantments, effects, biomes and the rest), so
+  that a plugin can name one.
+- The console as a sender, the server's settings, broadcasting, and services plugins
+  offer each other.
+
+### What does not, yet
+
+A good deal: block states and their properties, the nether and the end as worlds, chests
+and other inventories, entities other than players, scoreboards and boss bars, offline
+players, most of the rarer events, permissions set by a permissions plugin, and anything
+that reaches into the game's own code (often called NMS), which Titan does not have at
+all. A plugin that asks for one of these is given nothing back, and the log says what it
+asked for, once:
+
+    A Java plugin used Player.getInventory, which Titan does not have yet
+
+### Plugins tried
+
+| Plugin | How it does |
+|---|---|
+| PlaceholderAPI | Loads and runs; its commands work. |
+| LuckPerms | 5.5.95 runs: players are loaded as they come in, `/lp` commands work, and the permissions it gives decide plugin commands. Titan's own commands follow it too, by the names Paper uses: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator. |
+| WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace`, `//copy`, `//paste` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
+| EssentialsX | 2.22.1 runs: it greets players, and `/bal`, `/nick`, `/heal`, `/msg` and its own `/help` are tried and work, alongside LuckPerms and WorldEdit. What reaches for parts of a player Titan does not hand over yet (flying, potion effects) says so in the log and does nothing. Its `/help` takes the place of Titan's, as it does on Paper. |
+| Chunky | 1.5.123 runs: its commands are added the newer way Paper has and work, with their words offered while typing. Titan makes a chunk when it is first wanted and keeps no queue, so there is little for Chunky to do ahead of time. |
+| veinminer | 2.14.1 loads and starts: the libraries it asks the server for are fetched, as on Paper. Its own command reaches into the game's code, which Titan does not have, and is not added. |
+| CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
+
+Those lines are the list of what to add next, so they are worth sending in with a report.

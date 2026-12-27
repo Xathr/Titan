@@ -11,6 +11,11 @@ pub const RELEASE: Option<&str> = option_env!("TITAN_RELEASE_TAG");
 /// The version shown: the release, or the newest one with `+dev` and the commit.
 pub const VERSION: &str = env!("TITAN_VERSION");
 
+/// This build's version, as it is shown.
+pub fn version() -> &'static str {
+    VERSION
+}
+
 /// The list of releases the website keeps (the newest first).
 const LATEST: &str = "https://thetitanproject.dev/data/releases.json";
 pub const PAGE: &str = "https://thetitanproject.dev/titan/download/";

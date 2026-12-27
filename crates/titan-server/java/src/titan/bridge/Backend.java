@@ -1,0 +1,94 @@
+package titan.bridge;
+
+/** What the bridge asks of Titan. In the server these are native calls; a test may stand in for them. */
+public interface Backend {
+    /** A line for the server's log: 0 info, 1 a warning, 2 an error. */
+    void log(int level, String line);
+
+    /** Text for one player, with section-sign colour codes. */
+    void tell(String player, String text);
+
+    void broadcast(String text);
+
+    void kick(String player, String reason);
+
+    /** Runs a command as the console. */
+    void command(String line);
+
+    /** Runs a command as a player would have typed it. */
+    void commandAs(String player, String line);
+
+    /** The players in the world, as "name uuid" each. */
+    String[] online();
+
+    boolean isOp(String player);
+
+    /** x, y, z, yaw, pitch, health, food, game mode (0 to 3), dimension (0 to 2) and the hotbar slot in hand (0 to 8); null for nobody. */
+    double[] state(String player);
+
+    /** The block at a place of the overworld, as "minecraft:oak_log"; null where there is none to tell of. */
+    String block(int x, int y, int z);
+
+    void setBlock(int x, int y, int z, String block);
+
+    void setGameMode(String player, int mode);
+
+    void give(String player, String item, int count);
+
+    void actionBar(String player, String text);
+
+    void title(String player, String title, String subtitle, int in, int stay, int out);
+
+    void sound(String player, String sound, float volume, float pitch);
+
+    void particle(String name, double x, double y, double z, int count);
+
+    /** What a player carries: "slot item count" for each slot with something in it (0 to 8 the hotbar). */
+    String[] inventory(String player);
+
+    void setSlot(String player, int slot, String item, int count);
+
+    /** Every block's name ("block") or every item's ("item"), as "minecraft:stone". */
+    String[] names(String kind);
+
+    /** A block as it is when nothing is set on it, written out in full: "minecraft:oak_log[axis=y]". */
+    String defaultState(String block);
+
+    /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
+    String blockState(int x, int y, int z);
+
+    /** What is in a tag of the game's, by full names: kind "block" or "item", name "minecraft:logs". */
+    String[] tag(String kind, String name);
+
+    /** The names of the game's tags of a kind. */
+    String[] tagNames(String kind);
+
+    /** The names on one of the server's lists: "ops", "banned", "banned-ips" or "whitelist". */
+    String[] listed(String list);
+
+    /** Fills a player's hunger by so many points. */
+    void feed(String player, int nutrition);
+
+    /** Sets a player burning for so many seconds. */
+    void ignite(String player, int seconds);
+
+    /** A block's properties, each as "name=first,second,third" with every value it can take. */
+    String[] blockProperties(String block);
+
+    /** The time of day, in ticks. */
+    long time();
+
+    void teleport(String player, double x, double y, double z, float yaw, float pitch);
+
+    /** Which kinds of thing plugins listen for (see {@link Host#listening}), so the server tells of no others. */
+    void listening(int kinds);
+
+    /** Sends a player afresh the list of commands they may use (their permissions changed). */
+    void refreshCommands(String player);
+
+    /** A command a plugin adds, so that the server lists and completes it, and whose it is. */
+    void registerCommand(String name, String description, String plugin);
+
+    /** A setting of the server by name ("motd", "max_players", "port", "version", "minecraft"). */
+    String setting(String name);
+}

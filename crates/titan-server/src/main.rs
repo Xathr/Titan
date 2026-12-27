@@ -1,4 +1,5 @@
 mod access;
+mod java;
 mod admin;
 mod bossbars;
 mod world_border;

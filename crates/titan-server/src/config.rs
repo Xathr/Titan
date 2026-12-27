@@ -11,7 +11,7 @@ pub enum ConfigError {
     Read { path: String, source: std::io::Error },
     #[error("could not write default config file {path}: {source}")]
     Write { path: String, source: std::io::Error },
-    #[error("invalid config file {path}: {source}")]
+    #[error("invalid config file {path}: {source}{}", hint(source))]
     Parse { path: String, source: toml::de::Error },
     #[error("invalid configuration: {0}")]
     Invalid(String),
@@ -106,6 +106,8 @@ pub struct Config {
     pub log_commands: bool,
     /// Whether what players say is passed on as their own games signed it.
     pub signed_chat: bool,
+    /// Whether what Titan's own commands answer in chat is marked with symbols (✔ ✖ » and the like).
+    pub command_symbols: bool,
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
@@ -121,6 +123,14 @@ pub struct Config {
     pub hardcore: bool,
     /// How many chunks round each player the world lives in: plants grow, creatures spawn.
     pub simulation_distance: u8,
+    /// Whether plugins made for Paper, Spigot or Bukkit (`.jar` files in `plugins`) are run.
+    pub java_plugins: bool,
+    /// The Java to run them with; empty for `JAVA_HOME` or the `java` on the path.
+    pub java_home: String,
+    /// The most memory Java may take for them, in megabytes.
+    pub java_memory_mb: u32,
+    /// Further options for Java, as on its command line; they come after Titan's own, so they win.
+    pub java_options: String,
     /// Lines shown above and below the player list (Tab); `\n` starts a new line.
     pub tab_header: String,
     pub tab_footer: String,
@@ -203,6 +213,7 @@ impl Default for Config {
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
             signed_chat: false,
+            command_symbols: true,
             enforce_whitelist: true,
             op_permission_level: 4,
             player_idle_timeout: 0,
@@ -210,6 +221,10 @@ impl Default for Config {
             bonus_chest: false,
             hardcore: false,
             simulation_distance: 10,
+            java_plugins: false,
+            java_home: String::new(),
+            java_memory_mb: 512,
+            java_options: String::new(),
             tab_header: String::new(),
             tab_footer: String::new(),
             resource_pack: String::new(),
@@ -228,6 +243,15 @@ impl Default for Config {
             bug_report_link: ISSUES.to_owned(),
             plugin_network: Vec::new(),
         }
+    }
+}
+
+/// A word of help for the mistakes that are easy to make in the file.
+fn hint(source: &toml::de::Error) -> &'static str {
+    if source.to_string().contains("invalid escape sequence") {
+        "\nA backslash inside double quotes starts an escape. For a Windows path, use forward slashes (\"C:/Program Files/Java\") or single quotes ('C:\\Program Files\\Java')."
+    } else {
+        ""
     }
 }
 
@@ -411,6 +435,12 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
+# true = what Titan's own commands answer in chat takes the look of Titan's
+# site: violet and ice blue, with a symbol before each kind of line (✦ a
+# heading, ✖ a problem, • a line of help). false = plain lines in the game's
+# own colours. The console is always plain.
+command_symbols = {command_symbols}
+
 # true = chat is passed on as each player's own game signed it, so other
 # players' games show it as theirs and unaltered (and it can be reported, as
 # on the game's own server). false = chat goes out as plain messages from the
@@ -449,6 +479,28 @@ hardcore = {hardcore}
 # water flows on, creatures spawn. Chunks further off (out to view_distance)
 # are shown but stand still. Lower it to save CPU. 2 to 32.
 simulation_distance = {simulation_distance}
+
+# true = plugins made for Paper, Spigot or Bukkit are run: put their .jar
+# files in the plugins folder, beside Titan's own. This needs Java 25 or
+# newer on this computer, and takes more memory (Java's own, and each
+# plugin's). Java is only started when there is a .jar to run. It is a start:
+# plugins that only use commands, chat, joining and leaving, and timers work;
+# those that reach into the game's own code do not.
+java_plugins = {java_plugins}
+
+# Where that Java is, if not the one a terminal runs: the folder holding its
+# bin folder. On Windows write it with forward slashes or in single quotes:
+# "C:/Program Files/Java/jdk-25" or 'C:\Program Files\Java\jdk-25'. "" = find it.
+java_home = {java_home}
+
+# The most memory Java may take for the plugins, in megabytes.
+java_memory_mb = {java_memory_mb}
+
+# More options for Java, with spaces between, as on its command line. Titan
+# starts Java set for little memory and a quick start. A server whose plugins
+# do heavy work (very large WorldEdit edits, say) may run them faster, for more
+# memory, with "-XX:TieredStopAtLevel=4".
+java_options = {java_options}
 
 # Text above and below the list of players shown while Tab is held. Colour
 # codes work, and \\n starts a new line. "" = nothing.
@@ -583,6 +635,7 @@ seed = {seed}
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
             signed_chat = self.signed_chat,
+            command_symbols = self.command_symbols,
             enforce_whitelist = self.enforce_whitelist,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
@@ -590,6 +643,10 @@ seed = {seed}
             bonus_chest = self.bonus_chest,
             hardcore = self.hardcore,
             simulation_distance = self.simulation_distance,
+            java_plugins = self.java_plugins,
+            java_home = toml::Value::String(self.java_home.clone()),
+            java_memory_mb = self.java_memory_mb,
+            java_options = toml::Value::String(self.java_options.clone()),
             tab_header = toml::Value::String(self.tab_header.clone()),
             tab_footer = toml::Value::String(self.tab_footer.clone()),
             resource_pack = toml::Value::String(self.resource_pack.clone()),

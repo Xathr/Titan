@@ -14,6 +14,8 @@ use crate::players::{Players, frame};
 use crate::state::Shared;
 use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 
+/// Ticks until an item dropped by a block or creature can be picked up.
+const PICKUP_DELAY: u32 = 10;
 /// How close a player has to be, sideways and up and down.
 const REACH_XZ: f64 = 1.425;
 const REACH_Y: (f64, f64) = (-0.75, 2.3);
@@ -185,7 +187,7 @@ pub struct Drops {
 
 impl Drops {
     fn list(&self) -> std::sync::MutexGuard<'_, Vec<Drop>> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner())
+        crate::stats::locked("the dropped items", &self.list)
     }
 
     /// Where every dropped item is.
@@ -258,8 +260,8 @@ impl Drops {
     pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
         let at = (pos.0 + self.toss() * 0.25, pos.1 + 0.25, pos.2 + self.toss() * 0.25);
         let vel = (self.toss() * 0.1, 0.2, self.toss() * 0.1);
-        // Block drops are pickable at once; only what a player throws waits.
-        self.spawn_moving(players, id, at, vel, stack, 0);
+        // (Half a second before it can be picked up: the game's `setDefaultPickUpDelay`.)
+        self.spawn_moving(players, id, at, vel, stack, PICKUP_DELAY);
     }
 
     /// Throws a stack from a player's hands the way they are looking.

@@ -71,7 +71,8 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "msg" | "tell" | "w" => player_then_text(name, "message"),
             "r" | "broadcast" | "bc" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
             "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
-            "help" => Spec::word(name, vec![Spec::arg("page", ArgType::Integer, vec![])]),
+            // A page, a topic, a command or a plugin (whose names the server offers), and a page of that.
+            "help" | "?" | "plugins" | "pl" => Spec::word(name, vec![Spec::arg("topic", ArgType::Word, vec![Spec::arg("page", ArgType::Integer, vec![])])]),
             "gamemode" | "gm" => Spec::word_then(name, modes()),
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
             "time" => Spec::word_then(
@@ -248,7 +249,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/defaultgamemode <mode>", "the game mode new players start in", ""),
     ("Server", "/save-off", "stop the world being saved by itself, until /save-on", "/save-on"),
     ("Chat", "/teammsg <message>", "say something to your team only", "/tm"),
-    ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
+    ("Chat", "/help [page | topic | command | plugin]", "this list, or one topic, command or plugin's commands in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
     ("Chat", "/r <message>", "answer whoever last messaged you", ""),
@@ -325,7 +326,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/fetchprofile", "where a player's skin comes from", ""),
     ("Server", "/publish", "the address the server listens on", ""),
     ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
-    ("Server", "/plugins", "plugins loaded (Titan has its features built in)", "/pl"),
+    ("Server", "/plugins [plugin]", "plugins loaded, or one plugin's commands", "/pl"),
     ("Admin", "/op <player>", "make a player an operator (ops.txt)", ""),
     ("Admin", "/deop <player>", "take a player's operator rights away", ""),
     ("Admin", "/ops", "list the operators", ""),
@@ -345,7 +346,47 @@ fn help_name(usage: &str) -> &str {
     usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default()
 }
 
-/// `/help [page | topic | command]`: the commands whoever asks may use, by topic.
+/// What the box over a Java plugin's name in `/plugins` says: its version, whether it runs,
+/// what it says of itself, who made it and how many commands it added.
+fn plugin_hover(plugin: &crate::java::About, commands: usize) -> String {
+    let mut lines = vec![format!("§b{} §7{}", plugin.name, plugin.version), if plugin.on { "§aRunning".to_owned() } else { "§cWould not start §7(the log says why)".to_owned() }];
+    if !plugin.description.is_empty() {
+        lines.push(format!("§f{}", plugin.description));
+    }
+    if !plugin.authors.is_empty() {
+        lines.push(format!("§7By: §f{}", plugin.authors));
+    }
+    if !plugin.website.is_empty() {
+        lines.push(format!("§7Site: §f{}", plugin.website));
+    }
+    lines.push(format!("§7A Java plugin · Commands: §f{commands}"));
+    // (The marks that open and close the box are not for the plugin's own words to use.)
+    lines.join("\n").replace("§<", "").replace("§>", "")
+}
+
+/// The commands of one plugin, by its name (whatever the case), a page at a time for a player.
+/// `None` if no plugin of that name has added any.
+fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Option<Vec<String>> {
+    let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+    let name = all.iter().find(|c| c.owner.eq_ignore_ascii_case(plugin)).map(|c| c.owner.clone())?;
+    let mut mine: Vec<&crate::plugins::PluginCommand> = all.iter().filter(|c| c.owner == name && (ctx.op || !c.op_only)).collect();
+    mine.sort_by(|a, b| a.name.cmp(&b.name));
+    let per_page = if ctx.name == CONSOLE { mine.len().max(1) } else { HELP_PAGE };
+    let pages = mine.len().div_ceil(per_page).max(1);
+    let page = match page.map(str::parse::<usize>) {
+        None => 1,
+        Some(Ok(n)) if (1..=pages).contains(&n) => n,
+        Some(_) => return Some(vec![format!("! There are pages 1 to {pages}: /help {name} <page>")]),
+    };
+    let mut lines = vec![if pages > 1 { format!("# {name} commands §7({}, page {page} of {pages})", mine.len()) } else { format!("# {name} commands §7({})", mine.len()) }];
+    lines.extend(mine.iter().skip((page - 1) * per_page).take(per_page).map(|c| if c.help.is_empty() { format!("§b/{}", c.name) } else { format!("§b/{} §8- §7{}", c.name, c.help) }));
+    if page < pages {
+        lines.push(format!("§8More: /help {name} {}", page + 1));
+    }
+    Some(lines)
+}
+
+/// `/help [page | topic | command | plugin]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // The commands plugins added come last, under their own topic.
     let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| ctx.op || !c.op_only).map(|c| (format!("/{}", c.name), c.help)).collect();
@@ -355,6 +396,10 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let arg = command.split_whitespace().nth(1).map(|w| w.trim_start_matches('/').to_ascii_lowercase());
     // One command in full, found by any of its names.
     if let Some(word) = arg.as_deref().filter(|w| w.parse::<usize>().is_err()) {
+        // A plugin's name lists that plugin's commands (`/help WorldEdit`, and a page after it for a long list).
+        if let Some(lines) = plugin_commands(ctx, word, command.split_whitespace().nth(2)) {
+            return lines;
+        }
         // A topic first (so "plugins" lists the plugins' commands), then a command.
         let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(&line).collect();
         if !topic.is_empty() {
@@ -524,12 +569,28 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Vec::new()
         }
         "plugins" | "pl" => {
-            let names = ctx.server.map(|s| s.plugins.names()).unwrap_or_default();
-            if names.is_empty() {
-                vec!["Plugins (0): §7none loaded. WebAssembly plugins (.wasm) go in the plugins folder.".to_owned()]
-            } else {
-                vec![format!("Plugins ({}): §a{}", names.len(), names.join("§r, §a"))]
+            // With a plugin's name, that plugin's commands.
+            let mut words = command.split_whitespace().skip(1);
+            if let Some(plugin) = words.next() {
+                return plugin_commands(ctx, plugin, words.next()).unwrap_or_else(|| vec![format!("! No plugin called {plugin} has added commands. /plugins lists the plugins.")]);
             }
+            // A section for each kind there are any of: Titan's own first, then Java's (green when on, red when one would not start).
+            // Each name tells more of the plugin in a box when the pointer rests on it.
+            let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+            let adds = |name: &str| all.iter().filter(|c| c.owner == name).count();
+            let rust: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§<§b{n}\n§7A Titan plugin (.wasm)\n§7Commands: §f{}§>§a{n}§<§>", adds(&n))).collect();
+            let java: Vec<String> = crate::java::details().into_iter().map(|p| format!("§<{}§>{}{}§<§>", plugin_hover(&p, adds(&p.name)), if p.on { "§a" } else { "§c" }, p.name)).collect();
+            if rust.is_empty() && java.is_empty() {
+                return vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()];
+            }
+            let mut lines = vec![format!("# Plugins §7({})", rust.len() + java.len())];
+            for (kind, names) in [("Rust", rust), ("Java", java)] {
+                if !names.is_empty() {
+                    lines.push(format!("§e{kind} §7({})§r: {}", names.len(), names.join("§r, ")));
+                }
+            }
+            lines.push("§8/plugins <name> lists one plugin's commands.".to_owned());
+            lines
         }
         "stop" => match ctx.server {
             Some(server) => {
@@ -668,13 +729,18 @@ pub fn level(ctx: &Context<'_>) -> u8 {
 
 /// Whether whoever ran a command may use it.
 fn allowed(name: &str, ctx: &Context<'_>) -> bool {
-    level(ctx) >= needs(name) || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+    level(ctx) >= needs(name)
+        || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+        // A Java plugin that manages permissions may give a command to somebody who is no operator,
+        // by the name Paper knows it by (`minecraft.command.gamemode`).
+        || (ctx.name != CONSOLE && crate::java::permitted(ctx.name, &format!("minecraft.command.{name}")))
 }
 
 /// The commands a player may use, the plugins' among them.
-pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
+/// `name` is who they are for: a Java plugin that manages permissions may have given them more.
+pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spec> {
     let op = level >= 2;
-    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
+    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")));
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
     let markers = server.script.packs().time_markers();
     if !markers.is_empty() {
@@ -712,11 +778,91 @@ fn intern(name: &str) -> &'static str {
     kept
 }
 
+/// A line a command answered with, as a player is shown it in chat: gold for a heading, red for
+/// a problem; with `symbols` each kind of line is marked by a sign of its own and takes the
+/// colours of Titan's site.
+pub fn shown(line: &str, symbols: bool) -> String {
+    let (heading, problem) = (line.strip_prefix("# "), line.strip_prefix("! "));
+    if !symbols {
+        return match (heading, problem) {
+            (Some(heading), _) => format!("§6{heading}"),
+            (_, Some(problem)) => format!("§c{problem}"),
+            _ => line.to_owned(),
+        };
+    }
+    // The colours of Titan's site: violet and ice on the dark of space.
+    const VIOLET: &str = "§#9b6bff";
+    const LILAC: &str = "§#c9a3ff";
+    const ICE: &str = "§#6fd6f0";
+    const TEXT: &str = "§#dfe5ee";
+    const MUTED: &str = "§#98a4b5";
+    const DIM: &str = "§#5d6878";
+    const ROSE: &str = "§#f87171";
+    // The game's sixteen colours within a line give way to the nearest of the site's.
+    let themed = |text: &str| {
+        let mut out = String::with_capacity(text.len() + 32);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let code = if c == '§' { chars.peek().copied() } else { None };
+            let colour = match code {
+                Some('b' | '3' | '9') => Some(ICE),
+                Some('7') => Some(MUTED),
+                Some('8' | '0') => Some(DIM),
+                Some('a' | '2') => Some("§#3ecf8e"),
+                Some('c' | '4') => Some(ROSE),
+                Some('e') => Some("§#f5c451"),
+                Some('6') => Some("§#f5a524"),
+                Some('f') => Some("§#ffffff"),
+                Some('d') => Some(LILAC),
+                Some('5' | '1') => Some(VIOLET),
+                _ => None,
+            };
+            match (colour, code) {
+                (Some(colour), _) => {
+                    chars.next();
+                    out.push_str(colour);
+                }
+                // Back to the plain colour of a line, which here is the site's soft white.
+                (None, Some('r')) => {
+                    chars.next();
+                    out.push_str("§r");
+                    out.push_str(TEXT);
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let arrow = format!(" {DIM}\u{00bb} ");
+    if let Some(heading) = heading {
+        return format!("{VIOLET}\u{2726} {LILAC}{}", themed(heading));
+    }
+    if let Some(problem) = problem {
+        return format!("{ROSE}\u{2716} {}", themed(problem));
+    }
+    // A line of a list (a command in /help), set in a little.
+    if let Some(entry) = line.strip_prefix(' ') {
+        return format!(" {VIOLET}\u{2022} {TEXT}{}", themed(&entry.replace(" §8- ", &arrow)));
+    }
+    // A topic within a list.
+    if let Some(topic) = line.strip_prefix("§e") {
+        return format!("{ICE}\u{25b8} {}", themed(topic));
+    }
+    // A hint or a footer.
+    if let Some(hint) = line.strip_prefix("§8") {
+        return format!("{MUTED}\u{27a5} {}", themed(hint));
+    }
+    if line.is_empty() {
+        return String::new();
+    }
+    format!("{VIOLET}\u{00bb} {TEXT}{}", themed(&line.replace(" §8- ", &arrow)))
+}
+
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
     let level = crate::access::op_level(&spelt);
-    let tree = tree_for(server, level);
+    let tree = tree_for(server, level, &spelt);
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: 24 + level }));
 }
@@ -1436,6 +1582,48 @@ mod tests {
     /// Reply lines without their colour codes.
     fn plain(lines: Vec<String>) -> Vec<String> {
         lines.iter().map(|l| titan_protocol::text::colour_runs(l).into_iter().map(|(t, _)| t).collect()).collect()
+    }
+
+    #[test]
+    fn help_lists_one_plugins_commands() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        for i in 0..20 {
+            crate::java::add_command_for_tests(&format!("/brush{i:02}"), "paints", "WorldEdit");
+        }
+        crate::java::add_command_for_tests("warp", "", "Warps");
+        let (name, position) = ("Near", (0.5, -60.0, 0.5));
+        let player = Context { players: &shared.players, name, world: &shared.world, position, stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        // By the plugin's name, whatever the case, a page at a time for a player.
+        let first = run("help worldedit", &player);
+        assert!(first[0].contains("WorldEdit commands") && first[0].contains("page 1 of"), "{first:?}");
+        assert!(first[1].contains("//brush00") && first[1].contains("paints") && first.last().unwrap().contains("/help WorldEdit 2"));
+        assert!(run("help WorldEdit 2", &player).iter().any(|l| l.contains("//brush1")));
+        assert!(run("help WorldEdit 99", &player)[0].starts_with("! There are pages"));
+        // The same from /plugins, and a plugin with one command and nothing said of it.
+        assert_eq!(run("plugins Warps", &player), ["# Warps commands §7(1)", "§b/warp"]);
+        assert!(run("plugins Nothing", &player)[0].starts_with("! No plugin called Nothing"));
+        // The plugin's name is offered as it is typed, after either command.
+        assert_eq!(crate::suggest::of(&shared, "/help Wor").map(|s| s.2), Some(vec!["WorldEdit".to_owned()]));
+        assert_eq!(crate::suggest::of(&shared, "/plugins wa").map(|s| s.2), Some(vec!["Warps".to_owned()]));
+        // The console is shown the whole list at once.
+        let console = Context { name: CONSOLE, ..player };
+        assert_eq!(run("help WorldEdit", &console).len(), 21);
+    }
+
+    #[test]
+    fn answers_are_marked_for_chat() {
+        assert_eq!(shown("# Titan commands §7(page 1)", true), "§#9b6bff\u{2726} §#c9a3ffTitan commands §#98a4b5(page 1)");
+        assert_eq!(shown("! No such player", true), "§#f87171\u{2716} No such player");
+        assert_eq!(shown(" §b/list §8- §7who is on", true), " §#9b6bff\u{2022} §#dfe5ee§#6fd6f0/list §#5d6878\u{00bb} §#98a4b5who is on");
+        assert_eq!(shown("§eChat", true), "§#6fd6f0\u{25b8} Chat");
+        assert_eq!(shown("§8More: /help 2", true), "§#98a4b5\u{27a5} More: /help 2");
+        assert_eq!(shown("Set §aSteve§r's time", true), "§#9b6bff\u{00bb} §#dfe5eeSet §#3ecf8eSteve§r§#dfe5ee's time");
+        // (Every line is one the game's own text reader takes whole.)
+        assert!(titan_protocol::text::styled_runs(&shown("# A §lbold§r one", true)).len() >= 3);
+        // Without them, as before: colour alone.
+        assert_eq!(shown("# Titan commands", false), "§6Titan commands");
+        assert_eq!(shown("! No such player", false), "§cNo such player");
+        assert_eq!(shown("Set the time to 1000", false), "Set the time to 1000");
     }
 
     #[test]

@@ -1,0 +1,180 @@
+package titan.bridge;
+
+import io.papermc.paper.plugin.configuration.PluginMeta;
+import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
+import io.papermc.paper.plugin.provider.classloader.PluginClassLoaderGroup;
+import java.io.File;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Logger;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.java.JavaPlugin;
+
+/** Loads one plugin's jar: its own classes first, then the API, then the other plugins' classes. */
+final class PluginLoader extends URLClassLoader implements ConfiguredPluginClassLoader {
+    static final List<PluginLoader> ALL = new CopyOnWriteArrayList<>();
+    final PluginDescriptionFile description;
+    final File file;
+    final File dataFolder;
+    JavaPlugin plugin;
+    /** From a paper-plugin.yml: the class that says which libraries the plugin needs, and the one run before it is made. */
+    String librariesBy;
+    /** The plugins this one needs, and those it would use if they are here: from either kind of description. */
+    final java.util.List<String> needs = new java.util.ArrayList<>();
+    final java.util.List<String> wishes = new java.util.ArrayList<>();
+    String bootstrapBy;
+
+    /** What a plugin is made in: who it is, where it keeps its files, and how it asks to be told of things. */
+    public final class Context {
+        public io.papermc.paper.plugin.configuration.PluginMeta getConfiguration() { return description; }
+        public java.nio.file.Path getDataDirectory() { return dataFolder.toPath(); }
+        public java.nio.file.Path getPluginSource() { return file.toPath(); }
+        public net.kyori.adventure.text.logger.slf4j.ComponentLogger getLogger() { return net.kyori.adventure.text.logger.slf4j.ComponentLogger.logger(description.getName()); }
+        public io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<?> getLifecycleManager() { return Lifecycle.manager(() -> plugin); }
+        public io.papermc.paper.plugin.loader.PluginClasspathBuilder addLibrary(io.papermc.paper.plugin.loader.library.ClassPathLibrary library) {
+            try {
+                library.register(this::add);
+            } catch (Throwable t) {
+                throw new IllegalStateException(description.getName() + "'s libraries could not be fetched: " + t, t);
+            }
+            return builder;
+        }
+
+        public io.papermc.paper.plugin.loader.PluginClasspathBuilder addToPluginClasspath(java.nio.file.Path jar) { add(jar); return builder; }
+        public io.papermc.paper.plugin.bootstrap.PluginProviderContext getContext() { return Stub.of(io.papermc.paper.plugin.bootstrap.PluginProviderContext.class, this); }
+
+        private void add(java.nio.file.Path jar) {
+            try {
+                addURL(jar.toUri().toURL());
+            } catch (java.net.MalformedURLException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        final io.papermc.paper.plugin.loader.PluginClasspathBuilder builder = Stub.of(io.papermc.paper.plugin.loader.PluginClasspathBuilder.class, this);
+    }
+
+    /**
+     * Fetches the libraries the plugin asks the server for (into the libraries folder, as on
+     * Paper): those its plugin.yml lists, and those its own loader names.
+     */
+    void libraries() throws Exception {
+        Context context = new Context();
+        java.util.List<String> listed = description.getLibraries();
+        if (!listed.isEmpty()) {
+            Host.backend.log(0, "Fetching " + listed.size() + " libraries for " + description.getName());
+            io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver resolver = new io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver();
+            resolver.addRepository(new org.eclipse.aether.repository.RemoteRepository.Builder("central", "default", io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR).build());
+            for (String one : listed) {
+                resolver.addDependency(new org.eclipse.aether.graph.Dependency(new org.eclipse.aether.artifact.DefaultArtifact(one), null));
+            }
+            context.addLibrary(resolver);
+        }
+        if (librariesBy != null) {
+            Host.backend.log(0, "Fetching the libraries " + description.getName() + " asks for");
+            Object by = Class.forName(librariesBy, true, this).getDeclaredConstructor().newInstance();
+            ((io.papermc.paper.plugin.loader.PluginLoader) by).classloader(context.builder);
+        }
+    }
+
+    /** Makes the plugin: by its own bootstrapper if it has one, else from its main class. */
+    JavaPlugin make() throws Exception {
+        if (bootstrapBy != null) {
+            Context context = new Context();
+            io.papermc.paper.plugin.bootstrap.PluginBootstrap by = (io.papermc.paper.plugin.bootstrap.PluginBootstrap) Class.forName(bootstrapBy, true, this).getDeclaredConstructor().newInstance();
+            by.bootstrap(Stub.of(io.papermc.paper.plugin.bootstrap.BootstrapContext.class, context));
+            return by.createPlugin(Stub.of(io.papermc.paper.plugin.bootstrap.PluginProviderContext.class, context));
+        }
+        return (JavaPlugin) Class.forName(description.getMain(), true, this).getDeclaredConstructor().newInstance();
+    }
+
+    static {
+        ClassLoader.registerAsParallelCapable();
+    }
+
+    PluginLoader(File file, PluginDescriptionFile description, File dataFolder) throws Exception {
+        super(new URL[] {file.toURI().toURL()}, PluginLoader.class.getClassLoader());
+        this.file = file;
+        this.description = description;
+        this.dataFolder = dataFolder;
+        ALL.add(this);
+    }
+
+    @Override
+    public PluginMeta getConfiguration() {
+        return description;
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        return loadClass(name, resolve, true, true);
+    }
+
+    @Override
+    public Class<?> loadClass(String name, boolean resolve, boolean checkGlobal, boolean checkLibraries) throws ClassNotFoundException {
+        try {
+            return super.loadClass(name, resolve);
+        } catch (ClassNotFoundException mine) {
+            if (checkGlobal) {
+                // A plugin may use the classes of one it depends on.
+                for (PluginLoader other : ALL) {
+                    if (other != this) {
+                        try {
+                            return other.loadClass(name, resolve, false, false);
+                        } catch (ClassNotFoundException e) {
+                            // the next
+                        }
+                    }
+                }
+            }
+            throw mine;
+        }
+    }
+
+    /** A class Titan makes for this plugin to find by name (see {@link WorldEditShim}). */
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (name.equals(WorldEditShim.NAME) || name.equals(WorldEditShim.ACCESS)) {
+            try {
+                boolean adapter = name.equals(WorldEditShim.NAME);
+                Class<?> wanted = Class.forName(adapter ? "com.sk89q.worldedit.bukkit.adapter.BukkitImplAdapter" : "com.sk89q.worldedit.internal.wna.WorldNativeAccess", false, this);
+                Subclass.expect(name, adapter ? new WorldEditShim(this) : new WorldEditShim.Access(this));
+                byte[] bytes = Subclass.shape(name, wanted);
+                Class<?> made = defineClass(name, bytes, 0, bytes.length);
+                Subclass.mine(made);
+                return made;
+            } catch (ClassNotFoundException | LinkageError e) {
+                throw new ClassNotFoundException(name, e);
+            }
+        }
+        if (name.startsWith(Subclass.CRAFT + ".entity.")) {
+            Class<?> made = Subclass.craft(name);
+            if (made != null) {
+                return made;
+            }
+        }
+        Class<?> mark = Subclass.mark(name);
+        if (mark != null) {
+            return mark;
+        }
+        return super.findClass(name);
+    }
+
+    @Override
+    public void init(JavaPlugin made) {
+        this.plugin = made;
+        made.init(Host.server, description, dataFolder, file, this, description, Logger.getLogger(description.getName()));
+    }
+
+    @Override
+    public JavaPlugin getPlugin() {
+        return plugin;
+    }
+
+    @Override
+    public PluginClassLoaderGroup getGroup() {
+        return null;
+    }
+}

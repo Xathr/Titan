@@ -54,9 +54,8 @@ impl std::fmt::Display for FormatError {
     }
 }
 
-/// A chunk read from disk: its coordinates and its 24 sections, and the
-/// points of interest saved with it, by type and absolute position.
-pub type LoadedChunk = ((i32, i32), Vec<Section>, Vec<(String, (i32, i32, i32))>);
+/// A chunk read from disk: its coordinates and its 24 sections.
+pub type LoadedChunk = ((i32, i32), Vec<Section>);
 
 /// Titan's older region format, kept to test reading it.
 #[cfg(test)]
@@ -190,7 +189,7 @@ pub fn decode_region(
                 other => return Err(FormatError(format!("unknown section kind {other}"))),
             });
         }
-        chunks.push(((x, z), sections, Vec::new()));
+        chunks.push(((x, z), sections));
     }
     if !r.0.is_empty() {
         return Err(FormatError(format!("{} unexpected bytes after the last chunk", r.0.len())));

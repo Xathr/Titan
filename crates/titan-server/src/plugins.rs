@@ -57,6 +57,9 @@ pub enum Action {
     Travel { player: String, dim: u8, to: (f64, f64, f64) },
 }
 
+/// What the commands of Java plugins are listed under.
+const JAVA: &str = "java";
+
 /// A plugin's timer waiting to go off.
 struct Timer {
     plugin: String,
@@ -137,6 +140,8 @@ pub struct PluginCommand {
     pub help: String,
     pub op_only: bool,
     pub plugin: String,
+    /// The plugin's name as it is shown (`/help <plugin>` lists its commands).
+    pub owner: String,
 }
 
 struct Plugin {
@@ -647,13 +652,17 @@ impl Plugins {
 
     /// Whether any plugin has an event.
     pub fn wants(&self, export: &str) -> bool {
-        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export)
+        // (Java plugins are told of moving too; whether any listens is theirs to know.)
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || (export == "on_move" && crate::java::listens(crate::java::MOVE))
     }
 
     /// Starts the plugins (their `on_load`), carrying out what they ask for.
     pub fn start(&self, shared: &std::sync::Arc<Shared>) {
         let _ = self.shared.set(std::sync::Arc::downgrade(shared));
         self.start_loaded(shared);
+        if let Some(dir) = &self.dir {
+            crate::java::start(shared, dir);
+        }
     }
 
     fn start_loaded(&self, shared: &Shared) {
@@ -689,7 +698,10 @@ impl Plugins {
 
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
+        let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
+        // Those of Java plugins, which decide for themselves who may use them.
+        all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned(), owner }));
+        all
     }
 
     /// Calls every plugin that has `export`; true if any returned non-zero (asked to cancel).
@@ -733,10 +745,12 @@ impl Plugins {
 
     pub fn on_join(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_join", &[player], &[]);
+        crate::java::joined(shared, player);
     }
 
     pub fn on_leave(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_leave", &[player], &[]);
+        crate::java::left(player);
     }
 
     /// True if a plugin stopped the message.
@@ -746,39 +760,43 @@ impl Plugins {
 
     /// True if a plugin stopped the block breaking.
     pub fn on_block_break(&self, shared: &Shared, player: &str, pos: (i32, i32, i32)) -> bool {
-        self.each(shared, "on_block_break", &[player], &[pos.0, pos.1, pos.2])
+        self.each(shared, "on_block_break", &[player], &[pos.0, pos.1, pos.2]) || crate::java::block_broken(player, pos)
     }
 
     /// True if a plugin stopped the block being placed.
     pub fn on_block_place(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
-        self.each(shared, "on_block_place", &[player, block], &[pos.0, pos.1, pos.2])
+        self.each(shared, "on_block_place", &[player, block], &[pos.0, pos.1, pos.2]) || crate::java::block_placed(player, pos, block)
     }
 
     pub fn on_death(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_death", &[player], &[]);
+        crate::java::told(player, "died");
     }
 
     pub fn on_respawn(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_respawn", &[player], &[]);
+        crate::java::told(player, "respawned");
     }
 
     /// True if a plugin stopped the right-click on a block (a door, a chest, a lever...).
     pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
-        self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2])
+        self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2]) || crate::java::interacted(player, pos)
     }
 
     /// True if a plugin stopped a command before it ran (any command, typed by anyone).
     pub fn on_command_any(&self, shared: &Shared, player: &str, line: &str) -> bool {
-        self.each(shared, "on_command_any", &[player, line], &[])
+        self.each(shared, "on_command_any", &[player, line], &[]) || crate::java::command(player, line)
     }
 
     /// A player has stepped into another block.
     pub fn on_move(&self, shared: &Shared, player: &str, pos: (i32, i32, i32)) {
         self.each(shared, "on_move", &[player], &[pos.0, pos.1, pos.2]);
+        crate::java::moved(player, pos);
     }
 
     pub fn on_server_stop(&self, shared: &Shared) {
         self.each(shared, "on_server_stop", &[], &[]);
+        crate::java::stop();
         self.net.close_all();
     }
 
@@ -854,7 +872,7 @@ impl Plugins {
             match action {
                 Action::Register { name, help, op_only } => {
                     if !plugin.commands.iter().any(|c| c.name == name) {
-                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone(), owner: plugin.name.clone() });
                     }
                 }
                 Action::Schedule { id, delay, period } => {
@@ -874,6 +892,7 @@ impl Plugins {
     /// Every tick: notes the time and sets off the timers that are due.
     pub fn tick(&self, shared: &Shared, now: i64) {
         self.now.store(now, std::sync::atomic::Ordering::Relaxed);
+        crate::java::tick();
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
             if timers.is_empty() {
@@ -904,6 +923,10 @@ impl Plugins {
     pub fn command(&self, shared: &Shared, player: &str, line: &str, op: bool) -> Option<Vec<String>> {
         let name = line.split_whitespace().next()?.to_ascii_lowercase();
         let command = self.commands().into_iter().find(|c| c.name == name)?;
+        if command.plugin == JAVA {
+            // (A player's was taken before it got here; this is the console's.)
+            return crate::java::command(player, line).then(Vec::new);
+        }
         if command.op_only && !op {
             return Some(vec![format!("! You may not use /{name}. Ask an operator.")]);
         }
@@ -928,7 +951,7 @@ impl Plugins {
 }
 
 /// Carries out what a plugin asked for.
-fn apply(shared: &Shared, plugin: &str, action: Action) {
+pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
     use titan_protocol::packets::play::SystemChat;
     match action {
         Action::Log(text) => info!("[{plugin}] {text}"),

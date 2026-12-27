@@ -1567,6 +1567,10 @@ impl Kind {
     }
 }
 
+/// Where a panda's flags are in its data, and the one for sitting.
+const PANDA_FLAGS: u8 = 23;
+const PANDA_SITS: u8 = 8;
+
 /// What a mannequin keeps in mind of itself.
 #[derive(Default, Clone, Copy)]
 struct Mannequin {
@@ -2638,6 +2642,13 @@ pub struct Turn {
     pub took: std::time::Duration,
     pub at: (i32, i32, i32),
     pub chunks_made: u32,
+    /// How many were read back from the disk in those turns, and how long that took.
+    pub read_back: (u32, std::time::Duration),
+    /// How long the turns of that tick waited for locks other threads held, the longest
+    /// such wait and what it was for; and how long they spent searching out paths.
+    pub waited: std::time::Duration,
+    pub longest_wait: (std::time::Duration, &'static str),
+    pub searching: std::time::Duration,
 }
 
 /// How long natural spawning may take a tick.
@@ -4059,7 +4070,7 @@ impl Mobs {
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
-        // A zombie villager hurt while hunting may call reinforcements (Hard only).
+        // A zombie hurt on Hard may call others of its kind, by its spawn_reinforcements odds.
         let mut reinforce: Option<((f64, f64, f64), Kind)> = None;
         let mut reward = 0;
         // What it had on it as it died.
@@ -4133,8 +4144,8 @@ impl Mobs {
         }
         m.health -= damage;
         gear::saved(shared, m, cause);
-        // On Hard, a hurt zombie that has a target may call reinforcements, by its
-        // spawn_reinforcements attribute (`Zombie.hurtServer`).
+        // On Hard, a hurt zombie with a target calls one more beside it (its
+        // spawn_reinforcements attribute, which the game sets to 0.1 on spawning).
         let odds = m.marks.reinforcements.unwrap_or(0.0).clamp(0.0, 1.0);
         if m.health > 0.0
             && matches!(m.kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite)
@@ -4311,13 +4322,10 @@ impl Mobs {
                 list.push(small);
             }
         }
-        // Reinforcements ring the wounded zombie villager, as in the game.
+        // One more of its kind, beside the one that called.
         if let Some((at, kind)) = reinforce {
-            for i in 0..4 {
-                let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 + 0.3;
-                let spot = (at.0 + angle.cos() * 1.5, at.1, at.2 + angle.sin() * 1.5);
-                list.push(make(shared, kind, spot, None, rng));
-            }
+            let spot = (at.0 + 0.7, at.1, at.2 + 0.7);
+            list.push(make(shared, kind, spot, None, rng));
         }
         drop(state);
         for deed in earned_kills {
@@ -4516,6 +4524,10 @@ impl Mobs {
         // (Whose turn takes longest is kept, for the warning when a tick runs late.)
         let mut worst_turn = Turn::default();
         let made_before = crate::world::made_on_this_thread();
+        let read_before = crate::world::read_on_this_thread();
+        // Whether the land round a chunk is in memory, asked once a tick for each chunk creatures stand in.
+        let mut settled: std::collections::HashMap<(i32, i32), bool> = std::collections::HashMap::new();
+        let _ = (crate::stats::take_waits(), crate::stats::take_searched());
         if ticks % 20 == 0 {
             let started = std::time::Instant::now();
             villages(shared, list, beds, ticks, rng);
@@ -4570,6 +4582,15 @@ impl Mobs {
                 let took = started.elapsed();
                 if took > worst_turn.took {
                     worst_turn = Turn { whose, took, at, ..worst_turn };
+                }
+            }
+            // A creature takes its turn only where the land round it is in memory, as the game
+            // only moves what is in loaded chunks: looking about would otherwise read chunks back
+            // from the disk in the middle of the tick. It waits the moment that takes.
+            if m.dead == 0 {
+                let chunk = (cell(m.pos.0) >> 4, cell(m.pos.2) >> 4);
+                if !*settled.entry(chunk).or_insert_with(|| shared.world.settled_round(chunk.0, chunk.1)) {
+                    continue;
                 }
             }
             if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && m.dead == 0 {
@@ -5655,6 +5676,12 @@ impl Mobs {
             }
         }
         worst_turn.chunks_made = crate::world::made_on_this_thread() - made_before;
+        let read_now = crate::world::read_on_this_thread();
+        worst_turn.read_back = (read_now.0 - read_before.0, read_now.1.saturating_sub(read_before.1));
+        let (waited, longest, which) = crate::stats::take_waits();
+        worst_turn.waited = waited;
+        worst_turn.longest_wait = (longest, which);
+        worst_turn.searching = crate::stats::take_searched();
         *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner()) = worst_turn;
         part("their turns");
         hive::tick(shared, list, ticks, rng);
@@ -6467,7 +6494,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
                 m.view.pose = Some((5, 100 + (rng.next() % 100) as u8));
                 m.target = None;
                 m.path.clear();
-                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(5)] }), cell(m.pos.0), cell(m.pos.2));
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(PANDA_FLAGS, PANDA_SITS)] }), cell(m.pos.0), cell(m.pos.2));
                 return;
             }
         } else if let Some((_, left)) = m.view.pose {
@@ -6476,7 +6503,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
                 return;
             }
             m.view.pose = None;
-            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(PANDA_FLAGS, 0)] }), cell(m.pos.0), cell(m.pos.2));
         }
     }
     let pos = m.pos;
@@ -9600,7 +9627,7 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
-    // Zombies of every kind call for help on Hard at the game's own odds.
+    // Zombies of every kind call for help on Hard, at the odds the game gives them.
     if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
         m.marks.reinforcements = Some(0.1);
     }
@@ -9791,16 +9818,21 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
 /// whether it may be moved (the game's own places and kinds of data).
 fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
     let mm = &m.view.mannequin;
-    let mut out = vec![
-        DataEntry::Int(16, mm.pose),
-        DataEntry::Byte(18, mm.hidden),
-        DataEntry::Bool(19, mm.immovable),
-    ];
+    // The game's places: 6 is every entity's pose, 16 the skin layers shown (a player's
+    // kind of data), and 18 and 19 the mannequin's own.
+    let pose = match mm.pose {
+        1 => 5, // crouching
+        2 => 3, // swimming
+        3 => 1, // gliding
+        4 => 2, // sleeping
+        _ => 0,
+    };
+    let mut out = vec![DataEntry::Pose(pose), DataEntry::Byte(16, !mm.hidden & 0x7f), DataEntry::Bool(18, mm.immovable)];
     if mm.description {
         let mut text = Vec::new();
         titan_protocol::WriteExt::write_u8(&mut text, 1); // present
         titan_protocol::text::write_component_nbt(&mut text, "NPC", None);
-        out.push(DataEntry::Raw(17, 6, text));
+        out.push(DataEntry::Raw(19, 6, text));
     }
     out
 }

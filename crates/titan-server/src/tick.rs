@@ -33,6 +33,7 @@ impl Ticker {
         let (over, halted) = tokio::sync::oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("tick".to_owned()).spawn(move || {
+            crate::stats::tick_thread();
             runtime.block_on(async {
                 tokio::select! {
                     biased;
@@ -72,7 +73,11 @@ async fn run(shared: Arc<Shared>) {
                 loop {
                     tokio::select! {
                         () = shared.players.wait_for_players() => break,
-                        _ = idle.tick() => shared.plugins.deliver_network(&shared),
+                        _ = idle.tick() => {
+                            shared.plugins.deliver_network(&shared);
+                            // (Java plugins' tasks run on, as they would on the game's own server.)
+                            crate::java::tick();
+                        }
                     }
                 }
             } else {
@@ -156,7 +161,7 @@ async fn run(shared: Arc<Shared>) {
                 let (within, within_took) = shared.mobs.slowest_part();
                 let turn = shared.mobs.slowest_turn();
                 // (Short, so the whole of it fits a narrow window.)
-                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}", turn.whose, turn.at, turn.took, turn.chunks_made);
+                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}, read back {} in {:.0?}; waited {:.0?} (longest {:.0?} for {}); paths {:.0?}", turn.whose, turn.at, turn.took, turn.chunks_made, turn.read_back.0, turn.read_back.1, turn.waited, turn.longest_wait.0, if turn.longest_wait.1.is_empty() { "nothing" } else { turn.longest_wait.1 }, turn.searching);
             } else {
                 warn!(?took, slowest, ?part, "tick took longer than its budget");
             }

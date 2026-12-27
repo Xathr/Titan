@@ -249,7 +249,15 @@ impl Redstone {
         } else {
             11
         };
-        vibration(&View::new(shared), (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), frequency);
+        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return;
+        }
+        // (Not the redstone working itself, nor the land growing: only what is built or broken.)
+        let view = View::new(shared);
+        if !matches!(view.role(pos), Role::None | Role::Conductor) || crate::world::growing() {
+            return;
+        }
+        vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), frequency);
     }
 
     fn role_table(&self, shared: &Shared) -> &[Role] {

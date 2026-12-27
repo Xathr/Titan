@@ -178,6 +178,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         acknowledge(shared, slot, action.sequence);
         return;
     }
+    // A Java plugin may have the first hit of a block for itself (a wand's click, say), and the block is then left alone.
+    if action.action == BlockAction::StartDestroy && mode != 3 && slot.reaches(pos) && crate::java::hit(slot.name(), pos) {
+        resync(shared, slot, pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
+    }
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);

@@ -155,6 +155,81 @@ pub fn tune_allocator() {
     }
 }
 
+thread_local! {
+    /// How long this thread has waited for locks another held (nanoseconds), and the longest
+    /// such wait with what it was for; and how long it has spent searching out paths.
+    static WAITED: std::cell::Cell<(u64, u64, &'static str)> = const { std::cell::Cell::new((0, 0, "")) };
+    static SEARCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn waited(what: &'static str, since: Instant) {
+    let took = since.elapsed().as_nanos() as u64;
+    WAITED.with(|w| {
+        let (all, worst, which) = w.get();
+        w.set(if took > worst { (all + took, took, what) } else { (all + took, worst, which) });
+    });
+}
+
+/// Takes a lock, keeping count of the time spent waiting when another thread holds it (a
+/// lock that is free costs nothing more). The tick says so when it runs late.
+pub fn locked<'a, T>(what: &'static str, lock: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
+    match lock.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let since = Instant::now();
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            waited(what, since);
+            guard
+        }
+    }
+}
+
+/// [`locked`] for reading what many may read at once.
+pub fn read_locked<'a, T>(what: &'static str, lock: &'a std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'a, T> {
+    match lock.try_read() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let since = Instant::now();
+            let guard = lock.read().unwrap_or_else(|e| e.into_inner());
+            waited(what, since);
+            guard
+        }
+    }
+}
+
+/// [`locked`] for changing what many may read.
+pub fn write_locked<'a, T>(what: &'static str, lock: &'a std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'a, T> {
+    match lock.try_write() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let since = Instant::now();
+            let guard = lock.write().unwrap_or_else(|e| e.into_inner());
+            waited(what, since);
+            guard
+        }
+    }
+}
+
+/// What this thread has waited for locks since it was last asked: in all, and the longest
+/// wait with what it was for.
+pub fn take_waits() -> (Duration, Duration, &'static str) {
+    let (all, worst, which) = WAITED.with(|w| w.replace((0, 0, "")));
+    (Duration::from_nanos(all), Duration::from_nanos(worst), which)
+}
+
+/// Counts time this thread spent searching out a path.
+pub fn searched(since: Instant) {
+    SEARCHED.with(|s| s.set(s.get() + since.elapsed().as_nanos() as u64));
+}
+
+/// How long this thread has searched out paths since it was last asked.
+pub fn take_searched() -> Duration {
+    Duration::from_nanos(SEARCHED.with(|s| s.replace(0)))
+}
+
 /// Lowers the priority of the calling thread, for background work (making
 /// chunks, saving, working out light): on a machine with few cores it then
 /// gives way to the tick, which would otherwise wait its turn and run late.
@@ -181,6 +256,28 @@ pub fn background_thread() {
         // that needs no closing; -1 is THREAD_PRIORITY_BELOW_NORMAL.
         unsafe {
             SetThreadPriority(GetCurrentThread(), -1);
+        }
+    }
+}
+
+/// Raises the priority of the calling thread: for the tick, which needs a few milliseconds
+/// in every fifty and must not wait its turn for them. On a computer that also runs the game
+/// (which uses every core, and as the window in front is given longer turns), a tick thread
+/// of ordinary priority is kept waiting a whole turn now and then: a tick fifty milliseconds
+/// late with nothing in it slow. Only Windows is asked; elsewhere it takes rights a server
+/// is not run with.
+pub fn tick_thread() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // SAFETY: `GetCurrentThread` returns a pseudo-handle for the calling thread
+        // that needs no closing; 2 is THREAD_PRIORITY_HIGHEST.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), 2);
         }
     }
 }
@@ -217,8 +314,18 @@ pub fn heap() -> Option<(u64, u64)> {
     }
 }
 
+/// [`give_back_memory`] for while players are in the world. On Windows it does nothing:
+/// compacting the heap there keeps every other thread waiting for memory until it is
+/// done, and emptying the working set has the next tick fault all its memory back in,
+/// either of which is a tick run late. There the memory goes back once nobody is online.
+pub fn give_back_memory_while_playing() {
+    #[cfg(not(windows))]
+    give_back_memory();
+}
+
 /// Hands memory the server has freed back to the operating system: on Linux with glibc and
-/// on Windows, which both keep freed memory otherwise.
+/// on Windows, which both keep freed memory otherwise. For when nobody is in the world
+/// (see [`give_back_memory_while_playing`]).
 pub fn give_back_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

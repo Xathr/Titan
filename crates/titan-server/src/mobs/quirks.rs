@@ -61,9 +61,9 @@ const UNROLLING: u8 = 3;
 
 /// The entity data of an armadillo's state and a shulker's side, and the numbers of their
 /// kinds of data among the game's.
-const ARMADILLO_STATE: (u8, i32) = (17, 36);
+const ARMADILLO_STATE: (u8, i32) = (18, 36);
 const SHULKER_FACE: (u8, i32) = (16, 12);
-const GOAT_LEFT_HORN: u8 = 18;
+const GOAT_LEFT_HORN: u8 = 19;
 /// Where an axolotl's entity data says it is playing dead (after its colour).
 const AXOLOTL_LIMP: u8 = 19;
 
@@ -322,7 +322,8 @@ fn goat(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], t
     // A goat jumps high now and then, clearing a wall of three blocks.
     if m.on_ground && m.view.quirk.ram.is_none() {
         if m.view.quirk.jump_in == 0 {
-            m.view.quirk.jump_in = 20 + (rng.next() % 81) as u32;
+            // (Every thirty seconds to a minute, as the game's `TIME_BETWEEN_LONG_JUMPS`.)
+            m.view.quirk.jump_in = 600 + (rng.next() % 601) as u32;
         }
         m.view.quirk.jump_in -= 1;
         if m.view.quirk.jump_in == 0 {
@@ -791,6 +792,28 @@ mod tests {
             told |= message.frame.windows(want.len()).any(|w| w == &want[..]);
         }
         assert!(told, "the burning flag goes out set");
+    }
+
+    /// A mannequin's and a sitting panda's data, for the game's own code to read back (by
+    /// hand): `TITAN_DATA_OUT=<file>`.
+    #[test]
+    fn a_mannequins_data_is_written_for_the_game_to_read() {
+        let shared = world();
+        shared.mobs.summon(&shared, "mannequin", (12.5, -60.0, 14.5));
+        let mut state = shared.mobs.state();
+        let m = state.list.iter_mut().find(|m| m.kind == Kind::Mannequin).expect("it is there");
+        m.view.mannequin = super::super::Mannequin { pose: 1, hidden: 0b100_0001, description: true, immovable: true };
+        let entries = super::super::mannequin_data(m);
+        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)));
+        if let Ok(path) = std::env::var("TITAN_DATA_OUT") {
+            let mut text = String::new();
+            for packet in [SetEntityData { entity_id: m.id, entries }, SetEntityData { entity_id: 9, entries: vec![DataEntry::Byte(super::super::PANDA_FLAGS, super::super::PANDA_SITS)] }] {
+                let mut out = Vec::new();
+                titan_protocol::Encode::encode(&packet, &mut out);
+                text += &(out.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n");
+            }
+            std::fs::write(path, text).unwrap();
+        }
     }
 
     #[test]

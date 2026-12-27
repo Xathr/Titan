@@ -300,7 +300,7 @@ where
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
     let op_level = crate::access::op_level(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level) })?;
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level, name) })?;
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 24 + op_level })?;
     encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
@@ -1510,7 +1510,19 @@ where
                         let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
                         // (Only for commands they may use: the rest tell them nothing.)
                         let first = asked.typed.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first);
+                        // A Java plugin's command is completed by the plugin, which knows what it takes
+                        // (and what whoever asks may see of it).
+                        let line = asked.typed.strip_prefix('/').unwrap_or(&asked.typed);
+                        if line.contains(' ') && crate::java::owns(line.split(' ').next().unwrap_or("")) {
+                            let mut fit = tokio::task::block_in_place(|| crate::java::complete(name, line));
+                            fit.truncate(200);
+                            if !fit.is_empty() {
+                                let partial = line.rsplit(' ').next().unwrap_or("").len();
+                                write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: (asked.typed.len() - partial) as i32, length: partial as i32, fit }).await?;
+                            }
+                            continue;
+                        }
+                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first) || crate::java::permitted(name, &format!("minecraft.command.{first}"));
                         if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
                             write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
                         }
@@ -1672,7 +1684,9 @@ where
                             }
                         };
                         let text = clean_chat(&chat.message);
-                        if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
+                        // (A Java plugin may stop what was said, or change it.)
+                        let heard = if text.is_empty() || shared.plugins.on_chat(&shared, name, &text) { None } else { crate::java::chat(name, &text) };
+                        if let Some(text) = heard.map(|said| clean_chat(&said)).filter(|said| !said.is_empty()) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             // A player on a team speaks under the team's colour, prefix and suffix.
                             let team = shared.scoreboard.team_of(name);
@@ -1709,10 +1723,7 @@ where
                             let lines = commands::run(&format!("gamemode {mode}"), &ctx);
                             let mut out = Vec::new();
                             for line in lines {
-                                match line.strip_prefix("! ") {
-                                    Some(error) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
-                                    None => encode_typed(&mut out, &SystemChat::styled(line))?,
-                                }
+                                encode_typed(&mut out, &SystemChat::styled(commands::shown(&line, shared.config.command_symbols)))?;
                             }
                             w.write_all(&out).await.map_err(ProtocolError::from)?;
                         }
@@ -1799,11 +1810,7 @@ where
                         let lines = commands::tell_admins(&shared, name, &command.command, lines);
                         let mut out = Vec::new();
                         for line in lines {
-                            match (line.strip_prefix("# "), line.strip_prefix("! ")) {
-                                (Some(heading), _) => encode_typed(&mut out, &SystemChat::styled(format!("§6{heading}")))?,
-                                (_, Some(error)) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
-                                _ => encode_typed(&mut out, &SystemChat::styled(line))?,
-                            }
+                            encode_typed(&mut out, &SystemChat::styled(commands::shown(&line, shared.config.command_symbols)))?;
                         }
                         w.write_all(&out).await.map_err(ProtocolError::from)?;
                     }
@@ -2904,9 +2911,8 @@ fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>
     death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
 }
 
-/// The name of the weapon a player holds, for a death message: a custom name
-/// where it has one ("Killed by Steve with 'Excalibur'"), otherwise the game's
-/// own translation key for the item.
+/// The name of the weapon a player holds, for a death message, where it was given one
+/// ("slain by Steve using Excalibur"); a weapon with no name of its own is not told of.
 fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::text::TextPart> {
     use titan_protocol::text::TextPart;
     let uuid = killer.and_then(|id| shared.players.uuid_of_entity(id))?;
@@ -2917,11 +2923,8 @@ fn weapon_name(shared: &Shared, killer: Option<i32>) -> Option<titan_protocol::t
         return None;
     }
     let named = crate::components::to_nbt(&stack.data).into_iter().find_map(|(kind, value)| (kind.trim_start_matches("minecraft:") == "custom_name").then_some(value).and_then(|v| v.as_str().map(str::to_owned)));
-    if let Some(name) = named {
-        return Some(TextPart::Plain(name));
-    }
-    let name = crate::drops::item_name(stack.item)?;
-    Some(TextPart::Key(format!("item.minecraft.{name}")))
+    // (Only a weapon somebody named is told of, as in the game: `DamageSource.getLocalizedDeathMessage`.)
+    named.map(TextPart::Plain)
 }
 
 /// The same for a player, with what led up to it: whoever hurt them shortly before (`foe`:

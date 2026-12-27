@@ -21,6 +21,8 @@ enum What {
     Functions,
     Tests,
     Dialogs,
+    /// A plugin that has added commands.
+    Plugins,
     /// Somebody by name, or one of the selectors.
     Who,
     Words(&'static [&'static str]),
@@ -83,6 +85,7 @@ fn expects(shared: &Shared, words: &[&str]) -> What {
         ("data", 2) => What::Words(&["block", "entity", "storage"]),
         ("data", 3) if said(2) == "entity" => What::Who,
         ("title", 2) => What::Words(&["title", "subtitle", "actionbar", "clear", "reset", "times"]),
+        ("help" | "?" | "plugins" | "pl", 1) => What::Plugins,
         ("ban-ip", 1) => What::Who,
         ("dialog", 1) => What::Words(&["show", "clear"]),
         ("dialog", 2) => What::Who,
@@ -101,6 +104,7 @@ fn names(shared: &Arc<Shared>, what: &What) -> Vec<String> {
         What::Effects => own(&crate::effects::EFFECTS),
         What::Enchantments => crate::config_data::registry_names("enchantment").to_vec(),
         What::Dialogs => crate::config_data::registry_names("dialog").to_vec(),
+        What::Plugins => shared.plugins.commands().into_iter().map(|c| c.owner).filter(|o| !o.is_empty()).collect(),
         What::Biomes => crate::config_data::registry_names("worldgen/biome").to_vec(),
         What::Rules => crate::gamerules::RULES.iter().map(|r| r.0.to_owned()).collect(),
         What::Particles => own(&crate::particles::NAMES),
@@ -183,7 +187,7 @@ mod wire {
         for (signed, level) in [(false, 4), (false, 0)] {
             let _ = signed;
             let mut out = Vec::new();
-            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level) }, &mut out);
+            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level, "") }, &mut out);
             assert!(out.len() > 200);
             // Nothing in it is written as the text older games used.
             assert!(!out.windows(10).any(|w| w == b"ask_server"), "suggestions are named by number");
@@ -206,6 +210,7 @@ mod wire {
             text += &hex("particles", body(&|o| p::LevelParticles { particle: 0, options: Vec::new(), pos: (1.0, 2.0, 3.0), spread: (0.1, 0.2, 0.3), speed: 0.5, count: 7, important: true }.encode(o)));
             text += &hex("event", body(&|o| p::EntityEvent { entity_id: 300, event: 3 }.encode(o)));
             text += &hex("payload", body(&|o| p::PluginMessage { channel: "titan:test".into(), data: vec![1, 2, 3] }.encode(o)));
+            text += &hex("latency", body(&|o| p::PlayerLatency { players: vec![(uuid::Uuid::from_u128(7), 202)] }.encode(o)));
             text += &hex("transfer", body(&|o| p::Transfer { host: "play.example.com".into(), port: 25566 }.encode(o)));
             text += &hex("dialog", body(&|o| p::ShowDialog { known: Some(2), written: Vec::new() }.encode(o)));
             text += &hex("pack", body(&|o| c::ResourcePackPush { id: 0x1234_5678_9abc_def0_1234_5678_9abc_def0, url: "https://example.com/p.zip".into(), hash: "a".repeat(40), required: true, prompt: Some("\u{a7}aPlease".into()) }.encode(o)));

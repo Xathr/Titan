@@ -674,7 +674,7 @@ impl Players {
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
         // A panic elsewhere must not take the whole player list down with it.
-        self.inner.members.lock().unwrap_or_else(|e| e.into_inner())
+        crate::stats::locked("the players", &self.inner.members)
     }
 
     /// Players in the world, as shown in the server list.
@@ -1354,6 +1354,13 @@ impl Players {
         }
     }
 
+    /// Gives a player food from elsewhere (their connection takes it in).
+    pub fn feed(&self, uuid: Uuid, nutrition: i32, saturation: f32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
+        }
+    }
+
     /// Sets a player burning for `seconds`.
     pub fn ignite(&self, uuid: Uuid, seconds: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1754,11 +1761,18 @@ impl PlayerSlot<'_> {
         }
     }
 
-    /// Records how long the last keep-alive took to answer.
+    /// Takes in how long the last keep-alive took to answer, evened out against those before
+    /// it as the game does (three parts old to one part new), and tells everyone's player
+    /// list, which draws it as bars.
     pub fn set_latency(&self, milliseconds: u32) {
-        if let Some(member) = self.players.members().get_mut(&self.uuid) {
-            member.latency = Some(milliseconds);
-        }
+        let now = {
+            let mut members = self.players.members();
+            let Some(member) = members.get_mut(&self.uuid) else { return };
+            let now = member.latency.map_or(milliseconds, |before| (before * 3 + milliseconds) / 4);
+            member.latency = Some(now);
+            now
+        };
+        self.players.broadcast_everywhere(frame(&titan_protocol::packets::play::PlayerLatency { players: vec![(self.uuid, now as i32)] }));
     }
 
     pub fn latency(&self) -> Option<u32> {
