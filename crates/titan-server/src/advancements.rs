@@ -910,6 +910,11 @@ mod tests {
         // Walking quietly near a listening sculk sensor or warden.
         adv.trigger(p, "avoid_vibration", &Event::default());
         assert!(has(&adv, "adventure/avoid_vibration"));
+        // A player picking up what an allay threw them.
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_item_to_player"));
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), entity: Some("allay"), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_item_to_player"));
         // An allay bringing cake to a note block.
         adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("bread"), block: Some((&blocks, on("note_block"))), ..Default::default() });
         assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));

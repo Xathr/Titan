@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Items an allay throws are marked as thrown by an allay.** Picking one up now reports `thrown_item_picked_up_by_player` with the `allay` entity type, so `husbandry/allay_deliver_item_to_player` is met (its criterion now only asks for an allay).
 - **Sneaking past a sculk sensor or warden earns Avoid Vibration.** A crouching player's steps are no longer sent to sculk sensors as vibrations, and a listening sensor or warden within range reports `avoid_vibration` for them, granting `adventure/avoid_vibration`.
 - **Allays report `allay_drop_item_on_block` when delivering to a note block.** Each item an allay throws toward its liked note block now fires the trigger for its owner with the item and note block, so delivering cake earns `husbandry/allay_deliver_cake_to_note_block`.
 - **Wind charges boost the `fall_after_explosion` trigger for Who Needs Rockets?** An explosion now remembers where it caught each player and what caused it; when they later start falling from at least as high, the game reports the vertical drop to `fall_after_explosion`. Its criterion asks for a `wind_charge` cause and seven blocks, granting `adventure/who_needs_rockets`.
