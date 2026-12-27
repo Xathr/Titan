@@ -3952,6 +3952,7 @@ impl Mobs {
             return false;
         }
         let was_baby = m.baby > 0;
+        let sniffer_baby = m.kind == Kind::Sniffer && was_baby;
         if m.baby > 0 {
             m.baby -= (m.baby / 10).max(1);
         } else if m.love == 0 && m.rest == 0 {
@@ -3961,7 +3962,7 @@ impl Mobs {
         } else {
             return false;
         }
-        if m.kind == Kind::Sniffer && was_baby {
+        if sniffer_baby {
             let item = crate::drops::item_named(food).and_then(crate::drops::item_name);
             self.did(Deed { who: player, trigger: "player_interacted_with_entity", creature: Some("sniffer"), variety: None, item, baby: true, passenger: None });
         }
