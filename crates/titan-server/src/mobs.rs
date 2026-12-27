@@ -2034,7 +2034,7 @@ struct Marks {
 }
 
 /// The switches: their names in a creature's NBT.
-const SWITCHES: [&str; 10] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited"];
+const SWITCHES: [&str; 11] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited", "IsScreamingGoat"];
 const NO_AI: u16 = 1;
 const SILENT: u16 = 2;
 const INVULNERABLE: u16 = 4;
@@ -2046,6 +2046,7 @@ const PICKS_UP: u16 = 128;
 /// A baby that a golden dandelion keeps one, and a creeper set alight.
 const AGE_LOCKED: u16 = 256;
 const LIT: u16 = 512;
+const SCREAMING: u16 = 1024;
 
 impl Marks {
     /// These, without the attributes that are only what its kind has.
@@ -3426,7 +3427,7 @@ impl Mobs {
         let (filled, sound) = match (m.kind, held) {
             (Kind::Cow, "bucket") => ("milk_bucket", "entity.cow.milk"),
             (Kind::Mooshroom, "bucket") => ("milk_bucket", "entity.cow.milk"),
-            (Kind::Goat, "bucket") => ("milk_bucket", "entity.goat.milk"),
+            (Kind::Goat, "bucket") => ("milk_bucket", if m.marks.has(SCREAMING) { "entity.goat.screaming.milk" } else { "entity.goat.milk" }),
             _ => return None,
         };
         if let Some(sound) = crate::sounds::id(sound) {
@@ -4137,6 +4138,8 @@ impl Mobs {
         // Kill triggers earned during the blow: the creature is still locked, so they are noted
         // here and awarded once it is let go.
         let mut earned_kills: Vec<Deed> = Vec::new();
+        // What a player's kill was done with, for `player_killed_entity` criteria.
+        let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4259,15 +4262,14 @@ impl Mobs {
             reward = m.kind.experience();
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
-            // Killed by a projectile or a spear: the weapon and what struck decide the trigger.
+            // Killed by a projectile: the weapon and what struck decide the trigger.
             if let Some((who, _)) = by {
                 let struck = w.direct.as_ref().map(|b| b.kind);
                 let weapon = w.weapon.and_then(|s| crate::drops::item_name(s.item));
+                let distance = shared.players.target_of(who).map(|p| (p.0 - died_at.0).hypot(p.2 - died_at.2));
+                killed_by = Some((who, m.kind.name(), struck, weapon, distance));
                 if struck == Some("arrow") || struck == Some("spectral_arrow") || struck == Some("trident") {
                     earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon });
-                }
-                if weapon.is_some_and(|n| n.ends_with("_spear")) {
-                    earned_kills.push(Deed { who, trigger: "spear_mobs", creature: Some(m.kind.name()), variety: None, item: weapon });
                 }
             }
             let had_chest = m.pack.is_some();
@@ -4383,6 +4385,10 @@ impl Mobs {
             list.push(make(shared, kind, spot, None, rng));
         }
         drop(state);
+        if let Some((who, victim, direct, item, distance)) = killed_by {
+            let dimension = crate::land::name_of(shared.dim).trim_start_matches("minecraft:");
+            crate::advancements::award(shared, who, "player_killed_entity", &crate::advancements::Event { entity: Some(victim), direct, item, amount: distance, dimension: Some(dimension), ..Default::default() });
+        }
         for deed in earned_kills {
             self.did(deed);
         }
@@ -5713,7 +5719,13 @@ impl Mobs {
             }
             if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
-                let ambient = if m.kind == Kind::Allay && m.held().is_some() { "entity.allay.ambient_with_item" } else { m.kind.ambient() };
+                let ambient = if m.kind == Kind::Allay && m.held().is_some() {
+                    "entity.allay.ambient_with_item"
+                } else if m.kind == Kind::Goat && m.marks.has(SCREAMING) {
+                    "entity.goat.screaming.ambient"
+                } else {
+                    m.kind.ambient()
+                };
                 if let Some(sound) = crate::sounds::id(ambient) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -5856,7 +5868,7 @@ impl Mobs {
                 }
             }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
-            let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
+            let base = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { "entity.goat.screaming" } else { m.kind.ambient().split(".ambient").next().unwrap_or_default() };
             if let Some(sound) = crate::sounds::id(&format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" })) {
                 let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                 shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -9637,12 +9649,21 @@ impl Mob {
             crate::effects::id::SLOWNESS => n * (1.0 - 0.15 * (f64::from(e.amplifier) + 1.0)).max(0.0),
             _ => n,
         });
-        (self.marks.speed.unwrap_or(self.kind.attr().speed) - freeze::drag(self)).max(0.0) * pace
+        // A lazy panda is half as fast as the rest (`Panda` gene: lazy, 0.07 against 0.15).
+        let kind_speed = if self.kind == Kind::Panda && panda_lazy(self) { self.kind.attr().speed * 0.5 } else { self.kind.attr().speed };
+        (self.marks.speed.unwrap_or(kind_speed) - freeze::drag(self)).max(0.0) * pace
     }
 
     /// The most health it can have.
     fn most_health(&self) -> f32 {
-        self.marks.most_health.map_or_else(|| self.kind.health(), |h| h as f32)
+        if let Some(h) = self.marks.most_health {
+            return h as f32;
+        }
+        // A weak panda has half the health of any other (`Panda` gene: weak).
+        if self.kind == Kind::Panda && panda_gene(self) {
+            return self.kind.health() * 0.5;
+        }
+        self.kind.health()
     }
 
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
@@ -9661,6 +9682,26 @@ const SLOT_NAMES: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "
 
 /// A panda's genes, as the game names them in order.
 const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"];
+
+/// Whether a panda's visible gene is `gene` (its main gene if dominant, else its hidden one).
+fn panda_has(m: &Mob, gene: i32) -> bool {
+    let main = m.look & 0xFF;
+    let hidden = (m.look >> 8) & 0xFF;
+    // Weak and brown are recessive: only shown when both genes carry them.
+    if matches!(PANDA_GENES.get(gene as usize), Some(&"weak" | &"brown")) {
+        main == gene && hidden == gene
+    } else {
+        main == gene
+    }
+}
+
+fn panda_gene(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "weak").unwrap_or(5) as i32)
+}
+
+fn panda_lazy(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "lazy").unwrap_or(1) as i32)
+}
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
@@ -9688,6 +9729,10 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    // One goat in fifty screams (the game's `Goat` picks IsScreamingGoat at 2%).
+    if kind == Kind::Goat && rng.next() % 50 == 0 {
+        m.marks.set |= SCREAMING;
+    }
     // Zombies of every kind call for help on Hard, at the odds the game gives them.
     if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
         m.marks.reinforcements = Some(0.1);

@@ -68,7 +68,9 @@ const GOAT_LEFT_HORN: u8 = 19;
 const AXOLOTL_LIMP: u8 = 19;
 
 fn says(shared: &Shared, m: &Mob, name: &str) {
-    if let Some(sound) = crate::sounds::id(name) {
+    // A screaming goat uses its screaming sounds for everything it says.
+    let scream = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { name.replacen("entity.goat.", "entity.goat.screaming.", 1) } else { name.to_owned() };
+    if let Some(sound) = crate::sounds::id(&scream) {
         shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
     }
 }

@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Crossbow, spear and deflected-projectile kills earn their advancements.** A crossbow bolt remembers the kinds it kills in one shot (Arbalistic) and counts its phantom and pillager victims (Two Birds, One Arrow; Who's the Pillager Now). Spears report `spear_mobs` when one attack catches five creatures. Player kills now report the direct projectile, weapon, distance and dimension, meeting Blowback, Return to Sender, What Goes Around Comes Around, Uneasy Alliance and Sniper Duel.
 - **A hundred-damage mace smash earns Overkill, over and over.** A `mace_smash` blow from a mace reports its damage to `player_hurt_entity`, and `adventure/overoverkill` asks for 100 or more.
 - **Spyglasses earn their three advancements.** Looking through a spyglass at a ghast, a parrot or the ender dragon fires `using_item` with the target's entity type, meeting `spyglass_at_ghast`, `spyglass_at_parrot` and `spyglass_at_dragon`.
 - **Trading at the build limit earns Trade at the World Height.** Villager trades now report the player's height to `villager_trade`, and its criterion asks for y 319 or higher, granting `adventure/trade_at_world_height`.
