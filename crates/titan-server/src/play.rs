@@ -3146,6 +3146,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
         }
     }
+    // (And a player who struck them is told what their absorption hearts took of the blow.)
+    if let Some(striker) = hit_by.and_then(|by| shared.players.uuid_of_entity(by)).filter(|_| soaked > 0.0) {
+        shared.statistics.add(striker, crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_DEALT_ABSORBED, (soaked * 10.0).round() as i32);
+    }
     let mut died = vitals.hurt(amount);
     // A totem in either hand saves them.
     if died {

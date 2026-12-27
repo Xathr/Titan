@@ -43,6 +43,9 @@ pub mod custom {
     pub const SWIM_ONE_CM: i32 = 20;
     pub const JUMP: i32 = 23;
     pub const DAMAGE_DEALT: i32 = 25;
+    /// What a player's blows lost to the absorption hearts of whoever they struck, and to a creature's Resistance.
+    pub const DAMAGE_DEALT_ABSORBED: i32 = 26;
+    pub const DAMAGE_DEALT_RESISTED: i32 = 27;
     /// What absorption hearts soaked up, and what the Resistance effect left off a hurt.
     pub const DAMAGE_ABSORBED: i32 = 30;
     pub const DAMAGE_RESISTED: i32 = 31;

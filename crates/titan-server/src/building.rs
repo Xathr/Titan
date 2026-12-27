@@ -184,6 +184,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         acknowledge(shared, slot, action.sequence);
         return;
     }
+    // Redstone ore glows at the first blow, not only once it is broken or stepped on (`RedStoneOreBlock.attack`).
+    if action.action == BlockAction::StartDestroy && mode != 3 && slot.reaches(pos) {
+        crate::redstone::lit_ore(shared, pos);
+    }
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);

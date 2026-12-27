@@ -73,6 +73,9 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
             // A page, a topic, a command or a plugin (whose names the server offers), and a page of that.
             "help" | "?" | "plugins" | "pl" => Spec::word(name, vec![Spec::arg("topic", ArgType::Word, vec![Spec::arg("page", ArgType::Integer, vec![])])]),
+            // `/list uuids`, and `/save-all flush` (Titan writes everything at once either way).
+            "list" => Spec::word(name, vec![simple("uuids")]),
+            "save-all" => Spec::word(name, vec![simple("flush")]),
             "gamemode" | "gm" => Spec::word_then(name, modes()),
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
             "time" => Spec::word_then(
@@ -624,7 +627,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Err(err) => vec![format!("! {err}")],
         },
         "list" => {
-            let names = ctx.players.names();
+            // `/list uuids` says each player's id after their name, as the game does.
+            let uuids = command.split_whitespace().nth(1).is_some_and(|w| w.eq_ignore_ascii_case("uuids"));
+            let names: Vec<String> = ctx.players.names().into_iter().map(|name| match ctx.players.uuid_of(&name).filter(|_| uuids) {
+                Some((uuid, _)) => format!("{name} ({uuid})"),
+                None => name,
+            }).collect();
             vec![format!(
                 "There are §a{}§r of a max of §a{}§r players online: §f{}",
                 names.len(),
@@ -1624,6 +1632,16 @@ mod tests {
         assert_eq!(shown("# Titan commands", false), "§6Titan commands");
         assert_eq!(shown("! No such player", false), "§cNo such player");
         assert_eq!(shown("Set the time to 1000", false), "Set the time to 1000");
+    }
+
+    #[test]
+    fn list_tells_ids_when_asked() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let ctx = Context { players: &shared.players, name: CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let (plain, with_ids) = (run("list", &ctx).join(" "), run("list uuids", &ctx).join(" "));
+        let (id, _) = shared.players.uuid_of("Near").unwrap();
+        assert!(plain.contains("Near") && !plain.contains(&id.to_string()), "{plain}");
+        assert!(with_ids.contains(&format!("Near ({id})")), "{with_ids}");
     }
 
     #[test]

@@ -103,7 +103,19 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
 /// to wander, graze or follow anyone meanwhile.
 pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, ticks: i64, rng: &mut Rng) -> bool {
     match m.kind {
-        Kind::Armadillo => armadillo(shared, m, bodies, targets, ticks),
+        Kind::Armadillo => {
+            // A grown one sheds a scute every five to ten minutes (`Armadillo.customServerAiStep`).
+            if m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+                if m.charge == 0 {
+                    m.charge = 6000 + (rng.next() % 6000) as u16;
+                }
+                m.charge -= 1;
+                if m.charge == 0 {
+                    super::touch::shed(shared, m);
+                }
+            }
+            armadillo(shared, m, bodies, targets, ticks)
+        }
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
@@ -722,6 +734,52 @@ mod tests {
         // Its owner slept somewhere else: nothing.
         shared.mobs.morning_gifts(&shared, &[(80, -60, 80)]);
         assert!(shared.drops.swept().is_empty());
+    }
+
+    #[test]
+    fn what_is_shorn_brushed_and_tilled_comes_from_the_games_tables() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let gives = |table: &str| -> Vec<(String, i32)> {
+            crate::script::loot::named(table, &crate::script::loot::Case::at(&shared, (0.5, -60.0, 0.5)))
+                .unwrap_or_else(|| panic!("no table {table}"))
+                .iter()
+                .map(|raw| (crate::container::item_of(raw).and_then(crate::drops::item_name).unwrap_or("?").to_owned(), crate::drops::count_of(raw) as i32))
+                .collect()
+        };
+        assert_eq!(gives("shearing/snow_golem"), [("carved_pumpkin".to_owned(), 1)]);
+        // (Five of them, one at a time, as the game drops them.)
+        assert_eq!(gives("shearing/mooshroom/red"), vec![("red_mushroom".to_owned(), 1); 5]);
+        // (Five of them, one at a time, as the game drops them.)
+        assert_eq!(gives("shearing/mooshroom/brown"), vec![("brown_mushroom".to_owned(), 1); 5]);
+        let bogged = gives("shearing/bogged");
+        assert!(bogged.iter().map(|s| s.1).sum::<i32>() == 2 && bogged.iter().all(|s| s.0.ends_with("_mushroom")), "{bogged:?}");
+        assert_eq!(gives("brush/armadillo"), [("armadillo_scute".to_owned(), 1)]);
+        assert_eq!(gives("gameplay/armadillo_shed"), [("armadillo_scute".to_owned(), 1)]);
+        assert_eq!(gives("till/rooted_dirt"), [("hanging_roots".to_owned(), 1)]);
+        assert_eq!(gives("charged_creeper/zombie"), [("zombie_head".to_owned(), 1)]);
+        assert_eq!(gives("charged_creeper/wither_skeleton"), [("wither_skeleton_skull".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn resistance_keeps_part_of_a_blow_off_a_creature() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        shared.mobs.summon(&shared, "cow", (30.5, -60.0, 30.5));
+        shared.mobs.summon(&shared, "cow", (34.5, -60.0, 30.5));
+        let cows: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Cow).map(|m| m.id).collect();
+        let (plain, hardy) = (cows[0], cows[1]);
+        // Resistance II: two fifths of a blow come to nothing.
+        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600 });
+        let who = Uuid::from_u128(77);
+        let health = |id| shared.mobs.with(id, |m| m.health).unwrap();
+        let (before_plain, before_hardy) = (health(plain), health(hardy));
+        assert!(shared.mobs.attack_with(&shared, (30.5, -60.0, 29.5), (who, 99), plain, 5.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!(shared.mobs.attack_with(&shared, (34.5, -60.0, 29.5), (who, 99), hardy, 5.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!((before_plain - health(plain) - 5.0).abs() < 1e-4);
+        assert!((before_hardy - health(hardy) - 3.0).abs() < 1e-4, "{}", before_hardy - health(hardy));
+        // Whoever struck is told what was kept off: two points, counted in tenths.
+        assert_eq!(shared.statistics.named(who, "minecraft.custom:minecraft.damage_dealt_resisted"), Some(20));
+        assert_eq!(crate::statistics::custom_id("damage_dealt_absorbed"), Some(crate::statistics::custom::DAMAGE_DEALT_ABSORBED));
+        assert_eq!(crate::statistics::custom_id("damage_dealt_resisted"), Some(crate::statistics::custom::DAMAGE_DEALT_RESISTED));
     }
 
     #[test]

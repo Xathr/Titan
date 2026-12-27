@@ -3455,8 +3455,12 @@ impl Mobs {
             }
             crate::particles::show(shared, "explosion", (was.pos.0, was.pos.1 + 0.7, was.pos.2), (0.0, 0.0, 0.0), 0.0, 1);
             drop(state);
-            if let Some(mushroom) = crate::drops::item_named(if was.look == 1 { "brown_mushroom" } else { "red_mushroom" }) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), (was.pos.0, was.pos.1 + 1.0, was.pos.2), crate::drops::stack_of(mushroom, 5));
+            // Five mushrooms of its colour, by the game's table for it (a data pack may say otherwise).
+            let colour = if was.look == 1 { "brown" } else { "red" };
+            let shorn = crate::script::loot::named(&format!("shearing/mooshroom/{colour}"), &crate::script::loot::Case::at(shared, was.pos))
+                .unwrap_or_else(|| crate::drops::item_named(&format!("{colour}_mushroom")).map(|mushroom| crate::drops::stack_of(mushroom, 5)).into_iter().collect());
+            for stack in shorn {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (was.pos.0, was.pos.1 + 1.0, was.pos.2), stack);
             }
             return true;
         }
@@ -4212,6 +4216,16 @@ impl Mobs {
         let dealt = if full { damage } else { damage - m.view.last_blow };
         m.view.last_blow = damage;
         let damage = if armor > 0.0 { dealt * (1.0 - pierced.unwrap_or_else(|| crate::combat::armour_keeps(dealt, armor, toughness))) } else { dealt };
+        // The Resistance effect takes a fifth off for each of its levels, before what it wears
+        // is asked (`getDamageAfterMagicAbsorb`); a player who struck is told how much it kept off.
+        let unsoftened = damage;
+        let damage = match m.view.under.iter().find(|e| e.id == crate::effects::id::RESISTANCE).filter(|_| !crate::powers::harm_is(shared, cause, "bypasses_resistance")) {
+            Some(resistance) => damage * (1.0 - 0.2 * f32::from(resistance.amplifier.saturating_add(1))).max(0.0),
+            None => damage,
+        };
+        if let Some(by) = by.filter(|_| unsoftened > damage) {
+            shared.statistics.add(by.0, crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_DEALT_RESISTED, ((unsoftened - damage) * 10.0).round() as i32);
+        }
         let damage = quirks::softened(m, damage * (1.0 - guarded));
         // A wolf's armour takes all of it for as long as it lasts.
         let wolf_guard = m.gear.iter().position(|g| m.kind == Kind::Wolf && g.0 == BODY_SLOT).filter(|_| dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor"));
@@ -6102,9 +6116,13 @@ impl Mobs {
             crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster);
             // The first of them it killed leaves its head (one head a creeper, as in the game).
             let fell = heads.iter().find(|(id, ..)| self.state().list.iter().all(|m| m.id != *id || m.dead > 0));
-            if let Some((_, head, pos)) = fell {
-                if let Some(item) = crate::drops::item_named(head) {
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), (pos.0, pos.1 + 0.5, pos.2), crate::drops::stack_of(item, 1));
+            if let Some((id, head, pos)) = fell {
+                // (By the game's table for a charged creeper's kill of that kind; its head, if the table is not to be had.)
+                let kind = self.state().list.iter().find(|m| m.id == *id).map_or("", |m| m.kind.name());
+                let left = crate::script::loot::named(&format!("charged_creeper/{kind}"), &crate::script::loot::Case::at(shared, *pos))
+                    .unwrap_or_else(|| crate::drops::item_named(head).map(|item| crate::drops::stack_of(item, 1)).into_iter().collect());
+                for stack in left {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), (pos.0, pos.1 + 0.5, pos.2), stack);
                 }
             }
         }
