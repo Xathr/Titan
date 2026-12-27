@@ -193,6 +193,11 @@ pub struct Redstone {
     walkers: Mutex<Vec<(f64, f64, f64)>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
+    /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
+    /// more than eight times in sixty ticks burns out for six seconds (`RedstoneTorch`).
+    toggles: Mutex<HashMap<Pos, Vec<i64>>>,
+    /// Torches that burned out: when they may light again.
+    burned: Mutex<HashMap<Pos, i64>>,
 }
 
 impl Redstone {
@@ -590,9 +595,11 @@ fn update(v: &View<'_>, p: Pos) {
             v.set(p, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])]);
         }
         Role::Torch | Role::WallTorch => {
+            // A burned-out torch stays dark, whatever its signal, until its time is up.
+            let dark = shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner()).get(&p).is_some_and(|until| *until > shared.world_ticks());
             let Some(at) = v.attached(p) else { return };
             let off = v.power_from(p, at, true) > 0;
-            if off == v.is(p, "lit", "true") {
+            if !dark && off == v.is(p, "lit", "true") {
                 shared.schedule(2, p);
             }
         }
@@ -886,10 +893,48 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
         v.set(p, &[("lit", "false")]);
         return true;
     }
+    // A torch that has burned out lies dark until its time is up.
+    let now = shared.world_ticks();
+    let dark_until = {
+        let mut burned = shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner());
+        match burned.get(&p).copied() {
+            Some(until) if until > now => Some(until),
+            Some(_) => {
+                burned.remove(&p);
+                shared.redstone.toggles.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+                None
+            }
+            None => None,
+        }
+    };
+    if let Some(until) = dark_until {
+        v.set(p, &[("lit", "false")]);
+        shared.schedule(until - now, p);
+        return true;
+    }
     match v.role(p) {
         Role::Torch | Role::WallTorch => {
             if let Some(at) = v.attached(p) {
                 let lit = v.power_from(p, at, true) == 0;
+                // More than eight toggles within sixty ticks burns the torch out for six seconds
+                // (`RedstoneTorch`): it goes dark and stays so until its time is up.
+                let toggled = lit != v.is(p, "lit", "true");
+                let mut toggles = shared.redstone.toggles.lock().unwrap_or_else(|e| e.into_inner());
+                let list = toggles.entry(p).or_default();
+                list.retain(|t| now - *t < 60);
+                if toggled {
+                    list.push(now);
+                }
+                if list.len() > 8 {
+                    list.clear();
+                    drop(toggles);
+                    let until = now + 160;
+                    shared.redstone.burned.lock().unwrap_or_else(|e| e.into_inner()).insert(p, until);
+                    v.set(p, &[("lit", "false")]);
+                    shared.schedule(until - now, p);
+                    return true;
+                }
+                drop(toggles);
                 v.set(p, &[("lit", if lit { "true" } else { "false" })]);
             }
         }
@@ -1603,6 +1648,20 @@ mod tests {
         let shaped = placed(&shared, (0, Y, 1), wire);
         let text = shared.world.blocks().describe(shaped);
         assert!(text.contains("north=side") && !text.contains("east=side"), "took its shape from the wire beside it: {text}");
+    }
+
+    #[test]
+    fn a_torch_toggled_too_often_burns_out_for_a_while() {
+        let shared = flat();
+        // A torch on a block, and a redstone block beside it flicked to stone and back.
+        put(&shared, (0, Y, 0), "stone");
+        put(&shared, (0, Y + 1, 0), "redstone_torch[lit=true]");
+        for i in 0..6 {
+            put(&shared, (1, Y, 0), if i % 2 == 0 { "redstone_block" } else { "stone" });
+            run(&shared, 4);
+        }
+        // After more than eight toggles in a minute it is dark, and stays so.
+        assert!(name(&shared, (0, Y + 1, 0)).contains("lit=false"), "{}", name(&shared, (0, Y + 1, 0)));
     }
 
     #[test]
