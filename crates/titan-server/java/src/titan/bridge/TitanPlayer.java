@@ -21,7 +21,8 @@ public final class TitanPlayer {
     TitanPlayer(String name, UUID uuid) {
         this.name = name;
         this.uuid = uuid;
-        this.api = Stub.of(Player.class, this);
+        // Titan's own word on permissions, until a plugin (LuckPerms, say) puts its own in its place.
+        this.api = Subclass.player(this, new org.bukkit.permissions.PermissibleBase(new Operator()));
     }
 
     static String plain(Component text) {
@@ -60,10 +61,35 @@ public final class TitanPlayer {
 
     public boolean isOp() { return Host.backend.isOp(name); }
     // Until Titan has permissions of its own, plugins' own defaults decide: see Host.allowed.
-    public boolean hasPermission(String permission) { return Host.allowed(permission, isOp()); }
-    public boolean hasPermission(org.bukkit.permissions.Permission permission) { return permission.getDefault().getValue(isOp()); }
-    public boolean isPermissionSet(String permission) { return false; }
-    public boolean isPermissionSet(org.bukkit.permissions.Permission permission) { return false; }
+    public boolean hasPermission(String permission) {
+        org.bukkit.permissions.PermissibleBase perm = Subclass.perm(api);
+        // A plugin's own answer if one has taken permissions over, or something was set on this player; else the defaults.
+        return perm.getClass() != org.bukkit.permissions.PermissibleBase.class || perm.isPermissionSet(permission) ? perm.hasPermission(permission) : Host.allowed(permission, isOp());
+    }
+
+    public boolean hasPermission(org.bukkit.permissions.Permission permission) {
+        org.bukkit.permissions.PermissibleBase perm = Subclass.perm(api);
+        return perm.getClass() != org.bukkit.permissions.PermissibleBase.class || perm.isPermissionSet(permission) ? perm.hasPermission(permission) : permission.getDefault().getValue(isOp());
+    }
+
+    public boolean isPermissionSet(String permission) { return Subclass.perm(api).isPermissionSet(permission); }
+    public boolean isPermissionSet(org.bukkit.permissions.Permission permission) { return Subclass.perm(api).isPermissionSet(permission); }
+    public org.bukkit.permissions.PermissionAttachment addAttachment(org.bukkit.plugin.Plugin plugin) { return Subclass.perm(api).addAttachment(plugin); }
+    public org.bukkit.permissions.PermissionAttachment addAttachment(org.bukkit.plugin.Plugin plugin, int ticks) { return Subclass.perm(api).addAttachment(plugin, ticks); }
+    public org.bukkit.permissions.PermissionAttachment addAttachment(org.bukkit.plugin.Plugin plugin, String name, boolean value) { return Subclass.perm(api).addAttachment(plugin, name, value); }
+    public org.bukkit.permissions.PermissionAttachment addAttachment(org.bukkit.plugin.Plugin plugin, String name, boolean value, int ticks) { return Subclass.perm(api).addAttachment(plugin, name, value, ticks); }
+    public void removeAttachment(org.bukkit.permissions.PermissionAttachment attachment) { Subclass.perm(api).removeAttachment(attachment); }
+    public void recalculatePermissions() { Subclass.perm(api).recalculatePermissions(); }
+    public java.util.Set<org.bukkit.permissions.PermissionAttachmentInfo> getEffectivePermissions() { return Subclass.perm(api).getEffectivePermissions(); }
+
+    /** Whether the player is an operator, for what decides permissions to ask. */
+    private final class Operator implements org.bukkit.permissions.ServerOperator {
+        @Override public boolean isOp() { return TitanPlayer.this.isOp(); }
+        @Override public void setOp(boolean op) { }
+    }
+
+    /** The list of commands the player's game holds is Titan's to send. */
+    public void updateCommands() { }
 
     public boolean performCommand(String line) {
         Host.backend.commandAs(name, line);

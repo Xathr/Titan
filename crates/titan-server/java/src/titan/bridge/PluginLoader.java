@@ -79,6 +79,12 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
                 throw new ClassNotFoundException(name, e);
             }
         }
+        if (name.startsWith("org.bukkit.craftbukkit.entity.")) {
+            Class<?> made = Subclass.craft(name);
+            if (made != null) {
+                return made;
+            }
+        }
         return super.findClass(name);
     }
 

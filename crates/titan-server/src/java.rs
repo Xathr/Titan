@@ -330,6 +330,20 @@ pub fn chat(name: &str, said: &str) -> Option<String> {
 
 /// A command somebody typed (no slash; an empty name is the console). True if a Java
 /// plugin took it or stopped it, so that the server is to do nothing more with it.
+/// Whether a plugin that manages permissions (LuckPerms, say) gives a player a permission.
+/// False when no plugin has a say: Titan's own rules then stand.
+pub fn permitted(name: &str, permission: &str) -> bool {
+    if !running() {
+        return false;
+    }
+    let Some(id) = uuid_of(name) else { return false };
+    with(|env, host| {
+        let (id, permission) = (text(env, &id.to_string())?, text(env, permission)?);
+        env.call_static_method(host, "permitted", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&id), JValue::Object(&permission)])?.z()
+    })
+    .unwrap_or(false)
+}
+
 pub fn command(name: &str, line: &str) -> bool {
     if !running() {
         return false;

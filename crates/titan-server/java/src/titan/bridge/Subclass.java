@@ -119,6 +119,65 @@ public final class Subclass {
      * one that is whole already (`whole`), with every method that can be taken over, since what
      * the class does itself is ask a server that is not there.
      */
+    private static final String HUMAN = "org.bukkit.craftbukkit.entity.CraftHumanEntity";
+    private static final Definer PLAYERS = new Definer();
+    private static Class<?> playerClass;
+    private static java.lang.reflect.Field permField;
+
+    /**
+     * A player, as plugins that manage permissions expect to find one: an instance of a class
+     * called CraftHumanEntity that keeps what decides its permissions in a field called
+     * {@code perm}, which such a plugin swaps for its own.
+     */
+    /** One of the classes a player is made of, by name, for plugins that look for them; null for any other. */
+    static synchronized Class<?> craft(String name) {
+        try {
+            shapePlayers();
+            return name.equals(HUMAN) ? permField.getDeclaringClass() : name.equals(playerClass.getName()) ? playerClass : null;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    private static void shapePlayers() throws ReflectiveOperationException {
+        {
+            if (playerClass == null) {
+                ClassDesc human = ClassDesc.of(HUMAN);
+                byte[] base = ClassFile.of().build(human, cb -> {
+                    cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT | ClassFile.ACC_SUPER).withSuperclass(ConstantDescs.CD_Object);
+                    cb.withField("perm", ClassDesc.of("org.bukkit.permissions.PermissibleBase"), ClassFile.ACC_PROTECTED);
+                    cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> code.aload(0).invokespecial(ConstantDescs.CD_Object, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void).return_());
+                });
+                Class<?> humanClass = PLAYERS.define(HUMAN, base);
+                permField = humanClass.getDeclaredField("perm");
+                permField.setAccessible(true);
+                playerClass = PLAYERS.define("org.bukkit.craftbukkit.entity.CraftPlayer", bytes("org.bukkit.craftbukkit.entity.CraftPlayer", org.bukkit.entity.Player.class, false, false, human));
+                MINE.add(playerClass);
+            }
+        }
+    }
+
+    static synchronized org.bukkit.entity.Player player(Object target, org.bukkit.permissions.PermissibleBase perm) {
+        try {
+            shapePlayers();
+            Object one = playerClass.getDeclaredConstructor().newInstance();
+            one.getClass().getField(FIELD).set(one, Stub.over(target, "Player"));
+            permField.set(one, perm);
+            return (org.bukkit.entity.Player) one;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Titan could not make a player for plugins", e);
+        }
+    }
+
+    /** What decides a player's permissions now: Titan's own, or what a plugin put in its place. */
+    static org.bukkit.permissions.PermissibleBase perm(Object player) {
+        try {
+            return (org.bukkit.permissions.PermissibleBase) permField.get(player);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static Class<?> make(String named, Class<?> type, boolean whole) {
         byte[] bytes = bytes(named, type, whole, false);
         if (named != null) {
@@ -136,6 +195,10 @@ public final class Subclass {
     }
 
     private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn) {
+        return bytes(named, type, whole, findsItsOwn, null);
+    }
+
+    private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn, ClassDesc over) {
         Map<String, Method> todo = new LinkedHashMap<>();
         java.util.Set<String> done = new java.util.HashSet<>();
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
@@ -171,7 +234,7 @@ public final class Subclass {
         } catch (NoSuchMethodException e) {
             throw new IllegalStateException(e);
         }
-        ClassDesc parent = type.isInterface() ? ConstantDescs.CD_Object : type.describeConstable().orElseThrow();
+        ClassDesc parent = over != null ? over : type.isInterface() ? ConstantDescs.CD_Object : type.describeConstable().orElseThrow();
         ClassDesc mine = ClassDesc.of(named != null ? named : "titan.bridge.Made$" + type.getName().replace('.', '_').replace('$', '_'));
         ClassDesc here = ClassDesc.of("titan.bridge.Subclass");
         byte[] bytes = ClassFile.of().build(mine, cb -> {

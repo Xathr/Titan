@@ -235,7 +235,25 @@ public final class Host {
             holder = Thread.currentThread();
             UUID id = UUID.fromString(uuid);
             TitanPlayer player = new TitanPlayer(name, id);
+            // Coming in is told of in three steps, as on Paper: plugins load what they keep on
+            // the player at the first, may turn them away at the first two, and greet them at the third.
+            java.net.InetAddress from = java.net.InetAddress.getLoopbackAddress();
+            org.bukkit.event.player.AsyncPlayerPreLoginEvent before = new org.bukkit.event.player.AsyncPlayerPreLoginEvent(name, from, from, id, false, TitanServer.profile(id, name));
+            plugins.callEvent(before);
+            if (before.getLoginResult() != org.bukkit.event.player.AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+                backend.kick(name, TitanPlayer.plain(before.kickMessage()));
+                holder = null;
+                return;
+            }
             players.put(id, player);
+            org.bukkit.event.player.PlayerLoginEvent login = new org.bukkit.event.player.PlayerLoginEvent(player.api, "", from);
+            plugins.callEvent(login);
+            if (login.getResult() != org.bukkit.event.player.PlayerLoginEvent.Result.ALLOWED) {
+                players.remove(id);
+                backend.kick(name, TitanPlayer.plain(login.kickMessage()));
+                holder = null;
+                return;
+            }
             plugins.callEvent(new PlayerJoinEvent(player.api, net.kyori.adventure.text.Component.empty()));
             holder = null;
         }
@@ -317,6 +335,16 @@ public final class Host {
             plugins.callEvent(event);
             return event.isCancelled() || !event.canBuild();
         });
+    }
+
+    /** Whether a plugin that manages permissions gives a player one; false when none has a say. */
+    public static boolean permitted(String uuid, String permission) {
+        TitanPlayer player = players.get(UUID.fromString(uuid));
+        if (player == null) {
+            return false;
+        }
+        org.bukkit.permissions.PermissibleBase perm = Subclass.perm(player.api);
+        return (perm.getClass() != org.bukkit.permissions.PermissibleBase.class || perm.isPermissionSet(permission)) && perm.hasPermission(permission);
     }
 
     /** The first hit of a block; true if a plugin took it for itself. */

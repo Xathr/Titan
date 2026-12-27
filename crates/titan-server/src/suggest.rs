@@ -21,6 +21,8 @@ enum What {
     Functions,
     Tests,
     Dialogs,
+    /// A plugin that has added commands.
+    Plugins,
     /// Somebody by name, or one of the selectors.
     Who,
     Words(&'static [&'static str]),
@@ -83,6 +85,7 @@ fn expects(shared: &Shared, words: &[&str]) -> What {
         ("data", 2) => What::Words(&["block", "entity", "storage"]),
         ("data", 3) if said(2) == "entity" => What::Who,
         ("title", 2) => What::Words(&["title", "subtitle", "actionbar", "clear", "reset", "times"]),
+        ("help" | "?" | "plugins" | "pl", 1) => What::Plugins,
         ("ban-ip", 1) => What::Who,
         ("dialog", 1) => What::Words(&["show", "clear"]),
         ("dialog", 2) => What::Who,
@@ -101,6 +104,7 @@ fn names(shared: &Arc<Shared>, what: &What) -> Vec<String> {
         What::Effects => own(&crate::effects::EFFECTS),
         What::Enchantments => crate::config_data::registry_names("enchantment").to_vec(),
         What::Dialogs => crate::config_data::registry_names("dialog").to_vec(),
+        What::Plugins => shared.plugins.commands().into_iter().map(|c| c.owner).filter(|o| !o.is_empty()).collect(),
         What::Biomes => crate::config_data::registry_names("worldgen/biome").to_vec(),
         What::Rules => crate::gamerules::RULES.iter().map(|r| r.0.to_owned()).collect(),
         What::Particles => own(&crate::particles::NAMES),

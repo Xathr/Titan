@@ -71,7 +71,8 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "msg" | "tell" | "w" => player_then_text(name, "message"),
             "r" | "broadcast" | "bc" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
             "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
-            "help" => Spec::word(name, vec![Spec::arg("page", ArgType::Integer, vec![])]),
+            // A page, a topic, a command or a plugin (whose names the server offers), and a page of that.
+            "help" | "?" | "plugins" | "pl" => Spec::word(name, vec![Spec::arg("topic", ArgType::Word, vec![Spec::arg("page", ArgType::Integer, vec![])])]),
             "gamemode" | "gm" => Spec::word_then(name, modes()),
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
             "time" => Spec::word_then(
@@ -555,14 +556,20 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             if let Some(plugin) = words.next() {
                 return plugin_commands(ctx, plugin, words.next()).unwrap_or_else(|| vec![format!("! No plugin called {plugin} has added commands. /plugins lists the plugins.")]);
             }
-            let mut names: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§a{n}")).collect();
-            // Java plugins after Titan's own: green when on, red when one would not start.
-            names.extend(crate::java::list().into_iter().map(|(name, _, on)| format!("{}{name}", if on { "§a" } else { "§c" })));
-            if names.is_empty() {
-                vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()]
-            } else {
-                vec![format!("Plugins ({}): {}", names.len(), names.join("§r, "))]
+            // A section for each kind there are any of: Titan's own first, then Java's (green when on, red when one would not start).
+            let rust: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§a{n}")).collect();
+            let java: Vec<String> = crate::java::list().into_iter().map(|(name, _, on)| format!("{}{name}", if on { "§a" } else { "§c" })).collect();
+            if rust.is_empty() && java.is_empty() {
+                return vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()];
             }
+            let mut lines = vec![format!("# Plugins §7({})", rust.len() + java.len())];
+            for (kind, names) in [("Rust", rust), ("Java", java)] {
+                if !names.is_empty() {
+                    lines.push(format!("§e{kind} §7({})§r: {}", names.len(), names.join("§r, ")));
+                }
+            }
+            lines.push("§8/plugins <name> lists one plugin's commands.".to_owned());
+            lines
         }
         "stop" => match ctx.server {
             Some(server) => {
@@ -701,7 +708,11 @@ pub fn level(ctx: &Context<'_>) -> u8 {
 
 /// Whether whoever ran a command may use it.
 fn allowed(name: &str, ctx: &Context<'_>) -> bool {
-    level(ctx) >= needs(name) || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+    level(ctx) >= needs(name)
+        || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+        // A Java plugin that manages permissions may give a command to somebody who is no operator,
+        // by the name Paper knows it by (`minecraft.command.gamemode`).
+        || (ctx.name != CONSOLE && crate::java::permitted(ctx.name, &format!("minecraft.command.{name}")))
 }
 
 /// The commands a player may use, the plugins' among them.
@@ -1489,6 +1500,9 @@ mod tests {
         // The same from /plugins, and a plugin with one command and nothing said of it.
         assert_eq!(run("plugins Warps", &player), ["# Warps commands §7(1)", "§b/warp"]);
         assert!(run("plugins Nothing", &player)[0].starts_with("! No plugin called Nothing"));
+        // The plugin's name is offered as it is typed, after either command.
+        assert_eq!(crate::suggest::of(&shared, "/help Wor").map(|s| s.2), Some(vec!["WorldEdit".to_owned()]));
+        assert_eq!(crate::suggest::of(&shared, "/plugins wa").map(|s| s.2), Some(vec!["Warps".to_owned()]));
         // The console is shown the whole list at once.
         let console = Context { name: CONSOLE, ..player };
         assert_eq!(run("help WorldEdit", &console).len(), 21);

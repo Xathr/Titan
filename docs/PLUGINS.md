@@ -447,7 +447,7 @@ asked for, once:
 | Plugin | How it does |
 |---|---|
 | PlaceholderAPI | Loads and runs; its commands work. |
-| LuckPerms | Loads, opens its storage and runs; it cannot yet put its permissions on players. |
+| LuckPerms | 5.5.95 runs: players are loaded as they come in, `/lp` commands work, and the permissions it gives decide plugin commands. Titan's own commands follow it too, by the names Paper uses: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator. A command given this way runs, though the player's game may not offer it while typing. |
 | WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace`, `//copy`, `//paste` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
 | EssentialsX | Stops while starting, at working out which version of the game it is on. |
 

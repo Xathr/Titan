@@ -48,6 +48,29 @@ public final class TitanServer {
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
+    /** Who a player is: their id and name. */
+    public static final class Profile {
+        final java.util.UUID id;
+        final String name;
+        Profile(java.util.UUID id, String name) { this.id = id; this.name = name; }
+        public java.util.UUID getId() { return id; }
+        public java.util.UUID getUniqueId() { return id; }
+        public String getName() { return name; }
+        public java.util.Set<com.destroystokyo.paper.profile.ProfileProperty> getProperties() { return new java.util.HashSet<>(); }
+        public boolean hasTextures() { return false; }
+        public boolean isComplete() { return id != null && name != null; }
+        public boolean complete() { return isComplete(); }
+        public boolean complete(boolean textures) { return isComplete(); }
+        @Override public boolean equals(Object other) { return other instanceof Profile p && java.util.Objects.equals(p.id, id) && java.util.Objects.equals(p.name, name); }
+        @Override public int hashCode() { return java.util.Objects.hash(id, name); }
+    }
+
+    static com.destroystokyo.paper.profile.PlayerProfile profile(java.util.UUID id, String name) { return Stub.of(com.destroystokyo.paper.profile.PlayerProfile.class, new Profile(id, name)); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id) { return profile(id, null); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(String name) { return profile(null, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id, String name) { return profile(id, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfileExact(java.util.UUID id, String name) { return profile(id, name); }
+
     /** The help the game's own /help would show, which Titan has its own of: what plugins add to it is taken and left. */
     public static final class Help {
         public void registerHelpTopicFactory(Class<?> commandClass, org.bukkit.help.HelpTopicFactory<?> factory) { }

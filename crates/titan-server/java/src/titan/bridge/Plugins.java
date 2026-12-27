@@ -303,6 +303,32 @@ public final class Plugins {
         return new java.util.HashSet<>(permissions.values());
     }
 
+    /** The permissions somebody has without being given them: an operator's, or anybody else's. */
+    public Set<Permission> getDefaultPermissions(boolean op) {
+        Set<Permission> out = new java.util.HashSet<>();
+        for (Permission one : permissions.values()) {
+            if (one.getDefault().getValue(op)) {
+                out.add(one);
+            }
+        }
+        return out;
+    }
+
+    // Who is to be told when a permission changes: kept, as plugins that manage permissions ask for it back.
+    private final Map<String, Map<org.bukkit.permissions.Permissible, Boolean>> subscribed = new ConcurrentHashMap<>();
+
+    private Map<org.bukkit.permissions.Permissible, Boolean> subscribers(String key) {
+        return subscribed.computeIfAbsent(key, k -> java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>()));
+    }
+
+    public void recalculatePermissionDefaults(Permission permission) { }
+    public void subscribeToPermission(String name, org.bukkit.permissions.Permissible who) { subscribers(name.toLowerCase(java.util.Locale.ROOT)).put(who, true); }
+    public void unsubscribeFromPermission(String name, org.bukkit.permissions.Permissible who) { subscribers(name.toLowerCase(java.util.Locale.ROOT)).remove(who); }
+    public Set<org.bukkit.permissions.Permissible> getPermissionSubscriptions(String name) { return Set.copyOf(subscribers(name.toLowerCase(java.util.Locale.ROOT)).keySet()); }
+    public void subscribeToDefaultPerms(boolean op, org.bukkit.permissions.Permissible who) { subscribers(op ? " op" : " all").put(who, true); }
+    public void unsubscribeFromDefaultPerms(boolean op, org.bukkit.permissions.Permissible who) { subscribers(op ? " op" : " all").remove(who); }
+    public Set<org.bukkit.permissions.Permissible> getDefaultPermSubscriptions(boolean op) { return Set.copyOf(subscribers(op ? " op" : " all").keySet()); }
+
     public boolean useTimings() {
         return false;
     }

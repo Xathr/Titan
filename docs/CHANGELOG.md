@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **LuckPerms runs.** Players are now made the way plugins that manage permissions expect, and are told of in the three steps Paper has for coming in (a plugin may turn somebody away at the first two). LuckPerms 5.5.95 loads its players, its `/lp` commands work, and what it gives decides plugin commands and Titan's own: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator.
+- **Plugins by kind, and their names offered.** `/plugins` lists Rust and Java plugins under headings of their own, and `/help` and `/plugins` offer plugins' names as they are typed.
 - **Java plugins take less memory and start with less work.** Java is now started set for a small server: with WorldEdit loaded, the whole server measured 134 MB before anyone joins where it was 185, and the work of starting fell by a third. What starting leaves behind is cleared, and again when the last player leaves. A new setting, `java_options`, passes further options to Java for those who would trade memory for speed.
 - **One plugin's commands.** `/help <plugin>` and `/plugins <plugin>` list the commands that plugin added, with what each is for (`/help WorldEdit`), a page at a time for a player. It works for Java plugins and Titan's own alike.
 - **The tick does not wait for a busy Java plugin.** While a plugin is at work on a command or a player joining, its scheduled tasks run a tick later; the world's tick no longer stops for it. Plugins are also given chunks, tags (empty for now) and a place to put their help, which quiets the log; `//copy` and `//paste` are tried and work.
