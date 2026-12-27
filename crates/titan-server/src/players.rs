@@ -1082,7 +1082,7 @@ impl Players {
         }
         let (entity, dim) = (m.entity_id, m.dim);
         let seen = key == 36 + m.selected || matches!(key, 5..=8 | 45);
-        let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
+        let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0]), (1, vec![0]), (2, vec![0]), (3, vec![0]), (4, vec![0]), (5, vec![0])] });
         drop(members);
         if let Some(index) = inventory_index(key) {
             let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim), chat: None });

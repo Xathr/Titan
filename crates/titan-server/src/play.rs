@@ -852,6 +852,10 @@ where
                                 if mv.on_ground && fell >= 379.0 && y + fell >= 319.0 && y <= -59.0 {
                                     crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
                                 }
+                                // Sliding down a honey block while sneaking: `slide_down_block`.
+                                if mv.on_ground && under == "honey_block" && slot.is_sneaking() {
+                                    crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event::default());
+                                }
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
                                 // and those round about hear it (the player's own game makes the sounds for them).

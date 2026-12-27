@@ -3036,6 +3036,7 @@ impl Mobs {
         m.target = None;
         m.path.clear();
         shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: vec![rider.1] }));
+        shared.mobs.did(Deed { who: rider.0, trigger: "started_riding", creature: Some(m.kind.name()), variety: None, item: None });
         if horse && !m.tamed {
             // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
             if (rng.next() % 100) < u64::from(m.temper) {
@@ -4048,6 +4049,9 @@ impl Mobs {
         let mut fallen: Option<crate::script::loot::Fallen> = None;
         let mut died_at = (0.0, 0.0, 0.0);
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
+        // Kill triggers earned during the blow: the creature is still locked, so they are noted
+        // here and awarded once it is let go.
+        let mut earned_kills: Vec<Deed> = Vec::new();
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4103,10 +4107,18 @@ impl Mobs {
         let damage = if armor > 0.0 { dealt * (1.0 - pierced.unwrap_or_else(|| crate::combat::armour_keeps(dealt, armor, toughness))) } else { dealt };
         let damage = quirks::softened(m, damage * (1.0 - guarded));
         // A wolf's armour takes all of it for as long as it lasts.
-        let guard = m.gear.iter().position(|g| m.kind == Kind::Wolf && g.0 == BODY_SLOT).filter(|_| dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor"));
-        let damage = if guard.is_some() { 0.0 } else { damage };
-        if let Some(i) = guard {
+        let wolf_guard = m.gear.iter().position(|g| m.kind == Kind::Wolf && g.0 == BODY_SLOT).filter(|_| dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor"));
+        let damage = if wolf_guard.is_some() { 0.0 } else { damage };
+        if let Some(i) = wolf_guard {
             touch::armour_worn(shared, m, i, dealt.ceil() as u32);
+        }
+        // What any creature wears on head, chest, legs and feet wears as it takes harm.
+        if dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor") {
+            for slot in [5, 4, 3, 2] {
+                if let Some(i) = m.gear.iter().position(|g| g.0 == slot) {
+                    gear::wear(shared, m, i, dealt.ceil() as i32);
+                }
+            }
         }
         m.health -= damage;
         gear::saved(shared, m, cause);
@@ -4163,6 +4175,17 @@ impl Mobs {
             reward = m.kind.experience();
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
+            // Killed by a projectile or a spear: the weapon and what struck decide the trigger.
+            if let Some((who, _)) = by {
+                let struck = w.direct.as_ref().map(|b| b.kind);
+                let weapon = w.weapon.and_then(|s| crate::drops::item_name(s.item));
+                if struck == Some("arrow") || struck == Some("spectral_arrow") || struck == Some("trident") {
+                    earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon });
+                }
+                if weapon.is_some_and(|n| n.ends_with("_spear")) {
+                    earned_kills.push(Deed { who, trigger: "spear_mobs", creature: Some(m.kind.name()), variety: None, item: weapon });
+                }
+            }
             let had_chest = m.pack.is_some();
             // What a copper golem carried falls where it died.
             carried = m.carry.take().filter(|_| m.kind != Kind::Mooshroom).map(|c| (m.pos, c));
@@ -4279,10 +4302,17 @@ impl Mobs {
             }
         }
         drop(state);
+        for deed in earned_kills {
+            self.did(deed);
+        }
         let taken = Blown { dead: killed.is_some(), ..marked }.settle(shared);
         // Killed by a player: its experience falls as orbs (babies give none), unless sculk had it.
         if let (true, Some(_), false) = (reward > 0, by, taken) {
             shared.orbs.drop_xp(shared, (died_at.0, died_at.1 + 0.5, died_at.2), reward);
+        }
+        // A creature a sculk catalyst took, killed by a player: `kill_mob_near_sculk_catalyst`.
+        if taken && let (Some((creature, _)), Some(by)) = (killed, by) {
+            crate::advancements::award(shared, by.0, "kill_mob_near_sculk_catalyst", &crate::advancements::Event { entity: Some(creature), ..Default::default() });
         }
         if let Some(by) = by {
             shared.script.struck(entity_id, by.1, true, shared.world_ticks());

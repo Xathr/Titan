@@ -264,7 +264,20 @@ fn halloween() -> bool {
 
 /// Whether one that has just come picks things up (skeletons and zombies of every kind may).
 pub(super) fn picks_up(kind: Kind, hard: f64, rng: &mut Rng) -> bool {
-    (zombie(kind) || skeleton(kind) || matches!(kind, Kind::Drowned | Kind::Frostbite | Kind::ZombifiedPiglin | Kind::WitherSkeleton)) && rng.unit() < 0.55 * hard
+    (zombie(kind)
+        || skeleton(kind)
+        || matches!(
+            kind,
+            Kind::Drowned
+                | Kind::Frostbite
+                | Kind::ZombifiedPiglin
+                | Kind::WitherSkeleton
+                | Kind::Pillager
+                | Kind::Piglin
+                | Kind::PiglinBrute
+                | Kind::Villager
+        ))
+        && rng.unit() < 0.55 * hard
 }
 
 /// What the raid makes of a raider's weapon (`Raider.applyRaidBuffs`), and its captain's banner.
@@ -389,7 +402,7 @@ pub(super) fn shaded(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
 }
 
 /// Wears one of its things, or mends it for less than nothing; if it breaks, everyone sees that.
-fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
+pub(super) fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
     use crate::wear::Wear;
     let p = &m.gear[i];
     let (slot, chance, stack) = (p.0, p.chance(), p.stack());
@@ -420,13 +433,19 @@ fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
 /// Picks up what lies by it, if it is one that does and wants it (`Mob.aiStep`, `pickUpItem`).
 pub(super) fn look_about(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let half = m.kind.attr().width / 2.0 + 1.0;
-    for (id, raw) in shared.drops.lying(m.pos, half, m.kind.attr().height) {
+    for (id, raw, thrower) in shared.drops.lying(m.pos, half, m.kind.attr().height) {
         let stack = Stack::from_raw(&raw);
         if !wants(m, &stack) {
             continue;
         }
         if let Some((slot, old)) = take_up(m, &stack, rng) {
             shared.drops.taken_by(&shared.players, id, m.id, slot > OFF);
+            // A thrown item a creature picks up: whoever threw it earns the advancement.
+            if let Some(who) = thrower
+                && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
+            {
+                shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item) });
+            }
             if let Some(old) = old {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, old.to_raw());
             }
@@ -515,13 +534,18 @@ pub(super) fn fox_mouth(shared: &Shared, m: &mut Mob, idle: bool, rng: &mut Rng)
     if !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
         return;
     }
-    for (id, raw) in shared.drops.lying(m.pos, m.kind.attr().width / 2.0 + 1.0, m.kind.attr().height) {
+    for (id, raw, thrower) in shared.drops.lying(m.pos, m.kind.attr().width / 2.0 + 1.0, m.kind.attr().height) {
         let stack = Stack::from_raw(&raw);
         let held = m.gear.iter().find(|p| p.0 == MAIN).map(Piece::stack);
         if held.as_ref().is_some_and(|h| m.view.eaten == 0 || !food(&stack) || food(h)) {
             continue;
         }
         shared.drops.taken_by(&shared.players, id, m.id, true);
+        if let Some(who) = thrower
+            && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
+        {
+            shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item) });
+        }
         if let Some(old) = held {
             // What it had it spits out ahead of it.
             let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();

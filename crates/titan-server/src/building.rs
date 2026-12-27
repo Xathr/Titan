@@ -365,6 +365,11 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                         for stack in crate::script::loot::block(shared, pos, state, silk.as_ref(), kept.clone(), None) {
                             shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0), f64::from(pos.1), f64::from(pos.2)), stack);
                         }
+                        // Silk touch took the nest whole: `bee_nest_destroyed`.
+                        if silky {
+                            let blocks = shared.world.blocks();
+                            crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: Some("shears"), block: Some((blocks, state)), ..Default::default() });
+                        }
                     }
                 }
                 if mode == 0 {
