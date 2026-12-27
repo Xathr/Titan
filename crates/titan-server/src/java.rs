@@ -394,6 +394,9 @@ const INTERACT: u32 = 8;
 const CHAT: u32 = 16;
 const DEATH: u32 = 32;
 const RESPAWN: u32 = 64;
+/// A plugin listens for players coming in, or going: what is said of it in chat is then the plugin's to say.
+pub const JOIN: u32 = 128;
+pub const QUIT: u32 = 256;
 
 /// Whether Java runs and a plugin there listens for a kind of thing.
 pub fn listens(kind: u32) -> bool {
@@ -579,6 +582,36 @@ extern "system" fn native_log<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, level
 extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, words: JString<'l>) {
     let (player, text) = (said(&mut env, &player), said(&mut env, &words));
     act(Action::Message { player, text });
+}
+
+/// Words a player's game is to offer while they type in chat (a plugin's emoji, say): added
+/// to those it has (0), taken from them (1), or in their place (2).
+struct ChatCompletions {
+    action: i32,
+    words: Vec<String>,
+}
+
+impl titan_protocol::Packet for ChatCompletions {
+    const ID: i32 = 0x18;
+}
+
+impl titan_protocol::Encode for ChatCompletions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_varint(self.action);
+        out.write_varint(self.words.len() as i32);
+        for word in &self.words {
+            out.write_string(word);
+        }
+    }
+}
+
+extern "system" fn native_chat_completions<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, action: jni::sys::jint, words: JString<'l>) {
+    let (player, words) = (said(&mut env, &player), said(&mut env, &words));
+    let Some(shared) = shared() else { return };
+    let Some((entity, _)) = shared.players.entity_of(&player) else { return };
+    let words: Vec<String> = words.split('\n').filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    shared.players.send_to(entity, crate::players::frame(&ChatCompletions { action: action.clamp(0, 2), words }));
 }
 
 /// Text as a plugin wrote it, whole: its colours, what shows when the pointer rests on it, what
@@ -941,6 +974,9 @@ extern "system" fn native_register<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, 
 extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>) -> jni::sys::jstring {
     let name = said(&mut env, &name);
     let value = shared().map_or_else(String::new, |s| match name.as_str() {
+        // (What the server would say of somebody coming or going, in its own words.)
+        joined if joined.starts_with("joined:") => crate::lang::tr_with("player_joined", &[("name", &joined[7..])]),
+        left if left.starts_with("left:") => crate::lang::tr_with("player_left", &[("name", &left[5..])]),
         "minecraft" => titan_protocol::GAME_VERSION.to_owned(),
         "data_version" => crate::anvil::DATA_VERSION.to_string(),
         "protocol" => titan_protocol::PROTOCOL_VERSION.to_string(),
@@ -967,6 +1003,7 @@ fn natives() -> Vec<NativeMethod> {
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("tellRich", &format!("({S}{S})V"), native_tell_rich as *mut _),
+        one("chatCompletions", &format!("({S}I{S})V"), native_chat_completions as *mut _),
         one("listening", "(I)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),

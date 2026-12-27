@@ -2593,10 +2593,10 @@ impl PlayerSlot<'_> {
         if let Some(equipment) = me.equipment() {
             here.broadcast_except(frame(&equipment), self.entity_id);
         }
-        self.players.broadcast_everywhere(frame(&SystemChat::colored(
-            crate::lang::tr_with("player_joined", &[("name", &self.name)]),
-            "yellow",
-        )));
+        // (A Java plugin that listens for players coming in says it itself, or says something else, or nothing.)
+        if !crate::java::listens(crate::java::JOIN) {
+            self.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_joined", &[("name", &self.name)]), "yellow")));
+        }
         others
     }
 }
@@ -2620,10 +2620,9 @@ impl Drop for PlayerSlot<'_> {
             info!("§c- §f{}§r left the game after {played}§7 ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
             self.players.broadcast_everywhere(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast_everywhere(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
-            self.players.broadcast_everywhere(frame(&SystemChat::colored(
-                crate::lang::tr_with("player_left", &[("name", &self.name)]),
-                "yellow",
-            )));
+            if !crate::java::listens(crate::java::QUIT) {
+                self.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_left", &[("name", &self.name)]), "yellow")));
+            }
         }
     }
 }

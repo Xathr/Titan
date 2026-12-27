@@ -312,9 +312,25 @@ public final class TitanServer {
         return Host.players.size();
     }
 
-    public int broadcast(Component text) { return broadcastMessage(TitanPlayer.plain(text)); }
-    public int broadcast(String text, String permission) { return broadcastMessage(text); }
-    public int broadcast(Component text, String permission) { return broadcast(text); }
+    /** To everybody (or those with a permission), whole: its hover, clicks and all. The console is shown the words. */
+    public int broadcast(Component text, String permission) {
+        if (text == null) {
+            return 0;
+        }
+        int told = 0;
+        for (TitanPlayer one : Host.players.values()) {
+            if (permission == null || one.hasPermission(permission)) {
+                one.sendMessage(text);
+                told++;
+            }
+        }
+        Host.backend.log(0, TitanPlayer.plain(text));
+        return told;
+    }
+
+    public int broadcast(Component text) { return broadcast(text, null); }
+    public int broadcast(String text, String permission) { return broadcast(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(text == null ? "" : text), permission); }
+    public boolean suggestPlayerNamesWhenNullTabCompletions() { return true; }
     public void sendMessage(Component text) { broadcast(text); }
 
     public boolean dispatchCommand(CommandSender sender, String line) {

@@ -25,6 +25,7 @@ final class Native implements Backend {
     @Override public native String defaultState(String block);
     @Override public native String blockState(int x, int y, int z);
     @Override public native void tellRich(String player, String json);
+    @Override public native void chatCompletions(String player, int action, String words);
     @Override public native void menuMake(long menu, int slots);
     @Override public native void menuSet(long menu, int slot, String item, int count, String components);
     @Override public native void menuDrop(long menu);
