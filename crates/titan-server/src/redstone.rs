@@ -856,10 +856,28 @@ pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) -> i32 {
     power
 }
 
+/// Redstone ore that was just mined or stepped on glows for four ticks.
+pub fn lit_ore(shared: &Shared, p: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(p.0, p.1, p.2) else { return };
+    if !matches!(blocks.name_of(state), "redstone_ore" | "deepslate_redstone_ore") || blocks.property(state, "lit") == Some("true") {
+        return;
+    }
+    let lit = blocks.changed(state, &[("lit", "true")]);
+    if shared.edit_block(p, lit).unwrap_or(false) {
+        shared.schedule(4, p);
+    }
+}
+
 /// A part whose time came (from the world's schedule). Returns whether `pos`
 /// was a redstone part.
 pub fn scheduled(shared: &Shared, p: Pos) -> bool {
     let v = View::new(shared);
+    // Redstone ore stopped glowing four ticks after it was mined or stepped on.
+    if v.state(p).is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
+        v.set(p, &[("lit", "false")]);
+        return true;
+    }
     match v.role(p) {
         Role::Torch | Role::WallTorch => {
             if let Some(at) = v.attached(p) {

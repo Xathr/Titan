@@ -818,6 +818,12 @@ where
                                         }
                                     }
                                 }
+                                // Stepping on redstone ore (moved onto it) makes it glow for a moment.
+                                if mv.on_ground
+                                    && last_move.is_none_or(|((px, _, pz), _)| (x - px).abs() > 1.0e-4 || (z - pz).abs() > 1.0e-4)
+                                {
+                                    crate::redstone::lit_ore(shared, (bx, by - 1, bz));
+                                }
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
                                 if let Some(from) = slot.take_softened() {

@@ -329,6 +329,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 }
                 connect::refresh(shared, pos);
                 crate::support::settle(shared);
+                // Redstone ore glows for a moment when it is broken.
+                if old.is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
+                    crate::redstone::lit_ore(shared, pos);
+                }
                 // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.
                 if old.map(|s| shared.world.blocks().name_of(s)).is_some_and(guarded_by_piglins) {
                     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), false);
