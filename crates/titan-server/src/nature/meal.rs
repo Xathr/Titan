@@ -181,8 +181,14 @@ impl Here<'_> {
                 "west" => "east",
                 _ => "west",
             };
+            // Onto another clump of the same kind: it gains the face looking back at us.
             if self.state(q).is_some_and(|s| blocks.name_of(s) == name && blocks.property(s, back) != Some("true")) {
                 self.set(q, blocks.changed(s, &[(back, "true")]));
+                self.set(pos, blocks.changed(state, &[(face, "true")]));
+                return true;
+            }
+            // Onto a solid block: our own clump covers the face against it.
+            if self.state(q).is_some_and(|s| crate::support::sturdy(s, (-d.0, -d.1, -d.2))) {
                 self.set(pos, blocks.changed(state, &[(face, "true")]));
                 return true;
             }
