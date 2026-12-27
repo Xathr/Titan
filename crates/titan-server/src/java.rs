@@ -356,7 +356,8 @@ pub fn left(name: &str) {
 }
 
 /// What a player said, after the plugins have had it: `None` if one stopped it, else the
-/// words to be said (which a plugin may have changed).
+/// words to be said (which a plugin may have changed). A plugin that shapes chat itself
+/// (its own format, its own channels) has shown the line to whom it would: `None` then too.
 pub fn chat(name: &str, said: &str) -> Option<String> {
     if !listens(CHAT) {
         return Some(said.to_owned());
@@ -371,6 +372,14 @@ pub fn chat(name: &str, said: &str) -> Option<String> {
         Ok(Some(String::from(env.get_string(&JString::from(back))?)))
     })
     .unwrap_or_else(|| Some(said.to_owned()))
+    // A line a chat plugin shaped and showed to those it chose: it is logged, and the server says nothing more.
+    .and_then(|back| match back.strip_prefix('\0') {
+        Some(shown) => {
+            tracing::info!("{shown}");
+            None
+        }
+        None => Some(back),
+    })
 }
 
 /// A command somebody typed (no slash; an empty name is the console). True if a Java
@@ -570,6 +579,35 @@ extern "system" fn native_log<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, level
 extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, words: JString<'l>) {
     let (player, text) = (said(&mut env, &player), said(&mut env, &words));
     act(Action::Message { player, text });
+}
+
+/// Text as a plugin wrote it, whole: its colours, what shows when the pointer rests on it, what
+/// a click does, a player's head. It comes as the JSON the game's text is written in.
+extern "system" fn native_tell_rich<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, json: JString<'l>) {
+    let (player, json) = (said(&mut env, &player), said(&mut env, &json));
+    let Some(shared) = shared() else { return };
+    let Some((entity, _)) = shared.players.entity_of(&player) else { return };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&json) else { return };
+    // (A list of parts holds things of one kind: bare words among them are made parts like the rest.)
+    fn even(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Array(all) => {
+                let mixed = all.iter().any(serde_json::Value::is_object);
+                for one in all.iter_mut() {
+                    if mixed && !one.is_object() {
+                        let words = one.as_str().map_or_else(|| one.to_string(), str::to_owned);
+                        *one = serde_json::json!({ "text": words });
+                    }
+                    even(one);
+                }
+            }
+            serde_json::Value::Object(all) => all.values_mut().for_each(even),
+            _ => {}
+        }
+    }
+    even(&mut value);
+    let nbt = crate::nbt::write_network(&crate::script::from_json(&value));
+    shared.players.send_to(entity, crate::players::frame(&titan_protocol::packets::play::SystemChatNbt { nbt, overlay: false }));
 }
 
 extern "system" fn native_broadcast<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, words: JString<'l>) {
@@ -928,6 +966,7 @@ fn natives() -> Vec<NativeMethod> {
         one("tell", &format!("({S}{S})V"), native_tell as *mut _),
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
+        one("tellRich", &format!("({S}{S})V"), native_tell_rich as *mut _),
         one("listening", "(I)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
