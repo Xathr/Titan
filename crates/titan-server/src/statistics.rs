@@ -43,6 +43,9 @@ pub mod custom {
     pub const SWIM_ONE_CM: i32 = 20;
     pub const JUMP: i32 = 23;
     pub const DAMAGE_DEALT: i32 = 25;
+    /// What armour and enchantments kept off a hurt, and what a hurt got through them.
+    pub const DAMAGE_ABSORBED: i32 = 30;
+    pub const DAMAGE_RESISTED: i32 = 31;
     pub const DAMAGE_TAKEN: i32 = 28;
     pub const DEATHS: i32 = 32;
     pub const MOB_KILLS: i32 = 33;

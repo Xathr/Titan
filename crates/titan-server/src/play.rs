@@ -2714,19 +2714,46 @@ fn update_pose(shared: &Shared, slot: &PlayerSlot<'_>, at: (f64, f64, f64)) {
 /// (falls, magic, drowning), and some through its enchantments too (starving, `/kill`).
 fn shielded_by_armour(shared: &Shared, slot: &PlayerSlot<'_>, strike: Option<&crate::powers::Strike<'_>>, cause: &str, amount: f32) -> f32 {
     use crate::powers::harm_is;
+    let before = amount;
+    let mut absorbed = false;
     let amount = if harm_is(shared, cause, "bypasses_armor") {
         amount
     } else {
         let (points, toughness) = slot.armour();
         wear_armour(shared, slot, cause, amount);
         let keeps = f64::from(crate::combat::armour_keeps(amount, points, toughness));
+        absorbed = true;
         amount * (1.0 - strike.map_or(keeps, |s| s.weigh(shared, "armor_effectiveness", keeps)).clamp(0.0, 1.0) as f32)
     };
-    if amount <= 0.0 || harm_is(shared, cause, "bypasses_effects") || harm_is(shared, cause, "bypasses_enchantments") {
+    let resisted = amount;
+    let amount = if amount <= 0.0 || harm_is(shared, cause, "bypasses_effects") || harm_is(shared, cause, "bypasses_enchantments") {
+        if absorbed {
+            record_absorbed(shared, slot, before - amount);
+        }
         return amount;
+    } else {
+        let points = strike.zip(shared.players.look_of(slot.uuid())).map_or(0.0, |(s, look)| s.protection(shared, &look.gear));
+        amount * (1.0 - points.clamp(0.0, 20.0) as f32 / 25.0)
+    };
+    if absorbed {
+        record_absorbed(shared, slot, before - resisted);
     }
-    let points = strike.zip(shared.players.look_of(slot.uuid())).map_or(0.0, |(s, look)| s.protection(shared, &look.gear));
-    amount * (1.0 - points.clamp(0.0, 20.0) as f32 / 25.0)
+    record_resisted(shared, slot, resisted - amount);
+    amount
+}
+
+/// The damage armour or an enchantment kept off a player (`damage_absorbed`).
+fn record_absorbed(shared: &Shared, slot: &PlayerSlot<'_>, amount: f32) {
+    if amount > 0.0 {
+        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_ABSORBED, (amount * 10.0).round() as i32);
+    }
+}
+
+/// The damage an enchantment resisted that armour let through (`damage_resisted`).
+fn record_resisted(shared: &Shared, slot: &PlayerSlot<'_>, amount: f32) {
+    if amount > 0.0 {
+        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_RESISTED, (amount * 10.0).round() as i32);
+    }
 }
 
 /// Each piece worn wears by a quarter of the blow, once at least (`Player.hurtArmor`); a falling
