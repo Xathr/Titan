@@ -2034,7 +2034,7 @@ struct Marks {
 }
 
 /// The switches: their names in a creature's NBT.
-const SWITCHES: [&str; 10] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited"];
+const SWITCHES: [&str; 11] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited", "IsScreamingGoat"];
 const NO_AI: u16 = 1;
 const SILENT: u16 = 2;
 const INVULNERABLE: u16 = 4;
@@ -2046,6 +2046,7 @@ const PICKS_UP: u16 = 128;
 /// A baby that a golden dandelion keeps one, and a creeper set alight.
 const AGE_LOCKED: u16 = 256;
 const LIT: u16 = 512;
+const SCREAMING: u16 = 1024;
 
 impl Marks {
     /// These, without the attributes that are only what its kind has.
@@ -3426,7 +3427,7 @@ impl Mobs {
         let (filled, sound) = match (m.kind, held) {
             (Kind::Cow, "bucket") => ("milk_bucket", "entity.cow.milk"),
             (Kind::Mooshroom, "bucket") => ("milk_bucket", "entity.cow.milk"),
-            (Kind::Goat, "bucket") => ("milk_bucket", "entity.goat.milk"),
+            (Kind::Goat, "bucket") => ("milk_bucket", if m.marks.has(SCREAMING) { "entity.goat.screaming.milk" } else { "entity.goat.milk" }),
             _ => return None,
         };
         if let Some(sound) = crate::sounds::id(sound) {
@@ -5718,7 +5719,13 @@ impl Mobs {
             }
             if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
-                let ambient = if m.kind == Kind::Allay && m.held().is_some() { "entity.allay.ambient_with_item" } else { m.kind.ambient() };
+                let ambient = if m.kind == Kind::Allay && m.held().is_some() {
+                    "entity.allay.ambient_with_item"
+                } else if m.kind == Kind::Goat && m.marks.has(SCREAMING) {
+                    "entity.goat.screaming.ambient"
+                } else {
+                    m.kind.ambient()
+                };
                 if let Some(sound) = crate::sounds::id(ambient) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -5861,7 +5868,7 @@ impl Mobs {
                 }
             }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
-            let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
+            let base = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { "entity.goat.screaming" } else { m.kind.ambient().split(".ambient").next().unwrap_or_default() };
             if let Some(sound) = crate::sounds::id(&format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" })) {
                 let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                 shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -9693,6 +9700,10 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    // One goat in fifty screams (the game's `Goat` picks IsScreamingGoat at 2%).
+    if kind == Kind::Goat && rng.next() % 50 == 0 {
+        m.marks.set |= SCREAMING;
+    }
     // Zombies of every kind call for help on Hard, at the odds the game gives them.
     if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
         m.marks.reinforcements = Some(0.1);
