@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Trading at the build limit earns Trade at the World Height.** Villager trades now report the player's height to `villager_trade`, and its criterion asks for y 319 or higher, granting `adventure/trade_at_world_height`.
 - **Items an allay throws are marked as thrown by an allay.** Picking one up now reports `thrown_item_picked_up_by_player` with the `allay` entity type, so `husbandry/allay_deliver_item_to_player` is met (its criterion now only asks for an allay).
 - **Chat plugins shape chat.** A Java plugin that gives chat its own look, or keeps channels only some players are in, now has its way: each player it chooses is shown the line as the plugin drew it for them (the older pattern-and-recipients way too). Where no plugin changes anything, chat goes out as before, signed where it is. The Strings chat plugin runs this way.
 - **What Java plugins say arrives whole.** A plugin's message keeps what shows when the pointer rests on it, what a click does, any colour, and a player's head, where before it was flattened to coloured text.

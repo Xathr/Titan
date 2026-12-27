@@ -910,6 +910,11 @@ mod tests {
         // Walking quietly near a listening sculk sensor or warden.
         adv.trigger(p, "avoid_vibration", &Event::default());
         assert!(has(&adv, "adventure/avoid_vibration"));
+        // A trade high above the world: at build limit 319, not just below it.
+        adv.trigger(p, "villager_trade", &Event { amount: Some(318.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/trade_at_world_height"));
+        adv.trigger(p, "villager_trade", &Event { amount: Some(319.0), ..Default::default() });
+        assert!(has(&adv, "adventure/trade_at_world_height"));
         // A player picking up what an allay threw them.
         adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), ..Default::default() });
         assert!(!has(&adv, "husbandry/allay_deliver_item_to_player"));
