@@ -822,7 +822,7 @@ where
                                 if mv.on_ground
                                     && last_move.is_none_or(|((px, _, pz), _)| (x - px).abs() > 1.0e-4 || (z - pz).abs() > 1.0e-4)
                                 {
-                                    crate::redstone::lit_ore(shared, (bx, by - 1, bz));
+                                    crate::redstone::lit_ore(&shared, (bx, by - 1, bz));
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
@@ -860,7 +860,8 @@ where
                                     crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
                                 }
                                 // Sliding down a honey block while sneaking: `slide_down_block`.
-                                if mv.on_ground && y < py && ground.is_some_and(|s| blocks.name_of(s) == "honey_block") && slot.is_sneaking()
+                                let fell_onto = last_move.is_some_and(|((_, p_y, _), _)| y < p_y);
+                                if mv.on_ground && fell_onto && ground.is_some_and(|s| blocks.name_of(s) == "honey_block") && slot.is_sneaking()
                                     && let Some(state) = ground
                                 {
                                     let blocks = shared.world.blocks();

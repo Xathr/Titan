@@ -290,7 +290,7 @@ impl<'a> View<'a> {
     }
 
     fn state(&self, p: Pos) -> Option<u16> {
-        if let Some((at, state)) = self.spot.filter(|(at, _)| *at == p) {
+        if let Some((_, state)) = self.spot.filter(|(at, _)| *at == p) {
             return Some(state);
         }
         self.shared.world.block_at_resident(p.0, p.1, p.2)
