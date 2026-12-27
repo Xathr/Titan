@@ -61,8 +61,8 @@ public final class TitanServer {
         public org.bukkit.entity.Player getPlayer() { TitanPlayer on = on(); return on == null ? null : on.api; }
         public boolean hasPlayedBefore() { return on() != null; }
         public boolean isOp() { return name != null && Host.backend.isOp(name); }
-        public boolean isBanned() { return false; }
-        public boolean isWhitelisted() { return true; }
+        public boolean isBanned() { return name != null && java.util.Arrays.asList(Host.backend.listed("banned")).contains(name); }
+        public boolean isWhitelisted() { return name != null && java.util.Arrays.asList(Host.backend.listed("whitelist")).contains(name); }
         public long getFirstPlayed() { return 0; }
         public long getLastPlayed() { return 0; }
         public long getLastSeen() { return 0; }
@@ -131,19 +131,95 @@ public final class TitanServer {
         public List<String> getIgnoredPlugins() { return List.of(); }
     }
 
-    /** A tag of the game's (logs, wool and so on). Titan does not hand these to plugins yet: each is empty. */
-    public static final class NoTag {
+    /** A tag of the game's (logs, wool and so on): what is in it, as Titan has it. */
+    public static final class GameTag {
         final org.bukkit.NamespacedKey key;
-        NoTag(org.bukkit.NamespacedKey key) { this.key = key; }
-        public boolean isTagged(org.bukkit.Keyed item) { return false; }
-        public java.util.Set<org.bukkit.Keyed> getValues() { return java.util.Set.of(); }
+        final java.util.Set<String> names;
+        private java.util.Set<org.bukkit.Keyed> values;
+
+        GameTag(String kind, org.bukkit.NamespacedKey key) {
+            this.key = key;
+            this.names = java.util.Set.of(Host.backend.tag(kind, key.toString()));
+        }
+
+        public boolean isTagged(org.bukkit.Keyed item) { return item != null && names.contains(item.getKey().toString()); }
+
+        public java.util.Set<org.bukkit.Keyed> getValues() {
+            if (values == null) {
+                java.util.Set<org.bukkit.Keyed> found = new java.util.LinkedHashSet<>();
+                for (String name : names) {
+                    org.bukkit.Material one = org.bukkit.Material.matchMaterial(name);
+                    if (one != null) {
+                        found.add(one);
+                    }
+                }
+                values = java.util.Collections.unmodifiableSet(found);
+            }
+            return values;
+        }
+
         public org.bukkit.NamespacedKey getKey() { return key; }
         public net.kyori.adventure.key.Key key() { return key; }
+        @Override public boolean equals(Object other) { return other instanceof GameTag t && t.key.equals(key); }
+        @Override public int hashCode() { return key.hashCode(); }
     }
 
+    private final java.util.Map<String, org.bukkit.Tag<?>> tags = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The API says "blocks" and "items" where the game's data says "block" and "item". */
+    private static String tagKind(String registry) { return registry.endsWith("s") ? registry.substring(0, registry.length() - 1) : registry; }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public <T extends org.bukkit.Keyed> org.bukkit.Tag<T> getTag(String registry, org.bukkit.NamespacedKey tag, Class<T> kind) { return (org.bukkit.Tag<T>) Stub.of(org.bukkit.Tag.class, new NoTag(tag)); }
-    public <T extends org.bukkit.Keyed> Iterable<org.bukkit.Tag<T>> getTags(String registry, Class<T> kind) { return List.of(); }
+    public <T extends org.bukkit.Keyed> org.bukkit.Tag<T> getTag(String registry, org.bukkit.NamespacedKey tag, Class<T> kind) {
+        return (org.bukkit.Tag<T>) tags.computeIfAbsent(registry + " " + tag, k -> (org.bukkit.Tag) Stub.of(org.bukkit.Tag.class, new GameTag(tagKind(registry), tag)));
+    }
+
+    public <T extends org.bukkit.Keyed> Iterable<org.bukkit.Tag<T>> getTags(String registry, Class<T> kind) {
+        List<org.bukkit.Tag<T>> all = new java.util.ArrayList<>();
+        for (String name : Host.backend.tagNames(tagKind(registry))) {
+            org.bukkit.NamespacedKey key = org.bukkit.NamespacedKey.fromString(name);
+            if (key != null) {
+                all.add(getTag(registry, key, kind));
+            }
+        }
+        return all;
+    }
+
+    /** The server's list of who is banned, by name or by address: read from Titan's, and changed by its own commands. */
+    public static final class Bans {
+        final boolean addresses;
+        Bans(boolean addresses) { this.addresses = addresses; }
+        private List<String> now() { return java.util.Arrays.asList(Host.backend.listed(addresses ? "banned-ips" : "banned")); }
+        private static String said(Object target) { return target instanceof com.destroystokyo.paper.profile.PlayerProfile p ? p.getName() : target instanceof java.net.InetAddress a ? a.getHostAddress() : String.valueOf(target); }
+        public boolean isBanned(String target) { return now().stream().anyMatch(n -> n.equalsIgnoreCase(target)); }
+        public boolean isBanned(Object target) { return isBanned(said(target)); }
+        public org.bukkit.BanEntry<?> getBanEntry(String target) { return null; }
+        public org.bukkit.BanEntry<?> getBanEntry(Object target) { return null; }
+        public org.bukkit.BanEntry<?> addBan(String target, String reason, java.util.Date until, String source) { Host.backend.command((addresses ? "ban-ip " : "ban ") + target + (reason == null ? "" : " " + reason)); return null; }
+        public org.bukkit.BanEntry<?> addBan(Object target, String reason, java.util.Date until, String source) { return addBan(said(target), reason, until, source); }
+        public void pardon(String target) { Host.backend.command((addresses ? "pardon-ip " : "pardon ") + target); }
+        public void pardon(Object target) { pardon(said(target)); }
+        public java.util.Set<org.bukkit.BanEntry<?>> getBanEntries() { return new java.util.HashSet<>(); }
+        public java.util.Set<org.bukkit.BanEntry<?>> getEntries() { return new java.util.HashSet<>(); }
+    }
+
+    @SuppressWarnings("unchecked")
+    public <B extends org.bukkit.BanList<?>> B getBanList(org.bukkit.BanList.Type type) { return (B) Stub.of(org.bukkit.BanList.class, new Bans(type == org.bukkit.BanList.Type.IP)); }
+    private java.util.Set<org.bukkit.OfflinePlayer> named(String list) {
+        java.util.Set<org.bukkit.OfflinePlayer> out = new java.util.LinkedHashSet<>();
+        for (String name : Host.backend.listed(list)) {
+            out.add(getOfflinePlayer(name));
+        }
+        return out;
+    }
+
+    public java.util.Set<org.bukkit.OfflinePlayer> getOperators() { return named("ops"); }
+    public java.util.Set<org.bukkit.OfflinePlayer> getBannedPlayers() { return named("banned"); }
+    public java.util.Set<org.bukkit.OfflinePlayer> getWhitelistedPlayers() { return named("whitelist"); }
+    public java.util.Set<String> getIPBans() { return new java.util.LinkedHashSet<>(java.util.Arrays.asList(Host.backend.listed("banned-ips"))); }
+    public void banIP(String address) { Host.backend.command("ban-ip " + address); }
+    public void unbanIP(String address) { Host.backend.command("pardon-ip " + address); }
+
     private final org.bukkit.help.HelpMap help = Stub.of(org.bukkit.help.HelpMap.class, new Help());
     public org.bukkit.help.HelpMap getHelpMap() { return help; }
     public File getWorldContainer() { return new File("."); }

@@ -57,6 +57,21 @@ public interface Backend {
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
     String blockState(int x, int y, int z);
 
+    /** What is in a tag of the game's, by full names: kind "block" or "item", name "minecraft:logs". */
+    String[] tag(String kind, String name);
+
+    /** The names of the game's tags of a kind. */
+    String[] tagNames(String kind);
+
+    /** The names on one of the server's lists: "ops", "banned", "banned-ips" or "whitelist". */
+    String[] listed(String list);
+
+    /** Fills a player's hunger by so many points. */
+    void feed(String player, int nutrition);
+
+    /** Sets a player burning for so many seconds. */
+    void ignite(String player, int seconds);
+
     /** A block's properties, each as "name=first,second,third" with every value it can take. */
     String[] blockProperties(String block);
 

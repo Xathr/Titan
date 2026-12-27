@@ -133,6 +133,11 @@ public final class TitanPlayer {
     public double getHealth() { return state(5, 20); }
     public double getMaxHealth() { return 20; }
     public int getFoodLevel() { return (int) state(6, 20); }
+    /** Fuller, that is: Titan has no way to make a player hungrier from here. */
+    public void setFoodLevel(int to) { int more = to - getFoodLevel(); if (more > 0) Host.backend.feed(name, more); }
+    public void setFireTicks(int ticks) { if (ticks > 0) Host.backend.ignite(name, (ticks + 19) / 20); }
+    public boolean isBanned() { return java.util.Arrays.asList(Host.backend.listed("banned")).contains(name); }
+    public boolean isWhitelisted() { return java.util.Arrays.asList(Host.backend.listed("whitelist")).contains(name); }
     public void setHealth(double to) { Host.backend.command("damage " + name + " " + Math.max(0, getHealth() - to)); }
 
     public org.bukkit.GameMode getGameMode() {

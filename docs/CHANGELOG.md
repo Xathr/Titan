@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins are given the game's tags, and more of a player.** A plugin asking what is a log, a plank or wool is answered from the game's own tags (WorldEdit's `##logs` and the like now match). Plugins can fill a player's hunger and set them alight, and read the server's lists of operators, banned players and addresses and the whitelist, banning and pardoning through Titan's own commands.
 - **Plugins made for Paper load.** A plugin with a `paper-plugin.yml` is read by it: the libraries it asks the server for are fetched into the libraries folder (those a `plugin.yml` lists too), its bootstrapper is run, and the plugins it names are loaded before it. Commands added the newer way Paper has (a tree of words and arguments) are gathered, run and completed. Chunky runs this way, and veinminer starts.
 - **What plugins log the newer way is shown.** Lines logged through SLF4J went nowhere; they now go to Titan's log under the plugin's name.
 - **Creatures wait for the land round them.** A creature whose chunk, or one beside it, was not in memory had it read back from the disk in the middle of the tick when it looked about, which could hold a tick for as long as a whole one. It now waits a moment while the chunk is read away from the tick, as the game only moves what is in loaded chunks. A slow tick's warning also says how many chunks were read back and how long that took.

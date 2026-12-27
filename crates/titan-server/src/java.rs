@@ -715,6 +715,65 @@ extern "system" fn native_names<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kin
     strings(&mut env, &lines)
 }
 
+/// The kind of thing a tag is of, by the name the game's data has it under.
+fn tag_kind(kind: &str) -> Option<&'static str> {
+    ["block", "item", "entity_type", "fluid"].into_iter().find(|k| *k == kind)
+}
+
+/// What is in one of the game's tags (or a data pack's), by full name: `block`, `minecraft:logs`.
+extern "system" fn native_tag<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kind: JString<'l>, name: JString<'l>) -> jobjectArray {
+    let (kind, name) = (said(&mut env, &kind), said(&mut env, &name));
+    let lines: Vec<String> = tag_kind(&kind)
+        .zip(shared())
+        .and_then(|(kind, shared)| shared.script.packs().tag(kind, &name))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| if n.contains(':') { n } else { format!("minecraft:{n}") })
+        .collect();
+    strings(&mut env, &lines)
+}
+
+/// The names of the game's tags of a kind.
+extern "system" fn native_tag_names<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kind: JString<'l>) -> jobjectArray {
+    let kind = said(&mut env, &kind);
+    let mut lines = Vec::new();
+    let mut inside = false;
+    for line in include_str!("../data/tags.txt").lines() {
+        if let Some(section) = line.strip_prefix('[') {
+            inside = section.trim_end_matches(']') == kind;
+        } else if inside {
+            lines.extend(line.split(' ').next().map(|name| format!("minecraft:{name}")));
+        }
+    }
+    strings(&mut env, &lines)
+}
+
+/// Who is on one of the server's lists: `ops`, `banned`, `banned-ips` or `whitelist`.
+extern "system" fn native_listed<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, list: JString<'l>) -> jobjectArray {
+    let lines = match said(&mut env, &list).as_str() {
+        "ops" => crate::access::names_on(crate::access::List::Ops),
+        "banned" => crate::access::names_on(crate::access::List::Banned),
+        "banned-ips" => crate::access::names_on(crate::access::List::BannedIps),
+        "whitelist" => crate::access::names_on(crate::access::List::Whitelist),
+        _ => Vec::new(),
+    };
+    strings(&mut env, &lines)
+}
+
+extern "system" fn native_feed<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, nutrition: jni::sys::jint) {
+    let name = said(&mut env, &player);
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.feed(id, nutrition, nutrition as f32 * 0.25);
+    }
+}
+
+extern "system" fn native_ignite<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, seconds: jni::sys::jint) {
+    let name = said(&mut env, &player);
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.ignite(id, seconds.max(0) as u32);
+    }
+}
+
 extern "system" fn native_block_properties<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, block: JString<'l>) -> jobjectArray {
     let name = said(&mut env, &block);
     let lines: Vec<String> = crate::anvil::States::get().properties(name.trim_start_matches("minecraft:")).iter().map(|(key, values)| format!("{key}={}", values.join(","))).collect();
@@ -796,6 +855,11 @@ fn natives() -> Vec<NativeMethod> {
         one("inventory", &format!("({S})[{S}"), native_inventory as *mut _),
         one("setSlot", &format!("({S}I{S}I)V"), native_set_slot as *mut _),
         one("names", &format!("({S})[{S}"), native_names as *mut _),
+        one("tag", &format!("({S}{S})[{S}"), native_tag as *mut _),
+        one("tagNames", &format!("({S})[{S}"), native_tag_names as *mut _),
+        one("listed", &format!("({S})[{S}"), native_listed as *mut _),
+        one("feed", &format!("({S}I)V"), native_feed as *mut _),
+        one("ignite", &format!("({S}I)V"), native_ignite as *mut _),
         one("blockProperties", &format!("({S})[{S}"), native_block_properties as *mut _),
         one("defaultState", &format!("({S}){S}"), native_default_state as *mut _),
         one("blockState", &format!("(III){S}"), native_block_state as *mut _),

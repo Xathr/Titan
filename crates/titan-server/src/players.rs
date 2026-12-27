@@ -1354,6 +1354,13 @@ impl Players {
         }
     }
 
+    /// Gives a player food from elsewhere (their connection takes it in).
+    pub fn feed(&self, uuid: Uuid, nutrition: i32, saturation: f32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
+        }
+    }
+
     /// Sets a player burning for `seconds`.
     pub fn ignite(&self, uuid: Uuid, seconds: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
