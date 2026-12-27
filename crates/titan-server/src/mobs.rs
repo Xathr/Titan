@@ -9649,12 +9649,21 @@ impl Mob {
             crate::effects::id::SLOWNESS => n * (1.0 - 0.15 * (f64::from(e.amplifier) + 1.0)).max(0.0),
             _ => n,
         });
-        (self.marks.speed.unwrap_or(self.kind.attr().speed) - freeze::drag(self)).max(0.0) * pace
+        // A lazy panda is half as fast as the rest (`Panda` gene: lazy, 0.07 against 0.15).
+        let kind_speed = if self.kind == Kind::Panda && panda_lazy(self) { self.kind.attr().speed * 0.5 } else { self.kind.attr().speed };
+        (self.marks.speed.unwrap_or(kind_speed) - freeze::drag(self)).max(0.0) * pace
     }
 
     /// The most health it can have.
     fn most_health(&self) -> f32 {
-        self.marks.most_health.map_or_else(|| self.kind.health(), |h| h as f32)
+        if let Some(h) = self.marks.most_health {
+            return h as f32;
+        }
+        // A weak panda has half the health of any other (`Panda` gene: weak).
+        if self.kind == Kind::Panda && panda_gene(self) {
+            return self.kind.health() * 0.5;
+        }
+        self.kind.health()
     }
 
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
@@ -9673,6 +9682,26 @@ const SLOT_NAMES: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "
 
 /// A panda's genes, as the game names them in order.
 const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"];
+
+/// Whether a panda's visible gene is `gene` (its main gene if dominant, else its hidden one).
+fn panda_has(m: &Mob, gene: i32) -> bool {
+    let main = m.look & 0xFF;
+    let hidden = (m.look >> 8) & 0xFF;
+    // Weak and brown are recessive: only shown when both genes carry them.
+    if matches!(PANDA_GENES.get(gene as usize), Some(&"weak" | &"brown")) {
+        main == gene && hidden == gene
+    } else {
+        main == gene
+    }
+}
+
+fn panda_gene(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "weak").unwrap_or(5) as i32)
+}
+
+fn panda_lazy(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "lazy").unwrap_or(1) as i32)
+}
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
