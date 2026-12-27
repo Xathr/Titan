@@ -98,6 +98,8 @@ struct Bolt {
     /// Only for show: it lights and hurts nothing.
     harmless: bool,
     hit: Vec<i32>,
+    /// How many blocks it set alight.
+    blocks_set_on_fire: i32,
 }
 
 /// The weather of the overworld, and the lightning of every dimension.
@@ -470,7 +472,7 @@ fn rod_near(shared: &Shared, at: Pos) -> Option<Pos> {
 pub fn strike(shared: &Shared, at: V3, harmless: bool) -> i32 {
     let id = shared.next_entity_id();
     shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: LIGHTNING_BOLT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-    locked(&shared.skies.bolts).push(Bolt { dim: shared.dim, id, at, life: 2, flashes: chance(3) + 1, harmless, hit: Vec::new() });
+    locked(&shared.skies.bolts).push(Bolt { dim: shared.dim, id, at, life: 2, flashes: chance(3) + 1, harmless, hit: Vec::new(), blocks_set_on_fire: 0 });
     id
 }
 
@@ -498,6 +500,9 @@ fn flash(shared: &Shared) {
         b.life -= 1;
         if b.life < 0 {
             if b.flashes == 0 {
+                if !b.harmless {
+                    lightning_struck(shared, b);
+                }
                 shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.id] }));
                 return false;
             }
@@ -529,16 +534,45 @@ fn hurt_near(shared: &Shared, b: &mut Bolt) {
     shared.mobs.struck_by_lightning(shared, at, &mut b.hit);
 }
 
-/// Sets the spot and a few round it on fire.
-fn scorch(shared: &Shared, b: &Bolt, more: u32) {
+/// Sets the spot and a few round it on fire, counting what caught.
+fn scorch(shared: &Shared, b: &mut Bolt, more: u32) {
     let at = (b.at.0.floor() as i32, b.at.1.floor() as i32, b.at.2.floor() as i32);
     if b.harmless || !crate::fire::may_spread(shared, at) {
         return;
     }
-    crate::fire::put(shared, at);
+    if crate::fire::put(shared, at) {
+        b.blocks_set_on_fire += 1;
+    }
     for _ in 0..more {
         let off = || chance(3) as i32 - 1;
-        crate::fire::put(shared, (at.0 + off(), at.1 + off(), at.2 + off()));
+        if crate::fire::put(shared, (at.0 + off(), at.1 + off(), at.2 + off())) {
+            b.blocks_set_on_fire += 1;
+        }
+    }
+}
+
+/// The end of a bolt: players near a strike with a villager standing by
+/// who was not struck hear of it (`lightning_strike`, for Surge Protector).
+fn lightning_struck(shared: &Shared, b: &Bolt) {
+    if b.blocks_set_on_fire > 0 {
+        return;
+    }
+    let bystander = shared.mobs.nearby(b.at, 30.0).into_iter().any(|(id, kind, pos)| {
+        kind == "villager"
+            && !b.hit.contains(&id)
+            && (pos.0 - b.at.0).abs() <= 15.0
+            && (pos.2 - b.at.2).abs() <= 15.0
+            && pos.1 >= b.at.1 - 15.0
+            && pos.1 <= b.at.1 + 21.0
+    });
+    if !bystander {
+        return;
+    }
+    for (uuid, p) in shared.players.targets() {
+        let (dx, dy, dz) = (p.0 - b.at.0, p.1 - b.at.1, p.2 - b.at.2);
+        if dx * dx + dy * dy + dz * dz <= 30.0 * 30.0 {
+            crate::advancements::award(shared, uuid, "lightning_strike", &crate::advancements::Event { entity: Some("villager"), ..Default::default() });
+        }
     }
 }
 

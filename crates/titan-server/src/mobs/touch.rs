@@ -409,6 +409,10 @@ impl Mobs {
         // What it wears comes off with shears.
         let may_undress = if m.kind == Kind::Wolf { mine } else { !ridden };
         if name == "shears" && !by.sneaking && may_undress && undress(shared, m, by.creative) {
+            // Shearing a wolf's armour off it is `player_sheared_equipment`.
+            if m.kind == Kind::Wolf {
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some("wolf"), variety: None, item: Some("wolf_armor") });
+            }
             return Some(Took::Wear(1));
         }
         if name == "golden_dandelion" && (!grown || m.kind == Kind::Tadpole) && m.kind.grows() && !crate::script::packs::in_tag("entity_type", "cannot_be_age_locked", m.kind.name()) {

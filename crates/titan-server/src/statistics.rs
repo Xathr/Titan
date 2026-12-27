@@ -43,6 +43,9 @@ pub mod custom {
     pub const SWIM_ONE_CM: i32 = 20;
     pub const JUMP: i32 = 23;
     pub const DAMAGE_DEALT: i32 = 25;
+    /// What absorption hearts soaked up, and what the Resistance effect left off a hurt.
+    pub const DAMAGE_ABSORBED: i32 = 30;
+    pub const DAMAGE_RESISTED: i32 = 31;
     pub const DAMAGE_TAKEN: i32 = 28;
     pub const DEATHS: i32 = 32;
     pub const MOB_KILLS: i32 = 33;
@@ -314,6 +317,9 @@ mod tests {
 
     #[test]
     fn blocks_are_numbered_by_their_states_and_statistics_are_kept() {
+        assert_eq!(custom_name(custom::DAMAGE_ABSORBED), Some("damage_absorbed"));
+        assert_eq!(custom_name(custom::DAMAGE_RESISTED), Some("damage_resisted"));
+        assert_eq!(custom_name(custom::DAMAGE_TAKEN), Some("damage_taken"));
         assert_eq!(block_id_by_name("stone"), Some(1));
         assert_eq!(block_id_by_name("grass_block"), Some(8));
         assert_eq!(block_name(8).as_deref(), Some("grass_block"));

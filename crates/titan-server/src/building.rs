@@ -335,6 +335,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 }
                 connect::refresh(shared, pos);
                 crate::support::settle(shared);
+                // Redstone ore glows for a moment when it is broken.
+                if old.is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
+                    crate::redstone::lit_ore(shared, pos);
+                }
                 // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.
                 if old.map(|s| shared.world.blocks().name_of(s)).is_some_and(guarded_by_piglins) {
                     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), false);
@@ -362,7 +366,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 // creative one with bees or honey falls as it is.
                 if let Some(state) = old.filter(|s| crate::mobs::hive::is_hive(shared.world.blocks().name_of(*s))) {
                     let bees = kept.as_ref().and_then(|k| k.get("bees")).map(crate::blockentity::Occupant::list).unwrap_or_default();
-                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0;
+                    let held_name = crate::drops::item_name(slot.held_stack().item);
+                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0 || held_name == Some("shears");
                     if mode == 0 && !silky {
                         shared.mobs.empty_hive(shared, pos, state, bees, Some(slot.uuid()));
                         shared.mobs.anger_near_hive(shared, pos);
@@ -372,6 +377,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                             shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0), f64::from(pos.1), f64::from(pos.2)), stack);
                         }
                     }
+                    // A hive broken by a player with silk touch or shears: `bee_nest_destroyed`.
+                    let blocks = shared.world.blocks();
+                    crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), ..Default::default() });
                 }
                 if mode == 0 {
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
@@ -1364,6 +1372,11 @@ fn try_place(
     let held_stack = slot.held_stack();
     if blocks.name_of(placement.state).ends_with("shulker_box") {
         crate::station::unpack_box(&held_stack.to_raw(), 27)?;
+    }
+    // A wire takes the shape and power its neighbours give it the moment it is placed, so the
+    // client is not first shown a cross that the next redstone tick then changes (which flickers).
+    if blocks.name_of(placement.state) == "redstone_wire" {
+        placement.state = crate::redstone::placed(shared, placement.pos, placement.state);
     }
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {

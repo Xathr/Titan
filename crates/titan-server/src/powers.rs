@@ -439,6 +439,7 @@ fn act(e: &Value, item: &InUse<'_>, on: &Being, at: V3, case: &Case<'_>) {
                 large: e["large_particle"]["type"].as_str().map(|n| bare(n).to_owned()),
                 sound: e["sound"].as_str().or_else(|| e["sound"]["sound_id"].as_str()).map(|n| bare(n).to_owned()),
                 by,
+                cause: None,
             };
             crate::explosion::burst(shared, at, level("radius").max(0.0) as f32, &how);
         }

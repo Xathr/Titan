@@ -598,6 +598,18 @@ impl Arrow {
             }
             hurt
         };
+        // A trident with Channeling calls lightning down on what it hits in a
+        // thunderstorm, under open sky.
+        if trident && crate::enchant::level(&weapon, "channeling") > 0 && shared.dim == 0 && shared.weather() == 2 {
+            let cell = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+            if crate::weather::open_from(shared, cell.0, cell.2).is_some_and(|top| top <= cell.1) {
+                crate::weather::strike(shared, self.pos, false);
+                if let Some(by) = self.what.by.filter(|b| shared.players.name_of_uuid(b.0).is_some()) {
+                    let struck = if body.player.is_some() { Some("player") } else { shared.mobs.seen_one(body.id).map(|m| m.kind) };
+                    crate::advancements::award(shared, by.0, "channeled_lightning", &crate::advancements::Event { entity: struck, ..Default::default() });
+                }
+            }
+        }
         let pitch = 1.2 / (shared.drops.roll() as f32 * 0.2 + 0.9);
         if trident {
             crate::sounds::play(shared, "item.trident.hit", sound_source::NEUTRAL, self.pos, 1.0, 1.0);

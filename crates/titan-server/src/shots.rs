@@ -467,7 +467,8 @@ impl Shots {
                     }
                     let mine = kind == Kind::PlayerWind;
                     let (radius, push, sound) = if mine { (1.2, 1.22, "entity.wind_charge.wind_burst") } else { (3.0, 1.0, "entity.breeze.wind_burst") };
-                    crate::explosion::burst(shared, at, radius, &crate::explosion::Burst { by: returned, soft: mine, ..crate::explosion::Burst::of_wind(push, sound) });
+                    let cause = if mine { Some("wind_charge") } else { Some("breeze_wind_charge") };
+                    crate::explosion::burst(shared, at, radius, &crate::explosion::Burst { by: returned, soft: mine, cause, ..crate::explosion::Burst::of_wind(push, sound) });
                 }
                 Kind::Bullet => {
                     if let Some(p) = player {
