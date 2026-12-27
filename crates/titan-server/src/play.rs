@@ -649,7 +649,7 @@ where
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
-                                game_mode: slot.game_mode(),
+                                game_mode: if slot.flies_by_leave() { 1 } else { slot.game_mode() },
                                 gliding: slot.is_gliding(),
                                 height: slot.height(),
                                 sleeping: slot.sleeping().is_some(),

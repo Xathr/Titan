@@ -11,8 +11,10 @@ final class Native implements Backend {
     @Override public native String[] online();
     @Override public native boolean isOp(String player);
     @Override public native double[] state(String player);
-    @Override public native String block(int x, int y, int z);
-    @Override public native void setBlock(int x, int y, int z, String block);
+    @Override public native String block(int dim, int x, int y, int z);
+    @Override public native void setBlock(int dim, int x, int y, int z, String block);
+    @Override public native void travel(String player, int dim, double x, double y, double z);
+    @Override public native void flight(String player, boolean may, boolean flying);
     @Override public native void setGameMode(String player, int mode);
     @Override public native void give(String player, String item, int count);
     @Override public native void actionBar(String player, String text);
@@ -23,8 +25,11 @@ final class Native implements Backend {
     @Override public native void setSlot(String player, int slot, String item, int count);
     @Override public native String[] names(String kind);
     @Override public native String defaultState(String block);
-    @Override public native String blockState(int x, int y, int z);
+    @Override public native String blockState(int dim, int x, int y, int z);
     @Override public native void tellRich(String player, String json);
+    @Override public native String[] entities(double x, double y, double z, double reach);
+    @Override public native int spawnEntity(String kind, double x, double y, double z);
+    @Override public native void removeEntity(int id);
     @Override public native void objective(String player, String name, int method, String title, boolean hearts);
     @Override public native void display(String player, int slot, String objective);
     @Override public native void score(String player, String entry, String objective, int value);

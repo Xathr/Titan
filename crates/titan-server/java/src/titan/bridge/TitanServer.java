@@ -325,9 +325,34 @@ public final class TitanServer {
         return p == null ? List.of() : List.of(p);
     }
 
-    public List<World> getWorlds() { return List.of(Host.world.api); }
-    public World getWorld(String name) { return "world".equalsIgnoreCase(name) ? Host.world.api : null; }
-    public World getWorld(UUID id) { return Host.world.getUID().equals(id) ? Host.world.api : null; }
+    public List<World> getWorlds() { return List.of(Host.worlds[0].api, Host.worlds[1].api, Host.worlds[2].api); }
+
+    public World getWorld(String name) {
+        for (TitanWorld one : Host.worlds) {
+            if (one.getName().equalsIgnoreCase(name)) {
+                return one.api;
+            }
+        }
+        return null;
+    }
+
+    public World getWorld(UUID id) {
+        for (TitanWorld one : Host.worlds) {
+            if (one.getUID().equals(id)) {
+                return one.api;
+            }
+        }
+        return null;
+    }
+
+    public World getWorld(org.bukkit.NamespacedKey key) {
+        for (TitanWorld one : Host.worlds) {
+            if (one.getKey().equals(key)) {
+                return one.api;
+            }
+        }
+        return null;
+    }
 
     public int broadcastMessage(String text) {
         Host.backend.broadcast(text == null ? "" : text);

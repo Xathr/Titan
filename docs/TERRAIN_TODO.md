@@ -9,8 +9,8 @@ every biome.
 ## Done and checked against the game
 
 Ores, clay and other disks, springs, lava lakes, forest rocks, ice spikes,
-icebergs, blue ice, amethyst geodes, monster rooms (chests and spawners are
-placed empty), dripstone, icicles and sulfur spikes (single, clusters and the
+icebergs, blue ice, amethyst geodes, monster rooms (with their chests' loot and what the
+spawner makes), dripstone, icicles and sulfur spikes (single, clusters and the
 large columns), cave vines, glow lichen, vines, bamboo, kelp, seagrass, sea
 pickles, underwater magma, snow layers, ice crystals, spore blossoms, mushrooms,
 sugar cane, cacti, lily pads, melons, flowers and grass, snow and ice on the

@@ -27,9 +27,15 @@ public interface Backend {
     double[] state(String player);
 
     /** The block at a place of the overworld, as "minecraft:oak_log"; null where there is none to tell of. */
-    String block(int x, int y, int z);
+    String block(int dim, int x, int y, int z);
 
-    void setBlock(int x, int y, int z, String block);
+    void setBlock(int dim, int x, int y, int z, String block);
+
+    /** Sends a player to a spot in a dimension (0 the overworld, 1 the nether, 2 the end). */
+    void travel(String player, int dim, double x, double y, double z);
+
+    /** Lets a player fly, or not; and has them flying, or not. */
+    void flight(String player, boolean may, boolean flying);
 
     void setGameMode(String player, int mode);
 
@@ -55,10 +61,18 @@ public interface Backend {
     String defaultState(String block);
 
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
-    String blockState(int x, int y, int z);
+    String blockState(int dim, int x, int y, int z);
 
     /** Shows a player text whole, as the JSON the game's text is written in (colours, hover, clicks, heads). */
     void tellRich(String player, String json);
+
+    /** The creatures within reach of a spot, each as "id kind x y z". */
+    String[] entities(double x, double y, double z, double reach);
+
+    /** Makes a creature of a kind at a spot: its number, or -1 if there is no such kind. */
+    int spawnEntity(String kind, double x, double y, double z);
+
+    void removeEntity(int id);
 
     // A scoreboard a plugin keeps, told to one player at a time (text carries section-sign colour codes).
 

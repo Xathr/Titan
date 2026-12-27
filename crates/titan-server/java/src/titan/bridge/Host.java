@@ -32,7 +32,9 @@ public final class Host {
     static Plugins plugins;
     static Scheduler scheduler;
     static TitanConsole console;
+    /** The overworld, and all three dimensions with it first. */
     static TitanWorld world;
+    static TitanWorld[] worlds;
     static SimpleCommandMap commands;
     static File folder;
     static volatile boolean stopping;
@@ -160,7 +162,8 @@ public final class Host {
             }
             scheduler = new Scheduler();
             console = new TitanConsole();
-            world = new TitanWorld();
+            worlds = new TitanWorld[] {new TitanWorld(0), new TitanWorld(1), new TitanWorld(2)};
+            world = worlds[0];
             serverImpl = new TitanServer();
             server = serverImpl.api;
             // Whatever is added to the command map, when a plugin starts or later, the server is told of.
@@ -386,7 +389,7 @@ public final class Host {
 
     public static boolean blockBroken(String uuid, int x, int y, int z) {
         return tell(uuid, player -> {
-            org.bukkit.event.block.BlockBreakEvent event = new org.bukkit.event.block.BlockBreakEvent(new TitanBlock(x, y, z).api, player.api);
+            org.bukkit.event.block.BlockBreakEvent event = new org.bukkit.event.block.BlockBreakEvent(new TitanBlock(player.world(), x, y, z).api, player.api);
             plugins.callEvent(event);
             return event.isCancelled();
         });
@@ -394,7 +397,7 @@ public final class Host {
 
     public static boolean blockPlaced(String uuid, int x, int y, int z, String block) {
         return tell(uuid, player -> {
-            org.bukkit.block.Block placed = new TitanBlock(x, y, z).api;
+            org.bukkit.block.Block placed = new TitanBlock(player.world(), x, y, z).api;
             org.bukkit.event.block.BlockPlaceEvent event = new org.bukkit.event.block.BlockPlaceEvent(placed, null, placed.getRelative(0, -1, 0), Items.stack(TitanBlock.material(block), 1), player.api, true, org.bukkit.inventory.EquipmentSlot.HAND);
             plugins.callEvent(event);
             return event.isCancelled() || !event.canBuild();
@@ -422,8 +425,96 @@ public final class Host {
             | (heard(org.bukkit.event.entity.PlayerDeathEvent.class) ? 32 : 0)
             | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0)
             | (heard(PlayerJoinEvent.class) ? 128 : 0)
-            | (heard(PlayerQuitEvent.class) ? 256 : 0);
+            | (heard(PlayerQuitEvent.class) ? 256 : 0)
+            | (heard(org.bukkit.event.entity.EntityDamageEvent.class) || heard(org.bukkit.event.entity.EntityDamageByEntityEvent.class) ? 512 | 1024 : 0)
+            | (heard(org.bukkit.event.entity.EntityDeathEvent.class) ? 2048 : 0)
+            | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 4096 : 0)
+            | (heard(org.bukkit.event.player.PlayerDropItemEvent.class) ? 8192 : 0)
+            | (heard(org.bukkit.event.player.PlayerChangedWorldEvent.class) ? 16384 : 0)
+            | (heard(org.bukkit.event.player.PlayerAdvancementDoneEvent.class) ? 32768 : 0);
         backend.listening(kinds);
+    }
+
+    /** What hurt somebody, as the API names it, from the game's name for the kind of harm. */
+    private static org.bukkit.event.entity.EntityDamageEvent.DamageCause cause(String kind) {
+        return switch (kind.replace("minecraft:", "")) {
+            case "fall", "stalagmite" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.FALL;
+            case "in_fire", "campfire" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.FIRE;
+            case "on_fire" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.FIRE_TICK;
+            case "lava" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.LAVA;
+            case "hot_floor" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.HOT_FLOOR;
+            case "drown" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.DROWNING;
+            case "starve" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.STARVATION;
+            case "in_wall" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.SUFFOCATION;
+            case "out_of_world" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.VOID;
+            case "cactus", "sweet_berry_bush" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.CONTACT;
+            case "magic", "indirect_magic" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.MAGIC;
+            case "wither" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.WITHER;
+            case "freeze" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.FREEZE;
+            case "lightning_bolt" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.LIGHTNING;
+            case "explosion", "player_explosion" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_EXPLOSION;
+            case "arrow", "trident", "thrown", "fireball" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.PROJECTILE;
+            case "mob_attack", "player_attack", "mob_attack_no_aggro", "sting" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK;
+            case "generic_kill", "generic" -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.CUSTOM;
+            default -> org.bukkit.event.entity.EntityDamageEvent.DamageCause.CUSTOM;
+        };
+    }
+
+    /**
+     * Something a player did or had done to them that plugins listen for: being hurt, hitting
+     * another player, killing a creature, using what is in hand, dropping it, going to another
+     * dimension, finishing an advancement. True if a plugin would have it not happen.
+     */
+    public static boolean event(String what, String uuid, String first, String second, double number) {
+        return tell(uuid, player -> {
+            // (What kind of harm it was is told by the cause; the game's own record of it is left empty.)
+            org.bukkit.damage.DamageSource source = new TitanServer.Damage(null).build();
+            switch (what) {
+                case "damage" -> {
+                    org.bukkit.event.entity.EntityDamageEvent event = new org.bukkit.event.entity.EntityDamageEvent(player.api, cause(first), source, number);
+                    plugins.callEvent(event);
+                    return event.isCancelled();
+                }
+                case "attack" -> {
+                    org.bukkit.entity.Player victim = server.getPlayerExact(first);
+                    if (victim == null) {
+                        return false;
+                    }
+                    org.bukkit.event.entity.EntityDamageByEntityEvent event = new org.bukkit.event.entity.EntityDamageByEntityEvent(player.api, victim, org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK, source, 1.0);
+                    plugins.callEvent(event);
+                    return event.isCancelled();
+                }
+                case "kill" -> {
+                    org.bukkit.Location at = player.getLocation();
+                    Creature fallen = new Creature(-1, first, at.getX(), at.getY(), at.getZ());
+                    fallen.killer = player.api;
+                    if (fallen.api instanceof org.bukkit.entity.LivingEntity living) {
+                        plugins.callEvent(new org.bukkit.event.entity.EntityDeathEvent(living, source, new java.util.ArrayList<>()));
+                    }
+                    return false;
+                }
+                case "use" -> {
+                    org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_AIR, player.inventory.getItemInMainHand(), null, org.bukkit.block.BlockFace.SELF);
+                    plugins.callEvent(event);
+                    return event.useItemInHand() == org.bukkit.event.Event.Result.DENY;
+                }
+                case "drop" -> {
+                    org.bukkit.Material item = org.bukkit.Material.matchMaterial(first);
+                    org.bukkit.entity.Item dropped = Stub.of(org.bukkit.entity.Item.class, new Creature.Dropped(Items.stack(item == null ? org.bukkit.Material.AIR : item, (int) number), player));
+                    org.bukkit.event.player.PlayerDropItemEvent event = new org.bukkit.event.player.PlayerDropItemEvent(player.api, dropped);
+                    plugins.callEvent(event);
+                    return event.isCancelled();
+                }
+                case "world" -> {
+                    TitanWorld from = player.was;
+                    player.was = player.world();
+                    plugins.callEvent(new org.bukkit.event.player.PlayerChangedWorldEvent(player.api, from.api));
+                }
+                case "advance" -> plugins.callEvent(new org.bukkit.event.player.PlayerAdvancementDoneEvent(player.api, Stub.of(org.bukkit.advancement.Advancement.class, new Creature.Done(first))));
+                default -> { }
+            }
+            return false;
+        });
     }
 
     /** A player clicked in a menu a plugin made; true if the plugin would have nothing come of it. */
@@ -504,7 +595,7 @@ public final class Host {
     /** The first hit of a block; true if a plugin took it for itself. */
     public static boolean hit(String uuid, int x, int y, int z) {
         return tell(uuid, player -> {
-            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.LEFT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(x, y, z).api, org.bukkit.block.BlockFace.UP);
+            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.LEFT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(player.world(), x, y, z).api, org.bukkit.block.BlockFace.UP);
             plugins.callEvent(event);
             return event.isCancelled() || event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
         });
@@ -512,7 +603,7 @@ public final class Host {
 
     public static boolean interacted(String uuid, int x, int y, int z) {
         return tell(uuid, player -> {
-            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(x, y, z).api, org.bukkit.block.BlockFace.UP);
+            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(player.world(), x, y, z).api, org.bukkit.block.BlockFace.UP);
             plugins.callEvent(event);
             return event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
         });

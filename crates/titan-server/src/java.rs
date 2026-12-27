@@ -397,6 +397,45 @@ const RESPAWN: u32 = 64;
 /// A plugin listens for players coming in, or going: what is said of it in chat is then the plugin's to say.
 pub const JOIN: u32 = 128;
 pub const QUIT: u32 = 256;
+/// Being hurt, hitting another player, killing a creature, using what is in hand, dropping it,
+/// going to another dimension, and finishing an advancement.
+pub const DAMAGE: u32 = 512;
+pub const ATTACK: u32 = 1024;
+pub const KILL: u32 = 2048;
+pub const USE: u32 = 4096;
+pub const DROP: u32 = 8192;
+pub const WORLD: u32 = 16384;
+pub const ADVANCE: u32 = 32768;
+
+/// The kind of thing a plugin may listen for that goes with one of the server's own plugin events.
+pub fn kind_of(export: &str) -> Option<u32> {
+    Some(match export {
+        "on_move" => MOVE,
+        "on_damage" => DAMAGE,
+        "on_attack" => ATTACK,
+        "on_kill" => KILL,
+        "on_item_use" => USE,
+        "on_drop" => DROP,
+        "on_world_change" => WORLD,
+        "on_advancement" => ADVANCE,
+        _ => return None,
+    })
+}
+
+/// Tells the plugins of something a player did or had done to them: what (`damage`, `attack`,
+/// `kill`, `use`, `drop`, `world`, `advance`), two words about it and a number. True if a plugin
+/// would have it not happen.
+pub fn told_of(kind: u32, what: &str, name: &str, first: &str, second: &str, number: f64) -> bool {
+    if !listens(kind) {
+        return false;
+    }
+    let Some(id) = uuid_of(name) else { return false };
+    with(|env, host| {
+        let (what, id, first, second) = (text(env, what)?, text(env, &id.to_string())?, text(env, first)?, text(env, second)?);
+        env.call_static_method(host, "event", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;D)Z", &[JValue::Object(&what), JValue::Object(&id), JValue::Object(&first), JValue::Object(&second), JValue::Double(number)])?.z()
+    })
+    .unwrap_or(false)
+}
 
 /// Whether Java runs and a plugin there listens for a kind of thing.
 pub fn listens(kind: u32) -> bool {
@@ -582,6 +621,30 @@ extern "system" fn native_log<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, level
 extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, words: JString<'l>) {
     let (player, text) = (said(&mut env, &player), said(&mut env, &words));
     act(Action::Message { player, text });
+}
+
+/// The creatures within reach of a spot, each as `id kind x y z`.
+extern "system" fn native_entities<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, x: jni::sys::jdouble, y: jni::sys::jdouble, z: jni::sys::jdouble, reach: jni::sys::jdouble) -> jobjectArray {
+    let lines: Vec<String> = shared().map(|s| s.mobs.nearby((x, y, z), reach.clamp(0.0, 512.0)).iter().map(|(id, kind, p)| format!("{id} {kind} {:.3} {:.3} {:.3}", p.0, p.1, p.2)).collect()).unwrap_or_default();
+    strings(&mut env, &lines)
+}
+
+/// Makes a creature of a kind at a spot; its number, or -1 if there is no such kind.
+extern "system" fn native_spawn_entity<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kind: JString<'l>, x: jni::sys::jdouble, y: jni::sys::jdouble, z: jni::sys::jdouble) -> jni::sys::jint {
+    let kind = said(&mut env, &kind);
+    let name = kind.trim_start_matches("minecraft:");
+    let Some(shared) = shared() else { return -1 };
+    if crate::mobs::entity_type_of(name).is_none() {
+        return -1;
+    }
+    let id = shared.next_entity_id();
+    if shared.mobs.summon_as(&shared, name, (x, y, z), id) { id } else { -1 }
+}
+
+extern "system" fn native_remove_entity<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, id: jni::sys::jint) {
+    if let Some(shared) = shared() {
+        shared.mobs.despawn(&shared, id);
+    }
 }
 
 /// Sends one player a packet, by their name.
@@ -793,15 +856,36 @@ extern "system" fn native_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, pla
     array.into_raw()
 }
 
-extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+/// The server as one of its dimensions has it (0 the overworld, 1 the nether, 2 the end).
+fn world_of(dim: jint) -> Option<Arc<Shared>> {
+    shared().map(|s| s.dimension(dim.clamp(0, 2) as u8))
+}
+
+extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
     // (Only what is in memory: a plugin asking about far land must not have it made on the spot.)
-    let name = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
+    let name = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
     name.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-extern "system" fn native_set_block<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint, block: JString<'l>) {
+extern "system" fn native_set_block<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint, block: JString<'l>) {
     let state = said(&mut env, &block);
-    act(Action::SetBlock { pos: (x, y, z), state });
+    if let Some(there) = world_of(dim) {
+        crate::plugins::apply(&there, "java", Action::SetBlock { pos: (x, y, z), state });
+    }
+}
+
+/// A player sent to a spot in a dimension.
+extern "system" fn native_travel<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, dim: jint, x: jdouble, y: jdouble, z: jdouble) {
+    let player = said(&mut env, &player);
+    act(Action::Travel { player, dim: dim.clamp(0, 2) as u8, to: (x, y, z) });
+}
+
+/// A player let fly (or no longer), and put in the air or on their feet.
+extern "system" fn native_flight<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, may: jboolean, flying: jboolean) {
+    let name = said(&mut env, &player);
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.grant_flight(id, may != 0, flying != 0);
+    }
 }
 
 extern "system" fn native_set_game_mode<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, mode: jint) {
@@ -1045,8 +1129,8 @@ extern "system" fn native_default_state<'l>(mut env: JNIEnv<'l>, _this: JObject<
     env.new_string(state).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
-    let state = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
+extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+    let state = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
     state.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
@@ -1099,6 +1183,9 @@ fn natives() -> Vec<NativeMethod> {
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("tellRich", &format!("({S}{S})V"), native_tell_rich as *mut _),
+        one("entities", &format!("(DDDD)[{S}"), native_entities as *mut _),
+        one("spawnEntity", &format!("({S}DDD)I"), native_spawn_entity as *mut _),
+        one("removeEntity", "(I)V", native_remove_entity as *mut _),
         one("objective", &format!("({S}{S}I{S}Z)V"), native_objective as *mut _),
         one("display", &format!("({S}I{S})V"), native_display as *mut _),
         one("score", &format!("({S}{S}{S}I)V"), native_score as *mut _),
@@ -1113,8 +1200,10 @@ fn natives() -> Vec<NativeMethod> {
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("isOp", &format!("({S})Z"), native_is_op as *mut _),
         one("state", &format!("({S})[D"), native_state as *mut _),
-        one("block", &format!("(III){S}"), native_block as *mut _),
-        one("setBlock", &format!("(III{S})V"), native_set_block as *mut _),
+        one("block", &format!("(IIII){S}"), native_block as *mut _),
+        one("setBlock", &format!("(IIII{S})V"), native_set_block as *mut _),
+        one("travel", &format!("({S}IDDD)V"), native_travel as *mut _),
+        one("flight", &format!("({S}ZZ)V"), native_flight as *mut _),
         one("setGameMode", &format!("({S}I)V"), native_set_game_mode as *mut _),
         one("give", &format!("({S}{S}I)V"), native_give as *mut _),
         one("actionBar", &format!("({S}{S})V"), native_action_bar as *mut _),
@@ -1136,7 +1225,7 @@ fn natives() -> Vec<NativeMethod> {
         one("ignite", &format!("({S}I)V"), native_ignite as *mut _),
         one("blockProperties", &format!("({S})[{S}"), native_block_properties as *mut _),
         one("defaultState", &format!("({S}){S}"), native_default_state as *mut _),
-        one("blockState", &format!("(III){S}"), native_block_state as *mut _),
+        one("blockState", &format!("(IIII){S}"), native_block_state as *mut _),
         one("time", "()J", native_time as *mut _),
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
         one("registerCommand", &format!("({S}{S}{S})V"), native_register as *mut _),

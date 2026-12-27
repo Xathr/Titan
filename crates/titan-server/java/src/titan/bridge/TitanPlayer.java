@@ -121,12 +121,44 @@ public final class TitanPlayer {
         }
     }
 
-    public World getWorld() { return Host.world.api; }
+    /** The dimension they were in when last told of going to another. */
+    TitanWorld was = Host.world;
+
+    /** The dimension they are in. */
+    TitanWorld world() {
+        double[] at = Host.backend.state(name);
+        return at == null ? Host.world : Host.worlds[Math.max(0, Math.min(2, (int) at[8]))];
+    }
+
+    public World getWorld() { return world().api; }
 
     public Location getLocation() {
         double[] at = Host.backend.state(name);
-        return at == null ? new Location(Host.world.api, 0, 0, 0) : new Location(Host.world.api, at[0], at[1], at[2], (float) at[3], (float) at[4]);
+        return at == null ? new Location(Host.world.api, 0, 0, 0) : new Location(Host.worlds[Math.max(0, Math.min(2, (int) at[8]))].api, at[0], at[1], at[2], (float) at[3], (float) at[4]);
     }
+
+    // Flying by a plugin's leave, whatever their game mode.
+    private boolean mayFly;
+    private boolean flying;
+    public boolean getAllowFlight() { return mayFly || getGameMode() == org.bukkit.GameMode.CREATIVE || getGameMode() == org.bukkit.GameMode.SPECTATOR; }
+    public void setAllowFlight(boolean may) { mayFly = may; flying &= may; Host.backend.flight(name, mayFly, flying); }
+    public boolean isFlying() { return flying; }
+    public void setFlying(boolean now) { flying = now && getAllowFlight(); Host.backend.flight(name, mayFly, flying); }
+
+    // Potion effects are given and taken by the game's own command; which a player has is not read back yet.
+    public boolean addPotionEffect(org.bukkit.potion.PotionEffect effect) {
+        String seconds = effect.isInfinite() ? "infinite" : String.valueOf(Math.max(1, effect.getDuration() / 20));
+        Host.backend.command("effect give " + name + " " + effect.getType().getKey() + " " + seconds + " " + Math.max(0, effect.getAmplifier()) + " " + !effect.hasParticles());
+        return true;
+    }
+
+    public boolean addPotionEffect(org.bukkit.potion.PotionEffect effect, boolean force) { return addPotionEffect(effect); }
+    public boolean addPotionEffects(java.util.Collection<org.bukkit.potion.PotionEffect> effects) { effects.forEach(this::addPotionEffect); return true; }
+    public void removePotionEffect(org.bukkit.potion.PotionEffectType type) { Host.backend.command("effect clear " + name + " " + type.getKey()); }
+    public boolean clearActivePotionEffects() { Host.backend.command("effect clear " + name); return true; }
+    public java.util.Collection<org.bukkit.potion.PotionEffect> getActivePotionEffects() { return new java.util.ArrayList<>(); }
+    public boolean hasPotionEffect(org.bukkit.potion.PotionEffectType type) { return false; }
+    public org.bukkit.potion.PotionEffect getPotionEffect(org.bukkit.potion.PotionEffectType type) { return null; }
 
     private double state(int which, double otherwise) {
         double[] all = Host.backend.state(name);
@@ -163,7 +195,6 @@ public final class TitanPlayer {
 
     public void setOp(boolean op) { Host.backend.command((op ? "op " : "deop ") + name); }
     public boolean isSneaking() { return false; }
-    public boolean isFlying() { return false; }
     public int getPing() { return 0; }
     public java.util.Locale locale() { return java.util.Locale.ENGLISH; }
     public String getLocale() { return "en_us"; }
@@ -264,9 +295,24 @@ public final class TitanPlayer {
     public Location getEyeLocation() { return getLocation().add(0, 1.62, 0); }
 
     public boolean teleport(Location to) {
-        Host.backend.teleport(name, to.getX(), to.getY(), to.getZ(), to.getYaw(), to.getPitch());
+        // Plugins hear of it first, and may send them elsewhere or nowhere.
+        org.bukkit.event.player.PlayerTeleportEvent event = new org.bukkit.event.player.PlayerTeleportEvent(api, getLocation(), to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN);
+        Host.plugins.callEvent(event);
+        if (event.isCancelled() || event.getTo() == null) {
+            return false;
+        }
+        to = event.getTo();
+        TitanWorld there = to.getWorld() != null && Stub.behind(to.getWorld()) instanceof TitanWorld w ? w : world();
+        if (there != world()) {
+            Host.backend.travel(name, there.dim, to.getX(), to.getY(), to.getZ());
+        } else {
+            Host.backend.teleport(name, to.getX(), to.getY(), to.getZ(), to.getYaw(), to.getPitch());
+        }
         return true;
     }
+
+    public java.util.concurrent.CompletableFuture<Boolean> teleportAsync(Location to) { return java.util.concurrent.CompletableFuture.completedFuture(teleport(to)); }
+    public java.util.concurrent.CompletableFuture<Boolean> teleportAsync(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleportAsync(to); }
 
     public boolean teleport(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleport(to); }
 
