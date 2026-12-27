@@ -60,6 +60,25 @@ public interface Backend {
     /** Shows a player text whole, as the JSON the game's text is written in (colours, hover, clicks, heads). */
     void tellRich(String player, String json);
 
+    // A scoreboard a plugin keeps, told to one player at a time (text carries section-sign colour codes).
+
+    /** An objective made (0), taken away (1) or changed (2). */
+    void objective(String player, String name, int method, String title, boolean hearts);
+
+    /** Where an objective shows: the player list (0), the sidebar (1), under names (2); "" clears the place. */
+    void display(String player, int slot, String objective);
+
+    void score(String player, String entry, String objective, int value);
+
+    /** A score taken away from an objective. */
+    void resetScore(String player, String entry, String objective);
+
+    /** A team made (0), taken away (1), changed (2), or gaining (3) or losing (4) members: its settings and its members a line each. */
+    void team(String player, String name, int method, String settings, String members);
+
+    /** A bar across the top of the screen: shown (0), taken away (1), or its fullness (2), title (3), look (4) or flags (5) changed. */
+    void bossBar(String player, String id, int action, String title, float progress, int color, int notches, int flags);
+
     /** Words for a player's game to offer as they type in chat, one a line: 0 adds them, 1 takes them away, 2 puts them in place of all. */
     void chatCompletions(String player, int action, String words);
 

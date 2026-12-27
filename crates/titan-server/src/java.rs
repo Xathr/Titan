@@ -584,6 +584,102 @@ extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, play
     act(Action::Message { player, text });
 }
 
+/// Sends one player a packet, by their name.
+fn send(player: &str, packet: &(impl titan_protocol::Packet + titan_protocol::Encode)) {
+    if let Some((shared, (entity, _))) = shared().and_then(|s| s.players.entity_of(player).map(|found| (s, found))) {
+        shared.players.send_to(entity, crate::players::frame(packet));
+    }
+}
+
+// A scoreboard a plugin keeps is shown to the players the plugin chooses, each told of it
+// directly: the server's own scoreboard knows nothing of it.
+
+/// An objective made (0), taken away (1) or changed (2) on a player's screen.
+extern "system" fn native_objective<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, display: JString<'l>, hearts: jboolean) {
+    let (player, name, display) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &display));
+    send(&player, &titan_protocol::packets::play::SetObjective { name, method: method.clamp(0, 2) as u8, display, hearts: hearts != 0 });
+}
+
+/// Where an objective shows: the player list (0), the sidebar (1), under names (2), or a team colour's sidebar (3 and up). "" clears the place.
+extern "system" fn native_display<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, slot: jni::sys::jint, objective: JString<'l>) {
+    let (player, objective) = (said(&mut env, &player), said(&mut env, &objective));
+    send(&player, &titan_protocol::packets::play::SetDisplayObjective { slot: slot.clamp(0, 18), objective });
+}
+
+extern "system" fn native_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>, value: jni::sys::jint) {
+    let (player, owner, objective) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective));
+    send(&player, &titan_protocol::packets::play::SetScore { owner, objective, score: value });
+}
+
+/// A score taken away: in one objective, or ("" for it) in all.
+extern "system" fn native_reset_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>) {
+    let (player, owner, objective) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective));
+    send(&player, &titan_protocol::packets::play::ResetScore { owner, objective: (!objective.is_empty()).then_some(objective) });
+}
+
+/// A team made (0), taken away (1), changed (2), or given (3) or losing (4) members. Its
+/// settings come as lines: display name, prefix, suffix, colour (0 to 15, or -1), how name tags
+/// show, how members push, and its options; its members one a line.
+extern "system" fn native_team<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, settings: JString<'l>, members: JString<'l>) {
+    let (player, name, settings, members) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &settings), said(&mut env, &members));
+    let mut lines = settings.split('\n');
+    let mut word = || lines.next().unwrap_or("").to_owned();
+    let (display, prefix, suffix) = (word(), word(), word());
+    let mut number = || word().parse::<i32>().unwrap_or(0);
+    let (color, nametag, collision, options) = (number(), number(), number(), number());
+    let settings = titan_protocol::packets::play::TeamSettings { display, prefix, suffix, nametag: nametag.clamp(0, 3), collision: collision.clamp(0, 3), color: (0..=15).contains(&color).then_some(color), options: options.clamp(0, 3) as u8 };
+    let players = members.split('\n').filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    send(&player, &titan_protocol::packets::play::SetPlayerTeam { name, method: method.clamp(0, 4) as u8, settings: Some(settings), players });
+}
+
+/// A bar across the top of a player's screen, as a plugin keeps it: shown (0, with everything
+/// about it), taken away (1), or its fullness (2), title (3), look (4) or flags (5) changed.
+struct Bar {
+    id: Uuid,
+    action: i32,
+    title: String,
+    progress: f32,
+    color: i32,
+    notches: i32,
+    flags: u8,
+}
+
+impl titan_protocol::Packet for Bar {
+    const ID: i32 = 0x0A;
+}
+
+impl titan_protocol::Encode for Bar {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_uuid(self.id);
+        out.write_varint(self.action);
+        match self.action {
+            0 => {
+                titan_protocol::text::write_styled_nbt(out, &self.title);
+                out.write_f32(self.progress);
+                out.write_varint(self.color);
+                out.write_varint(self.notches);
+                out.write_u8(self.flags);
+            }
+            2 => out.write_f32(self.progress),
+            3 => titan_protocol::text::write_styled_nbt(out, &self.title),
+            4 => {
+                out.write_varint(self.color);
+                out.write_varint(self.notches);
+            }
+            5 => out.write_u8(self.flags),
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_boss_bar<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, id: JString<'l>, action: jni::sys::jint, title: JString<'l>, progress: jni::sys::jfloat, color: jni::sys::jint, notches: jni::sys::jint, flags: jni::sys::jint) {
+    let (player, id, title) = (said(&mut env, &player), said(&mut env, &id), said(&mut env, &title));
+    let Ok(id) = Uuid::parse_str(&id) else { return };
+    send(&player, &Bar { id, action: action.clamp(0, 5), title, progress: progress.clamp(0.0, 1.0), color: color.clamp(0, 6), notches: notches.clamp(0, 4), flags: flags.clamp(0, 7) as u8 });
+}
+
 /// Words a player's game is to offer while they type in chat (a plugin's emoji, say): added
 /// to those it has (0), taken from them (1), or in their place (2).
 struct ChatCompletions {
@@ -1003,6 +1099,12 @@ fn natives() -> Vec<NativeMethod> {
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("tellRich", &format!("({S}{S})V"), native_tell_rich as *mut _),
+        one("objective", &format!("({S}{S}I{S}Z)V"), native_objective as *mut _),
+        one("display", &format!("({S}I{S})V"), native_display as *mut _),
+        one("score", &format!("({S}{S}{S}I)V"), native_score as *mut _),
+        one("resetScore", &format!("({S}{S}{S})V"), native_reset_score as *mut _),
+        one("team", &format!("({S}{S}I{S}{S})V"), native_team as *mut _),
+        one("bossBar", &format!("({S}{S}I{S}FIII)V"), native_boss_bar as *mut _),
         one("chatCompletions", &format!("({S}I{S})V"), native_chat_completions as *mut _),
         one("listening", "(I)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),

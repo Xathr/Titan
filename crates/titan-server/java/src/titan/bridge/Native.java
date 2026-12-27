@@ -25,6 +25,12 @@ final class Native implements Backend {
     @Override public native String defaultState(String block);
     @Override public native String blockState(int x, int y, int z);
     @Override public native void tellRich(String player, String json);
+    @Override public native void objective(String player, String name, int method, String title, boolean hearts);
+    @Override public native void display(String player, int slot, String objective);
+    @Override public native void score(String player, String entry, String objective, int value);
+    @Override public native void resetScore(String player, String entry, String objective);
+    @Override public native void team(String player, String name, int method, String settings, String members);
+    @Override public native void bossBar(String player, String id, int action, String title, float progress, int color, int notches, int flags);
     @Override public native void chatCompletions(String player, int action, String words);
     @Override public native void menuMake(long menu, int slots);
     @Override public native void menuSet(long menu, int slot, String item, int count, String components);

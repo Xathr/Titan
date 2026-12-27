@@ -180,7 +180,9 @@ public final class Host {
             for (String line : backend.online()) {
                 String[] parts = line.split(" ");
                 UUID id = UUID.fromString(parts[1]);
-                players.put(id, new TitanPlayer(parts[0], id));
+                TitanPlayer here = new TitanPlayer(parts[0], id);
+                players.put(id, here);
+                Board.MAIN.viewers.add(here);
             }
             plugins.loadAll(folder);
             plugins.enableAll();
@@ -251,6 +253,8 @@ public final class Host {
                 return;
             }
             players.put(id, player);
+            // (They start on the scoreboard everybody shares, with whatever plugins have put on it.)
+            Board.MAIN.show(player);
             org.bukkit.event.player.PlayerLoginEvent login = new org.bukkit.event.player.PlayerLoginEvent(player.api, "", from);
             plugins.callEvent(login);
             if (login.getResult() != org.bukkit.event.player.PlayerLoginEvent.Result.ALLOWED) {
@@ -290,6 +294,9 @@ public final class Host {
                         one.sendMessage(went.quitMessage());
                     }
                 }
+                // (They are on no scoreboard and under no bar any more.)
+                player.board.viewers.remove(player);
+                Bars.forget(player);
                 // (Whatever menu they had open is let go of.)
                 for (Menu menu : new java.util.ArrayList<>(Menu.OPEN.values())) {
                     if (menu.viewers.remove(player)) {

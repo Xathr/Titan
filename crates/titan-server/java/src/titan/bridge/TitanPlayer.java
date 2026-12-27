@@ -214,6 +214,22 @@ public final class TitanPlayer {
     public void removeCustomChatCompletions(java.util.Collection<String> words) { Host.backend.chatCompletions(name, 1, String.join("\n", words)); }
     public void setCustomChatCompletions(java.util.Collection<String> words) { Host.backend.chatCompletions(name, 2, String.join("\n", words)); }
 
+    /** The scoreboard this player is shown: the one everybody starts on, until a plugin gives them another. */
+    Board board = Board.MAIN;
+
+    public org.bukkit.scoreboard.Scoreboard getScoreboard() { return board.api; }
+
+    public void setScoreboard(org.bukkit.scoreboard.Scoreboard to) {
+        if (Stub.behind(to) instanceof Board next && next != board) {
+            board.hide(this);
+            board = next;
+            next.show(this);
+        }
+    }
+
+    public void showBossBar(net.kyori.adventure.bossbar.BossBar bar) { Bars.show(this, bar); }
+    public void hideBossBar(net.kyori.adventure.bossbar.BossBar bar) { Bars.hide(this, bar); }
+
     /** The menu the player has open, and those being closed to make way for it (the server says when each is shut). */
     Menu.View view;
     final java.util.ArrayDeque<Menu.View> closing = new java.util.ArrayDeque<>();

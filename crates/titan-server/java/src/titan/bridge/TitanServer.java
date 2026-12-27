@@ -48,6 +48,28 @@ public final class TitanServer {
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
+    // Scoreboards and the bars across the top of the screen (see Board and Bars).
+    /** What a score counts: plugins' own are kept by the plugin, whatever the name says. */
+    public static final class Counted {
+        final String name;
+        Counted(String name) { this.name = name; }
+        public String getName() { return name; }
+        public boolean isReadOnly() { return false; }
+        public org.bukkit.scoreboard.RenderType getDefaultRenderType() { return name.equals("health") ? org.bukkit.scoreboard.RenderType.HEARTS : org.bukkit.scoreboard.RenderType.INTEGER; }
+        @Override public boolean equals(Object other) { return other instanceof Counted c && c.name.equals(name); }
+        @Override public int hashCode() { return name.hashCode(); }
+    }
+
+    public org.bukkit.scoreboard.Criteria getScoreboardCriteria(String name) { return Stub.of(org.bukkit.scoreboard.Criteria.class, new Counted(name)); }
+    private final org.bukkit.scoreboard.ScoreboardManager boards = Stub.of(org.bukkit.scoreboard.ScoreboardManager.class, new Board.Manager());
+    public org.bukkit.scoreboard.ScoreboardManager getScoreboardManager() { return boards; }
+    public org.bukkit.boss.BossBar createBossBar(String title, org.bukkit.boss.BarColor colour, org.bukkit.boss.BarStyle style, org.bukkit.boss.BarFlag... flags) { return new Bars.Bar(null, title, colour, style, flags).api; }
+    private final java.util.Map<org.bukkit.NamespacedKey, Bars.Bar> bars = new java.util.concurrent.ConcurrentHashMap<>();
+    public org.bukkit.boss.KeyedBossBar createBossBar(org.bukkit.NamespacedKey key, String title, org.bukkit.boss.BarColor colour, org.bukkit.boss.BarStyle style, org.bukkit.boss.BarFlag... flags) { Bars.Bar made = new Bars.Bar(key, title, colour, style, flags); bars.put(key, made); return made.api; }
+    public org.bukkit.boss.KeyedBossBar getBossBar(org.bukkit.NamespacedKey key) { Bars.Bar one = bars.get(key); return one == null ? null : one.api; }
+    public boolean removeBossBar(org.bukkit.NamespacedKey key) { Bars.Bar one = bars.remove(key); if (one != null) one.removeAll(); return one != null; }
+    public java.util.Iterator<org.bukkit.boss.KeyedBossBar> getBossBars() { List<org.bukkit.boss.KeyedBossBar> all = new java.util.ArrayList<>(); bars.values().forEach(b -> all.add(b.api)); return all.iterator(); }
+
     // Inventories plugins make to show players (see Menu).
     private static Component words(String title) { return title == null ? Component.text("Chest") : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(title); }
     private static int slotsOf(org.bukkit.event.inventory.InventoryType type) { return type == org.bukkit.event.inventory.InventoryType.HOPPER ? 5 : Math.max(9, (type.getDefaultSize() + 8) / 9 * 9); }

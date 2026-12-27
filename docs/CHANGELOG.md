@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins have scoreboards and boss bars.** A plugin can keep scoreboards of its own and show each player the one it chooses: objectives in the sidebar, the player list or under names, scores, and teams with their colour, prefix and suffix. It can put bars across the top of the screen, both the older kind that keeps a list of who sees it and the newer one shown to each player, with their title, fullness, colour and notches changing as the plugin changes them.
 - **Join and quit messages are the plugins' to change.** Where a Java plugin listens for players coming or going, what is said of it in chat is what the plugin leaves it as: its own words, the server's, or nothing. Plugins can also give a player's game words to offer while typing in chat (a chat plugin's emoji), and what a Java plugin says to everybody is logged without a label before it.
 - **Chat plugins shape chat.** A Java plugin that gives chat its own look, or keeps channels only some players are in, now has its way: each player it chooses is shown the line as the plugin drew it for them (the older pattern-and-recipients way too). Where no plugin changes anything, chat goes out as before, signed where it is. The Strings chat plugin runs this way.
 - **What Java plugins say arrives whole.** A plugin's message keeps what shows when the pointer rests on it, what a click does, any colour, and a player's head, where before it was flattened to coloured text.
