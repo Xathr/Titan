@@ -299,6 +299,29 @@ pub fn command(proxy: &Proxy, name: &str, line: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Whether a command is one a Velocity plugin added.
+pub fn owns(command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(name, _)| *name == command)
+}
+
+/// What a Velocity plugin offers for the word being typed of one of its commands (`line` has no slash before it).
+pub fn complete(proxy: &Proxy, name: &str, line: &str) -> Vec<String> {
+    let Some(id) = id_of(proxy, name).filter(|_| running()) else { return Vec::new() };
+    with(|env, host| {
+        let (id, line) = (env.new_string(id)?, env.new_string(line)?);
+        let all = JObjectArray::from(env.call_static_method(host, "complete", "(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;", &[JValue::Object(&id), JValue::Object(&line)])?.l()?);
+        let mut out = Vec::new();
+        for i in 0..env.get_array_length(&all)? {
+            let one = JString::from(env.get_object_array_element(&all, i)?);
+            out.push(String::from(env.get_string(&one)?));
+            env.delete_local_ref(one)?;
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
 /// The Velocity plugins: each one's name, version and whether it runs.
 pub fn list() -> Vec<(String, String, bool)> {
     with(|env, host| {

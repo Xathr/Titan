@@ -28,6 +28,10 @@ use crate::text;
 use crate::wire::{Inbound, Outbound, passes_as_is};
 use crate::{debug, info};
 
+/// In the newest version of the game: the question of what may be typed next, and its answer.
+const S_SUGGEST: i32 = 0x0F;
+const C_SUGGEST: i32 = 0x10;
+
 /// How long a player may be between servers before they are let go.
 const LIMBO: Duration = Duration::from_secs(30);
 
@@ -87,6 +91,8 @@ struct Session {
     last_ping: Option<Vec<u8>>,
     /// The server the player was last on, for plugins' `on_switch`.
     previous: String,
+    /// What the player was told before they could be shown it.
+    held_chat: Vec<String>,
 }
 
 /// Serves a player who is through login until they leave.
@@ -129,6 +135,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         listed: Vec::new(),
         last_ping: None,
         previous: String::new(),
+        held_chat: Vec::new(),
     };
     session.serve().await;
     if let Some((_, connecting)) = session.pending.take() {
@@ -204,7 +211,8 @@ impl Session {
     fn client_packet_matters(&self, id: i32) -> bool {
         let ids = self.ids;
         match self.phase {
-            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id),
+            // (And, from the newest games, a question of what may be typed after a Velocity plugin's command.)
+            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id) || (id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && crate::java::running()),
             Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id),
         }
     }
@@ -301,6 +309,30 @@ impl Session {
                 if id == ids.s_client_information {
                     self.settings = Some(body.to_vec());
                     return Ok(true);
+                }
+                // What may be typed next: a Velocity plugin's command is the plugin's to answer, any other the server's.
+                if id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && !in_list(&[ids.s_chat_command, ids.s_chat_command_signed, ids.s_payload, ids.s_keep_alive, ids.s_configuration_acknowledged], id) {
+                    let mut r = Reader::new(body);
+                    let (Ok(asked), Ok(typed)) = (r.read_varint(), r.read_string(32500)) else { return Ok(true) };
+                    let line = typed.strip_prefix('/').unwrap_or(&typed);
+                    if !line.contains(' ') || !crate::java::owns(line.split(' ').next().unwrap_or("")) {
+                        return Ok(true);
+                    }
+                    let proxy = self.proxy.clone();
+                    let mut fit = tokio::task::block_in_place(|| crate::java::complete(&proxy, &self.who.name, line));
+                    fit.truncate(200);
+                    let partial = line.rsplit(' ').next().unwrap_or("").len();
+                    let mut out = Vec::new();
+                    out.write_varint(asked);
+                    out.write_varint((typed.len() - partial) as i32);
+                    out.write_varint(partial as i32);
+                    out.write_varint(fit.len() as i32);
+                    for word in &fit {
+                        out.write_string(word);
+                        out.push(0); // nothing to say about it
+                    }
+                    self.client_out.queue(C_SUGGEST, &out);
+                    return Ok(false);
                 }
                 if id == ids.s_payload {
                     let channel = Reader::new(body).read_string(32767).unwrap_or_default();
@@ -450,6 +482,10 @@ impl Session {
             return self.backend_lost(Some(body)).await.map(|()| false);
         }
         if id == ids.c_commands {
+            // (The player is in a world now: what they were told before they could see it is shown.)
+            for message in std::mem::take(&mut self.held_chat) {
+                self.chat(&message);
+            }
             // The proxy's own commands go into the list, so the game completes them too.
             self.commands_watch = 0;
             let config = self.proxy.config();
@@ -759,6 +795,12 @@ impl Session {
     async fn asked(&mut self, what: Control) -> Result<(), Gone> {
         match what {
             Control::Connect(name) => self.move_to(&name, false),
+            // (Said before the player is in a world, it is kept until they are: a plugin's welcome, say.)
+            Control::Chat(message) if !self.can_chat() => {
+                if self.held_chat.len() < 32 {
+                    self.held_chat.push(message);
+                }
+            }
             Control::Chat(message) => self.chat(&message),
             Control::Kick(message) => {
                 let reason = text::component(self.who.protocol, &message);

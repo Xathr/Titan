@@ -406,16 +406,15 @@ and so far a first step. What works:
   typed, which a plugin may stop, and the proxy being asked for its entry in the server
   list, which a plugin may change.
 - Commands of all three kinds Velocity has, with other names for them and the words they
-  offer while typing.
+  offer while typing (to players on the newest version of the game).
 - The scheduler: work done later, or again and again.
 - Players and servers: who is on and where, telling a player something, sending them to
   another server, disconnecting them.
 - Permissions: nobody has any until a plugin that manages them says otherwise.
 
 What does not, yet: changing where a player first goes, a player's skin or name as they
-come in, plugin messages between servers and plugins, pinging a server, tab lists,
-resource packs, the words a plugin's command offers while typing, and a message sent to a
-player the moment they come in, which is lost. A plugin that asks for one of these is given nothing
+come in, plugin messages between servers and plugins, pinging a server, tab lists
+and resource packs. A plugin that asks for one of these is given nothing
 back, and the log says what it asked for, once. `plugins` in the console lists the
 Velocity plugins and the commands they added. The proxy's own console commands come
 first: a plugin's command of the same name (`maintenance`, say) is reached by players, not

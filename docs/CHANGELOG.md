@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Velocity plugins' commands complete as they are typed.** The proxy asks the plugin what may come next and offers it, for players on the newest version of the game. What a plugin tells a player the moment they come in is now kept until they are in a world, where it used to be lost.
 - **Velocity plugins: the server list and logins, and real plugins tried.** A Velocity plugin may now change the proxy's entry in the server list and turn a player away as they come in. LuckPerms, MiniMOTD and Maintenance run on Titan Proxy. Plugins' work is done on as many threads as it needs, where two could leave a plugin waiting on itself for ever.
 - **Titan Proxy runs Velocity plugins.** With `java_plugins = true` in `titan-proxy.toml` and Java 25, `.jar` files made for Velocity in the proxy's `plugins` folder are run: a plugin hears the proxy start and stop, players come, go and land on servers, and commands typed; it can add commands of its own, do work later or again and again, tell players things, send them to other servers and disconnect them. It is a first step: [PROXY.md](PROXY.md#velocity-plugins) lists what works and what does not yet.
 - **Sidebar lines as newer plugins write them.** A line of a plugin's scoreboard may have words of its own in place of its name, and its number hidden or replaced by words, for one line or a whole objective.

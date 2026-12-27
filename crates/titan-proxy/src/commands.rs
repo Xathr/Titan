@@ -14,6 +14,8 @@ use crate::wire::{put_varint, varint_whole};
 const LITERAL: u8 = 0b001;
 const ARGUMENT: u8 = 0b010;
 const RUNS: u8 = 0b100;
+/// The game asks what may be typed here.
+const ASKS: u8 = 0b1_0000;
 /// The two ways something typed freely is read that are used here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Typed {
@@ -49,11 +51,22 @@ fn literal(out: &mut Vec<u8>, name: &str, children: std::ops::Range<i32>) {
 
 /// Something typed freely (a player's name, a message), with the nodes that may follow it.
 fn argument(out: &mut Vec<u8>, name: &str, how: Typed, runs: bool, children: std::ops::Range<i32>, protocol: i32) {
-    out.push(ARGUMENT | if runs { RUNS } else { 0 });
+    asking(out, name, how, runs, children, protocol, false);
+}
+
+/// The same, where the game is to ask the proxy what may be typed there (`asks`): a Velocity
+/// plugin's command, whose words only the plugin knows. Only the newest games are told to ask.
+fn asking(out: &mut Vec<u8>, name: &str, how: Typed, runs: bool, children: std::ops::Range<i32>, protocol: i32, asks: bool) {
+    let asks = asks && protocol == crate::ids::NEWEST;
+    out.push(ARGUMENT | if runs { RUNS } else { 0 } | if asks { ASKS } else { 0 });
     put_varint(out, children.len() as i32);
     children.for_each(|child| put_varint(out, child));
     out.write_string(name);
     write_kind(out, how, protocol);
+    if asks {
+        // (Whom to ask, by number: the server.)
+        put_varint(out, 0);
+    }
 }
 
 /// The body of a command tree packet with the proxy's commands added.
@@ -138,7 +151,7 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
     for name in plugin_commands.iter().filter(|name| !name.is_empty() && !name.contains(' ')) {
         top.push(next);
         literal(&mut added, name, next + 1..next + 2);
-        argument(&mut added, "arguments", Typed::RestOfLine, true, 0..0, protocol);
+        asking(&mut added, "arguments", Typed::RestOfLine, true, 0..0, protocol, crate::java::owns(name));
         next += 2;
     }
     if top.is_empty() {
