@@ -108,7 +108,12 @@ pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
         }
     }
     let Some(strike) = strike else { return done };
-    let push = if s.pushes { strike.weigh(shared, "knockback", 0.0) / 2.0 + if s.sprint { 0.5 } else { 0.0 } } else { 0.0 };
+    // A blow's push: its own `knockback`, halved as the game does, plus the attacker's
+    // attack_knockback attribute, plus a half more when sprinting (`LivingEntity.knockback`).
+    let base = strike.weigh(shared, "knockback", 0.0) / 2.0
+        + shared.players.attribute(by.0, "attack_knockback")
+        + if s.sprint { 0.5 } else { 0.0 };
+    let push = if s.pushes { base } else { 0.0 };
     let at = strike.victim.pos;
     let (dx, dy, dz) = (at.0 - me.pos.0, at.1 - me.pos.1, at.2 - me.pos.2);
     match strike.victim.who {
