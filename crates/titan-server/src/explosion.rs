@@ -201,8 +201,11 @@ pub fn packet(center: (f64, f64, f64), power: f32, block_count: i32) -> Vec<u8> 
 /// What set an explosion off, which decides whether blocks go and how much of them is left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
-    /// A bed or an end crystal.
+    /// An end crystal.
     Block,
+    /// A bed or a respawn anchor used where it cannot be: its harm is its own kind
+    /// (`bad_respawn_point`), so its victims are said to have been killed by intentional game design.
+    Bed,
     /// A creeper, a ghast's fireball, a wither: these leave the blocks alone with mob
     /// griefing off, and hurt players more or less with the difficulty.
     Monster,
@@ -224,7 +227,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
     let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
     // With decay, only one item in `power` is left.
     let decays = shared.rules.on(match by {
-        By::Block => rule::BLOCK_EXPLOSION_DROP_DECAY,
+        By::Block | By::Bed => rule::BLOCK_EXPLOSION_DROP_DECAY,
         By::Monster => rule::MOB_EXPLOSION_DROP_DECAY,
         By::Tnt | By::Cart => rule::TNT_EXPLOSION_DROP_DECAY,
     });
@@ -237,7 +240,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
     }
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // Everyone near enough is hurt and pushed away, while the blocks still stand.
-    let harm = Harm { cause: if who.is_some() { "player_explosion" } else { "explosion" }, monster: by_monster };
+    let harm = Harm { cause: if by == By::Bed { "bad_respawn_point" } else if who.is_some() { "player_explosion" } else { "explosion" }, monster: by_monster };
     blow(shared, center, power, Some(&harm), 1.0, who, false, None);
     if breaks_blocks {
         shared.props.blast(shared, center, power);

@@ -28,6 +28,29 @@ fn gear_of(shared: &Shared, id: i32) -> Vec<Piece> {
 }
 
 #[test]
+fn the_games_enchantment_providers_give_what_its_files_say() {
+    let mut rng = Rng(11);
+    let has = |stack: &Stack, name: &str| crate::enchant::on(stack).iter().find(|(id, _)| crate::enchant::named(name).is_some_and(|e| e.id == *id)).map(|(_, level)| *level);
+    let crossbow = Stack::new(crate::drops::item_named("crossbow").unwrap(), 1);
+    let axe = Stack::new(crate::drops::item_named("iron_axe").unwrap(), 1);
+    assert_eq!(has(&provided("pillager_spawn_crossbow", &crossbow, 0.0, &mut rng), "piercing"), Some(1));
+    assert_eq!(has(&provided("raid/pillager_post_wave_3", &crossbow, 0.0, &mut rng), "quick_charge"), Some(1));
+    assert_eq!(has(&provided("raid/pillager_post_wave_5", &crossbow, 0.0, &mut rng), "quick_charge"), Some(2));
+    assert_eq!(has(&provided("raid/vindicator", &axe, 0.0, &mut rng), "sharpness"), Some(1));
+    assert_eq!(has(&provided("raid/vindicator_post_wave_5", &axe, 0.0, &mut rng), "sharpness"), Some(2));
+    // What a creature comes with: something from the list for that, more often than not.
+    let sword = Stack::new(crate::drops::item_named("iron_sword").unwrap(), 1);
+    let enchanted = (0..50).filter(|_| !crate::enchant::on(&provided("mob_spawn_equipment", &sword, 1.0, &mut rng)).is_empty()).count();
+    assert!(enchanted > 25, "{enchanted} of 50");
+    // One there is no file for leaves the thing as it is.
+    assert!(crate::enchant::on(&provided("no_such", &sword, 1.0, &mut rng)).is_empty());
+    // A number, or one drawn between two.
+    assert_eq!(drawn(&serde_json::json!(3), &mut rng), 3);
+    assert_eq!(drawn(&serde_json::json!({"type": "constant", "value": 4}), &mut rng), 4);
+    assert!((0..40).all(|_| (2..=5).contains(&drawn(&serde_json::json!({"type": "uniform", "min_inclusive": 2, "max_inclusive": 5}), &mut rng))));
+}
+
+#[test]
 fn creatures_come_armed_as_the_game_has_them() {
     let mut rng = Rng(77);
     assert_eq!(equipment(Kind::Skeleton, 1, 0.0, &mut rng), vec![(0, "bow").into()]);

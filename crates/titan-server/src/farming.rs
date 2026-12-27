@@ -256,7 +256,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             if charges > 0 && shared.like() != 1 {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
-                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
                 return Some(true);
             }
             // In the nether it is where they come back to.
@@ -557,7 +557,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
             let _ = shared.edit_block(part, 0);
         }
         let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5);
-        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
         return;
     }
     slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);

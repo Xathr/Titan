@@ -35,6 +35,18 @@ fn score(shared: &Shared, who: &str) -> Option<i32> {
 }
 
 #[test]
+fn a_shulker_keeps_its_colour() {
+    let shared = flat(None);
+    say(&shared, "summon shulker 5 -60 5 {Color:5b,Tags:[\"dyed\"]}").unwrap();
+    say(&shared, "summon shulker 9 -60 5 {Tags:[\"plain\"]}").unwrap();
+    let said = |line: &str| run(&Source::server(&shared, "Server"), line).lines.join(" ");
+    assert!(said("data get entity @e[tag=dyed,limit=1] Color").ends_with("5b"), "{}", said("data get entity @e[tag=dyed,limit=1] Color"));
+    assert!(said("data get entity @e[tag=plain,limit=1] Color").ends_with("16b"));
+    say(&shared, "data merge entity @e[tag=plain,limit=1] {Color:0b}").unwrap();
+    assert!(said("data get entity @e[tag=plain,limit=1] Color").ends_with("0b"));
+}
+
+#[test]
 fn scoreboard_lines_are_styled_by_command() {
     let shared = flat(None);
     player(&shared, "Amy", (2.5, -60.0, 2.5));

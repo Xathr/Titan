@@ -203,7 +203,9 @@ pub(super) fn equipment(kind: Kind, difficulty: u8, hard: f64, rng: &mut Rng) ->
         }
     }
     if kind == Kind::Pillager && rng.next() % 300 == 0 {
-        add(&mut gear, "piercing", 1);
+        if let Some(p) = gear.iter_mut().find(|p| p.0 == MAIN) {
+            with_provider(p, "pillager_spawn_crossbow", hard, rng);
+        }
     }
     let certain = |slot: u8, name: &str, chance: f32| crate::drops::item_named(name).and_then(|i| Piece::of(slot, Stack::new(i, 1), chance));
     match kind {
@@ -243,21 +245,74 @@ fn armour(difficulty: u8, hard: f64, gear: &mut Vec<Piece>, rng: &mut Rng) {
     }
 }
 
-/// The game's `mob_spawn_equipment`: worth five levels, and up to seventeen more the harder it is.
-fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
-    let cost = 5 + (rng.next() % ((hard * 17.0) as u64 + 1)) as i32;
-    let stack = p.stack();
-    let chosen = crate::enchant::select(rng, &stack, cost, &crate::enchant::options("#on_mob_spawn_equipment"));
-    if !chosen.is_empty() {
-        *p = Piece::of(p.0, crate::enchant::apply(&stack, &chosen), p.chance()).unwrap_or_else(|| p.clone());
+/// The game's enchantment providers as its own files have them; a data pack's file of the
+/// same name takes its place (`data/<pack>/enchantment_provider/…`).
+const PROVIDERS: [(&str, &str); 6] = [
+    ("mob_spawn_equipment", r##"{"type":"by_cost_with_difficulty","enchantments":"#on_mob_spawn_equipment","max_cost_span":17,"min_cost":5}"##),
+    ("pillager_spawn_crossbow", r#"{"type":"single","enchantment":"piercing","level":1}"#),
+    ("raid/pillager_post_wave_3", r#"{"type":"single","enchantment":"quick_charge","level":1}"#),
+    ("raid/pillager_post_wave_5", r#"{"type":"single","enchantment":"quick_charge","level":2}"#),
+    ("raid/vindicator", r#"{"type":"single","enchantment":"sharpness","level":1}"#),
+    ("raid/vindicator_post_wave_5", r#"{"type":"single","enchantment":"sharpness","level":2}"#),
+];
+
+/// A whole number a provider gives: a number, or one drawn between two.
+fn drawn(v: &serde_json::Value, rng: &mut Rng) -> i32 {
+    let whole = |v: &serde_json::Value| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64));
+    if let Some(n) = whole(v).or_else(|| whole(&v["value"])) {
+        return n as i32;
     }
+    let (low, high) = (whole(&v["min_inclusive"]).unwrap_or(0), whole(&v["max_inclusive"]).unwrap_or(0));
+    (low + (rng.next() % ((high - low).max(0) as u64).saturating_add(1)) as i64) as i32
 }
 
-/// Puts an enchantment on what is in its hand.
-fn add(gear: &mut [Piece], name: &str, level: i32) {
-    if let (Some(p), Some(e)) = (gear.iter_mut().find(|p| p.0 == MAIN), crate::enchant::named(name)) {
-        *p = Piece::of(p.0, crate::enchant::apply(&p.stack(), &[(e.id, level)]), p.chance()).unwrap_or_else(|| p.clone());
-    }
+/// What one of the game's enchantment providers makes of a thing, `hard` being how hard the
+/// place is (0 to 1): one enchantment at a level (`single`), or what so many levels buy from
+/// a list (`by_cost`, and `by_cost_with_difficulty`, which is worth more the harder it is).
+pub(super) fn provided(name: &str, stack: &Stack, hard: f64, rng: &mut Rng) -> Stack {
+    let own;
+    let provider = match crate::extras::get().rule("enchantment_provider", &format!("minecraft:{name}")) {
+        Some(theirs) => theirs,
+        None => {
+            let Some(ours) = PROVIDERS.iter().find(|p| p.0 == name).and_then(|p| serde_json::from_str::<serde_json::Value>(p.1).ok()) else { return stack.clone() };
+            own = ours;
+            &own
+        }
+    };
+    // The list it chooses from: a tag, a name, or several names.
+    let options = || match &provider["enchantments"] {
+        serde_json::Value::String(spec) => crate::enchant::options(spec),
+        serde_json::Value::Array(names) => names.iter().filter_map(|n| crate::enchant::named(n.as_str()?)).map(|e| e.id).collect(),
+        _ => Vec::new(),
+    };
+    let chosen = match provider["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
+        "single" => match provider["enchantment"].as_str().and_then(crate::enchant::named) {
+            Some(e) => vec![(e.id, drawn(&provider["level"], rng).max(1))],
+            None => Vec::new(),
+        },
+        "by_cost" => {
+            let cost = drawn(&provider["cost"], rng);
+            crate::enchant::select(rng, stack, cost, &options())
+        }
+        "by_cost_with_difficulty" => {
+            let span = provider["max_cost_span"].as_f64().unwrap_or(0.0);
+            let cost = drawn(&provider["min_cost"], rng) + (rng.next() % ((hard * span) as u64 + 1)) as i32;
+            crate::enchant::select(rng, stack, cost, &options())
+        }
+        _ => Vec::new(),
+    };
+    if chosen.is_empty() { stack.clone() } else { crate::enchant::apply(stack, &chosen) }
+}
+
+/// The game's `mob_spawn_equipment`: worth five levels, and up to seventeen more the harder it is.
+fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
+    with_provider(p, "mob_spawn_equipment", hard, rng);
+}
+
+/// Puts what a provider gives on a piece of gear.
+fn with_provider(p: &mut Piece, name: &str, hard: f64, rng: &mut Rng) {
+    let enchanted = provided(name, &p.stack(), hard, rng);
+    *p = Piece::of(p.0, enchanted, p.chance()).unwrap_or_else(|| p.clone());
 }
 
 /// Whether it is the last of October.
@@ -293,10 +348,15 @@ pub(super) fn picks_up(kind: Kind, adult: bool, hard: f64, rng: &mut Rng) -> boo
 /// What the raid makes of a raider's weapon (`Raider.applyRaidBuffs`), and its captain's banner.
 pub(super) fn for_raid(m: &mut Mob, wave: u32, odds: f64, captain: bool, rng: &mut Rng) {
     if rng.unit() < odds {
-        match (m.kind, wave) {
-            (Kind::Vindicator, _) => add(&mut m.gear, "sharpness", if wave > 5 { 2 } else { 1 }),
-            (Kind::Pillager, 4..) => add(&mut m.gear, "quick_charge", if wave > 5 { 2 } else { 1 }),
-            _ => {}
+        let provider = match (m.kind, wave) {
+            (Kind::Vindicator, 6..) => Some("raid/vindicator_post_wave_5"),
+            (Kind::Vindicator, _) => Some("raid/vindicator"),
+            (Kind::Pillager, 6..) => Some("raid/pillager_post_wave_5"),
+            (Kind::Pillager, 4..) => Some("raid/pillager_post_wave_3"),
+            _ => None,
+        };
+        if let Some((name, p)) = provider.zip(m.gear.iter_mut().find(|p| p.0 == MAIN)) {
+            with_provider(p, name, 0.0, rng);
         }
     }
     if captain {

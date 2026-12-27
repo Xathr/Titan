@@ -506,6 +506,10 @@ impl Mobs {
             list.push(other);
             return Some(Took::One);
         }
+        // A panda on its back gets up when it is touched, whatever with (`Panda.mobInteract`).
+        if m.kind == Kind::Panda && super::quirks::panda_gets_up(shared, m) {
+            return Some(Took::Nothing);
+        }
         match m.kind {
             Kind::Allay => allay::touched(shared, m, by),
             Kind::Dolphin if crate::script::packs::in_tag("item", "fishes", name) => {

@@ -64,7 +64,7 @@ impl Extras {
             if crate::config_data::is_synced(kind) && fits(kind, json) {
                 this.entries.entry(kind.clone()).or_default().insert(bare(name).to_owned(), json.clone());
             }
-            if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner") {
+            if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner" | "enchantment_provider") {
                 this.rules.entry(kind.clone()).or_default().insert(name.clone(), json.clone());
             }
             if kind.starts_with("worldgen/") || kind == "dimension" || kind == "dimension_type" || kind == "world_preset" || kind == "flat_level_preset" {

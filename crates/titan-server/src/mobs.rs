@@ -62,6 +62,8 @@ const SLIME_SIZE: u8 = 18;
 /// Whether a ghast's mouth is open, and how far a shulker has opened, in their entity data.
 const GHAST_CHARGING: u8 = 16;
 const SHULKER_PEEK: u8 = 17;
+/// A shulker's colour (0 to 15; 16, the default, for none).
+const SHULKER_COLOUR: u8 = 18;
 /// The equipment slot a saddle goes in, and where a horse's flags are (tamed is 2).
 const SADDLE_SLOT: u8 = 7;
 /// The body's equipment slot (a happy ghast's harness).
@@ -2376,6 +2378,8 @@ impl Kept {
         match self.kind {
             Kind::Creeper => vec![("powered".to_owned(), Tag::Byte(i8::from(self.look == CHARGED)))],
             Kind::Sheep => vec![("Color".to_owned(), Tag::Byte((self.look & 15) as i8)), ("Sheared".to_owned(), Tag::Byte(i8::from(self.sheared)))],
+            // (A shulker's colour, 16 for one that has none; kept here as a hundred more than the colour.)
+            Kind::Shulker => vec![("Color".to_owned(), Tag::Byte(if (100..116).contains(&self.look) { self.look - 100 } else { 16 } as i8))],
             Kind::CopperGolem => copper::to_game(self.look, self.sheared, self.work),
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
@@ -2411,6 +2415,7 @@ impl Kept {
         match kind {
             Kind::Creeper => number("powered").map(|p| if p != 0 { CHARGED } else { 2 }),
             Kind::Sheep => number("Color").map(|c| c & 15),
+            Kind::Shulker => number("Color").map(|c| if (0..16).contains(&c) { c + 100 } else { 2 }),
             Kind::CopperGolem => copper::age_from_game(tag),
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
@@ -3526,7 +3531,9 @@ impl Mobs {
             drop(state);
             // Five mushrooms of its colour, by the game's table for it (a data pack may say otherwise).
             let colour = if was.look == 1 { "brown" } else { "red" };
-            let shorn = crate::script::loot::named(&format!("shearing/mooshroom/{colour}"), &crate::script::loot::Case::at(shared, was.pos))
+            // (The game's table for shearing one chooses by its colour; asked first, then the colour's own.)
+            let shorn = crate::script::loot::about(shared, "shearing/mooshroom", &script::fallen(&was, "generic", None))
+                .or_else(|| crate::script::loot::named(&format!("shearing/mooshroom/{colour}"), &crate::script::loot::Case::at(shared, was.pos)))
                 .unwrap_or_else(|| crate::drops::item_named(&format!("{colour}_mushroom")).map(|mushroom| crate::drops::stack_of(mushroom, 5)).into_iter().collect());
             for stack in shorn {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), (was.pos.0, was.pos.1 + 1.0, was.pos.2), stack);
@@ -4510,7 +4517,11 @@ impl Mobs {
             // another is: none once there are six.
             let near = list.iter().filter(|o| o.kind == Kind::Shulker && o.dead == 0 && (o.pos.0 - at.0).abs() <= 8.5 && (o.pos.1 - at.1).abs() <= 9.0 && (o.pos.2 - at.2).abs() <= 8.5).count();
             if rng.unit() >= (near as f64 - 1.0) / 5.0 {
-                list.push(make(shared, Kind::Shulker, at, None, rng));
+                // (The new one is the colour of the one it came of.)
+                let colour = list.iter().find(|m| m.id == entity_id).map_or(2, |m| m.look);
+                let mut young = make(shared, Kind::Shulker, at, None, rng);
+                young.look = colour;
+                list.push(young);
             }
         }
         if let Some((at, kind)) = reinforce {
@@ -6226,8 +6237,11 @@ impl Mobs {
             let fell = heads.iter().find(|(id, ..)| self.state().list.iter().all(|m| m.id != *id || m.dead > 0));
             if let Some((id, head, pos)) = fell {
                 // (By the game's table for a charged creeper's kill of that kind; its head, if the table is not to be had.)
-                let kind = self.state().list.iter().find(|m| m.id == *id).map_or("", |m| m.kind.name());
-                let left = crate::script::loot::named(&format!("charged_creeper/{kind}"), &crate::script::loot::Case::at(shared, *pos))
+                let killed = self.state().list.iter().find(|m| m.id == *id).map(|m| script::fallen(m, "explosion", None));
+                let kind = killed.as_ref().map_or("", |f| f.seen.kind);
+                // (The game's table chooses by what was killed; asked first, then that kind's own.)
+                let left = killed.as_ref().and_then(|f| crate::script::loot::about(shared, "charged_creeper/root", f))
+                    .or_else(|| crate::script::loot::named(&format!("charged_creeper/{kind}"), &crate::script::loot::Case::at(shared, *pos)))
                     .unwrap_or_else(|| crate::drops::item_named(head).map(|item| crate::drops::stack_of(item, 1)).into_iter().collect());
                 for stack in left {
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), (pos.0, pos.1 + 0.5, pos.2), stack);
@@ -10181,6 +10195,7 @@ fn variety_only(m: &Mob) -> Vec<DataEntry> {
         Kind::TropicalFish => vec![DataEntry::Int(17, m.look)],
         Kind::CopperGolem => copper::look(m),
         Kind::Panda => vec![DataEntry::Byte(21, m.look as u8), DataEntry::Byte(22, (m.look >> 8) as u8)],
+        Kind::Shulker => vec![DataEntry::Byte(SHULKER_COLOUR, if (100..116).contains(&m.look) { (m.look - 100) as u8 } else { 16 })],
         _ => Vec::new(),
     }
 }

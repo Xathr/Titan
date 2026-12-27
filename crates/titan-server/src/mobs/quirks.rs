@@ -14,8 +14,11 @@ pub(super) struct Quirk {
     state: u8,
     in_state: u16,
     danger: u16,
-    /// A panda: the ticks it has been rolling over (0 when it is not).
+    /// A panda: the ticks it has been rolling over (0 when it is not), whether it lies on
+    /// its back, and the ticks before it may lie down again.
     roll: u8,
+    on_back: bool,
+    back_wait: u16,
     /// A goat: ticks until it may ram again (0 before it has been given a wait), the ram
     /// it is at, and which horns it has lost (1 the left, 2 the right).
     ram_in: u32,
@@ -163,6 +166,9 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
                 roll_out(shared, m);
             }
         }
+        Kind::Panda => {
+            panda_gets_up(shared, m);
+        }
         Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
             teleport(shared, m, rng);
         }
@@ -203,6 +209,17 @@ pub(super) fn avenges(m: &Mob, victim: i32, now: i64) -> bool {
 // ---- Pandas (`Panda.sneeze`, `PandaRollGoal`, `handleRoll`) ----
 
 const PANDA_ROLLS: u8 = 4;
+const PANDA_ON_BACK: u8 = 16;
+
+/// A panda on its back gets up (a player touched it, or something hurt it). Whether it was down.
+pub(super) fn panda_gets_up(shared: &Shared, m: &mut Mob) -> bool {
+    if !std::mem::take(&mut m.view.quirk.on_back) {
+        return false;
+    }
+    m.view.quirk.back_wait = 200;
+    shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, 0)]);
+    true
+}
 
 /// A baby sneezes; a playful panda (and now and then a baby) rolls over: a hop forward,
 /// three more hops as it goes round, and up again after thirty-two ticks.
@@ -231,9 +248,30 @@ fn panda(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         m.path.clear();
         return true;
     }
+    // A lazy panda lies down on its back now and then, and stays there a good while: until one
+    // time in two thousand it has had enough, or it is touched, hurt or in water
+    // (`PandaLieOnBackGoal`). It waits ten seconds before lying down again.
+    if m.view.quirk.on_back {
+        let wet = super::fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some();
+        if wet || m.angry > 0 || m.panic > 0 || rng.next() % 2000 == 1 {
+            panda_gets_up(shared, m);
+            return false;
+        }
+        m.target = None;
+        m.path.clear();
+        return true;
+    }
+    m.view.quirk.back_wait = m.view.quirk.back_wait.saturating_sub(1);
     let playful = super::panda_is(m, "playful");
     // (Not while it sits, eats, is angry or frightened, or is in love.)
     let free = m.on_ground && m.view.pose.is_none() && m.angry == 0 && m.panic == 0 && m.love == 0 && m.dead == 0;
+    if free && !baby && m.view.quirk.back_wait == 0 && super::panda_is(m, "lazy") && rng.next() % 400 == 1 {
+        m.view.quirk.on_back = true;
+        m.target = None;
+        m.path.clear();
+        shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, PANDA_ON_BACK)]);
+        return true;
+    }
     if free && (playful || baby) && ((playful && rng.next() % 60 == 1) || rng.next() % 500 == 1) {
         m.view.quirk.roll = 1;
         shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, PANDA_ROLLS)]);
@@ -711,6 +749,16 @@ mod tests {
         // One that is not playful (nor a baby) never does.
         m.look = gene("normal");
         assert!((0..3000).all(|_| !panda(&shared, m, rng)));
+        // A lazy one lies down on its back sooner or later and stays there, until it is touched
+        // or hurt; then it waits ten seconds before lying down again.
+        m.look = gene("lazy");
+        let lay = (0..20_000).find(|_| panda(&shared, m, rng) && m.view.quirk.on_back).expect("it lies down");
+        assert!(lay > 0);
+        assert!((0..50).all(|_| panda(&shared, m, rng)), "it stays down");
+        assert!(panda_gets_up(&shared, m) && !panda_gets_up(&shared, m));
+        assert_eq!(m.view.quirk.back_wait, 200);
+        assert!((0..199).all(|_| !panda(&shared, m, rng) && !m.view.quirk.on_back), "not again at once");
+        m.look = gene("normal");
         // A worried one keeps away from a player within eight blocks; another does not mind.
         let near = [(Uuid::from_u128(9), (m.pos.0 + 5.0, m.pos.1, m.pos.2))];
         let nobody = std::collections::HashSet::new();
@@ -734,6 +782,7 @@ mod tests {
     fn shulkers_struck_by_a_bullet_while_open_multiply() {
         let shared = world();
         shared.mobs.summon(&shared, "shulker", (30.5, -60.0, 30.5));
+        with(&shared, Kind::Shulker, |m| m.look = 105);
         let count = || shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Shulker && m.dead == 0).count();
         let bullet = |shared: &Shared| {
             let (id, at) = {
@@ -757,6 +806,8 @@ mod tests {
         // (The one struck moves off each time, so they spread out as they multiply; with six
         // within eight blocks of where it was, none is left.)
         assert!((2..100).contains(&count()), "{} shulkers", count());
+        // (Each is the colour of the one it came of.)
+        assert!(shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Shulker).all(|m| m.look == 105));
         // An arrow makes none.
         let before = count();
         for _ in 0..40 {
@@ -921,6 +972,21 @@ mod tests {
         assert_eq!(gives("till/rooted_dirt"), [("hanging_roots".to_owned(), 1)]);
         assert_eq!(gives("charged_creeper/zombie"), [("zombie_head".to_owned(), 1)]);
         assert_eq!(gives("charged_creeper/wither_skeleton"), [("wither_skeleton_skull".to_owned(), 1)]);
+        // The tables that choose by the creature itself: a mooshroom's colour, the kind a blast killed.
+        let about = |table: &str, kind: &str, look: i32| -> Vec<String> {
+            shared.mobs.summon(&shared, kind, (40.5, -60.0, 40.5));
+            let f = with(&shared, Kind::of_structure(kind).unwrap(), |m| {
+                m.look = look;
+                super::super::script::fallen(m, "explosion", None)
+            });
+            shared.mobs.state().list.retain(|m| m.id != f.seen.id);
+            crate::script::loot::about(&shared, table, &f).unwrap_or_default().iter().map(|raw| crate::container::item_of(raw).and_then(crate::drops::item_name).unwrap_or("?").to_owned()).collect()
+        };
+        assert_eq!(about("shearing/mooshroom", "mooshroom", 0), vec!["red_mushroom"; 5]);
+        assert_eq!(about("shearing/mooshroom", "mooshroom", 1), vec!["brown_mushroom"; 5]);
+        assert_eq!(about("charged_creeper/root", "skeleton", 0), ["skeleton_skull"]);
+        assert_eq!(about("charged_creeper/root", "piglin", 0), ["piglin_head"]);
+        assert!(about("charged_creeper/root", "cow", 0).is_empty());
     }
 
     #[test]
