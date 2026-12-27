@@ -18,6 +18,9 @@ struct Criterion {
     /// Groups of items, every group needing one of its items (names, or `#tags`).
     items: Vec<Vec<String>>,
     entities: Vec<String>,
+    /// What directly struck (an arrow, fireball, ...), not the player or creature behind it.
+    #[serde(default)]
+    direct: Vec<String>,
     biomes: Vec<String>,
     structures: Vec<String>,
     dimensions: Vec<String>,
@@ -41,6 +44,9 @@ struct Criterion {
     /// The effects they must all be under at once.
     #[serde(default)]
     effects: Vec<String>,
+    /// Counts distinct kinds struck (Arbalistic), not kills of one kind.
+    #[serde(default)]
+    unique: bool,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -113,7 +119,7 @@ impl Advancement {
                 }),
                 _ => false,
             };
-            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), exact })
+            (name.clone(), Criterion { trigger, items, entities, direct: Vec::new(), biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), unique: false, exact })
         }).collect();
         let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
         Self {
@@ -320,6 +326,8 @@ impl Tree {
 pub struct Event<'a> {
     pub item: Option<&'a str>,
     pub entity: Option<&'a str>,
+    /// What directly struck, where it was not the player (an arrow, fireball, ...).
+    pub direct: Option<&'a str>,
     pub biome: Option<&'a str>,
     pub structure: Option<&'a str>,
     pub dimension: Option<&'a str>,
@@ -336,6 +344,8 @@ pub struct Event<'a> {
     pub table: Option<&'a str>,
     /// How much of something (a beacon's levels).
     pub amount: Option<f64>,
+    /// The amount is a count of distinct kinds, not of one kind.
+    pub unique: bool,
 }
 
 /// Each player's met criteria: advancement, criterion, when (milliseconds).
@@ -383,8 +393,8 @@ impl Criterion {
             return false;
         }
         let any = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| matches(w, g)));
-        if trigger == "effects_changed" {
-            return !self.effects.is_empty() && self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
+        if trigger == "effects_changed" && !self.effects.is_empty() {
+            return self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
         }
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
@@ -408,9 +418,14 @@ impl Criterion {
         if !any(&self.tables, e.table) || self.at_least.is_some_and(|least| e.amount.is_none_or(|a| a < least)) {
             return false;
         }
+        if self.unique && !e.unique {
+            return false;
+        }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
-        let entity_ok = self.entities.is_empty() || e.entity.is_some_and(|g| self.entities.iter().any(|w| w.strip_prefix('#').map_or(w == g, |tag| crate::script::packs::in_tag("entity_type", tag, g))));
-        item_ok && entity_ok && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
+        let named = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| w.strip_prefix('#').map_or(w == g, |tag| crate::script::packs::in_tag("entity_type", tag, g))));
+        let entity_ok = named(&self.entities, e.entity);
+        let direct_ok = named(&self.direct, e.direct);
+        item_ok && entity_ok && direct_ok && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
     }
 }
 
@@ -966,6 +981,45 @@ mod tests {
         assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
         adv.trigger(p, "location", &Event { item: Some("leather_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
         assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
+        // One crossbow bolt: five kinds killed (not five of one kind) earns Arbalistic,
+        // two phantoms earn Two Birds, and a pillager earns Who's the Pillager Now.
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), amount: Some(5.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/arbalistic"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), amount: Some(5.0), unique: true, ..Default::default() });
+        assert!(has(&adv, "adventure/arbalistic"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("phantom"), amount: Some(1.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/two_birds_one_arrow"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("phantom"), amount: Some(2.0), ..Default::default() });
+        assert!(has(&adv, "adventure/two_birds_one_arrow"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("bow"), entity: Some("pillager"), ..Default::default() });
+        assert!(!has(&adv, "adventure/whos_the_pillager_now"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("pillager"), ..Default::default() });
+        assert!(has(&adv, "adventure/whos_the_pillager_now"));
+        // A killing blow by the right projectile, to the right creature, in the right place.
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("breeze"), direct: Some("arrow"), ..Default::default() });
+        assert!(!has(&adv, "adventure/blowback"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("breeze"), direct: Some("breeze_wind_charge"), ..Default::default() });
+        assert!(has(&adv, "adventure/blowback"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), direct: Some("arrow"), ..Default::default() });
+        assert!(!has(&adv, "nether/return_to_sender"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), direct: Some("fireball"), ..Default::default() });
+        assert!(has(&adv, "nether/return_to_sender"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("frostbite"), direct: Some("snowball"), ..Default::default() });
+        assert!(!has(&adv, "adventure/what_goes_around_comes_around"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("frostbite"), direct: Some("ice_ball"), ..Default::default() });
+        assert!(has(&adv, "adventure/what_goes_around_comes_around"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), dimension: Some("the_nether"), ..Default::default() });
+        assert!(!has(&adv, "nether/uneasy_alliance"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), dimension: Some("overworld"), ..Default::default() });
+        assert!(has(&adv, "nether/uneasy_alliance"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("skeleton"), direct: Some("arrow"), amount: Some(49.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/sniper_duel"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("skeleton"), direct: Some("arrow"), amount: Some(50.1), ..Default::default() });
+        assert!(has(&adv, "adventure/sniper_duel"));
+        adv.trigger(p, "spear_mobs", &Event { amount: Some(4.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/spear_many_mobs"));
+        adv.trigger(p, "spear_mobs", &Event { amount: Some(5.0), ..Default::default() });
+        assert!(has(&adv, "adventure/spear_many_mobs"));
         // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
         assert!(!has(&adv, "husbandry/kill_axolotl_target"));

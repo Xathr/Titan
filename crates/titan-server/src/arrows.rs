@@ -118,6 +118,8 @@ pub struct Arrow {
     returning: bool,
     /// How long one of a spectral arrow lets its light be seen.
     glow: i32,
+    /// The kinds of creature this one has killed (for crossbow advancements).
+    kills: Vec<&'static str>,
 }
 
 crate::things::has_core!(Arrow);
@@ -217,7 +219,7 @@ pub fn send(shared: &Shared, what: Launch) {
     let pierces = if plain { 0 } else { crate::powers::of_item(shared, weapon, "projectile_piercing", 0.0, Some(&what.stack)).max(0.0) as i32 };
     let loyalty = if plain { 0 } else { crate::powers::of_item(shared, weapon, "trident_return_acceleration", 0.0, None).clamp(0.0, 127.0) as i32 };
     let lit = !plain && crate::powers::sent(shared, weapon, by, &flying);
-    let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
+    let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, kills: Vec::new(), what };
     things::born(shared, &mut arrow);
     shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(arrow);
 }
@@ -583,6 +585,7 @@ impl Arrow {
             dragon.unwrap_or(true)
         } else {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
+            let victim = shared.mobs.type_of(body.id).and_then(crate::mobs::entity_name_of);
             let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me), other: (self.owner != 0 && self.what.by.is_none()).then_some(self.owner) }) == Hurt::Yes;
             if hurt {
                 if let Some((who, _)) = self.what.by.filter(|by| shared.players.name_of_uuid(by.0).is_some()) {
@@ -595,6 +598,18 @@ impl Arrow {
                     shared.mobs.fling(body.id, (away.0 * push, 0.1, away.1 * push));
                 }
                 effects.iter().for_each(|e| shared.mobs.give_effect(shared, body.id, *e));
+                // A crossbow bolt that killed: count the kinds (and the phantoms) it has killed.
+                if let Some(kind) = victim.filter(|_| !shared.mobs.alive(body.id)) {
+                    self.kills.push(kind);
+                    if self.kind == Kind::Arrow && self.what.bolt && crate::drops::item_name(self.what.weapon.item) == Some("crossbow")
+                        && let Some((who, _)) = self.what.by.filter(|by| shared.players.name_of_uuid(by.0).is_some())
+                    {
+                        let same = self.kills.iter().filter(|k| **k == kind).count() as f64;
+                        crate::advancements::award(shared, who, "killed_by_arrow", &crate::advancements::Event { item: Some("crossbow"), entity: Some(kind), amount: Some(same), ..Default::default() });
+                        let unique = self.kills.iter().copied().collect::<std::collections::HashSet<_>>().len() as f64;
+                        crate::advancements::award(shared, who, "killed_by_arrow", &crate::advancements::Event { item: Some("crossbow"), amount: Some(unique), unique: true, ..Default::default() });
+                    }
+                }
             }
             hurt
         };
@@ -801,7 +816,7 @@ impl Keeper for std::sync::Mutex<Vec<Arrow>> {
     fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
         let Some(kind) = Kind::named(kind) else { return false };
         let what = Launch::of(Stack::EMPTY, core.pos, core.vel);
-        let mut t = Arrow { core, kind, owner: 0, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces: 0, been: Vec::new(), lit: 0, clear: false, loyalty: 0, spent: false, returning: false, what };
+        let mut t = Arrow { core, kind, owner: 0, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces: 0, been: Vec::new(), lit: 0, clear: false, loyalty: 0, spent: false, returning: false, kills: Vec::new(), what };
         if set(&mut t) {
             self.lock().unwrap_or_else(|e| e.into_inner()).push(t);
         }

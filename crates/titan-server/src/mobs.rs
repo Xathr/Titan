@@ -4137,6 +4137,8 @@ impl Mobs {
         // Kill triggers earned during the blow: the creature is still locked, so they are noted
         // here and awarded once it is let go.
         let mut earned_kills: Vec<Deed> = Vec::new();
+        // What a player's kill was done with, for `player_killed_entity` criteria.
+        let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4259,15 +4261,14 @@ impl Mobs {
             reward = m.kind.experience();
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
-            // Killed by a projectile or a spear: the weapon and what struck decide the trigger.
+            // Killed by a projectile: the weapon and what struck decide the trigger.
             if let Some((who, _)) = by {
                 let struck = w.direct.as_ref().map(|b| b.kind);
                 let weapon = w.weapon.and_then(|s| crate::drops::item_name(s.item));
+                let distance = shared.players.target_of(who).map(|p| (p.0 - died_at.0).hypot(p.2 - died_at.2));
+                killed_by = Some((who, m.kind.name(), struck, weapon, distance));
                 if struck == Some("arrow") || struck == Some("spectral_arrow") || struck == Some("trident") {
                     earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon });
-                }
-                if weapon.is_some_and(|n| n.ends_with("_spear")) {
-                    earned_kills.push(Deed { who, trigger: "spear_mobs", creature: Some(m.kind.name()), variety: None, item: weapon });
                 }
             }
             let had_chest = m.pack.is_some();
@@ -4383,6 +4384,10 @@ impl Mobs {
             list.push(make(shared, kind, spot, None, rng));
         }
         drop(state);
+        if let Some((who, victim, direct, item, distance)) = killed_by {
+            let dimension = crate::land::name_of(shared.dim).trim_start_matches("minecraft:");
+            crate::advancements::award(shared, who, "player_killed_entity", &crate::advancements::Event { entity: Some(victim), direct, item, amount: distance, dimension: Some(dimension), ..Default::default() });
+        }
         for deed in earned_kills {
             self.did(deed);
         }
