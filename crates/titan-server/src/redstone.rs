@@ -1653,15 +1653,11 @@ mod tests {
     #[test]
     fn a_torch_toggled_too_often_burns_out_for_a_while() {
         let shared = flat();
-        // A torch on a block, and a redstone block beside it flicked to stone and back.
-        put(&shared, (0, Y, 0), "stone");
-        put(&shared, (0, Y + 1, 0), "redstone_torch[lit=true]");
-        for i in 0..6 {
-            put(&shared, (1, Y, 0), if i % 2 == 0 { "redstone_block" } else { "stone" });
-            run(&shared, 4);
-        }
+        // A torch on a stone block, with a lever on that block's wall: flick the lever.
+        put(&shared, (0, Y, 0), "lever[face=wall,facing=west,powered=false]"); put(&shared, (1, Y, 0), "stone"); put(&shared, (1, Y + 1, 0), "redstone_torch[lit=true]"); for i in 0..6 {
+            put(&shared, (0, Y, 0), if i % 2 == 0 { "lever[face=wall,facing=west,powered=true]" } else { "lever[face=wall,facing=west,powered=false]" }); run(&shared, 3); }
         // After more than eight toggles in a minute it is dark, and stays so.
-        assert!(name(&shared, (0, Y + 1, 0)).contains("lit=false"), "{}", name(&shared, (0, Y + 1, 0)));
+        assert!(name(&shared, (1, Y + 1, 0)).contains("lit=false"), "{}", name(&shared, (1, Y + 1, 0)));
     }
 
     #[test]
