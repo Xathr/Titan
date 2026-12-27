@@ -117,6 +117,11 @@ world/
   biomes.dat           chunks whose biomes `/fillbiome` changed
   scoreboard.txt       objectives, scores and teams
   data/<namespace>/command_storage.dat   what `/data ... storage` keeps (the game's format)
+  data/minecraft/world_border.dat        the world border (the game's format)
+  data/minecraft/world_clocks.dat        the time of day (the game's format)
+  data/minecraft/weather.dat             the weather (the game's format)
+  data/minecraft/maps/<number>.dat       one file a map, and last_id.dat (the game's format)
+  DIM1/data/minecraft/ender_dragon_fight.dat   the dragon fight (the game's format)
 ```
 
 ## Data packs

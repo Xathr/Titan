@@ -236,7 +236,12 @@ struct State {
 pub struct Fight {
     state: Mutex<State>,
     file: Mutex<Option<PathBuf>>,
+    /// The world's seed, which the order of the gateways goes by.
+    seed: Mutex<i64>,
 }
+
+/// Where the fight is kept in the end's folder, as the game keeps it.
+const FILE: &str = "data/minecraft/ender_dragon_fight.dat";
 
 impl Fight {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -244,8 +249,10 @@ impl Fight {
     }
 
     /// Where the fight is kept (the end's folder of the world).
-    pub fn set_folder(&self, dir: PathBuf) {
-        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.join("dragon.txt"));
+    /// (With the world's seed: the gateways are kept in the order that seed gives.)
+    pub fn set_folder(&self, dir: PathBuf, seed: i64) {
+        *self.seed.lock().unwrap_or_else(|e| e.into_inner()) = seed;
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.join(FILE));
     }
 
     /// Whether the dragon has been beaten (so the exit portal is open).
@@ -262,7 +269,23 @@ impl Fight {
         state.loaded = true;
         state.rng = if cfg!(test) { 7 } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64) | 1 };
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        let Ok(text) = std::fs::read_to_string(file) else { return };
+        // As the game keeps it (`EnderDragonFight`): whether a dragon was ever beaten, and
+        // the gateways still to open, in the order they will.
+        if let Some(data) = crate::nbt::read_data(&file) {
+            let yes = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number).is_some_and(|n| n != 0.0);
+            state.killed = yes("previously_killed") || yes("dragon_killed");
+            let left = data.get("gateways").map(|list| match list {
+                crate::nbt::Tag::List(l) => l.len(),
+                crate::nbt::Tag::IntArray(l) => l.len(),
+                _ => 0,
+            });
+            // (None left to open is also how the game keeps a fight that has opened none yet.)
+            state.gateways = left.filter(|n| (1..=20).contains(n)).map_or(0, |n| 20 - n as u32);
+            return;
+        }
+        // Titan's older `dragon.txt`, beside where the new file goes: read once.
+        let Some(old) = file.parent().and_then(|d| d.parent()).and_then(|d| d.parent()).map(|d| d.join("dragon.txt")) else { return };
+        let Ok(text) = std::fs::read_to_string(&old) else { return };
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("killed", v)) => state.killed = v == "true",
@@ -270,11 +293,31 @@ impl Fight {
                 _ => {}
             }
         }
+        self.save(state);
+        if file.exists() {
+            let _ = std::fs::remove_file(old);
+        }
     }
 
     fn save(&self, state: &State) {
+        use crate::nbt::Tag;
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        if let Err(err) = std::fs::write(file, format!("killed = {}\ngateways = {}\n", state.killed, state.gateways)) {
+        // The gateways still to open: the game's shuffled twenty, less those opened from the end of the list.
+        let seed = *self.seed.lock().unwrap_or_else(|e| e.into_inner());
+        let left: Vec<Tag> = gateway_order(seed).into_iter().take(20usize.saturating_sub(state.gateways as usize)).map(Tag::Int).collect();
+        let mut data = vec![
+            ("needs_state_scanning", Tag::Byte(0)),
+            ("dragon_killed", Tag::Byte(i8::from(state.killed && state.dragon.is_none()))),
+            ("previously_killed", Tag::Byte(i8::from(state.killed))),
+            ("respawn_time", Tag::Int(0)),
+            ("gateways", Tag::List(left)),
+        ];
+        if let Some(dragon) = &state.dragon {
+            let n = dragon.uuid.as_u128();
+            data.push(("dragon_uuid", Tag::IntArray(vec![(n >> 96) as i32, (n >> 64) as i32, (n >> 32) as i32, n as i32])));
+        }
+        let data = Tag::Compound(data.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+        if let Err(err) = crate::nbt::save_data(&file, data) {
             tracing::warn!(%err, "could not save the dragon fight");
         }
     }
@@ -819,13 +862,19 @@ fn finish(shared: &Shared, state: &mut State) {
 
 /// Where the `n`th gateway forms: one of twenty places round the island, in
 /// an order shuffled by the world's seed, as the game picks them.
-pub fn gateway_spot(seed: i64, n: u32) -> Option<(i32, i32, i32)> {
+/// The twenty gateways in the order the game keeps them for a world: the last is opened first.
+fn gateway_order(seed: i64) -> Vec<i32> {
     let mut random = titan_worldgen::random::LegacyRandom::new(seed);
     let mut order: Vec<i32> = (0..20).collect();
     for i in (2..=order.len()).rev() {
         let swap_to = random.next_int_bounded(i as i32) as usize;
         order.swap(i - 1, swap_to);
     }
+    order
+}
+
+pub fn gateway_spot(seed: i64, n: u32) -> Option<(i32, i32, i32)> {
+    let order = gateway_order(seed);
     let index = *order.get(order.len().checked_sub(1 + n as usize)?)?;
     let angle = 2.0 * (-std::f64::consts::PI + 0.157_079_632_679_489_66 * f64::from(index));
     Some(((96.0 * angle.cos()).floor() as i32, 75, (96.0 * angle.sin()).floor() as i32))
@@ -873,7 +922,37 @@ mod tests {
     use super::*;
 
     /// The gateways go round the island in the order the game picks.
-    #[test]
+#[test]
+    fn the_fight_is_kept_as_the_game_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("titan-fight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // One kept Titan's older way is read, written the game's way, and the old file taken away.
+        std::fs::write(dir.join("dragon.txt"), "killed = true\ngateways = 3\n").unwrap();
+        let fight = Fight::default();
+        fight.set_folder(dir.clone(), 1234);
+        assert!(fight.beaten());
+        assert_eq!(fight.state().gateways, 3);
+        assert!(dir.join(FILE).exists() && !dir.join("dragon.txt").exists());
+        let data = crate::nbt::read_data(&dir.join(FILE)).unwrap();
+        let flag = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number);
+        assert_eq!((flag("previously_killed"), flag("dragon_killed"), flag("needs_state_scanning")), (Some(1.0), Some(1.0), Some(0.0)));
+        // The seventeen gateways left, in the game's order for the seed: the next to open is the last of them.
+        let left: Vec<i32> = data.get("gateways").and_then(crate::nbt::Tag::as_list).unwrap().iter().filter_map(crate::nbt::Tag::as_int).collect();
+        assert_eq!(left, gateway_order(1234)[..17]);
+        // Read again by a server just started.
+        let again = Fight::default();
+        again.set_folder(dir.clone(), 1234);
+        assert!(again.beaten());
+        assert_eq!(again.state().gateways, 3);
+        // (With `TITAN_KEEP_SAVED` set to a folder, the file is copied there for the game's own code to read back.)
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(dir.join(FILE), std::path::Path::new(&to).join("ender_dragon_fight.dat"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+        #[test]
     fn gateways_take_the_twenty_places_in_turn() {
         let spots: Vec<_> = (0..20).map(|n| gateway_spot(1, n).unwrap()).collect();
         let mut unique = spots.clone();

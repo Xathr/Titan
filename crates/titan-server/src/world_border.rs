@@ -1,6 +1,8 @@
 //! The world border (`WorldBorder`): a square round a centre that players
 //! cannot pass and are hurt beyond. `/worldborder` moves and resizes it, at
-//! once or over a while. It is kept in `worldborder.txt` in the world folder.
+//! once or over a while. It is kept in the world folder as the game keeps it
+//! (`data/minecraft/world_border.dat`), a change under way included; a border kept in
+//! Titan's older `worldborder.txt` is read once and written the new way.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -9,6 +11,7 @@ use titan_protocol::packets::play::{InitializeBorder, SetBorderCenter, SetBorder
 
 /// As big as the game allows: no border at all, in practice.
 pub const LARGEST: f64 = 59_999_968.0;
+const FILE: &str = "data/minecraft/world_border.dat";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
@@ -66,15 +69,45 @@ pub struct Border {
 impl Border {
     /// The border kept in a world folder, or the usual (no border) if there is none.
     pub fn load(dir: Option<PathBuf>) -> Self {
-        let file = dir.map(|d| d.join("worldborder.txt"));
+        let old = dir.as_ref().map(|d| d.join("worldborder.txt"));
+        let file = dir.map(|d| d.join(FILE));
         let mut shape = Shape::default();
-        if let Some(text) = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
+        if let Some(data) = file.as_ref().and_then(|f| crate::nbt::read_data(f)) {
+            // As the game keeps it: where it is now, and what it is on its way to and how long that takes.
+            let number = |key: &str, otherwise: f64| data.get(key).and_then(crate::nbt::Tag::as_number).unwrap_or(otherwise);
+            let size = number("size", LARGEST);
+            let left = number("lerp_time", 0.0) as i64;
+            shape = Shape {
+                center: (number("center_x", 0.0), number("center_z", 0.0)),
+                from: size,
+                target: if left > 0 { number("lerp_target", size) } else { size },
+                began: 0,
+                ends: left.max(0),
+                damage: number("damage_per_block", 0.2),
+                safe: number("safe_zone", 5.0),
+                warning_blocks: number("warning_blocks", 5.0) as i32,
+                warning_time: number("warning_time", 15.0) as i32,
+            };
+        } else if let Some(text) = old.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
             let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
             if let [cx, cz, size, damage, safe, warning_blocks, warning_time] = n[..] {
                 shape = Shape { center: (cx, cz), from: size, target: size, damage, safe, warning_blocks: warning_blocks as i32, warning_time: warning_time as i32, ..Shape::default() };
             }
         }
-        Self { shape: Mutex::new(shape), file: Mutex::new(file) }
+        let border = Self { shape: Mutex::new(shape), file: Mutex::new(file) };
+        // One kept the old way is written the new way, and the old file taken away.
+        if let Some(old) = old.filter(|f| f.exists()) {
+            border.save(&shape, 0);
+            if border.file.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|f| f.exists()) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        border
+    }
+
+    /// Writes it as it stands at tick `now` (a change under way goes on from there after a restart).
+    pub fn save_now(&self, now: i64) {
+        self.save(&self.shape(), now);
     }
 
     pub fn inside_by(&self, at: (f64, f64), now: i64) -> f64 {
@@ -87,10 +120,21 @@ impl Border {
 
     fn save(&self, s: &Shape, now: i64) {
         if let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            // The size it ends at is kept: a change under way is finished on the next start.
-            let _ = now;
-            let text = format!("{} {} {} {} {} {} {}\n", s.center.0, s.center.1, s.target, s.damage, s.safe, s.warning_blocks, s.warning_time);
-            let _ = std::fs::write(file, text);
+            use crate::nbt::{Tag, compound};
+            let data = compound([
+                ("center_x", Tag::Double(s.center.0)),
+                ("center_z", Tag::Double(s.center.1)),
+                ("damage_per_block", Tag::Double(s.damage)),
+                ("safe_zone", Tag::Double(s.safe)),
+                ("warning_blocks", Tag::Int(s.warning_blocks)),
+                ("warning_time", Tag::Int(s.warning_time)),
+                ("size", Tag::Double(s.size(now))),
+                ("lerp_time", Tag::Long((s.ends - now).max(0))),
+                ("lerp_target", Tag::Double(s.target)),
+            ]);
+            if let Err(err) = crate::nbt::save_data(file, data) {
+                tracing::warn!(%err, "could not save the world border");
+            }
         }
     }
 
@@ -153,6 +197,32 @@ impl Border {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_border_is_kept_as_the_game_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("titan-border-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // One kept Titan's older way is read, written the game's way, and the old file taken away.
+        std::fs::write(dir.join("worldborder.txt"), "10 -20 300 0.5 3 7 9\n").unwrap();
+        let b = Border::load(Some(dir.clone()));
+        assert_eq!((b.shape().center, b.shape().size(0), b.shape().damage, b.shape().warning_blocks), ((10.0, -20.0), 300.0, 0.5, 7));
+        assert!(dir.join(FILE).exists() && !dir.join("worldborder.txt").exists());
+        // Shrinking over two hundred ticks, saved half way: after a restart it goes on from there.
+        b.resize(100.0, 200, 1000);
+        b.save_now(1100);
+        let data = crate::nbt::read_data(&dir.join(FILE)).unwrap();
+        let number = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number).unwrap();
+        assert_eq!((number("size"), number("lerp_time"), number("lerp_target"), number("center_z"), number("safe_zone")), (200.0, 100.0, 100.0, -20.0, 3.0));
+        let again = Border::load(Some(dir.clone()));
+        assert_eq!((again.shape().size(0), again.shape().size(50), again.shape().size(100), again.shape().size(500)), (200.0, 150.0, 100.0, 100.0));
+        assert_eq!((again.shape().center, again.shape().safe, again.shape().warning_time), ((10.0, -20.0), 3.0, 9));
+        // (With `TITAN_KEEP_SAVED` set to a folder, the file is copied there for the game's own code to read back.)
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(dir.join(FILE), std::path::Path::new(&to).join("world_border.dat"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_border_shrinks_over_time_and_hurts_beyond_its_safe_distance() {

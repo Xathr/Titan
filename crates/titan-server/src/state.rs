@@ -375,7 +375,7 @@ impl Shared {
         let world = if saved { World::open_with(biome, blocks, &dimension_dir(&self.config.world_dir, folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
         let fight = crate::dragon::Fight::default();
         if saved {
-            fight.set_folder(dimension_dir(&self.config.world_dir, folder));
+            fight.set_folder(dimension_dir(&self.config.world_dir, folder), world.seed() as i64);
         }
         Ok(Self {
             fight,

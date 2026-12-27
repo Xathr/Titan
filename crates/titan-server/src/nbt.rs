@@ -79,6 +79,38 @@ impl Tag {
 }
 
 /// Builds a compound from `(name, tag)` pairs.
+/// Writes one of the game's saved-data files (`data/<namespace>/<name>.dat`): the data, with
+/// the version of the game that wrote it, packed. The folders it needs are made.
+pub fn save_data(file: &std::path::Path, data: Tag) -> std::io::Result<()> {
+    let tag = compound([("DataVersion", Tag::Int(crate::anvil::DATA_VERSION)), ("data", data)]);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = file.with_extension("dat_new");
+    std::fs::write(&temp, gzip(&write_root(&tag)))?;
+    std::fs::rename(temp, file)
+}
+
+/// The data of one of the game's saved-data files, if it is there and can be read.
+pub fn read_data(file: &std::path::Path) -> Option<Tag> {
+    read_root(&ungzip(&std::fs::read(file).ok()?).ok()?).ok()?.get("data").cloned()
+}
+
+impl Tag {
+    /// A number, whatever kind of number it is kept as.
+    pub fn as_number(&self) -> Option<f64> {
+        Some(match self {
+            Tag::Byte(n) => f64::from(*n),
+            Tag::Short(n) => f64::from(*n),
+            Tag::Int(n) => f64::from(*n),
+            Tag::Long(n) => *n as f64,
+            Tag::Float(n) => f64::from(*n),
+            Tag::Double(n) => *n,
+            _ => return None,
+        })
+    }
+}
+
 pub fn compound<const N: usize>(items: [(&str, Tag); N]) -> Tag {
     Tag::Compound(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
