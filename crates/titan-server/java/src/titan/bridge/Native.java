@@ -30,9 +30,9 @@ final class Native implements Backend {
     @Override public native String[] entities(double x, double y, double z, double reach);
     @Override public native int spawnEntity(String kind, double x, double y, double z);
     @Override public native void removeEntity(int id);
-    @Override public native void objective(String player, String name, int method, String title, boolean hearts);
+    @Override public native void objective(String player, String name, int method, String title, boolean hearts, int format, String words);
     @Override public native void display(String player, int slot, String objective);
-    @Override public native void score(String player, String entry, String objective, int value);
+    @Override public native void score(String player, String entry, String objective, int value, String shown, int format, String words);
     @Override public native void resetScore(String player, String entry, String objective);
     @Override public native void team(String player, String name, int method, String settings, String members);
     @Override public native void bossBar(String player, String id, int action, String title, float progress, int color, int notches, int flags);

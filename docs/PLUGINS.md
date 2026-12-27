@@ -428,8 +428,8 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
 - Flying by a plugin's leave, potion effects given and taken, hunger and fire.
 - Scoreboards of a plugin's own, shown to the players it chooses (sidebar, player list,
   under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
-  Not yet: a score's own display name or number format, and scores the server counts
-  itself (health, kills) on a plugin's board.
+  A line may have words of its own, and its number hidden or replaced. Not yet: scores
+  the server counts itself (health, kills) on a plugin's board.
 - Menus: inventories a plugin makes and opens for a player, with named items, clicks the
   plugin may stop, and opening and closing told of. Not yet: anvils, workbenches and the
   other special windows, what the cursor holds, and enchantments on a plugin's items

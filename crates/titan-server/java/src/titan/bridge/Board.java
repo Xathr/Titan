@@ -52,8 +52,8 @@ public final class Board {
             return;
         }
         for (Obj one : objectives.values()) {
-            Host.backend.objective(to.name, one.name, 0, TitanPlayer.plain(one.title), one.hearts);
-            one.scores.forEach((entry, value) -> Host.backend.score(to.name, entry, one.name, value));
+            one.tell(to, 0);
+            one.scores.keySet().forEach(entry -> one.tellScore(to, entry));
         }
         shown.forEach((slot, one) -> Host.backend.display(to.name, place(slot), one.name));
         for (Tm one : teams.values()) {
@@ -67,7 +67,7 @@ public final class Board {
             return;
         }
         for (Obj one : objectives.values()) {
-            Host.backend.objective(from.name, one.name, 1, "", false);
+            Host.backend.objective(from.name, one.name, 1, "", false, -1, "");
         }
         for (Tm one : teams.values()) {
             Host.backend.team(from.name, one.name, 1, "", "");
@@ -80,7 +80,7 @@ public final class Board {
         }
         Obj made = new Obj(name, title == null ? Component.text(name) : title, look == RenderType.HEARTS);
         objectives.put(name, made);
-        viewers.forEach(v -> Host.backend.objective(v.name, name, 0, TitanPlayer.plain(made.title), made.hearts));
+        viewers.forEach(v -> made.tell(v, 0));
         return made.api;
     }
 
@@ -140,7 +140,24 @@ public final class Board {
         }
 
         private boolean gone() { return objectives.get(name) != this; }
-        private void retitle() { if (!gone()) viewers.forEach(v -> Host.backend.objective(v.name, name, 2, TitanPlayer.plain(title), hearts)); }
+        /** How its numbers show, and each line's own words and number format where it has them. */
+        io.papermc.paper.scoreboard.numbers.NumberFormat format;
+        final Map<String, Component> names = new java.util.HashMap<>();
+        final Map<String, io.papermc.paper.scoreboard.numbers.NumberFormat> formats = new java.util.HashMap<>();
+
+        private static int kind(io.papermc.paper.scoreboard.numbers.NumberFormat format) { return format == null ? -1 : format instanceof io.papermc.paper.scoreboard.numbers.FixedFormat ? 2 : format == io.papermc.paper.scoreboard.numbers.NumberFormat.blank() ? 0 : -1; }
+        private static String fixed(io.papermc.paper.scoreboard.numbers.NumberFormat format) { return format instanceof io.papermc.paper.scoreboard.numbers.FixedFormat f ? TitanPlayer.plain(f.component()) : ""; }
+        void tell(TitanPlayer to, int method) { Host.backend.objective(to.name, name, method, TitanPlayer.plain(title), hearts, kind(format), fixed(format)); }
+
+        void tellScore(TitanPlayer to, String entry) {
+            Component own = names.get(entry);
+            io.papermc.paper.scoreboard.numbers.NumberFormat how = formats.get(entry);
+            Host.backend.score(to.name, entry, name, scores.getOrDefault(entry, 0), own == null ? "" : "\u0001" + TitanPlayer.plain(own), kind(how), fixed(how));
+        }
+
+        private void retitle() { if (!gone()) viewers.forEach(v -> tell(v, 2)); }
+        public io.papermc.paper.scoreboard.numbers.NumberFormat numberFormat() { return format; }
+        public void numberFormat(io.papermc.paper.scoreboard.numbers.NumberFormat to) { format = to; retitle(); }
         public String getName() { return name; }
         public Component displayName() { return title; }
         public void displayName(Component to) { title = to == null ? Component.text(name) : to; retitle(); }
@@ -178,14 +195,14 @@ public final class Board {
         public void unregister() {
             if (objectives.remove(name, this)) {
                 shown.values().removeIf(o -> o == this);
-                viewers.forEach(v -> Host.backend.objective(v.name, name, 1, "", false));
+                viewers.forEach(v -> Host.backend.objective(v.name, name, 1, "", false, -1, ""));
             }
         }
 
         void set(String entry, int value) {
             Integer was = scores.put(entry, value);
             if (!gone() && (was == null || was != value)) {
-                viewers.forEach(v -> Host.backend.score(v.name, entry, name, value));
+                viewers.forEach(v -> tellScore(v, entry));
             }
         }
 
@@ -220,6 +237,11 @@ public final class Board {
         public void setScore(int to) { in.set(entry, to); }
         public boolean isScoreSet() { return in.scores.containsKey(entry); }
         public void resetScore() { in.reset(entry); }
+        public Component customName() { return in.names.get(entry); }
+        public void customName(Component to) { if (to == null) in.names.remove(entry); else in.names.put(entry, to); resend(); }
+        public io.papermc.paper.scoreboard.numbers.NumberFormat numberFormat() { return in.formats.get(entry); }
+        public void numberFormat(io.papermc.paper.scoreboard.numbers.NumberFormat to) { if (to == null) in.formats.remove(entry); else in.formats.put(entry, to); resend(); }
+        private void resend() { if (in.scores.containsKey(entry) && objectives.get(in.name) == in) viewers.forEach(v -> in.tellScore(v, entry)); }
     }
 
     /** A team: names that share a colour, and words before and after each. */

@@ -77,12 +77,13 @@ public interface Backend {
     // A scoreboard a plugin keeps, told to one player at a time (text carries section-sign colour codes).
 
     /** An objective made (0), taken away (1) or changed (2). */
-    void objective(String player, String name, int method, String title, boolean hearts);
+    void objective(String player, String name, int method, String title, boolean hearts, int format, String words);
 
     /** Where an objective shows: the player list (0), the sidebar (1), under names (2); "" clears the place. */
     void display(String player, int slot, String objective);
 
-    void score(String player, String entry, String objective, int value);
+    /** A score: `shown` is "\u0001" and then the line's own words if it has any, else ""; `format` is how its number shows (-1 as it is, 0 not at all, 2 as `words`). */
+    void score(String player, String entry, String objective, int value, String shown, int format, String words);
 
     /** A score taken away from an objective. */
     void resetScore(String player, String entry, String objective);

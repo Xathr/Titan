@@ -657,10 +657,81 @@ fn send(player: &str, packet: &(impl titan_protocol::Packet + titan_protocol::En
 // A scoreboard a plugin keeps is shown to the players the plugin chooses, each told of it
 // directly: the server's own scoreboard knows nothing of it.
 
+/// How the number beside a line shows: as it is (-1), not at all (0), or as fixed words in its place (2).
+fn write_format(out: &mut Vec<u8>, kind: i32, words: &str) {
+    use titan_protocol::WriteExt;
+    match kind {
+        0 => {
+            out.write_bool(true);
+            out.write_varint(0);
+        }
+        2 => {
+            out.write_bool(true);
+            out.write_varint(2);
+            titan_protocol::text::write_styled_nbt(out, words);
+        }
+        _ => out.write_bool(false),
+    }
+}
+
+/// An objective as a plugin keeps it, with how its numbers show.
+struct PluginObjective {
+    name: String,
+    method: u8,
+    title: String,
+    hearts: bool,
+    format: (i32, String),
+}
+
+impl titan_protocol::Packet for PluginObjective {
+    const ID: i32 = 0x6D;
+}
+
+impl titan_protocol::Encode for PluginObjective {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_string(&self.name);
+        out.write_u8(self.method);
+        if self.method != 1 {
+            titan_protocol::text::write_styled_nbt(out, &self.title);
+            out.write_varint(i32::from(self.hearts));
+            write_format(out, self.format.0, &self.format.1);
+        }
+    }
+}
+
+/// A score as a plugin keeps it: with words of its own for the line, if it has any, and how its number shows.
+struct PluginScore {
+    owner: String,
+    objective: String,
+    value: i32,
+    shown: Option<String>,
+    format: (i32, String),
+}
+
+impl titan_protocol::Packet for PluginScore {
+    const ID: i32 = 0x71;
+}
+
+impl titan_protocol::Encode for PluginScore {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_string(&self.owner);
+        out.write_string(&self.objective);
+        out.write_varint(self.value);
+        out.write_bool(self.shown.is_some());
+        if let Some(shown) = &self.shown {
+            titan_protocol::text::write_styled_nbt(out, shown);
+        }
+        write_format(out, self.format.0, &self.format.1);
+    }
+}
+
 /// An objective made (0), taken away (1) or changed (2) on a player's screen.
-extern "system" fn native_objective<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, display: JString<'l>, hearts: jboolean) {
-    let (player, name, display) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &display));
-    send(&player, &titan_protocol::packets::play::SetObjective { name, method: method.clamp(0, 2) as u8, display, hearts: hearts != 0 });
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_objective<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, display: JString<'l>, hearts: jboolean, format: jni::sys::jint, words: JString<'l>) {
+    let (player, name, title, words) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &display), said(&mut env, &words));
+    send(&player, &PluginObjective { name, method: method.clamp(0, 2) as u8, title, hearts: hearts != 0, format: (format, words) });
 }
 
 /// Where an objective shows: the player list (0), the sidebar (1), under names (2), or a team colour's sidebar (3 and up). "" clears the place.
@@ -669,9 +740,11 @@ extern "system" fn native_display<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, p
     send(&player, &titan_protocol::packets::play::SetDisplayObjective { slot: slot.clamp(0, 18), objective });
 }
 
-extern "system" fn native_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>, value: jni::sys::jint) {
-    let (player, owner, objective) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective));
-    send(&player, &titan_protocol::packets::play::SetScore { owner, objective, score: value });
+/// A score: its line's own words come after a mark (\u{1}) when it has any, as "\u{1}words".
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>, value: jni::sys::jint, shown: JString<'l>, format: jni::sys::jint, words: JString<'l>) {
+    let (player, owner, objective, shown, words) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective), said(&mut env, &shown), said(&mut env, &words));
+    send(&player, &PluginScore { owner, objective, value, shown: shown.strip_prefix('\u{1}').map(str::to_owned), format: (format, words) });
 }
 
 /// A score taken away: in one objective, or ("" for it) in all.
@@ -1186,9 +1259,9 @@ fn natives() -> Vec<NativeMethod> {
         one("entities", &format!("(DDDD)[{S}"), native_entities as *mut _),
         one("spawnEntity", &format!("({S}DDD)I"), native_spawn_entity as *mut _),
         one("removeEntity", "(I)V", native_remove_entity as *mut _),
-        one("objective", &format!("({S}{S}I{S}Z)V"), native_objective as *mut _),
+        one("objective", &format!("({S}{S}I{S}ZI{S})V"), native_objective as *mut _),
         one("display", &format!("({S}I{S})V"), native_display as *mut _),
-        one("score", &format!("({S}{S}{S}I)V"), native_score as *mut _),
+        one("score", &format!("({S}{S}{S}I{S}I{S})V"), native_score as *mut _),
         one("resetScore", &format!("({S}{S}{S})V"), native_reset_score as *mut _),
         one("team", &format!("({S}{S}I{S}{S})V"), native_team as *mut _),
         one("bossBar", &format!("({S}{S}I{S}FIII)V"), native_boss_bar as *mut _),
