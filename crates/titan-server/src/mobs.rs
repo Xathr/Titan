@@ -4891,7 +4891,7 @@ impl Mobs {
                             blink(shared, m, None, rng);
                         }
                     }
-                    // A hen lays an egg every five to ten minutes.
+                    // A hen lays an egg every five to ten minutes, of the kind its variant lays.
                     Kind::Chicken if m.baby == 0 && m.mount.is_none() => {
                         if m.timer == 0 {
                             m.timer = 6000 + (rng.next() % 6000) as u32;
@@ -4899,7 +4899,27 @@ impl Mobs {
                         m.timer -= 1;
                         if m.timer == 0 {
                             if let Some(egg) = crate::drops::item_named("egg") {
-                                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.3, m.pos.2), crate::drops::stack_of(egg, 1));
+                                let variant = crate::config_data::registry_entry_name("chicken_variant", m.look).unwrap_or_else(|| "temperate".to_owned());
+                                let at = (m.pos.0, m.pos.1 + 0.3, m.pos.2);
+                                // The game asks after the hen's variant as `chicken/variant`, which the
+                                // loot engine reads from the saved creature's `variant` tag.
+                                let me = crate::script::select::Being::bare(crate::script::select::Who::Creature, m.id, m.uuid, "chicken", at, shared.dim);
+                                let case = crate::script::loot::Case {
+                                    me: Some(me),
+                                    was: Some(crate::nbt::compound([
+                                        ("id", crate::nbt::Tag::String("minecraft:chicken".to_owned())),
+                                        ("variant", crate::nbt::Tag::String(format!("minecraft:{variant}"))),
+                                        (
+                                            "components",
+                                            crate::nbt::compound([("minecraft:chicken/variant", crate::nbt::Tag::String(format!("minecraft:{variant}")))]),
+                                        ),
+                                    ])),
+                                    ..crate::script::loot::Case::at(shared, (m.pos.0, m.pos.1, m.pos.2))
+                                };
+                                let laid = crate::script::loot::named("gameplay/chicken_lay", &case).unwrap_or_else(|| vec![crate::drops::stack_of(egg, 1)]);
+                                for stack in laid {
+                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+                                }
                             }
                             if let Some(sound) = crate::sounds::id("entity.chicken.egg") {
                                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
