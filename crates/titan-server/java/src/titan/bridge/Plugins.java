@@ -196,6 +196,10 @@ public final class Plugins {
         } catch (Throwable t) {
             Host.failed(plugin, "being enabled", t);
         }
+        // Other plugins are told (some set themselves up for the ones they work with as each comes on).
+        if (plugin.isEnabled()) {
+            callEvent(new org.bukkit.event.server.PluginEnableEvent(plugin));
+        }
     }
 
     public void disablePlugin(Plugin plugin) {
@@ -211,6 +215,7 @@ public final class Plugins {
         }
         Host.scheduler.cancelTasks(plugin);
         HandlerList.unregisterAll(plugin);
+        Host.listening();
     }
 
     public void disablePlugins() {
@@ -253,6 +258,7 @@ public final class Plugins {
             return;
         }
         handlers.register(new RegisteredListener(listener, run, priority, plugin, ignoreCancelled));
+        Host.listening();
     }
 
     private static HandlerList handlersOf(Class<?> kind) {

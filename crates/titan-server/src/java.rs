@@ -80,6 +80,9 @@ const LEAN: &[&str] = &[
     "-Xss512k",
     "-XX:ReservedCodeCacheSize=48m",
     "-XX:-UsePerfData",
+    // Smaller objects (Java 25 and newer; an older or other Java passes over what it does not know).
+    "-XX:+IgnoreUnrecognizedVMOptions",
+    "-XX:+UseCompactObjectHeaders",
 ];
 
 /// Starts Java and the plugins in `dir`, if the settings ask for them and there are any.
@@ -355,7 +358,7 @@ pub fn left(name: &str) {
 /// What a player said, after the plugins have had it: `None` if one stopped it, else the
 /// words to be said (which a plugin may have changed).
 pub fn chat(name: &str, said: &str) -> Option<String> {
-    if !running() {
+    if !listens(CHAT) {
         return Some(said.to_owned());
     }
     let Some(id) = uuid_of(name) else { return Some(said.to_owned()) };
@@ -372,6 +375,26 @@ pub fn chat(name: &str, said: &str) -> Option<String> {
 
 /// A command somebody typed (no slash; an empty name is the console). True if a Java
 /// plugin took it or stopped it, so that the server is to do nothing more with it.
+/// Which of the things players do some Java plugin listens for, as the bridge last said: Titan
+/// does not call into Java at all for what nobody there wants to hear of.
+static LISTENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub const MOVE: u32 = 1;
+const BREAK: u32 = 2;
+const PLACE: u32 = 4;
+const INTERACT: u32 = 8;
+const CHAT: u32 = 16;
+const DEATH: u32 = 32;
+const RESPAWN: u32 = 64;
+
+/// Whether Java runs and a plugin there listens for a kind of thing.
+pub fn listens(kind: u32) -> bool {
+    LISTENS.load(std::sync::atomic::Ordering::Relaxed) & kind != 0 && running()
+}
+
+extern "system" fn native_listening<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, kinds: jni::sys::jint) {
+    LISTENS.store(kinds as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether a command is one a Java plugin added.
 pub fn owns(command: &str) -> bool {
     let command = command.to_ascii_lowercase();
@@ -452,25 +475,25 @@ fn at_block(name: &str, what: &str, pos: (i32, i32, i32), block: Option<&str>) -
 }
 
 pub fn block_broken(name: &str, pos: (i32, i32, i32)) -> bool {
-    at_block(name, "blockBroken", pos, None)
+    listens(BREAK) && at_block(name, "blockBroken", pos, None)
 }
 
 pub fn block_placed(name: &str, pos: (i32, i32, i32), block: &str) -> bool {
-    at_block(name, "blockPlaced", pos, Some(block))
+    listens(PLACE) && at_block(name, "blockPlaced", pos, Some(block))
 }
 
 /// A player hit a block (the first of breaking it); true if a plugin took the hit for itself.
 pub fn hit(name: &str, pos: (i32, i32, i32)) -> bool {
-    at_block(name, "hit", pos, None)
+    listens(INTERACT) && at_block(name, "hit", pos, None)
 }
 
 pub fn interacted(name: &str, pos: (i32, i32, i32)) -> bool {
-    at_block(name, "interacted", pos, None)
+    listens(INTERACT) && at_block(name, "interacted", pos, None)
 }
 
 /// A player stepped into another block.
 pub fn moved(name: &str, pos: (i32, i32, i32)) {
-    if !running() {
+    if !listens(MOVE) {
         return;
     }
     let Some(id) = uuid_of(name) else { return };
@@ -482,7 +505,7 @@ pub fn moved(name: &str, pos: (i32, i32, i32)) {
 
 /// A player died (`died`) or came back (`respawned`).
 pub fn told(name: &str, what: &str) {
-    if !running() {
+    if !listens(if what == "died" { DEATH } else { RESPAWN }) {
         return;
     }
     let Some(id) = uuid_of(name) else { return };
@@ -741,6 +764,7 @@ fn natives() -> Vec<NativeMethod> {
         one("tell", &format!("({S}{S})V"), native_tell as *mut _),
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
+        one("listening", "(I)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
         one("commandAs", &format!("({S}{S})V"), native_command_as as *mut _),

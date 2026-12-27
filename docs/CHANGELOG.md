@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **EssentialsX runs, and more plugins take Titan for Paper.** The server's classes now carry the game's version in their name as Paper shows it to plugins, the classes plugins look for to know Paper by are there, and a player's messages sent the newer way arrive. Plugins are told when another comes on, and are given the world's border, players who are away, and the old names of blocks.
+- **Java is called only for what a plugin listens for.** Titan used to call into Java for every step a player took and every block broken, placed or clicked. It now asks the plugins once what they listen for: with WorldEdit alone that is clicks on blocks and nothing else. Java also runs with smaller objects where it can (Java 25's compact headers).
 - **Command answers in the site's colours.** With `command_symbols` on, what Titan's own commands say in chat is coloured as Titan's site is: violet and lilac for headings, ice blue for commands, a soft white for the rest, with the game's sixteen colours inside a line swapped for the nearest of them.
 - **Java plugins complete their own commands.** What a plugin offers for the word being typed is passed on to the player: WorldEdit's block names and their properties after `//set`, LuckPerms' own words after `/lp`.
 - **Symbols in what commands answer.** What Titan's own commands say in chat is marked: ✦ before a heading, ✖ before a problem, • before each line of `/help`, » before the rest. `command_symbols = false` gives plain lines; the console stays plain.

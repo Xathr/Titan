@@ -274,10 +274,6 @@ public final class Host {
             }
             holder = null;
         }
-        // With nobody on, there is time to tidy up, and nothing to hold on to memory for.
-        if (players.isEmpty()) {
-            System.gc();
-        }
     }
 
     /** What a player said: null if a plugin stopped it, else the text to be said (changed, perhaps). */
@@ -342,6 +338,29 @@ public final class Host {
         });
     }
 
+    private static boolean heard(Class<? extends org.bukkit.event.Event> kind) {
+        try {
+            return ((org.bukkit.event.HandlerList) kind.getMethod("getHandlerList").invoke(null)).getRegisteredListeners().length > 0;
+        } catch (ReflectiveOperationException e) {
+            return true;
+        }
+    }
+
+    /** Tells the server which of the things players do some plugin listens for, so it calls in for no others. */
+    static void listening() {
+        if (backend == null) {
+            return;
+        }
+        int kinds = (heard(org.bukkit.event.player.PlayerMoveEvent.class) ? 1 : 0)
+            | (heard(org.bukkit.event.block.BlockBreakEvent.class) ? 2 : 0)
+            | (heard(org.bukkit.event.block.BlockPlaceEvent.class) ? 4 : 0)
+            | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 8 : 0)
+            | (heard(AsyncPlayerChatEvent.class) || heard(io.papermc.paper.event.player.AsyncChatEvent.class) ? 16 : 0)
+            | (heard(org.bukkit.event.entity.PlayerDeathEvent.class) ? 32 : 0)
+            | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0);
+        backend.listening(kinds);
+    }
+
     /** Whether a plugin that manages permissions gives a player one; false when none has a say. */
     public static boolean permitted(String uuid, String permission) {
         TitanPlayer player = players.get(UUID.fromString(uuid));
@@ -371,6 +390,11 @@ public final class Host {
 
     /** A player stepped into another block. */
     public static void moved(String uuid, int x, int y, int z) {
+        // (A step is not worth waiting for a busy plugin to hear of.)
+        Thread busy = holder;
+        if (busy != null && busy != Thread.currentThread()) {
+            return;
+        }
         tell(uuid, player -> {
             org.bukkit.Location to = player.getLocation();
             org.bukkit.Location from = player.last == null ? to : player.last;

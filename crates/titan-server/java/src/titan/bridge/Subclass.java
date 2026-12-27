@@ -119,7 +119,13 @@ public final class Subclass {
      * one that is whole already (`whole`), with every method that can be taken over, since what
      * the class does itself is ask a server that is not there.
      */
-    private static final String HUMAN = "org.bukkit.craftbukkit.entity.CraftHumanEntity";
+    /**
+     * The package the server's own classes are in, as plugins know it. Paper shows plugins a
+     * package with the game's version in it, and older plugins (EssentialsX among them) read
+     * the version from there and stop if it is missing.
+     */
+    static final String CRAFT = "org.bukkit.craftbukkit.v26_4_R1";
+    private static final String HUMAN = CRAFT + ".entity.CraftHumanEntity";
     private static final Definer PLAYERS = new Definer();
     private static Class<?> playerClass;
     private static java.lang.reflect.Field permField;
@@ -129,6 +135,20 @@ public final class Subclass {
      * called CraftHumanEntity that keeps what decides its permissions in a field called
      * {@code perm}, which such a plugin swaps for its own.
      */
+    /** Classes plugins look for by name to tell that the server is Paper (or Spigot): there is nothing in them. */
+    private static final java.util.Set<String> MARKS = java.util.Set.of("com.destroystokyo.paper.PaperConfig", "io.papermc.paper.configuration.Configuration", "org.spigotmc.SpigotConfig");
+    private static final Map<String, Class<?>> MARKED = new ConcurrentHashMap<>();
+
+    static Class<?> mark(String name) {
+        if (!MARKS.contains(name)) {
+            return null;
+        }
+        return MARKED.computeIfAbsent(name, n -> PLAYERS.define(n, ClassFile.of().build(ClassDesc.of(n), cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_SUPER).withSuperclass(ConstantDescs.CD_Object);
+            cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> code.aload(0).invokespecial(ConstantDescs.CD_Object, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void).return_());
+        })));
+    }
+
     /** One of the classes a player is made of, by name, for plugins that look for them; null for any other. */
     static synchronized Class<?> craft(String name) {
         try {
@@ -151,7 +171,7 @@ public final class Subclass {
                 Class<?> humanClass = PLAYERS.define(HUMAN, base);
                 permField = humanClass.getDeclaredField("perm");
                 permField.setAccessible(true);
-                playerClass = PLAYERS.define("org.bukkit.craftbukkit.entity.CraftPlayer", bytes("org.bukkit.craftbukkit.entity.CraftPlayer", org.bukkit.entity.Player.class, false, false, human));
+                playerClass = PLAYERS.define(CRAFT + ".entity.CraftPlayer", bytes(CRAFT + ".entity.CraftPlayer", org.bukkit.entity.Player.class, false, false, human, TitanPlayer.class));
                 MINE.add(playerClass);
             }
         }
@@ -195,10 +215,10 @@ public final class Subclass {
     }
 
     private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn) {
-        return bytes(named, type, whole, findsItsOwn, null);
+        return bytes(named, type, whole, findsItsOwn, null, null);
     }
 
-    private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn, ClassDesc over) {
+    private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn, ClassDesc over, Class<?> behind) {
         Map<String, Method> todo = new LinkedHashMap<>();
         java.util.Set<String> done = new java.util.HashSet<>();
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
@@ -215,9 +235,22 @@ public final class Subclass {
             }
         }
         // (What an interface does for itself by default is left to it.)
+        // (Unless what stands behind has a way of its own: sending a message, say, which the interface alone would drop.)
         for (Method m : type.getMethods()) {
             if (m.isDefault()) {
-                done.add(m.getName() + descriptor(m));
+                boolean own = false;
+                if (behind != null) {
+                    try {
+                        own = Modifier.isPublic(behind.getMethod(m.getName(), m.getParameterTypes()).getModifiers());
+                    } catch (NoSuchMethodException e) {
+                        own = false;
+                    }
+                }
+                if (own) {
+                    todo.putIfAbsent(m.getName() + descriptor(m), m);
+                } else {
+                    done.add(m.getName() + descriptor(m));
+                }
             }
         }
         for (Method m : type.getMethods()) {

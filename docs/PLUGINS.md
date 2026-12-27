@@ -449,6 +449,6 @@ asked for, once:
 | PlaceholderAPI | Loads and runs; its commands work. |
 | LuckPerms | 5.5.95 runs: players are loaded as they come in, `/lp` commands work, and the permissions it gives decide plugin commands. Titan's own commands follow it too, by the names Paper uses: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator. |
 | WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace`, `//copy`, `//paste` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
-| EssentialsX | Stops while starting, at working out which version of the game it is on. |
+| EssentialsX | 2.22.1 runs: it greets players, and `/bal`, `/nick`, `/heal`, `/msg` and its own `/help` are tried and work, alongside LuckPerms and WorldEdit. What reaches for parts of a player Titan does not hand over yet (flying, hunger, potion effects, the ban list) says so in the log and does nothing. Its `/help` takes the place of Titan's, as it does on Paper. |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

@@ -29,6 +29,23 @@ public final class TitanWorld {
     public org.bukkit.block.data.BlockData getBlockData(Location at) { return getBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData to) { Host.backend.setBlock(x, y, z, to.getAsString()); }
     public void setBlockData(Location at, org.bukkit.block.data.BlockData to) { setBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ(), to); }
+    /** The edge of the world: the game's own, as wide as the world goes, about the middle. */
+    public static final class Border {
+        public Location getCenter() { return new Location(Host.world.api, 0, 0, 0); }
+        public double getSize() { return 59999968; }
+        public double getMaxSize() { return 59999968; }
+        public double getMaxCenterCoordinate() { return 29999984; }
+        public boolean isInside(Location at) { return Math.abs(at.getX()) < 29999984 && Math.abs(at.getZ()) < 29999984; }
+        public double getDamageAmount() { return 0.2; }
+        public double getDamageBuffer() { return 5; }
+        public int getWarningDistance() { return 5; }
+        public int getWarningTime() { return 15; }
+        public World getWorld() { return Host.world.api; }
+    }
+
+    private final org.bukkit.WorldBorder border = Stub.of(org.bukkit.WorldBorder.class, new Border());
+    public org.bukkit.WorldBorder getWorldBorder() { return border; }
+
     /** A chunk, which to a plugin here is little more than where it is. */
     public static final class TitanChunk {
         final int x, z;

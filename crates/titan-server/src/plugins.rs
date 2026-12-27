@@ -653,7 +653,7 @@ impl Plugins {
     /// Whether any plugin has an event.
     pub fn wants(&self, export: &str) -> bool {
         // (Java plugins are told of moving too; whether any listens is theirs to know.)
-        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || (export == "on_move" && crate::java::running())
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || (export == "on_move" && crate::java::listens(crate::java::MOVE))
     }
 
     /// Starts the plugins (their `on_load`), carrying out what they ask for.

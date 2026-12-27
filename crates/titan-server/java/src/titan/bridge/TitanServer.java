@@ -24,7 +24,7 @@ import org.bukkit.scheduler.BukkitScheduler;
 /** The server, as plugins see it. */
 public final class TitanServer {
     // (Under the name Paper's own server goes by: plugins look at it to tell where they are.)
-    final Server api = Subclass.named("org.bukkit.craftbukkit.CraftServer", Server.class, this);
+    final Server api = Subclass.named(Subclass.CRAFT + ".CraftServer", Server.class, this);
     private final ServicesManager services = new SimpleServicesManager();
     private final Messenger messenger = new StandardMessenger();
     private final Logger logger = Logger.getLogger("Titan");
@@ -48,6 +48,56 @@ public final class TitanServer {
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
+    /** Somebody who may not be on: their name and id, and the player themselves if they are. */
+    public static final class Away {
+        final java.util.UUID id;
+        final String name;
+        Away(java.util.UUID id, String name) { this.id = id; this.name = name; }
+        private TitanPlayer on() { return Host.players.get(id); }
+        public java.util.UUID getUniqueId() { return id; }
+        public String getName() { return name; }
+        public boolean isOnline() { return on() != null; }
+        public boolean isConnected() { return on() != null; }
+        public org.bukkit.entity.Player getPlayer() { TitanPlayer on = on(); return on == null ? null : on.api; }
+        public boolean hasPlayedBefore() { return on() != null; }
+        public boolean isOp() { return name != null && Host.backend.isOp(name); }
+        public boolean isBanned() { return false; }
+        public boolean isWhitelisted() { return true; }
+        public long getFirstPlayed() { return 0; }
+        public long getLastPlayed() { return 0; }
+        public long getLastSeen() { return 0; }
+        public long getLastLogin() { return 0; }
+        public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return profile(id, name); }
+        @Override public boolean equals(Object other) { return other instanceof Away a && a.id.equals(id); }
+        @Override public int hashCode() { return id.hashCode(); }
+    }
+
+    /** By name: whoever is on by that name, else the id the game gives a name when it cannot ask (an offline server's). */
+    public org.bukkit.OfflinePlayer getOfflinePlayer(String name) {
+        for (TitanPlayer on : Host.players.values()) {
+            if (on.name.equalsIgnoreCase(name)) {
+                return on.api;
+            }
+        }
+        return Stub.of(org.bukkit.OfflinePlayer.class, new Away(java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8)), name));
+    }
+
+    public org.bukkit.OfflinePlayer getOfflinePlayer(java.util.UUID id) {
+        TitanPlayer on = Host.players.get(id);
+        return on != null ? on.api : Stub.of(org.bukkit.OfflinePlayer.class, new Away(id, null));
+    }
+
+    public org.bukkit.OfflinePlayer getOfflinePlayerIfCached(String name) {
+        for (TitanPlayer on : Host.players.values()) {
+            if (on.name.equalsIgnoreCase(name)) {
+                return on.api;
+            }
+        }
+        return null;
+    }
+
+    public org.bukkit.OfflinePlayer[] getOfflinePlayers() { return new org.bukkit.OfflinePlayer[0]; }
+
     /** Who a player is: their id and name. */
     public static final class Profile {
         final java.util.UUID id;
@@ -208,6 +258,45 @@ public final class TitanServer {
         public String getMainLevelName() { return "world"; }
         public boolean isSupportedApiVersion(String version) { return true; }
         public String getTimingsServerName() { return "Titan"; }
+
+        // The names blocks and items had before 1.13 ("LEGACY_WOOD"): the one of today's with the same name, or air.
+        public org.bukkit.Material fromLegacy(org.bukkit.Material old) {
+            if (old == null || !old.name().startsWith("LEGACY_")) {
+                return old;
+            }
+            org.bukkit.Material now = org.bukkit.Material.getMaterial(old.name().substring(7));
+            return now == null ? org.bukkit.Material.AIR : now;
+        }
+
+        public org.bukkit.Material fromLegacy(org.bukkit.material.MaterialData old) { return fromLegacy(old.getItemType()); }
+        public org.bukkit.Material fromLegacy(org.bukkit.material.MaterialData old, boolean item) { return fromLegacy(old.getItemType()); }
+        public org.bukkit.block.data.BlockData fromLegacy(org.bukkit.Material old, byte data) { return Host.server.createBlockData(fromLegacy(old)); }
+        public org.bukkit.Material toLegacy(org.bukkit.Material now) { return now; }
+
+    }
+
+    /** What hurt something, as a plugin puts it together and reads it back. */
+    public static final class Damage {
+        final org.bukkit.damage.DamageType type;
+        org.bukkit.entity.Entity causing;
+        org.bukkit.entity.Entity direct;
+        org.bukkit.Location at;
+        final org.bukkit.damage.DamageSource.Builder builder = Stub.of(org.bukkit.damage.DamageSource.Builder.class, this);
+
+        Damage(org.bukkit.damage.DamageType type) { this.type = type; }
+        public org.bukkit.damage.DamageSource.Builder withCausingEntity(org.bukkit.entity.Entity entity) { causing = entity; return builder; }
+        public org.bukkit.damage.DamageSource.Builder withDirectEntity(org.bukkit.entity.Entity entity) { direct = entity; return builder; }
+        public org.bukkit.damage.DamageSource.Builder withDamageLocation(org.bukkit.Location where) { at = where; return builder; }
+        public org.bukkit.damage.DamageSource.Builder withDamageContext(java.util.function.Consumer<net.kyori.adventure.pointer.Pointers.Builder> context) { return builder; }
+        public org.bukkit.damage.DamageSource build() { return Stub.of(org.bukkit.damage.DamageSource.class, this); }
+        public org.bukkit.damage.DamageType getDamageType() { return type; }
+        public org.bukkit.entity.Entity getCausingEntity() { return causing; }
+        public org.bukkit.entity.Entity getDirectEntity() { return direct == null ? causing : direct; }
+        public org.bukkit.Location getDamageLocation() { return at; }
+        public org.bukkit.Location getSourceLocation() { return at; }
+        public boolean isIndirect() { return direct != null && direct != causing; }
+        public float getFoodExhaustion() { return 0.1f; }
+        public boolean scalesWithDifficulty() { return false; }
     }
 
     public void shutdown() { Host.backend.command("stop"); }

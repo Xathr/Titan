@@ -80,6 +80,8 @@ public final class TitanInventory {
     public boolean isEmpty() { for (ItemStack s : getContents()) { if (s != null) return false; } return true; }
     public void clear() { Host.backend.command("clear " + owner.name); }
     public void clear(int slot) { Host.backend.setSlot(owner.name, slot, "", 0); }
+    public java.util.List<org.bukkit.entity.HumanEntity> getViewers() { return new java.util.ArrayList<>(); }
+
     public int getHeldItemSlot() {
         double[] state = Host.backend.state(owner.name);
         return state == null || state.length < 10 ? 0 : (int) state[9];

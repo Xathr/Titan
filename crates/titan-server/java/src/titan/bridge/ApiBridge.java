@@ -59,7 +59,7 @@ public final class ApiBridge implements InternalAPIBridge {
 
     @Override
     public org.bukkit.damage.DamageSource.Builder createDamageSourceBuilder(org.bukkit.damage.DamageType a0) {
-        return null;
+        return new TitanServer.Damage(a0).builder;
     }
 
     @Override

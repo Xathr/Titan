@@ -31,10 +31,24 @@ public final class TitanPlayer {
 
     public String getName() { return name; }
     public UUID getUniqueId() { return uuid; }
-    public String getDisplayName() { return name; }
+    /** The name a plugin has given the player to be shown by (a nickname), or their own. */
+    private Component shown;
+
+    public String getDisplayName() { return shown == null ? name : plain(shown); }
+    public void setDisplayName(String to) { shown = to == null ? null : LegacyComponentSerializer.legacySection().deserialize(to); }
+    public void displayName(Component to) { shown = to; }
+    public java.net.InetSocketAddress getAddress() { return new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0); }
+    public Location getRespawnLocation() { return null; }
+    public Location getRespawnLocation(boolean load) { return null; }
+    public Location getPotentialRespawnLocation() { return null; }
+    // Nobody rides a player here, and breath is the game's usual fifteen seconds.
+    public boolean isEmpty() { return true; }
+    public boolean eject() { return false; }
+    public int getMaximumAir() { return 300; }
+    public Location getBedSpawnLocation() { return null; }
     public String getPlayerListName() { return name; }
     public Component name() { return Component.text(name); }
-    public Component displayName() { return Component.text(name); }
+    public Component displayName() { return shown == null ? Component.text(name) : shown; }
     public Component teamDisplayName() { return Component.text(name); }
     public Server getServer() { return Host.server; }
     public EntityType getType() { return EntityType.PLAYER; }
@@ -167,6 +181,20 @@ public final class TitanPlayer {
     public org.bukkit.inventory.PlayerInventory getInventory() { return inventory.api; }
     public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
     private final Player.Spigot spigot = new Player.Spigot() {
+        // (Where a message is to show: in chat, or above the hotbar.)
+        @Override public void sendMessage(net.md_5.bungee.api.ChatMessageType where, net.md_5.bungee.api.chat.BaseComponent... components) {
+            String text = net.md_5.bungee.api.chat.BaseComponent.toLegacyText(components);
+            if (where == net.md_5.bungee.api.ChatMessageType.ACTION_BAR) {
+                Host.backend.actionBar(name, text);
+            } else {
+                TitanPlayer.this.sendMessage(text);
+            }
+        }
+
+        @Override public void sendMessage(net.md_5.bungee.api.ChatMessageType where, net.md_5.bungee.api.chat.BaseComponent component) { sendMessage(where, new net.md_5.bungee.api.chat.BaseComponent[] {component}); }
+        @Override public void sendMessage(net.md_5.bungee.api.ChatMessageType where, java.util.UUID from, net.md_5.bungee.api.chat.BaseComponent component) { sendMessage(where, component); }
+        @Override public void sendMessage(net.md_5.bungee.api.ChatMessageType where, java.util.UUID from, net.md_5.bungee.api.chat.BaseComponent... components) { sendMessage(where, components); }
+        @Override public int getPing() { return 0; }
         @Override public void sendMessage(net.md_5.bungee.api.chat.BaseComponent component) { TitanPlayer.this.sendMessage(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(component)); }
         @Override public void sendMessage(net.md_5.bungee.api.chat.BaseComponent... components) { TitanPlayer.this.sendMessage(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(components)); }
         @Override public void sendMessage(java.util.UUID from, net.md_5.bungee.api.chat.BaseComponent component) { sendMessage(component); }
