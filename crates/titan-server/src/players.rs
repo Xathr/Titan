@@ -376,6 +376,8 @@ struct Member {
     /// to them by a block (a slice of cake) for their connection to take.
     food: i32,
     fed: (i32, f32),
+    /// A window a Java plugin asked for: one of its menus to open (its number, slots and title), or whatever is open to close.
+    menu: Option<Option<(i64, usize, String)>>,
     /// Their health, as their connection last told them.
     health: f32,
     /// The recipes they know.
@@ -1361,6 +1363,13 @@ impl Players {
         }
     }
 
+    /// Has a player's connection open one of a Java plugin's menus, or close what is open.
+    pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, usize, String)>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.menu = Some(menu);
+        }
+    }
+
     /// Sets a player burning for `seconds`.
     pub fn ignite(&self, uuid: Uuid, seconds: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1700,6 +1709,7 @@ impl Players {
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
+                menu: None,
                 health: 20.0,
                 book,
             },
@@ -1858,6 +1868,11 @@ impl PlayerSlot<'_> {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
         }
+    }
+
+    /// What a Java plugin asked this player's window to do since the last look.
+    pub fn take_menu(&self) -> Option<Option<(i64, usize, String)>> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.menu.take())
     }
 
     pub fn take_fed(&self) -> (i32, f32) {

@@ -715,6 +715,97 @@ extern "system" fn native_names<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kin
     strings(&mut env, &lines)
 }
 
+/// The menus Java plugins have made, by number: what lies in each slot, as the game writes a stack.
+static MENUS: Mutex<Option<HashMap<i64, Vec<Vec<u8>>>>> = Mutex::new(None);
+
+fn menus<R>(with: impl FnOnce(&mut HashMap<i64, Vec<Vec<u8>>>) -> R) -> R {
+    with(MENUS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// What is in a plugin's menu, if there is one of that number.
+pub fn menu_stacks(menu: i64) -> Option<Vec<Vec<u8>>> {
+    menus(|all| all.get(&menu).cloned())
+}
+
+/// What a player's clicks left in a plugin's menu: kept, and the plugin told of each slot that changed.
+pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
+    let changed: Vec<(usize, Vec<u8>)> = menus(|all| {
+        let Some(old) = all.get_mut(&menu) else { return Vec::new() };
+        let changed = stacks.iter().enumerate().filter(|(i, s)| old.get(*i) != Some(*s)).map(|(i, s)| (i, s.clone())).collect();
+        *old = stacks;
+        changed
+    });
+    for (slot, raw) in changed {
+        let item = crate::container::item_of(&raw).and_then(crate::drops::item_name).map(|n| format!("minecraft:{n}")).unwrap_or_default();
+        let count = if item.is_empty() { 0 } else { crate::drops::count_of(&raw) as i32 };
+        with(|env, host| {
+            let item = text(env, &item)?;
+            env.call_static_method(host, "menuChanged", "(JIILjava/lang/String;)V", &[JValue::Long(menu), JValue::Int(slot as i32), JValue::Int(count), JValue::Object(&item)]).map(|_| ())
+        });
+    }
+}
+
+/// A player clicked in a plugin's menu; true if the plugin would have nothing come of it.
+pub fn menu_click(name: &str, menu: i64, slot: i32, button: i32, mode: i32) -> bool {
+    let Some(id) = uuid_of(name) else { return true };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        env.call_static_method(host, "menuClicked", "(Ljava/lang/String;JIII)Z", &[JValue::Object(&id), JValue::Long(menu), JValue::Int(slot), JValue::Int(button), JValue::Int(mode)])?.z()
+    })
+    .unwrap_or(true)
+}
+
+/// A player closed a plugin's menu.
+pub fn menu_closed(name: &str, menu: i64) {
+    let Some(id) = uuid_of(name) else { return };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        env.call_static_method(host, "menuClosed", "(Ljava/lang/String;J)V", &[JValue::Object(&id), JValue::Long(menu)]).map(|_| ())
+    });
+}
+
+/// A stack as the game writes it, from an item's name, how many, and its components as JSON ("" for none).
+fn stack_from(item: &str, count: i32, components: &str) -> Vec<u8> {
+    let Some(id) = crate::drops::item_named(item.trim_start_matches("minecraft:")).filter(|_| count > 0) else { return vec![0] };
+    let mut stack = crate::menu::Stack::from_raw(&crate::drops::stack_of(id, count.clamp(1, 99) as u32));
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(components) {
+        stack.data = crate::components::from_nbt(Some(&crate::script::from_json(&json)));
+    }
+    stack.to_raw()
+}
+
+extern "system" fn native_menu_make<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, menu: jni::sys::jlong, slots: jni::sys::jint) {
+    menus(|all| all.insert(menu, vec![vec![0]; slots.clamp(1, 54) as usize]));
+}
+
+extern "system" fn native_menu_set<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, menu: jni::sys::jlong, slot: jni::sys::jint, item: JString<'l>, count: jni::sys::jint, components: JString<'l>) {
+    let (item, components) = (said(&mut env, &item), said(&mut env, &components));
+    let stack = stack_from(&item, count, &components);
+    menus(|all| {
+        if let Some(place) = all.get_mut(&menu).and_then(|m| usize::try_from(slot).ok().and_then(|i| m.get_mut(i))) {
+            *place = stack;
+        }
+    });
+}
+
+extern "system" fn native_menu_drop<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, menu: jni::sys::jlong) {
+    menus(|all| all.remove(&menu));
+}
+
+extern "system" fn native_menu_open<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, menu: jni::sys::jlong, slots: jni::sys::jint, title: JString<'l>) {
+    let (name, title) = (said(&mut env, &player), said(&mut env, &title));
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.ask_menu(id, Some((menu, slots.max(1) as usize, title)));
+    }
+}
+
+extern "system" fn native_menu_close<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) {
+    let name = said(&mut env, &player);
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.ask_menu(id, None);
+    }
+}
+
 /// The kind of thing a tag is of, by the name the game's data has it under.
 fn tag_kind(kind: &str) -> Option<&'static str> {
     ["block", "item", "entity_type", "fluid"].into_iter().find(|k| *k == kind)
@@ -855,6 +946,11 @@ fn natives() -> Vec<NativeMethod> {
         one("inventory", &format!("({S})[{S}"), native_inventory as *mut _),
         one("setSlot", &format!("({S}I{S}I)V"), native_set_slot as *mut _),
         one("names", &format!("({S})[{S}"), native_names as *mut _),
+        one("menuMake", "(JI)V", native_menu_make as *mut _),
+        one("menuSet", &format!("(JI{S}I{S})V"), native_menu_set as *mut _),
+        one("menuDrop", "(J)V", native_menu_drop as *mut _),
+        one("menuOpen", &format!("({S}JI{S})V"), native_menu_open as *mut _),
+        one("menuClose", &format!("({S})V"), native_menu_close as *mut _),
         one("tag", &format!("({S}{S})[{S}"), native_tag as *mut _),
         one("tagNames", &format!("({S})[{S}"), native_tag_names as *mut _),
         one("listed", &format!("({S})[{S}"), native_listed as *mut _),

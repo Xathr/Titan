@@ -91,12 +91,15 @@ public final class Items {
     public static final class Meta {
         Component name;
         List<Component> lore;
+        /** Whether it shimmers as an enchanted thing does. */
+        boolean glint;
         final ItemMeta api = Stub.of(ItemMeta.class, this);
 
         Meta copy() {
             Meta c = new Meta();
             c.name = name;
             c.lore = lore == null ? null : new ArrayList<>(lore);
+            c.glint = glint;
             return c;
         }
 
@@ -113,7 +116,16 @@ public final class Items {
         public void lore(List<? extends Component> to) { lore = to == null ? null : new ArrayList<>(to); }
         public List<String> getLore() { if (lore == null) return null; List<String> out = new ArrayList<>(); lore.forEach(l -> out.add(TitanPlayer.plain(l))); return out; }
         public void setLore(List<String> to) { if (to == null) { lore = null; return; } lore = new ArrayList<>(); to.forEach(l -> lore.add(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(l))); }
-        public boolean hasEnchants() { return false; }
+        // Titan keeps no enchantments on a plugin's stack yet; one that is given any shimmers, which is what menus want of it.
+        public boolean addEnchant(org.bukkit.enchantments.Enchantment what, int level, boolean anyLevel) { glint = true; return true; }
+        public void setEnchantmentGlintOverride(Boolean to) { glint = Boolean.TRUE.equals(to); }
+        public Boolean getEnchantmentGlintOverride() { return glint; }
+        public boolean hasEnchantmentGlintOverride() { return glint; }
+        public void addItemFlags(org.bukkit.inventory.ItemFlag... flags) { }
+        public void removeItemFlags(org.bukkit.inventory.ItemFlag... flags) { }
+        public java.util.Set<org.bukkit.inventory.ItemFlag> getItemFlags() { return new java.util.HashSet<>(); }
+        public boolean hasItemFlag(org.bukkit.inventory.ItemFlag flag) { return false; }
+        public boolean hasEnchants() { return glint; }
         public Map<org.bukkit.enchantments.Enchantment, Integer> getEnchants() { return new HashMap<>(); }
         public boolean isUnbreakable() { return false; }
         public ItemMeta clone() { return copy().api; }

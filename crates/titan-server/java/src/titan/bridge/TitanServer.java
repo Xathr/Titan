@@ -48,6 +48,22 @@ public final class TitanServer {
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
+    // Inventories plugins make to show players (see Menu).
+    private static Component words(String title) { return title == null ? Component.text("Chest") : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(title); }
+    private static int slotsOf(org.bukkit.event.inventory.InventoryType type) { return type == org.bukkit.event.inventory.InventoryType.HOPPER ? 5 : Math.max(9, (type.getDefaultSize() + 8) / 9 * 9); }
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, int size, Component title) {
+        if (size < 9 || size > 54 || size % 9 != 0) {
+            throw new IllegalArgumentException("Size for custom inventory must be a multiple of 9 between 9 and 54 slots (got " + size + ")");
+        }
+        return new Menu(holder, org.bukkit.event.inventory.InventoryType.CHEST, size, title == null ? Component.text("Chest") : title).api;
+    }
+
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, int size) { return createInventory(holder, size, (Component) null); }
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, int size, String title) { return createInventory(holder, size, words(title)); }
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, org.bukkit.event.inventory.InventoryType type, Component title) { return new Menu(holder, type, Math.min(54, slotsOf(type)), title == null ? type.defaultTitle() : title).api; }
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, org.bukkit.event.inventory.InventoryType type) { return createInventory(holder, type, (Component) null); }
+    public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder holder, org.bukkit.event.inventory.InventoryType type, String title) { return createInventory(holder, type, words(title)); }
+
     /** Somebody who may not be on: their name and id, and the player themselves if they are. */
     public static final class Away {
         final java.util.UUID id;

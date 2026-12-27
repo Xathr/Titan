@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins can show menus.** An inventory a plugin makes (`createInventory`: rows of nine up to six, or a hopper's five) opens for a player as a window of its own, with the names, lore and shimmer the plugin gave its items. The plugin hears of every click and may have it come to nothing, as a menu of buttons does; a click it lets be moves items as in a chest, and the plugin's inventory follows. It hears of the window opening and closing too, and may close it or open another from a click.
 - **Java plugins are given the game's tags, and more of a player.** A plugin asking what is a log, a plank or wool is answered from the game's own tags (WorldEdit's `##logs` and the like now match). Plugins can fill a player's hunger and set them alight, and read the server's lists of operators, banned players and addresses and the whitelist, banning and pardoning through Titan's own commands.
 - **Plugins made for Paper load.** A plugin with a `paper-plugin.yml` is read by it: the libraries it asks the server for are fetched into the libraries folder (those a `plugin.yml` lists too), its bootstrapper is run, and the plugins it names are loaded before it. Commands added the newer way Paper has (a tree of words and arguments) are gathered, run and completed. Chunky runs this way, and veinminer starts.
 - **What plugins log the newer way is shown.** Lines logged through SLF4J went nowhere; they now go to Titan's log under the plugin's name.

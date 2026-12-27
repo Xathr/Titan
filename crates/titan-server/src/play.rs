@@ -2041,6 +2041,12 @@ where
                     }
                 }
                 // Food from a block (a slice of cake), and how full the player is, for blocks to see.
+                // A Java plugin's menu to open, or a window to close for it.
+                match slot.take_menu() {
+                    Some(Some((menu, slots, title))) => container::open_plugin(&shared, slot, &hotbar, menu, slots, &title),
+                    Some(None) => container::close_for_plugin(&shared, slot, &hotbar),
+                    None => {}
+                }
                 let (nutrition, saturation) = slot.take_fed();
                 if nutrition > 0 {
                     vitals.eat(nutrition, saturation);

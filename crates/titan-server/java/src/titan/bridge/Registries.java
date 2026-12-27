@@ -100,6 +100,10 @@ public final class Registries implements RegistryAccess {
                     return constant(k);
                 }
                 Entry entry = new Entry(k, kind, made.getAndIncrement());
+                // (A kind of menu is asked for as the fuller thing it is.)
+                if (kind == org.bukkit.inventory.MenuType.class) {
+                    return Stub.of(org.bukkit.inventory.MenuType.Typed.class, entry);
+                }
                 return kind.isInterface() ? Stub.of(kind, entry) : Subclass.of(kind, entry);
             });
         }

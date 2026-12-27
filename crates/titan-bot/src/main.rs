@@ -349,6 +349,20 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     }
                     if packet.id == 61 {
                         open = Reader::new(&packet.body).read_varint().ok();
+                        // `TITAN_BOT_CLICK` (slots with commas between) has each of them left-clicked in whatever window opens.
+                        if let (Some(window), Some(slots)) = (open, std::env::var("TITAN_BOT_CLICK").ok()) {
+                            for place in slots.split(',').filter_map(|w| w.trim().parse::<i16>().ok()) {
+                                let mut click = Vec::new();
+                                click.write_varint(window);
+                                click.write_varint(0); // the state the window is in
+                                click.extend_from_slice(&place.to_be_bytes());
+                                click.push(0); // the left button
+                                click.write_varint(0); // an ordinary click
+                                click.write_varint(0); // no slots said to have changed
+                                click.push(0); // nothing on the cursor
+                                send_raw(&mut w, 0x12, &click).await?;
+                            }
+                        }
                     }
                     match packet.id {
                         PLAY_START_CONFIGURATION => {
