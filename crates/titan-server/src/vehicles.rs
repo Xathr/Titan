@@ -433,20 +433,31 @@ impl Vehicles {
     /// A player right-clicked `entity_id`: if it is a vehicle with room they get in; one with a
     /// furnace takes the coal they hold. Whether it was a vehicle, and whether something was used up.
     pub fn mount(&self, shared: &Shared, rider: (Uuid, i32), at: V3, held: Option<&str>, entity_id: i32) -> Option<bool> {
-        let mut list = self.list();
-        let i = list.iter().position(|v| v.id == entity_id)?;
-        if list[i].kind == "furnace_minecart" {
-            return Some(list[i].stoke(at, held));
-        }
-        let riding = list.iter().any(|v| v.riders.iter().any(|r| r.1 == Some(rider.0)));
-        let v = &mut list[i];
-        if v.room() == 0 {
-            return if v.store.is_some() { None } else { Some(false) };
-        }
-        if !riding && v.riders.len() < v.room() && !v.sunk() {
-            v.take_player(rider);
-            v.tell_riders(shared);
-            shared.mobs.did(crate::mobs::Deed { who: rider.0, trigger: "started_riding", creature: Some(v.kind), variety: None, item: None });
+        let (mounted, boat, kind, passengers) = {
+            let mut list = self.list();
+            let i = list.iter().position(|v| v.id == entity_id)?;
+            if list[i].kind == "furnace_minecart" {
+                return Some(list[i].stoke(at, held));
+            }
+            let riding = list.iter().any(|v| v.riders.iter().any(|r| r.1 == Some(rider.0)));
+            let v = &mut list[i];
+            if v.room() == 0 {
+                return if v.store.is_some() { None } else { Some(false) };
+            }
+            let mut mounted = false;
+            let mut passengers = Vec::new();
+            if !riding && v.riders.len() < v.room() && !v.sunk() {
+                passengers = v.riders.iter().map(|r| r.0).collect();
+                v.take_player(rider);
+                v.tell_riders(shared);
+                mounted = true;
+            }
+            (mounted, v.is_boat(), v.kind, passengers)
+        };
+        if mounted {
+            // (What was already in it, asked of the creatures after the vehicles are let go.)
+            let goat = boat && passengers.into_iter().any(|id| shared.mobs.type_of(id).and_then(crate::mobs::entity_name_of) == Some("goat"));
+            shared.mobs.did(crate::mobs::Deed { who: rider.0, trigger: "started_riding", creature: Some(kind), variety: None, item: None, baby: false, passenger: goat.then_some("goat") });
         }
         Some(false)
     }

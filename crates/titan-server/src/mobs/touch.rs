@@ -411,7 +411,7 @@ impl Mobs {
         if name == "shears" && !by.sneaking && may_undress && undress(shared, m, by.creative) {
             // Shearing a wolf's armour off it is `player_sheared_equipment`.
             if m.kind == Kind::Wolf {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some("wolf"), variety: None, item: Some("wolf_armor") });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some("wolf"), variety: None, item: Some("wolf_armor"), baby: m.baby != 0, passenger: None });
             }
             return Some(Took::Wear(1));
         }
@@ -441,7 +441,11 @@ impl Mobs {
                 return Some(Took::Wear(1));
             }
             if cube::swallows(name) {
-                return Some(if cube::swallow(shared, m, held) { Took::One } else { Took::Nothing });
+                let took = cube::swallow(shared, m, held);
+                if took {
+                    shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("sulfur_cube"), variety: None, item: Some(name), baby: m.baby != 0, passenger: None });
+                }
+                return Some(if took { Took::One } else { Took::Nothing });
             }
         }
         if m.kind == Kind::SulfurCube && !grown && eats(m.kind, name) && !m.marks.has(AGE_LOCKED) {
@@ -462,7 +466,7 @@ impl Mobs {
         if let Some((_, fill, _)) = bucket_of(m.kind.name()).filter(|_| name == if m.kind == Kind::SulfurCube { "bucket" } else { "water_bucket" }) {
             heard(shared, m, fill);
             if let Some((item, _, _)) = bucket_of(m.kind.name()) {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "filled_bucket", creature: None, variety: None, item: Some(item) });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "filled_bucket", creature: None, variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
             }
             let bucket = bucketed(m);
             let id = m.id;
@@ -494,7 +498,7 @@ impl Mobs {
                 Some(Took::One)
             }
             Kind::Armadillo if name == "brush" && grown => {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush") });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush"), baby: false, passenger: None });
                 drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
                 heard(shared, m, "entity.armadillo.brush");
                 Some(Took::Wear(16))
@@ -526,10 +530,14 @@ impl Mobs {
                             return None;
                         }
                         let step = crate::iteminfo::uses(&stack).unwrap_or(64) / 8;
+                        let left = worn.saturating_sub(step);
                         m.gear.remove(i);
-                        m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, worn.saturating_sub(step)), gear::KEPT));
+                        m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, left), gear::KEPT));
                         script::show_gear(shared, m, &[]);
                         heard(shared, m, "item.wolf_armor.repair");
+                        if left == 0 {
+                            shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("wolf"), variety: None, item: Some("armadillo_scute"), baby: m.baby != 0, passenger: None });
+                        }
                         Some(Took::One)
                     }
                     _ => None,
@@ -833,7 +841,7 @@ fn on_nautilus(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: St
             if tamed {
                 m.tamed = true;
                 m.owner = Some(by.who);
-                shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: super::variety_name(m), item: None });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: super::variety_name(m), item: None, baby: m.baby != 0, passenger: None });
                 m.target = None;
                 m.path.clear();
                 keep(m);
@@ -864,7 +872,7 @@ fn on_parrot(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, rng: &mut
         if tamed {
             m.tamed = true;
             m.owner = Some(by.who);
-            shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
+            shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None, baby: m.baby != 0, passenger: None });
             keep(m);
             shared.players.broadcast(frame(&tame_data(m)));
         }

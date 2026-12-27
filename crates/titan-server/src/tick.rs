@@ -262,7 +262,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         shared.drops.tick(shared);
         lap.mark("dropped items");
         for deed in shared.mobs.take_deeds() {
-            crate::advancements::award(shared, deed.who, deed.trigger, &crate::advancements::Event { entity: deed.creature, variant: deed.variety.as_deref(), item: deed.item, ..Default::default() });
+            crate::advancements::award(shared, deed.who, deed.trigger, &crate::advancements::Event { entity: deed.creature, variant: deed.variety.as_deref(), item: deed.item, baby: Some(deed.baby), passenger: deed.passenger, ..Default::default() });
         }
         for (who, trigger, creature, variety) in shared.mobs.take_earned() {
             crate::advancements::award(shared, who, trigger, &crate::advancements::Event { entity: Some(creature), variant: variety.as_deref(), ..Default::default() });

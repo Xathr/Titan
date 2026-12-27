@@ -623,7 +623,7 @@ impl Mobs {
         if held == Some("lead") && !led && reaches(m, at, 1.8) {
             take_off(shared, m, true);
             put_on(shared, m, me, entity);
-            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead") });
+            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead"), baby: m.baby != 0, passenger: None });
             hears(shared, "item.lead.tied", pos);
             // A led llama gathers the unled ones near it into a caravan,
             // each tied to the one ahead of it.
