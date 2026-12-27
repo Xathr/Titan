@@ -2710,6 +2710,9 @@ pub struct Turn {
     pub waited: std::time::Duration,
     pub longest_wait: (std::time::Duration, &'static str),
     pub searching: std::time::Duration,
+    /// How long the tick's thread had a processor during those turns: far less than they
+    /// took means it was kept waiting, not working.
+    pub on_processor: std::time::Duration,
 }
 
 /// How long natural spawning may take a tick.
@@ -4744,6 +4747,7 @@ impl Mobs {
         }
         // (Whose turn takes longest is kept, for the warning when a tick runs late.)
         let mut worst_turn = Turn::default();
+        let processor_before = crate::stats::thread_cpu();
         let made_before = crate::world::made_on_this_thread();
         let read_before = crate::world::read_on_this_thread();
         // Whether the land round a chunk is in memory, asked once a tick for each chunk creatures stand in.
@@ -5913,6 +5917,7 @@ impl Mobs {
         worst_turn.waited = waited;
         worst_turn.longest_wait = (longest, which);
         worst_turn.searching = crate::stats::take_searched();
+        worst_turn.on_processor = crate::stats::thread_cpu().saturating_sub(processor_before);
         *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner()) = worst_turn;
         part("their turns");
         hive::tick(shared, list, ticks, rng);

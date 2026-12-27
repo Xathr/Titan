@@ -233,6 +233,11 @@ pub fn take_searched() -> Duration {
 /// Lowers the priority of the calling thread, for background work (making
 /// chunks, saving, working out light): on a machine with few cores it then
 /// gives way to the tick, which would otherwise wait its turn and run late.
+///
+/// Not on Windows. There a thread set low gets no time at all while other programs keep
+/// every core busy (the game itself, on the same computer), and one that stops like that
+/// while it holds something the tick needs holds the tick up with it, three clock ticks at
+/// a time, however far ahead the tick itself is put (see [`tick_thread`]).
 pub fn background_thread() {
     #[cfg(target_os = "linux")]
     {
@@ -245,19 +250,42 @@ pub fn background_thread() {
             setpriority(0, 0, 10);
         }
     }
+}
+
+/// How long the calling thread has had a processor in all. Against the time that passed, it
+/// tells work from waiting: a tick that took 50 ms with 3 ms of this was held up, not busy.
+pub fn thread_cpu() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            seconds: i64,
+            nanos: i64,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
+        }
+        let mut time = Timespec { seconds: 0, nanos: 0 };
+        // SAFETY: the call writes one `timespec` to the place given; 3 is CLOCK_THREAD_CPUTIME_ID.
+        if unsafe { clock_gettime(3, &mut time) } == 0 {
+            return Duration::new(time.seconds.max(0) as u64, time.nanos.clamp(0, 999_999_999) as u32);
+        }
+    }
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetCurrentThread() -> isize;
-            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+            fn GetThreadTimes(thread: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
         }
-        // SAFETY: `GetCurrentThread` returns a pseudo-handle for the calling thread
-        // that needs no closing; -1 is THREAD_PRIORITY_BELOW_NORMAL.
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), -1);
+        let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: each place given takes one FILETIME, which is 64 bits; the times are counted in
+        // steps of a hundred nanoseconds.
+        if unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) } != 0 {
+            return Duration::from_nanos((kernel + user) * 100);
         }
     }
+    Duration::ZERO
 }
 
 /// Raises the priority of the calling thread: for the tick, which needs a few milliseconds

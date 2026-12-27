@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Fewer ticks held up on Windows, and a warning that says whether a slow tick was working or waiting.** Background work (making chunks, saving, working out light) is no longer set to a low priority on Windows: with the game running on the same computer and using every core, a thread set low could get no time at all while holding something the tick needed, and the tick then stood still for about 47 ms. The slow-tick warning now ends with how long the tick had a processor, so a tick that waited can be told from one that was busy.
 - **Levers click, buttons click in, and others hear your doors.** A lever flipped by hand makes its click (higher going on than off), a button pressed makes its press sound as well as its release, and a door, trapdoor or gate a player opens is heard by the players round them.
 - **Java plugins take a little less memory.** Java's nursery is kept small, which takes about 8 MB off with three plugins loaded and costs nothing in starting.
 - **Pistons move blocks as the game does, not in one jump.** A pushed or pulled block is on its way for two ticks and is put down on the third, as is the piston's head; the game draws them sliding. While it moves a block cannot be pushed by another piston. A sticky piston given a short pulse lets go of its block where it was going, as the game's does: the trick many redstone machines are built on. Blocks still on their way are put down before the world is saved.
