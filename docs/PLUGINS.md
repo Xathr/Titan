@@ -457,5 +457,6 @@ asked for, once:
 | Chunky | 1.5.123 runs: its commands are added the newer way Paper has and work, with their words offered while typing. Titan makes a chunk when it is first wanted and keeps no queue, so there is little for Chunky to do ahead of time. |
 | veinminer | 2.14.1 loads and starts: the libraries it asks the server for are fetched, as on Paper. Its own command reaches into the game's code, which Titan does not have, and is not added. |
 | CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
+| Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

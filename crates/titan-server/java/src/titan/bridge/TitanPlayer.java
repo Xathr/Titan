@@ -25,8 +25,11 @@ public final class TitanPlayer {
         this.api = Subclass.player(this, new org.bukkit.permissions.PermissibleBase(new Operator()));
     }
 
+    /** Text with its colours as section-sign codes, any colour at all kept (as §#rrggbb, which Titan reads). */
+    private static final LegacyComponentSerializer WORDS = LegacyComponentSerializer.builder().character('§').hexColors().build();
+
     static String plain(Component text) {
-        return text == null ? "" : LegacyComponentSerializer.legacySection().serialize(text);
+        return text == null ? "" : WORDS.serialize(text);
     }
 
     public String getName() { return name; }
@@ -63,7 +66,7 @@ public final class TitanPlayer {
     public void sendMessage(String... lines) { for (String l : lines) sendMessage(l); }
     public void sendMessage(UUID from, String text) { sendMessage(text); }
     public void sendMessage(UUID from, String... lines) { sendMessage(lines); }
-    public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
+    public void sendMessage(Component text) { if (text != null) Host.backend.tellRich(name, net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(text)); }
     public void sendRawMessage(String text) { sendMessage(text); }
     public void sendActionBar(Component text) { Host.backend.actionBar(name, plain(text)); }
     public void sendActionBar(String text) { Host.backend.actionBar(name, text == null ? "" : text); }

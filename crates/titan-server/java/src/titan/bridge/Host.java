@@ -297,15 +297,45 @@ public final class Host {
                     return text;
                 }
                 AsyncPlayerChatEvent event = new AsyncPlayerChatEvent(false, player.api, text, new java.util.HashSet<>(server.getOnlinePlayers()));
+                String usual = event.getFormat();
                 plugins.callEvent(event);
                 if (event.isCancelled()) {
                     return null;
                 }
+                // The older way of shaping chat: a pattern for the line, and who is to see it.
+                if (!event.getFormat().equals(usual) || event.getRecipients().size() != players.size()) {
+                    String line = String.format(event.getFormat(), player.getDisplayName(), event.getMessage());
+                    for (org.bukkit.entity.Player to : event.getRecipients()) {
+                        to.sendMessage(line);
+                    }
+                    return "\u0000" + line;
+                }
                 // And the newer event of the same thing, which Paper plugins listen for instead.
                 net.kyori.adventure.text.Component words = net.kyori.adventure.text.Component.text(event.getMessage());
-                io.papermc.paper.event.player.AsyncChatEvent modern = new io.papermc.paper.event.player.AsyncChatEvent(false, player.api, new java.util.HashSet<>(server.getOnlinePlayers()), io.papermc.paper.chat.ChatRenderer.defaultRenderer(), words, words, null);
+                java.util.Set<net.kyori.adventure.audience.Audience> viewers = new java.util.HashSet<>(server.getOnlinePlayers());
+                viewers.add(console.api);
+                int everybody = viewers.size();
+                io.papermc.paper.chat.ChatRenderer plainly = io.papermc.paper.chat.ChatRenderer.defaultRenderer();
+                io.papermc.paper.event.player.AsyncChatEvent modern = new io.papermc.paper.event.player.AsyncChatEvent(false, player.api, viewers, plainly, words, words, net.kyori.adventure.chat.SignedMessage.system(event.getMessage(), words));
                 plugins.callEvent(modern);
-                return modern.isCancelled() ? null : TitanPlayer.plain(modern.message());
+                if (modern.isCancelled()) {
+                    return null;
+                }
+                // Nothing of how it looks or who sees it was changed: the server says it its own way (and signed, where chat is).
+                if (modern.renderer() == plainly && modern.viewers().size() == everybody) {
+                    return TitanPlayer.plain(modern.message());
+                }
+                // A plugin shaped the line (a chat plugin's format, a channel only some are in): each who is to see it is shown it as drawn for them.
+                String logged = null;
+                for (net.kyori.adventure.audience.Audience viewer : modern.viewers()) {
+                    net.kyori.adventure.text.Component line = modern.renderer().render(player.api, player.displayName(), modern.message(), viewer);
+                    if (viewer == console.api || Stub.behind(viewer) == console) {
+                        logged = TitanPlayer.plain(line);
+                    } else {
+                        viewer.sendMessage(line);
+                    }
+                }
+                return "\u0000" + (logged != null ? logged : TitanPlayer.plain(modern.renderer().render(player.api, player.displayName(), modern.message(), console.api)));
             } finally {
                 holder = null;
             }

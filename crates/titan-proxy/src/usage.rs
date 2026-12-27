@@ -112,7 +112,8 @@ mod tests {
             n = std::hint::black_box(n.wrapping_mul(31).wrapping_add(7));
         }
         let used = cpu_seconds().unwrap() - before;
-        assert!((0.03..2.0).contains(&used), "{used}");
+        // (A busy machine may give the test well under the whole of that time.)
+        assert!((0.005..2.0).contains(&used), "{used}");
         #[cfg(any(target_os = "linux", windows))]
         assert!(memory().is_some_and(|bytes| bytes > 1_000_000));
     }

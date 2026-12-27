@@ -464,9 +464,24 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                         if let Some(command) = index.and_then(|i| line.split(';').nth(i)) {
                             let mut body = Vec::new();
                             let command = command.trim();
-                            // (Only the slash that makes it a command: some plugins' commands begin with one of their own.)
-                            body.write_string(command.strip_prefix('/').unwrap_or(command));
-                            send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                            match command.strip_prefix('/') {
+                                // (Only the slash that makes it a command: some plugins' commands begin with one of their own.)
+                                Some(command) => {
+                                    body.write_string(command);
+                                    send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                                }
+                                // Without one it is said in chat, unsigned.
+                                None => {
+                                    body.write_string(command);
+                                    body.write_i64(0);
+                                    body.write_i64(0);
+                                    body.write_bool(false);
+                                    body.write_varint(0);
+                                    body.write_bytes(&[0, 0, 0]);
+                                    body.write_u8(0);
+                                    send_raw(&mut w, serverbound::CHAT, &body).await?;
+                                }
+                            }
                         }
                     }
                     if o.idle {

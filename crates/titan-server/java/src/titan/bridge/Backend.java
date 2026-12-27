@@ -57,6 +57,9 @@ public interface Backend {
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
     String blockState(int x, int y, int z);
 
+    /** Shows a player text whole, as the JSON the game's text is written in (colours, hover, clicks, heads). */
+    void tellRich(String player, String json);
+
     /** Has the server keep a copy of a menu of so many slots, by its number. */
     void menuMake(long menu, int slots);
 
