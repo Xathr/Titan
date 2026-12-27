@@ -2670,6 +2670,36 @@ impl Default for Mobs {
 }
 
 /// Whether an animal can walk through the block (air and small plants).
+/// A creaking heart grows a resin clump on a pale oak log beside it, on the face towards the heart.
+fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) {
+    let blocks = shared.world.blocks();
+    let Some(clump) = blocks.state_of("resin_clump") else { return };
+    const SIDES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+    let start = (rng.next() % 6) as usize;
+    for n in 0..6 {
+        let (d, face) = SIDES[(start + n) % 6];
+        let q = (heart.0 + d.0, heart.1 + d.1, heart.2 + d.2);
+        let Some(state) = shared.world.block_at_resident(q.0, q.1, q.2) else { continue };
+        if blocks.name_of(state) != "pale_oak_log" {
+            continue;
+        }
+        // Beside it: the side of the log that faces the heart holds the resin.
+        let side = match face {
+            "down" => "up",
+            "up" => "down",
+            "north" => "south",
+            "south" => "north",
+            "west" => "east",
+            _ => "west",
+        };
+        let clump_at = (q.0 + d.0, q.1 + d.1, q.2 + d.2);
+        if shared.world.block_at_resident(clump_at.0, clump_at.1, clump_at.2).is_some_and(|s| blocks.is_air(s)) {
+            let _ = shared.edit_block(clump_at, blocks.changed(clump, &[(side, "true")]));
+        }
+        return;
+    }
+}
+
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     cell_flags(shared, x, y, z) & PASS != 0
 }
@@ -5883,7 +5913,13 @@ impl Mobs {
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
                         hearts.insert(heart, None);
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        // An awake heart with its creaking about now and then grows resin on the
+                        // pale oak logs round it (`CreakingHeartBlockEntity`).
+                        if rng.next() % 40 == 0 {
+                            resin(shared, heart, rng);
+                        }
+                    }
                     None if alive_heart && dark_sky && near && monsters => {
                         let spot = (0..12).find_map(|_| {
                             let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);

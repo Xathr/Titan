@@ -155,6 +155,40 @@ impl Here<'_> {
             self.shared.drops.spawn(&self.shared.players, self.shared.next_entity_id(), at, crate::drops::stack_of(item, 1));
         }
     }
+
+    /// A lichen or vein spread one face across onto a solid block beside it (`GlowLichen`/`SculkVein`).
+    fn creep(&self, pos: Pos, name: &str, state: u16) -> bool {
+        let blocks = self.shared.world.blocks();
+        let sides = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+        let order = chance(6) as usize;
+        for n in 0..6 {
+            let (d, face) = sides[(order + n) % 6];
+            let q = add(pos, d);
+            let Some(s) = self.state(q) else { continue };
+            if blocks.is_air(s) || crate::physics::boxes_of(s).is_empty() {
+                continue;
+            }
+            let beside = blocks.property(state, face);
+            if beside == Some("true") {
+                continue;
+            }
+            // The new growth covers the face that looks back at us.
+            let back = match face {
+                "down" => "up",
+                "up" => "down",
+                "north" => "south",
+                "south" => "north",
+                "west" => "east",
+                _ => "west",
+            };
+            if self.state(q).is_some_and(|s| blocks.name_of(s) == name && blocks.property(s, back) != Some("true")) {
+                self.set(q, blocks.changed(s, &[(back, "true")]));
+                self.set(pos, blocks.changed(state, &[(face, "true")]));
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Bone meal on the side of a block with water before it. Whether it did anything.
@@ -220,6 +254,8 @@ pub(super) fn feed(here: &Here<'_>, pos: Pos, state: u16) -> Option<bool> {
             true
         }
         "bush" | "firefly_bush" => here.beside(pos, name),
+        // Glow lichen and sculk vein creep onto a nearby face when fed bone meal.
+        "glow_lichen" | "sculk_vein" => here.creep(pos, name, state),
         "sunflower" | "lilac" | "rose_bush" | "peony" => {
             here.falls(pos, name);
             true

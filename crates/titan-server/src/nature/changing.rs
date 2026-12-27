@@ -98,6 +98,10 @@ pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
             if !wet(&here, p) {
                 shared.schedule(60 + i64::from(chance(40)), p);
             }
+        } else if name == "wet_sponge" && shared.like() == 1 {
+            // A wet sponge dries out in the Nether (any block update by it sets it off).
+            here.set(p, here.plain("sponge"));
+            crate::particles::show(shared, "cloud", (f64::from(p.0) + 0.5, f64::from(p.1) + 1.0, f64::from(p.2) + 0.5), (0.3, 0.1, 0.3), 0.05, 8);
         } else if name == "potent_sulfur" {
             let new = sulfur_state(&here, p, s);
             if new != s {
