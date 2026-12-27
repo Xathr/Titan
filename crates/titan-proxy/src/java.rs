@@ -233,12 +233,35 @@ pub fn stop() {
     with(|env, host| env.call_static_method(host, "stop", "()V", &[]).map(|_| ()));
 }
 
-pub fn joined(proxy: &Proxy, name: &str) {
-    let Some(id) = id_of(proxy, name).filter(|_| running()) else { return };
+/// A player came in. `Some` with the reason if a Velocity plugin would not have them.
+pub fn joined(proxy: &Proxy, name: &str) -> Option<String> {
+    let id = id_of(proxy, name).filter(|_| running())?;
     with(|env, host| {
         let (name, id) = (env.new_string(name)?, env.new_string(id)?);
-        env.call_static_method(host, "joined", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&name), JValue::Object(&id)]).map(|_| ())
-    });
+        let refused = env.call_static_method(host, "joined", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&name), JValue::Object(&id)])?.l()?;
+        if refused.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(String::from(env.get_string(&JString::from(refused))?)))
+    })
+    .flatten()
+}
+
+/// The proxy's entry in the server list as Velocity plugins would have it (the JSON the game
+/// reads, in and out); `None` to leave it as it is.
+pub fn ping(status: &str, from: &str) -> Option<String> {
+    if !running() {
+        return None;
+    }
+    with(|env, host| {
+        let (status, from) = (env.new_string(status)?, env.new_string(from)?);
+        let made = env.call_static_method(host, "ping", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&status), JValue::Object(&from)])?.l()?;
+        if made.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(String::from(env.get_string(&JString::from(made))?)))
+    })
+    .flatten()
 }
 
 /// A player went (told by their id, since by now the proxy no longer has them by name).

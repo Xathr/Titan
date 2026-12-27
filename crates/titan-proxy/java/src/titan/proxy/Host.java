@@ -98,7 +98,8 @@ public final class Host {
         scheduler.stop();
     }
 
-    public static void joined(String name, String uuid) {
+    /** A player came in. Null if they may stay; else why a plugin would not have them (with section-sign colours). */
+    public static String joined(String name, String uuid) {
         UUID id = UUID.fromString(uuid);
         People.One player = new People.One(name, id);
         players.put(id, player);
@@ -112,7 +113,77 @@ public final class Host {
         } catch (Throwable t) {
             failed(null, "setting up " + name + "'s permissions", t);
         }
+        // A plugin may turn them away (a network in maintenance, a ban of its own).
+        com.velocitypowered.api.event.connection.LoginEvent login = events.tell(new com.velocitypowered.api.event.connection.LoginEvent(player.api));
+        if (!login.getResult().isAllowed()) {
+            players.remove(id);
+            return People.plain(login.getResult().getReasonComponent().orElse(net.kyori.adventure.text.Component.text("You may not join.")));
+        }
         events.tell(new PostLoginEvent(player.api));
+        return null;
+    }
+
+    /**
+     * The proxy's entry in the game's list of servers, as plugins would have it: the proxy's own
+     * (as the JSON the game reads) goes in, and what the plugins made of it comes out. Null
+     * when no plugin listens, or one would have no answer given at all.
+     */
+    public static String ping(String status, String address) {
+        if (!events.heard(com.velocitypowered.api.event.proxy.ProxyPingEvent.class)) {
+            return null;
+        }
+        try {
+            com.google.gson.JsonObject was = com.google.gson.JsonParser.parseString(status).getAsJsonObject();
+            com.google.gson.JsonObject version = was.getAsJsonObject("version");
+            com.google.gson.JsonObject people = was.getAsJsonObject("players");
+            com.velocitypowered.api.proxy.server.ServerPing.Builder made = com.velocitypowered.api.proxy.server.ServerPing.builder()
+                .version(new com.velocitypowered.api.proxy.server.ServerPing.Version(version.get("protocol").getAsInt(), version.get("name").getAsString()))
+                .onlinePlayers(people.get("online").getAsInt())
+                .maximumPlayers(people.get("max").getAsInt())
+                .description(net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().deserializeFromTree(was.get("description")));
+            if (people.has("sample")) {
+                for (com.google.gson.JsonElement one : people.getAsJsonArray("sample")) {
+                    com.google.gson.JsonObject who = one.getAsJsonObject();
+                    made.samplePlayers(new com.velocitypowered.api.proxy.server.ServerPing.SamplePlayer(who.get("name").getAsString(), UUID.fromString(who.get("id").getAsString())));
+                }
+            }
+            if (was.has("favicon")) {
+                made.favicon(new com.velocitypowered.api.util.Favicon(was.get("favicon").getAsString()));
+            }
+            com.velocitypowered.api.proxy.InboundConnection from = Stub.of(com.velocitypowered.api.proxy.InboundConnection.class, new People.Asking(address));
+            com.velocitypowered.api.event.proxy.ProxyPingEvent event = events.tell(new com.velocitypowered.api.event.proxy.ProxyPingEvent(from, made.build()));
+            if (!event.getResult().isAllowed()) {
+                return null;
+            }
+            com.velocitypowered.api.proxy.server.ServerPing now = event.getPing();
+            com.google.gson.JsonObject out = new com.google.gson.JsonObject();
+            com.google.gson.JsonObject v = new com.google.gson.JsonObject();
+            v.addProperty("name", now.getVersion().getName());
+            v.addProperty("protocol", now.getVersion().getProtocol());
+            out.add("version", v);
+            now.getPlayers().ifPresent(p -> {
+                com.google.gson.JsonObject players = new com.google.gson.JsonObject();
+                players.addProperty("max", p.getMax());
+                players.addProperty("online", p.getOnline());
+                com.google.gson.JsonArray sample = new com.google.gson.JsonArray();
+                for (com.velocitypowered.api.proxy.server.ServerPing.SamplePlayer one : p.getSample()) {
+                    com.google.gson.JsonObject who = new com.google.gson.JsonObject();
+                    who.addProperty("name", one.getName());
+                    who.addProperty("id", one.getId().toString());
+                    sample.add(who);
+                }
+                if (!sample.isEmpty()) {
+                    players.add("sample", sample);
+                }
+                out.add("players", players);
+            });
+            out.add("description", net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serializeToTree(now.getDescriptionComponent()));
+            now.getFavicon().ifPresent(f -> out.addProperty("favicon", f.getBase64Url()));
+            return out.toString();
+        } catch (Throwable t) {
+            failed(null, "answering the server list", t);
+            return null;
+        }
     }
 
     public static void left(String uuid) {

@@ -401,8 +401,10 @@ and so far a first step. What works:
 
 - A plugin is made as Velocity makes it: its constructor is handed the proxy, a logger and
   the folder for its files.
-- Events: the proxy starting and stopping, a player coming in and going, a player landing
-  on a server (and which they were on), and every command typed, which a plugin may stop.
+- Events: the proxy starting and stopping, a player coming in (whom a plugin may turn
+  away) and going, a player landing on a server (and which they were on), every command
+  typed, which a plugin may stop, and the proxy being asked for its entry in the server
+  list, which a plugin may change.
 - Commands of all three kinds Velocity has, with other names for them and the words they
   offer while typing.
 - The scheduler: work done later, or again and again.
@@ -410,12 +412,23 @@ and so far a first step. What works:
   another server, disconnecting them.
 - Permissions: nobody has any until a plugin that manages them says otherwise.
 
-What does not, yet: changing where a player first goes or stopping them coming in (the
-events before a player is in), the server list ping, plugin messages between servers and
-plugins, pinging a server, tab lists, resource packs, and a message sent to a player the
-moment they come in, which is lost. A plugin that asks for one of these is given nothing
+What does not, yet: changing where a player first goes, a player's skin or name as they
+come in, plugin messages between servers and plugins, pinging a server, tab lists,
+resource packs, the words a plugin's command offers while typing, and a message sent to a
+player the moment they come in, which is lost. A plugin that asks for one of these is given nothing
 back, and the log says what it asked for, once. `plugins` in the console lists the
-Velocity plugins and the commands they added.
+Velocity plugins and the commands they added. The proxy's own console commands come
+first: a plugin's command of the same name (`maintenance`, say) is reached by players, not
+from the console.
+
+Plugins tried:
+
+| Plugin | How it does |
+| --- | --- |
+| LuckPerms | 5.5.95 runs: its `/lpv` commands work, and it decides players' permissions. |
+| MiniMOTD | 2.2.5 runs: the server list shows its MOTD and player count. |
+| Maintenance | 5.1.1 runs: it changes the server list entry and turns players away while it is on. |
+| SkinsRestorer | 15.12.7 loads and adds its commands; setting a skin needs what a player is known by to be changed as they come in, which is not there yet. |
 
 ## Other versions
 

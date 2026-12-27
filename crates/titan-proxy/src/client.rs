@@ -147,6 +147,8 @@ impl Connection {
                         false => None,
                     };
                     let json = json.unwrap_or_else(|| own_status(proxy, protocol, host));
+                    // Velocity plugins may change it (a MOTD plugin, one for maintenance).
+                    let json = crate::java::ping(&json, &self.peer.to_string()).unwrap_or(json);
                     let mut out = Vec::with_capacity(json.len() + 3);
                     out.write_string(&json);
                     self.outbound.send(0, &out).await?;

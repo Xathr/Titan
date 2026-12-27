@@ -75,6 +75,8 @@ public final class People {
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
         public long getPing() { return -1; }
         public String getClientBrand() { return null; }
+        public com.velocitypowered.api.proxy.player.PlayerSettings getPlayerSettings() { return Stub.of(com.velocitypowered.api.proxy.player.PlayerSettings.class, new Settings()); }
+        public boolean hasSentPlayerSettings() { return true; }
         public InetSocketAddress getRemoteAddress() { String[] w = line(name); return address(w == null ? "0.0.0.0:0" : w[3]); }
         public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
         public Tristate getPermissionValue(String permission) { return permissions.getPermissionValue(permission); }
@@ -98,6 +100,26 @@ public final class People {
         @Override public boolean equals(Object other) { return other instanceof One o && o.uuid.equals(uuid); }
         @Override public int hashCode() { return uuid.hashCode(); }
         @Override public String toString() { return name; }
+    }
+
+    /** What a player's game is set to, as far as the proxy can say: the usual. */
+    public static final class Settings {
+        public Locale getLocale() { return Locale.US; }
+        public byte getViewDistance() { return 10; }
+        public boolean hasChatColors() { return true; }
+        public boolean isClientListingAllowed() { return true; }
+        public boolean isTextFilteringEnabled() { return false; }
+    }
+
+    /** Somebody asking for the proxy's entry in the server list: only where they ask from is known. */
+    public static final class Asking {
+        final String from;
+        Asking(String from) { this.from = from; }
+        public InetSocketAddress getRemoteAddress() { return address(from); }
+        public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
+        public Optional<String> getRawVirtualHost() { return Optional.empty(); }
+        public boolean isActive() { return true; }
+        public com.velocitypowered.api.network.ProtocolVersion getProtocolVersion() { return com.velocitypowered.api.network.ProtocolVersion.MAXIMUM_VERSION; }
     }
 
     /** A player's being on a server. */

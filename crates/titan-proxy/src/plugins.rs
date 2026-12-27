@@ -510,7 +510,12 @@ impl Plugins {
 
     pub fn on_join(&self, proxy: &Proxy, player: &str) {
         self.each(proxy, None, "on_join", &[player], &[]);
-        crate::java::joined(proxy, player);
+        // (A Velocity plugin may turn them away.)
+        if let Some(reason) = crate::java::joined(proxy, player) {
+            if let Some(found) = proxy.find(player) {
+                found.ask(Control::Kick(reason));
+            }
+        }
     }
 
     pub fn on_leave(&self, proxy: &Proxy, player: &str) {

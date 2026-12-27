@@ -88,6 +88,38 @@ public final class Proxy {
     public void shutdown(Component why) { shutdown(); }
     public void sendMessage(Component text) { Host.players.values().forEach(p -> p.sendMessage(text)); }
 
+    /** The proxy's settings, as far as plugins ask after them. */
+    public static final class Settings {
+        public Map<String, String> getServers() {
+            Map<String, String> out = new java.util.LinkedHashMap<>();
+            for (String line : Host.backend.servers()) {
+                String[] w = line.split(" ", 2);
+                out.put(w[0], w.length > 1 ? w[1] : "");
+            }
+            return out;
+        }
+
+        public List<String> getAttemptConnectionOrder() { return new ArrayList<>(getServers().keySet()); }
+        public Map<String, List<String>> getForcedHosts() { return new java.util.HashMap<>(); }
+        public int getShowMaxPlayers() { try { return Integer.parseInt(Host.backend.setting("max_players")); } catch (NumberFormatException e) { return 0; } }
+        public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
+        public Component getMotd() { return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(Host.backend.setting("motd")); }
+        public boolean isQueryEnabled() { return false; }
+        public int getQueryPort() { return 25565; }
+        public String getQueryMap() { return "Titan"; }
+        public boolean shouldQueryShowPlugins() { return false; }
+        public Optional<com.velocitypowered.api.util.Favicon> getFavicon() { return Optional.empty(); }
+        public boolean isAnnounceForge() { return false; }
+        public int getCompressionThreshold() { return 256; }
+        public int getCompressionLevel() { return -1; }
+        public int getLoginRatelimit() { return 3000; }
+        public int getConnectTimeout() { return 5000; }
+        public int getReadTimeout() { return 30000; }
+    }
+
+    private final com.velocitypowered.api.proxy.config.ProxyConfig settings = Stub.of(com.velocitypowered.api.proxy.config.ProxyConfig.class, new Settings());
+    public com.velocitypowered.api.proxy.config.ProxyConfig getConfiguration() { return settings; }
+
     public InetSocketAddress getBoundAddress() {
         String bind = Host.backend.setting("bind");
         int cut = bind.lastIndexOf(':');

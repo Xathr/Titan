@@ -15,8 +15,15 @@ import java.util.function.Consumer;
 
 /** Work plugins ask to have done later or again and again: on a few threads of its own, as on Velocity. */
 public final class Tasks {
-    final ScheduledExecutorService pool = Executors.newScheduledThreadPool(2, work -> {
+    /** Work is done on as many threads as it needs at once (a task may wait on others), let go of when idle. */
+    final java.util.concurrent.ExecutorService pool = Executors.newCachedThreadPool(work -> {
         Thread made = new Thread(work, "velocity plugins");
+        made.setDaemon(true);
+        return made;
+    });
+    /** One thread keeps the time, and hands each task over when it is due. */
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(work -> {
+        Thread made = new Thread(work, "velocity plugins timer");
         made.setDaemon(true);
         return made;
     });
@@ -50,7 +57,7 @@ public final class Tasks {
                 }
             };
             all.add(this);
-            running = repeat > 0 ? pool.scheduleAtFixedRate(run, delay, repeat, TimeUnit.MILLISECONDS) : pool.schedule(() -> { run.run(); all.remove(this); }, delay, TimeUnit.MILLISECONDS);
+            running = repeat > 0 ? timer.scheduleAtFixedRate(() -> pool.execute(run), delay, repeat, TimeUnit.MILLISECONDS) : timer.schedule(() -> pool.execute(() -> { run.run(); all.remove(this); }), delay, TimeUnit.MILLISECONDS);
             return api;
         }
 
@@ -80,6 +87,7 @@ public final class Tasks {
     }
 
     void stop() {
+        timer.shutdownNow();
         pool.shutdownNow();
     }
 }
