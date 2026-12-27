@@ -902,6 +902,11 @@ mod tests {
         adv.trigger(p, "entity_hurt_player", &Event::default());
         adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
         assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
+        // Channeled lightning frightens only villagers it strikes.
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("zombie"), ..Default::default() });
+        assert!(!has(&adv, "adventure/very_very_frightening"));
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/very_very_frightening"));
         // Powder snow only counts when stepped on in leather boots.
         adv.trigger(p, "location", &Event { item: Some("iron_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
         assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
