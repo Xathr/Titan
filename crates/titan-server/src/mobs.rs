@@ -2064,9 +2064,16 @@ impl Marks {
         out
     }
 
-    fn from_game(tag: &crate::nbt::Tag) -> Self {
+    fn from_game(tag: &crate::nbt::Tag, kind: Kind) -> Self {
         use crate::nbt::Tag;
-        let set = SWITCHES.iter().enumerate().filter(|(_, n)| tag.get(n).and_then(Tag::as_int).is_some_and(|v| v != 0)).map(|(i, _)| 1 << i).sum();
+        let mut set: u16 = SWITCHES.iter().enumerate().filter(|(_, n)| tag.get(n).and_then(Tag::as_int).is_some_and(|v| v != 0)).map(|(i, _)| 1 << i).sum();
+        // `Pillager.readAdditionalSaveData` always sets this; `AbstractPiglin`'s defaults it to true.
+        let picked = match kind {
+            Kind::Pillager => true,
+            Kind::Piglin | Kind::PiglinBrute => tag.get("CanPickUpLoot").and_then(Tag::as_int).is_none_or(|v| v != 0),
+            _ => tag.get("CanPickUpLoot").and_then(Tag::as_int).is_some_and(|v| v != 0),
+        };
+        set = if picked { set | PICKS_UP } else { set & !PICKS_UP };
         let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
         let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
         Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale") }
@@ -2415,7 +2422,9 @@ impl Kept {
         });
         let pack = if kind == Kind::Allay { tag.get("Inventory").and_then(Tag::as_list).and_then(|l| l.first()).and_then(crate::playerdata::item_from_tag).map(|s| vec![s]) } else { pack };
         let collar = tag.get("CollarColor").and_then(Tag::as_int).filter(|c| (0..16).contains(c)).map_or(RED, |c| c as u8);
-        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) }, mind: Mind::from_game(tag) })
+        let marks = Marks::from_game(tag, kind);
+        let marks = Marks { set: marks.set & !STAYS, ..marks.beside(kind) };
+        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks, mind: Mind::from_game(tag) })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -4112,14 +4121,6 @@ impl Mobs {
         if let Some(i) = wolf_guard {
             touch::armour_worn(shared, m, i, dealt.ceil() as u32);
         }
-        // What any creature wears on head, chest, legs and feet wears as it takes harm.
-        if dealt > 0.0 && !crate::powers::harm_is(shared, cause, "bypasses_wolf_armor") {
-            for slot in [5, 4, 3, 2] {
-                if let Some(i) = m.gear.iter().position(|g| g.0 == slot) {
-                    gear::wear(shared, m, i, dealt.ceil() as i32);
-                }
-            }
-        }
         m.health -= damage;
         gear::saved(shared, m, cause);
         // On Hard, a zombie villager that is hunting and takes a blow may call
@@ -5712,7 +5713,7 @@ impl Mobs {
                 later.push((id, damage, from, cause));
                 continue;
             }
-            let (armor, toughness) = if m.gear.is_empty() || !crate::powers::harm_is(shared, cause.0, "bypasses_armor") { m.armour() } else { (0.0, 0.0) };
+            let (armor, toughness) = if crate::powers::harm_is(shared, cause.0, "bypasses_armor") { (0.0, 0.0) } else { m.armour() };
             let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
             m.health -= damage;
             gear::saved(shared, m, cause.0);
@@ -9567,7 +9568,7 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     if kind == Kind::Piglin && m.baby > 0 {
         m.gear.clear();
     }
-    if gear::picks_up(kind, hard, rng) {
+    if gear::picks_up(kind, m.baby == 0, hard, rng) {
         m.marks.set |= PICKS_UP;
     }
     if !m.gear.is_empty() {

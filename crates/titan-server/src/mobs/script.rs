@@ -540,7 +540,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     let before: Vec<u8> = m.gear.iter().map(|g| g.0).collect();
     let was_baby = m.baby > 0;
     if let Some(k) = Kept::from_game(&whole, &mut Rng(m.id as u64 | 1)) {
-        m.marks = Marks::from_game(tag).beside(m.kind);
+        m.marks = Marks::from_game(tag, m.kind).beside(m.kind);
         m.health = k.health.clamp(0.0, m.most_health().max(m.health));
         m.look = if matches!(m.kind, Kind::ZombieVillager) { m.look } else { k.look };
         if m.kind == Kind::Villager {

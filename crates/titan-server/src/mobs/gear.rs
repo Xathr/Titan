@@ -262,22 +262,27 @@ fn halloween() -> bool {
     !cfg!(test) && (month, day) == (10, 31)
 }
 
-/// Whether one that has just come picks things up (skeletons and zombies of every kind may).
-pub(super) fn picks_up(kind: Kind, hard: f64, rng: &mut Rng) -> bool {
-    (zombie(kind)
-        || skeleton(kind)
-        || matches!(
-            kind,
-            Kind::Drowned
-                | Kind::Frostbite
-                | Kind::ZombifiedPiglin
-                | Kind::WitherSkeleton
-                | Kind::Pillager
-                | Kind::Piglin
-                | Kind::PiglinBrute
-                | Kind::Villager
-        ))
-        && rng.unit() < 0.55 * hard
+/// Whether one that has just come picks things up (`Mob.canPickUpLoot` and its overrides).
+/// Piglins, villagers, dolphins and foxes do by default, adults of pandas, and zombies and
+/// skeletons of every kind roll against how hard the world is. (Pillagers only do when loaded
+/// from a save; summoned illagers and allays do not by default.)
+pub(super) fn picks_up(kind: Kind, adult: bool, hard: f64, rng: &mut Rng) -> bool {
+    match kind {
+        Kind::Piglin | Kind::PiglinBrute | Kind::Villager | Kind::Dolphin | Kind::Fox => true,
+        Kind::Panda => adult,
+        Kind::Zombie
+        | Kind::Husk
+        | Kind::ZombieVillager
+        | Kind::Drowned
+        | Kind::Frostbite
+        | Kind::ZombifiedPiglin
+        | Kind::Skeleton
+        | Kind::Stray
+        | Kind::Bogged
+        | Kind::Parched
+        | Kind::WitherSkeleton => rng.unit() < 0.55 * hard,
+        _ => false,
+    }
 }
 
 /// What the raid makes of a raider's weapon (`Raider.applyRaidBuffs`), and its captain's banner.
@@ -313,25 +318,76 @@ pub(super) fn dress_from(shared: &Shared, m: &mut Mob, table: &str, chance: f32)
     }
 }
 
+/// The slot an item is worn in by its `equippable` component (`LivingEntity.getEquipmentSlotForItem`),
+/// by Titan's numbers for the game's slot names.
+fn equipped_slot(stack: &Stack) -> Option<u8> {
+    let how = crate::uses::says(stack, "equippable")?;
+    match how.get("slot")?.as_str()? {
+        "mainhand" => Some(MAIN),
+        "offhand" => Some(OFF),
+        "feet" => Some(2),
+        "legs" => Some(3),
+        "chest" => Some(4),
+        "head" => Some(5),
+        "body" => Some(6),
+        "saddle" => Some(7),
+        _ => None,
+    }
+}
+
 /// The slot an item goes in on something with hands and a head. (`None`: it is for another kind of
 /// creature, a horse's armour, say.)
 fn slot_for(stack: &Stack) -> Option<u8> {
-    let name = crate::drops::item_name(stack.item).filter(|_| !stack.is_empty())?;
-    if name == "saddle" || ["_horse_armor", "_nautilus_armor", "wolf_armor", "_harness", "_carpet"].iter().any(|e| name.ends_with(e)) {
-        return None;
+    let _ = crate::drops::item_name(stack.item).filter(|_| !stack.is_empty())?;
+    match equipped_slot(stack) {
+        Some(slot) if slot <= HEAD => Some(slot),
+        Some(_) => None,
+        None if stack.is_empty() => None,
+        None => Some(MAIN),
     }
-    Some(if name == "shield" { OFF } else { crate::menu::Menu::armor_slot(stack.item).map_or(MAIN, |s| 10 - s as u8) })
 }
 
-/// A dispenser puts something on a creature that picks things up, where it has nothing yet.
+/// Whether a kind may wear something in a slot (`LivingEntity.canUseSlot`).
+fn can_use_slot(m: &Mob, slot: u8) -> bool {
+    if matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus) && matches!(slot, 6 | 7) {
+        m.dead == 0 && m.baby == 0 && m.tamed
+    } else {
+        true
+    }
+}
+
+/// Whether a dispenser may put something in a slot of a creature (`Mob.canDispenserEquipIntoSlot`).
+fn dispenser_slot(m: &Mob, slot: u8) -> bool {
+    match m.kind {
+        Kind::Allay => false,
+        Kind::Fox | Kind::Dolphin | Kind::Panda => slot == MAIN && m.marks.has(PICKS_UP),
+        _ => m.marks.has(PICKS_UP),
+    }
+}
+
+/// A dispenser puts something on a creature that picks things up, where it has nothing yet
+/// (`LivingEntity.canEquipWithDispenser`, `EquipmentDispenseItemBehavior`).
 pub(super) fn dressed_by_dispenser(shared: &Shared, m: &mut Mob, stack: &Stack) -> bool {
-    if !m.marks.has(PICKS_UP) || matches!(m.kind, Kind::Allay | Kind::Fox | Kind::Dolphin) {
+    if m.dead != 0 {
         return false;
     }
-    let Some(slot) = slot_for(stack).filter(|s| *s != MAIN && !m.gear.iter().any(|g| g.0 == *s)) else { return false };
+    let Some(how) = crate::uses::says(stack, "equippable") else { return false };
+    let dispensable = crate::uses::yes(&how, "dispensable", true);
+    if !dispensable || how.get("allowed_entities").is_some_and(|set| !crate::uses::among(set, "entity_type", m.kind.name())) {
+        return false;
+    }
+    // Body wear and saddles are put on by `touch::dispensed`; only what a creature's own slots
+    // hold is dressed here.
+    let Some(slot) = equipped_slot(stack).filter(|slot| *slot <= HEAD) else { return false };
+    if !can_use_slot(m, slot) || !dispenser_slot(m, slot) || m.gear.iter().any(|g| g.0 == slot) {
+        return false;
+    }
     m.gear.extend(Piece::of(slot, stack.clone(), KEPT));
     m.marks.set |= STAYS;
     super::script::show_gear(shared, m, &[]);
+    if let Some(sound) = how.get("equip_sound").and_then(|t| crate::uses::sound_of(Some(t))).and_then(|n| crate::sounds::id(&n)) {
+        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+    }
     true
 }
 
@@ -402,7 +458,7 @@ pub(super) fn shaded(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
 }
 
 /// Wears one of its things, or mends it for less than nothing; if it breaks, everyone sees that.
-pub(super) fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
+fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
     use crate::wear::Wear;
     let p = &m.gear[i];
     let (slot, chance, stack) = (p.0, p.chance(), p.stack());
@@ -592,6 +648,13 @@ fn wants(m: &Mob, stack: &Stack) -> bool {
     match m.kind {
         Kind::WitherSkeleton => !matches!(name, "bow" | "crossbow") && !name.ends_with("_spear"),
         Kind::Drowned => name != "glow_ink_sac" && !name.ends_with("_spear"),
+        Kind::PiglinBrute => name == "golden_axe",
+        Kind::Piglin => {
+            let repellent = matches!(name, "soul_torch" | "soul_wall_torch" | "soul_lantern" | "soul_campfire")
+                || crate::script::packs::in_tag("item", "piglin_repellents", name);
+            let ignored = m.baby > 0 && crate::script::packs::in_tag("item", "ignored_by_piglin_babies", name);
+            !repellent && !ignored && name != "glow_ink_sac"
+        }
         _ if skeleton(m.kind) => !name.ends_with("_spear"),
         _ => name != "glow_ink_sac" && !(m.baby > 0 && m.mount.is_some() && matches!(name, "egg" | "brown_egg" | "blue_egg")),
     }
