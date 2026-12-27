@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins complete their own commands.** What a plugin offers for the word being typed is passed on to the player: WorldEdit's block names and their properties after `//set`, LuckPerms' own words after `/lp`.
+- **Symbols in what commands answer.** What Titan's own commands say in chat is marked: ✦ before a heading, ✖ before a problem, • before each line of `/help`, » before the rest. `command_symbols = false` gives plain lines; the console stays plain.
+- **Commands given by a permissions plugin are offered while typing, and a join does not hold the tick.** A player's list of commands is made from what the plugin gives them, and sent again when that changes. Players coming and going are told to Java plugins on a thread of their own, so a plugin reading its database as somebody joins no longer stops the world for it.
 - **LuckPerms runs.** Players are now made the way plugins that manage permissions expect, and are told of in the three steps Paper has for coming in (a plugin may turn somebody away at the first two). LuckPerms 5.5.95 loads its players, its `/lp` commands work, and what it gives decides plugin commands and Titan's own: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator.
 - **Plugins by kind, and their names offered.** `/plugins` lists Rust and Java plugins under headings of their own, and `/help` and `/plugins` offer plugins' names as they are typed.
 - **Java plugins take less memory and start with less work.** Java is now started set for a small server: with WorldEdit loaded, the whole server measured 134 MB before anyone joins where it was 185, and the work of starting fell by a third. What starting leaves behind is cleared, and again when the last player leaves. A new setting, `java_options`, passes further options to Java for those who would trade memory for speed.

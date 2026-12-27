@@ -281,6 +281,13 @@ pub fn tick() {
 }
 
 pub fn stop() {
+    if !running() {
+        return;
+    }
+    // (Those still coming or going are told of first.)
+    let (done, told) = std::sync::mpsc::channel();
+    later(Coming::Told(done));
+    let _ = told.recv_timeout(std::time::Duration::from_secs(10));
     with(|env, host| env.call_static_method(host, "stop", "()V", &[]).map(|_| ()));
 }
 
@@ -290,10 +297,48 @@ pub fn joined(shared: &Shared, name: &str) {
     }
     let Some((id, _)) = shared.players.uuid_of(name) else { return };
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(name.to_ascii_lowercase(), id);
-    with(|env, host| {
-        let (name, id) = (text(env, name)?, text(env, &id.to_string())?);
-        env.call_static_method(host, "joined", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&name), JValue::Object(&id)]).map(|_| ())
+    later(Coming::Joined(name.to_owned(), id));
+}
+
+/// A player coming or going, told to the plugins in the order it happened.
+enum Coming {
+    Joined(String, Uuid),
+    Left(Uuid),
+    /// Everything before this has been told: the sender is answered.
+    Told(std::sync::mpsc::Sender<()>),
+}
+
+/// Tells the plugins of a player coming or going on a thread of its own. A plugin may read a
+/// file or a database as somebody comes in (LuckPerms loads their permissions), and the
+/// world's tick is not to stand still for that.
+fn later(what: Coming) {
+    static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<Coming>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Coming>();
+        let _ = std::thread::Builder::new().name("java players".to_owned()).spawn(move || {
+            for what in receive {
+                match what {
+                    Coming::Joined(name, id) => {
+                        with(|env, host| {
+                            let (name, id) = (text(env, &name)?, text(env, &id.to_string())?);
+                            env.call_static_method(host, "joined", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&name), JValue::Object(&id)]).map(|_| ())
+                        });
+                    }
+                    Coming::Left(id) => {
+                        with(|env, host| {
+                            let id = text(env, &id.to_string())?;
+                            env.call_static_method(host, "left", "(Ljava/lang/String;)V", &[JValue::Object(&id)]).map(|_| ())
+                        });
+                    }
+                    Coming::Told(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        Mutex::new(send)
     });
+    let _ = queue.lock().unwrap_or_else(|e| e.into_inner()).send(what);
 }
 
 pub fn left(name: &str) {
@@ -301,10 +346,7 @@ pub fn left(name: &str) {
         return;
     }
     let Some(id) = uuid_of(name) else { return };
-    with(|env, host| {
-        let id = text(env, &id.to_string())?;
-        env.call_static_method(host, "left", "(Ljava/lang/String;)V", &[JValue::Object(&id)]).map(|_| ())
-    });
+    later(Coming::Left(id));
     if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         known.remove(&name.to_ascii_lowercase());
     }
@@ -330,6 +372,32 @@ pub fn chat(name: &str, said: &str) -> Option<String> {
 
 /// A command somebody typed (no slash; an empty name is the console). True if a Java
 /// plugin took it or stopped it, so that the server is to do nothing more with it.
+/// Whether a command is one a Java plugin added.
+pub fn owns(command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(name, ..)| *name == command)
+}
+
+/// What a Java plugin offers for the word being typed of one of its commands (`line` has no slash before it).
+pub fn complete(name: &str, line: &str) -> Vec<String> {
+    if !running() {
+        return Vec::new();
+    }
+    let Some(id) = uuid_of(name) else { return Vec::new() };
+    with(|env, host| {
+        let (id, line) = (text(env, &id.to_string())?, text(env, line)?);
+        let all = JObjectArray::from(env.call_static_method(host, "complete", "(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;", &[JValue::Object(&id), JValue::Object(&line)])?.l()?);
+        let mut out = Vec::new();
+        for i in 0..env.get_array_length(&all)? {
+            let one = JString::from(env.get_object_array_element(&all, i)?);
+            out.push(String::from(env.get_string(&one)?));
+            env.delete_local_ref(one)?;
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
 /// Whether a plugin that manages permissions (LuckPerms, say) gives a player a permission.
 /// False when no plugin has a say: Titan's own rules then stand.
 pub fn permitted(name: &str, permission: &str) -> bool {
@@ -474,6 +542,14 @@ extern "system" fn native_broadcast<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>,
 extern "system" fn native_kick<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, reason: JString<'l>) {
     let (player, reason) = (said(&mut env, &player), said(&mut env, &reason));
     act(Action::Kick { player, reason });
+}
+
+/// A player's permissions changed: the commands they may use are sent to them afresh.
+extern "system" fn native_refresh<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) {
+    let player = said(&mut env, &player);
+    if let Some(shared) = shared() {
+        crate::commands::send_permissions(&shared, &player);
+    }
 }
 
 extern "system" fn native_command<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, line: JString<'l>) {
@@ -665,6 +741,7 @@ fn natives() -> Vec<NativeMethod> {
         one("tell", &format!("({S}{S})V"), native_tell as *mut _),
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
+        one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
         one("commandAs", &format!("({S}{S})V"), native_command_as as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),

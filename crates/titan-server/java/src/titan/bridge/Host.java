@@ -255,6 +255,11 @@ public final class Host {
                 return;
             }
             plugins.callEvent(new PlayerJoinEvent(player.api, net.kyori.adventure.text.Component.empty()));
+            // A plugin has taken permissions over: the commands the player was sent on coming in
+            // went by operators alone, so they are sent again by what the plugin gives.
+            if (Subclass.perm(player.api).getClass() != org.bukkit.permissions.PermissibleBase.class) {
+                backend.refreshCommands(name);
+            }
             holder = null;
         }
     }

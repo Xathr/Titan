@@ -88,8 +88,8 @@ public final class TitanPlayer {
         @Override public void setOp(boolean op) { }
     }
 
-    /** The list of commands the player's game holds is Titan's to send. */
-    public void updateCommands() { }
+    /** The list of commands the player's game holds is sent afresh: what they may use has changed. */
+    public void updateCommands() { Host.backend.refreshCommands(name); }
 
     public boolean performCommand(String line) {
         Host.backend.commandAs(name, line);

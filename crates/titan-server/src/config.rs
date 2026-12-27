@@ -106,6 +106,8 @@ pub struct Config {
     pub log_commands: bool,
     /// Whether what players say is passed on as their own games signed it.
     pub signed_chat: bool,
+    /// Whether what Titan's own commands answer in chat is marked with symbols (✔ ✖ » and the like).
+    pub command_symbols: bool,
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
@@ -211,6 +213,7 @@ impl Default for Config {
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
             signed_chat: false,
+            command_symbols: true,
             enforce_whitelist: true,
             op_permission_level: 4,
             player_idle_timeout: 0,
@@ -432,6 +435,11 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
+# true = what Titan's own commands answer in chat is marked with symbols: a
+# heading with ✦, a problem with ✖, a line of help with • and so on. false =
+# plain lines. The console is always plain.
+command_symbols = {command_symbols}
+
 # true = chat is passed on as each player's own game signed it, so other
 # players' games show it as theirs and unaltered (and it can be reported, as
 # on the game's own server). false = chat goes out as plain messages from the
@@ -626,6 +634,7 @@ seed = {seed}
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
             signed_chat = self.signed_chat,
+            command_symbols = self.command_symbols,
             enforce_whitelist = self.enforce_whitelist,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,

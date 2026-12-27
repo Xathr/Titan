@@ -187,7 +187,7 @@ mod wire {
         for (signed, level) in [(false, 4), (false, 0)] {
             let _ = signed;
             let mut out = Vec::new();
-            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level) }, &mut out);
+            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level, "") }, &mut out);
             assert!(out.len() > 200);
             // Nothing in it is written as the text older games used.
             assert!(!out.windows(10).any(|w| w == b"ask_server"), "suggestions are named by number");

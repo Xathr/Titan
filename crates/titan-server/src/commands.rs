@@ -716,9 +716,10 @@ fn allowed(name: &str, ctx: &Context<'_>) -> bool {
 }
 
 /// The commands a player may use, the plugins' among them.
-pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
+/// `name` is who they are for: a Java plugin that manages permissions may have given them more.
+pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spec> {
     let op = level >= 2;
-    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
+    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")));
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
     let markers = server.script.packs().time_markers();
     if !markers.is_empty() {
@@ -756,11 +757,46 @@ fn intern(name: &str) -> &'static str {
     kept
 }
 
+/// A line a command answered with, as a player is shown it in chat: gold for a heading, red for
+/// a problem, and with `symbols` each kind of line marked by a sign of its own.
+pub fn shown(line: &str, symbols: bool) -> String {
+    let (heading, problem) = (line.strip_prefix("# "), line.strip_prefix("! "));
+    if !symbols {
+        return match (heading, problem) {
+            (Some(heading), _) => format!("§6{heading}"),
+            (_, Some(problem)) => format!("§c{problem}"),
+            _ => line.to_owned(),
+        };
+    }
+    if let Some(heading) = heading {
+        return format!("§6\u{2726} {heading}");
+    }
+    if let Some(problem) = problem {
+        return format!("§c\u{2716} {problem}");
+    }
+    // A line of a list (a command in /help), set in a little.
+    if let Some(entry) = line.strip_prefix(' ') {
+        return format!(" §8\u{2022} §r{}", entry.replace(" §8- ", " §8\u{00bb} "));
+    }
+    // A topic within a list.
+    if let Some(topic) = line.strip_prefix("§e") {
+        return format!("§e\u{25b8} {topic}");
+    }
+    // A hint or a footer.
+    if let Some(hint) = line.strip_prefix("§8") {
+        return format!("§8\u{27a5} {hint}");
+    }
+    if line.is_empty() {
+        return String::new();
+    }
+    format!("§7\u{00bb} §r{}", line.replace(" §8- ", " §8\u{00bb} "))
+}
+
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
     let level = crate::access::op_level(&spelt);
-    let tree = tree_for(server, level);
+    let tree = tree_for(server, level, &spelt);
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: 24 + level }));
 }
@@ -1506,6 +1542,20 @@ mod tests {
         // The console is shown the whole list at once.
         let console = Context { name: CONSOLE, ..player };
         assert_eq!(run("help WorldEdit", &console).len(), 21);
+    }
+
+    #[test]
+    fn answers_are_marked_for_chat() {
+        assert_eq!(shown("# Titan commands", true), "§6\u{2726} Titan commands");
+        assert_eq!(shown("! No such player", true), "§c\u{2716} No such player");
+        assert_eq!(shown(" §b/list §8- §7who is on", true), " §8\u{2022} §r§b/list §8\u{00bb} §7who is on");
+        assert_eq!(shown("§eChat", true), "§e\u{25b8} Chat");
+        assert_eq!(shown("§8More: /help 2", true), "§8\u{27a5} More: /help 2");
+        assert_eq!(shown("Set the time to 1000", true), "§7\u{00bb} §rSet the time to 1000");
+        // Without them, as before: colour alone.
+        assert_eq!(shown("# Titan commands", false), "§6Titan commands");
+        assert_eq!(shown("! No such player", false), "§cNo such player");
+        assert_eq!(shown("Set the time to 1000", false), "Set the time to 1000");
     }
 
     #[test]

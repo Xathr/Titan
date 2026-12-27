@@ -300,7 +300,7 @@ where
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
     let op_level = crate::access::op_level(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level) })?;
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level, name) })?;
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 24 + op_level })?;
     encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
@@ -1496,7 +1496,19 @@ where
                         let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
                         // (Only for commands they may use: the rest tell them nothing.)
                         let first = asked.typed.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first);
+                        // A Java plugin's command is completed by the plugin, which knows what it takes
+                        // (and what whoever asks may see of it).
+                        let line = asked.typed.strip_prefix('/').unwrap_or(&asked.typed);
+                        if line.contains(' ') && crate::java::owns(line.split(' ').next().unwrap_or("")) {
+                            let mut fit = tokio::task::block_in_place(|| crate::java::complete(name, line));
+                            fit.truncate(200);
+                            if !fit.is_empty() {
+                                let partial = line.rsplit(' ').next().unwrap_or("").len();
+                                write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: (asked.typed.len() - partial) as i32, length: partial as i32, fit }).await?;
+                            }
+                            continue;
+                        }
+                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first) || crate::java::permitted(name, &format!("minecraft.command.{first}"));
                         if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
                             write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
                         }
@@ -1697,10 +1709,7 @@ where
                             let lines = commands::run(&format!("gamemode {mode}"), &ctx);
                             let mut out = Vec::new();
                             for line in lines {
-                                match line.strip_prefix("! ") {
-                                    Some(error) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
-                                    None => encode_typed(&mut out, &SystemChat::styled(line))?,
-                                }
+                                encode_typed(&mut out, &SystemChat::styled(commands::shown(&line, shared.config.command_symbols)))?;
                             }
                             w.write_all(&out).await.map_err(ProtocolError::from)?;
                         }
@@ -1787,11 +1796,7 @@ where
                         let lines = commands::tell_admins(&shared, name, &command.command, lines);
                         let mut out = Vec::new();
                         for line in lines {
-                            match (line.strip_prefix("# "), line.strip_prefix("! ")) {
-                                (Some(heading), _) => encode_typed(&mut out, &SystemChat::styled(format!("§6{heading}")))?,
-                                (_, Some(error)) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
-                                _ => encode_typed(&mut out, &SystemChat::styled(line))?,
-                            }
+                            encode_typed(&mut out, &SystemChat::styled(commands::shown(&line, shared.config.command_symbols)))?;
                         }
                         w.write_all(&out).await.map_err(ProtocolError::from)?;
                     }

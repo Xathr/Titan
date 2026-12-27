@@ -65,6 +65,9 @@ public interface Backend {
 
     void teleport(String player, double x, double y, double z, float yaw, float pitch);
 
+    /** Sends a player afresh the list of commands they may use (their permissions changed). */
+    void refreshCommands(String player);
+
     /** A command a plugin adds, so that the server lists and completes it, and whose it is. */
     void registerCommand(String name, String description, String plugin);
 
