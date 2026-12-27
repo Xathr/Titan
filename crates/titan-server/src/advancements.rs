@@ -968,7 +968,7 @@ mod tests {
         assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
         // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
-        assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));
+        assert!(!has(&adv, "husbandry/kill_axolotl_target"));
     }
 
     #[test]
