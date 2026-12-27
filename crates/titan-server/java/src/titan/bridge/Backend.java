@@ -48,6 +48,15 @@ public interface Backend {
 
     void setSlot(String player, int slot, String item, int count);
 
+    /** Every block's name ("block") or every item's ("item"), as "minecraft:stone". */
+    String[] names(String kind);
+
+    /** A block as it is when nothing is set on it, written out in full: "minecraft:oak_log[axis=y]". */
+    String defaultState(String block);
+
+    /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
+    String blockState(int x, int y, int z);
+
     /** The time of day, in ticks. */
     long time();
 

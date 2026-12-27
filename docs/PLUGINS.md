@@ -421,7 +421,7 @@ without them is.
   a command as them.
 - What a player carries: reading it, giving items, setting a slot, clearing it.
 - Items a plugin makes: what, how many, and a name and lore.
-- Blocks of the overworld: what one is, and setting it.
+- Blocks of the overworld: what one is, with its properties, and setting it.
 - The game's lists of things (sounds, enchantments, effects, biomes and the rest), so
   that a plugin can name one.
 - The console as a sender, the server's settings, broadcasting, and services plugins
@@ -444,7 +444,7 @@ asked for, once:
 |---|---|
 | PlaceholderAPI | Loads and runs; its commands work. |
 | LuckPerms | Loads, opens its storage and runs; it cannot yet put its permissions on players. |
-| WorldEdit | Loads and adds its commands; it stops when it asks for every block's properties. |
+| WorldEdit | 7.4.7-beta-01 loads and adds its commands, then stops: it carries a table of the blocks of game version 1.21.11, and 26.4.1 has 115 it has never heard of. It needs a build made for this version of the game. |
 | EssentialsX | Stops while starting, at working out which version of the game it is on. |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

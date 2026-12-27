@@ -66,12 +66,33 @@ public final class Registries implements RegistryAccess {
         @SuppressWarnings("rawtypes")
         final Registry api = Stub.of(Registry.class, this);
 
+        /** For the kinds Titan has a list of (blocks and items): the names there are, and no others. */
+        private volatile java.util.Set<String> known;
+
         Reg(Class<?> kind) {
             this.kind = kind;
         }
 
+        private java.util.Set<String> known() {
+            if (known == null) {
+                String which = kind == org.bukkit.block.BlockType.class ? "block" : kind == org.bukkit.inventory.ItemType.class ? "item" : null;
+                known = which == null ? java.util.Set.of() : new java.util.LinkedHashSet<>(java.util.Arrays.asList(Host.backend.names(which)));
+            }
+            return known;
+        }
+
+        /** Makes every entry of a kind Titan has a list of, for a plugin that goes through them all. */
+        private void all() {
+            for (String name : known()) {
+                get(NamespacedKey.fromString(name));
+            }
+        }
+
         public Object get(NamespacedKey key) {
             if (key == null) {
+                return null;
+            }
+            if (!known().isEmpty() && !known.contains(key.toString())) {
                 return null;
             }
             return entries.computeIfAbsent(key, k -> {
@@ -123,18 +144,22 @@ public final class Registries implements RegistryAccess {
         }
 
         public int size() {
+            all();
             return entries.size();
         }
 
         public Iterator<Object> iterator() {
+            all();
             return new ArrayList<>(entries.values()).iterator();
         }
 
         public Stream<Object> stream() {
+            all();
             return new ArrayList<>(entries.values()).stream();
         }
 
         public Stream<NamespacedKey> keyStream() {
+            all();
             return new ArrayList<>(entries.keySet()).stream();
         }
 
@@ -174,8 +199,10 @@ public final class Registries implements RegistryAccess {
         public org.bukkit.inventory.ItemStack createItemStack(int amount) { return Items.stack(asMaterial(), amount); }
         public org.bukkit.Material asMaterial() { return org.bukkit.Material.matchMaterial(key.toString()); }
         public int getMaxStackSize() { return 64; }
-        public boolean hasItemType() { return true; }
-        public boolean hasBlockType() { return true; }
+        public boolean hasItemType() { return org.bukkit.Registry.ITEM.get(key) != null; }
+        public boolean hasBlockType() { return org.bukkit.Registry.BLOCK.get(key) != null; }
+        public org.bukkit.block.data.BlockData createBlockData() { return new TitanBlockData(Host.backend.defaultState(key.toString())).api; }
+        public org.bukkit.block.data.BlockData createBlockData(String properties) { return new TitanBlockData(key + (properties == null ? "" : properties)).api; }
         @Override public int compareTo(Object other) { return Integer.compare(order, Stub.behind(Subclass.behind(other)) instanceof Entry e ? e.order : 0); }
         @Override public boolean equals(Object other) { return Stub.behind(Subclass.behind(other)) instanceof Entry e && e.kind == kind && e.key.equals(key); }
         @Override public int hashCode() { return key.hashCode(); }

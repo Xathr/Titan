@@ -149,6 +149,20 @@ public final class TitanServer {
     public Component permissionMessage() { return Component.text("You do not have permission to use this command.", net.kyori.adventure.text.format.NamedTextColor.RED); }
     public String getPermissionMessage() { return "\u00a7cYou do not have permission to use this command."; }
     public org.bukkit.inventory.ItemFactory getItemFactory() { return Items.FACTORY; }
+    public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material type) { return new TitanBlockData(Host.backend.defaultState(type.getKey().toString())).api; }
+    public org.bukkit.block.data.BlockData createBlockData(String state) { return new TitanBlockData(state.contains("[") ? state : Host.backend.defaultState(state)).api; }
+    public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material type, String properties) { return new TitanBlockData(type.getKey() + (properties == null ? "" : properties)).api; }
+    private final org.bukkit.UnsafeValues unsafe = Stub.of(org.bukkit.UnsafeValues.class, new Unsafe());
+    public org.bukkit.UnsafeValues getUnsafe() { return unsafe; }
+
+    /** What the API calls unsafe: the odds and ends plugins ask of a server to find out what it is. */
+    public static final class Unsafe {
+        public int getDataVersion() { return Integer.parseInt(Host.backend.setting("data_version")); }
+        public int getProtocolVersion() { return Integer.parseInt(Host.backend.setting("protocol")); }
+        public String getMainLevelName() { return "world"; }
+        public boolean isSupportedApiVersion(String version) { return true; }
+        public String getTimingsServerName() { return "Titan"; }
+    }
 
     public void shutdown() { Host.backend.command("stop"); }
     public void savePlayers() { Host.backend.command("save-all"); }

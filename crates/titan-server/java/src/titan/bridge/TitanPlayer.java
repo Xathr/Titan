@@ -140,6 +140,13 @@ public final class TitanPlayer {
 
     public org.bukkit.inventory.PlayerInventory getInventory() { return inventory.api; }
     public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
+    private final Player.Spigot spigot = new Player.Spigot() {
+        @Override public void sendMessage(net.md_5.bungee.api.chat.BaseComponent component) { TitanPlayer.this.sendMessage(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(component)); }
+        @Override public void sendMessage(net.md_5.bungee.api.chat.BaseComponent... components) { TitanPlayer.this.sendMessage(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(components)); }
+        @Override public void sendMessage(java.util.UUID from, net.md_5.bungee.api.chat.BaseComponent component) { sendMessage(component); }
+        @Override public void sendMessage(java.util.UUID from, net.md_5.bungee.api.chat.BaseComponent... components) { sendMessage(components); }
+    };
+    public Player.Spigot spigot() { return spigot; }
     public void updateInventory() { }
     public void closeInventory() { }
 

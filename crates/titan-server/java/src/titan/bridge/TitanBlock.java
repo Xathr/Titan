@@ -30,6 +30,9 @@ public final class TitanBlock {
     public Material getType() { return material(Host.backend.block(x, y, z)); }
     public void setType(Material to) { Host.backend.setBlock(x, y, z, to.getKey().toString()); }
     public void setType(Material to, boolean physics) { setType(to); }
+    public org.bukkit.block.data.BlockData getBlockData() { String now = Host.backend.blockState(x, y, z); return new TitanBlockData(now == null ? "minecraft:air" : now).api; }
+    public void setBlockData(org.bukkit.block.data.BlockData to) { Host.backend.setBlock(x, y, z, to.getAsString()); }
+    public void setBlockData(org.bukkit.block.data.BlockData to, boolean physics) { setBlockData(to); }
     public boolean isEmpty() { return getType() == Material.AIR; }
     public boolean isLiquid() { Material m = getType(); return m == Material.WATER || m == Material.LAVA; }
     public boolean isSolid() { return !isEmpty() && !isLiquid(); }

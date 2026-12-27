@@ -25,6 +25,10 @@ public final class TitanWorld {
     public org.bukkit.Material getType(Location at) { return getType(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public void setType(int x, int y, int z, org.bukkit.Material to) { Host.backend.setBlock(x, y, z, to.getKey().toString()); }
     public void setType(Location at, org.bukkit.Material to) { setType(at.getBlockX(), at.getBlockY(), at.getBlockZ(), to); }
+    public org.bukkit.block.data.BlockData getBlockData(int x, int y, int z) { return new TitanBlock(x, y, z).getBlockData(); }
+    public org.bukkit.block.data.BlockData getBlockData(Location at) { return getBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
+    public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData to) { Host.backend.setBlock(x, y, z, to.getAsString()); }
+    public void setBlockData(Location at, org.bukkit.block.data.BlockData to) { setBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ(), to); }
     public long getTime() { return Host.backend.time(); }
     public long getFullTime() { return Host.backend.time(); }
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }

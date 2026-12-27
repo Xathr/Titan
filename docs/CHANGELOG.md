@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins: blocks are blocks.** Plugins were told every item was also a block; they are now given the game's real lists of blocks and items, a block's properties as well as its name, and the older `Player.spigot()` way of sending messages.
 - **Java plugins reach further.** Items, what players carry, blocks, health, food and game mode, titles, sounds and the action bar, permissions from `plugin.yml`, Paper's newer schedulers, the game's lists of sounds, enchantments and the rest, commands added while a plugin starts, and the events for breaking, placing and using blocks, moving, dying and coming back. PlaceholderAPI runs; LuckPerms and WorldEdit load and get part of the way. `docs/PLUGINS.md` says what each of the plugins tried does.
 - **The tick no longer waits its turn on Windows.** On a computer also running the game, the server's tick could be kept waiting about fifty milliseconds for a core, with nothing in it slow; its thread is now of a higher priority than the rest.
 - **A Windows path in `titan.toml` is explained.** A path written with backslashes inside double quotes is an error in the file's format; the message now says how to write it.

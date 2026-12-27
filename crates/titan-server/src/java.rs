@@ -533,6 +533,38 @@ extern "system" fn native_set_slot<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, 
     act(Action::SetSlot { player, index: slot, item, count });
 }
 
+fn strings<'l>(env: &mut JNIEnv<'l>, lines: &[String]) -> jobjectArray {
+    let Ok(array) = env.new_object_array(lines.len() as i32, "java/lang/String", JObject::null()) else { return std::ptr::null_mut() };
+    for (i, line) in lines.iter().enumerate() {
+        if let Ok(one) = env.new_string(line) {
+            let _ = env.set_object_array_element(&array, i as i32, &one);
+            let _ = env.delete_local_ref(one);
+        }
+    }
+    array.into_raw()
+}
+
+extern "system" fn native_names<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kind: JString<'l>) -> jobjectArray {
+    let lines: Vec<String> = match said(&mut env, &kind).as_str() {
+        "block" => crate::anvil::States::get().names().map(|n| format!("minecraft:{n}")).collect(),
+        "item" => (0..).map_while(crate::drops::item_name).map(|n| format!("minecraft:{n}")).collect(),
+        _ => Vec::new(),
+    };
+    strings(&mut env, &lines)
+}
+
+extern "system" fn native_default_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, block: JString<'l>) -> jni::sys::jstring {
+    let name = said(&mut env, &block);
+    let bare = name.trim_start_matches("minecraft:");
+    let state = shared().and_then(|s| s.world.blocks().state_of(bare).map(|state| format!("minecraft:{}", s.world.blocks().describe(state)))).unwrap_or(name);
+    env.new_string(state).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+    let state = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
+    state.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 extern "system" fn native_time<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) -> jni::sys::jlong {
     shared().map_or(0, |s| s.day_time())
 }
@@ -554,6 +586,8 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
     let name = said(&mut env, &name);
     let value = shared().map_or_else(String::new, |s| match name.as_str() {
         "minecraft" => titan_protocol::GAME_VERSION.to_owned(),
+        "data_version" => crate::anvil::DATA_VERSION.to_string(),
+        "protocol" => titan_protocol::PROTOCOL_VERSION.to_string(),
         "version" => crate::updates::version().to_owned(),
         "motd" => s.config.motd.clone(),
         "max_players" => s.config.max_players.to_string(),
@@ -591,6 +625,9 @@ fn natives() -> Vec<NativeMethod> {
         one("particle", &format!("({S}DDDI)V"), native_particle as *mut _),
         one("inventory", &format!("({S})[{S}"), native_inventory as *mut _),
         one("setSlot", &format!("({S}I{S}I)V"), native_set_slot as *mut _),
+        one("names", &format!("({S})[{S}"), native_names as *mut _),
+        one("defaultState", &format!("({S}){S}"), native_default_state as *mut _),
+        one("blockState", &format!("(III){S}"), native_block_state as *mut _),
         one("time", "()J", native_time as *mut _),
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
