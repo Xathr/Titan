@@ -910,6 +910,11 @@ mod tests {
         // Walking quietly near a listening sculk sensor or warden.
         adv.trigger(p, "avoid_vibration", &Event::default());
         assert!(has(&adv, "adventure/avoid_vibration"));
+        // A hundred damage in one mace smash earns Overkill, over and over.
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(99.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/overoverkill"));
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(100.0), ..Default::default() });
+        assert!(has(&adv, "adventure/overoverkill"));
         // Looking through a spyglass at the three creatures it asks about.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ghast"), ..Default::default() });
         assert!(has(&adv, "adventure/spyglass_at_ghast") && !has(&adv, "adventure/spyglass_at_parrot"));

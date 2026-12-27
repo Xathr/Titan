@@ -3983,6 +3983,10 @@ impl Mobs {
             // Statistics: damage dealt, in tenths.
             use crate::statistics::{custom, kind};
             shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, (took * 10.0).round() as i32);
+            // A mace smash dealing a hundred damage or more in one blow: Overkill, over and over.
+            if cause == "mace_smash" && crate::drops::item_name(weapon.item).is_some_and(|n| n == "mace") && damage >= 100.0 {
+                crate::advancements::award(shared, by.0, "player_hurt_entity", &crate::advancements::Event { amount: Some(f64::from(damage)), ..Default::default() });
+            }
             // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
             if boost > 0.0 {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
