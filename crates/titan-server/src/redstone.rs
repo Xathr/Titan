@@ -189,8 +189,8 @@ pub struct Redstone {
     detectors: Mutex<BTreeSet<Pos>>,
     /// Sculk sensors, which listen for vibrations.
     sensors: Mutex<BTreeSet<Pos>>,
-    /// Where players and creatures were last tick (their steps make vibrations).
-    walkers: Mutex<Vec<(f64, f64, f64)>>,
+    /// Where players and creatures were last tick, with player ids (their steps make vibrations).
+    walkers: Mutex<Vec<(Option<uuid::Uuid>, (f64, f64, f64))>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
     /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
@@ -1428,22 +1428,64 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
     }
 }
 
+/// A sneaking player's step is quiet: a listening sculk sensor or warden that
+/// would have heard it reports `avoid_vibration` for them instead.
+fn sneak_step(v: &View<'_>, player: uuid::Uuid, at: (f64, f64, f64)) {
+    if v.shared.mobs.nearby(at, 16.0).iter().any(|(_, kind, _)| *kind == "warden") {
+        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
+        return;
+    }
+    let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let blocks = v.shared.world.blocks();
+    for s in sensors {
+        let calibrated = v.state(s).is_some_and(|st| blocks.name_of(st) == "calibrated_sculk_sensor");
+        let reach = if calibrated { 16.0 } else { 8.0 };
+        let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
+        if !(0.5..=reach).contains(&distance) {
+            continue;
+        }
+        if v.role(s) != Role::Sensor {
+            v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&s);
+            continue;
+        }
+        if !v.is(s, "sculk_sensor_phase", "inactive") {
+            continue;
+        }
+        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
+        return;
+    }
+}
+
 /// Pressure plates under players and creatures go down.
 fn plates(v: &View<'_>) {
+    let bodies = v.shared.players.solid_bodies();
     let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
     for at in &spots {
         crate::nature::changing::stood_on(v.shared, *at, None);
     }
+    let mut walkers: Vec<(Option<uuid::Uuid>, bool, (f64, f64, f64))> = bodies.iter().map(|(id, at, sneaking)| (Some(*id), *sneaking, *at)).collect();
     for (kind, at) in v.shared.mobs.walking() {
         crate::nature::changing::stood_on(v.shared, at, Some(kind));
         spots.push(at);
+        walkers.push((None, false, at));
     }
-    // Steps make vibrations, heard by sculk sensors.
+    // Steps make vibrations, heard by sculk sensors; a sneaking player's are quiet.
     if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), spots.clone());
-        for at in &spots {
-            let moved = before.iter().all(|b| (b.0 - at.0).hypot(b.2 - at.2) > 0.05 || (b.1 - at.1).abs() > 0.05);
-            if moved && !before.is_empty() {
+        let now: Vec<(Option<uuid::Uuid>, (f64, f64, f64))> = walkers.iter().map(|(id, _, at)| (*id, *at)).collect();
+        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), now);
+        for (id, sneaking, at) in &walkers {
+            let close = |b: &(f64, f64, f64)| (b.0 - at.0).hypot(b.2 - at.2) <= 0.05 && (b.1 - at.1).abs() <= 0.05;
+            let moved = !before.is_empty()
+                && match *id {
+                    Some(player) => !before.iter().any(|(b, old)| *b == Some(player) && close(old)),
+                    None => before.iter().all(|(_, old)| !close(old)),
+                };
+            if !moved {
+                continue;
+            }
+            if let (Some(player), true) = (*id, *sneaking) {
+                sneak_step(v, player, *at);
+            } else {
                 vibration(v, *at, 1);
             }
         }
