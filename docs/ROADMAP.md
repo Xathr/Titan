@@ -40,8 +40,9 @@ Most of the game is there and checked against the game's own code:
   creatures' health and gear, the rarer events. Plugins that reach into the
   game's own code (NMS) do not run, and whether to offer a way for some of
   them is undecided.
-* **Java plugins on the proxy.** Velocity plugins for Titan Proxy are not
-  started.
+* **Velocity plugins on the proxy.** A first step runs (see
+  [PROXY.md](PROXY.md#velocity-plugins)); the events before a player is in,
+  the server list ping and plugin messages are still to come.
 
 ## How registry data works
 

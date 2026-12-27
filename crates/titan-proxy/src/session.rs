@@ -137,6 +137,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     proxy.leave(&player);
     info!("§c- §f{}§r left§7 ({} online)", session.who.name, proxy.online());
     proxy.plugins.on_leave(&proxy, &session.who.name);
+    crate::java::left(session.who.uuid);
 }
 
 async fn fill(backend: &mut Option<Backend>) -> std::io::Result<()> {
