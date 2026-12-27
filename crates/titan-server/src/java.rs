@@ -40,8 +40,8 @@ struct Java {
 
 static JAVA: OnceLock<Java> = OnceLock::new();
 static SHARED: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
-/// The commands Java plugins have added: each one's name and what it is for.
-static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// The commands Java plugins have added: each one's name, what it is for, and whose it is.
+static COMMANDS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 /// Who is in the world as the bridge knows them (a player who has left is still told of by name).
 static KNOWN: Mutex<Option<HashMap<String, Uuid>>> = Mutex::new(None);
 
@@ -55,8 +55,14 @@ pub fn running() -> bool {
 }
 
 /// The commands Java plugins have added.
-pub fn commands() -> Vec<(String, String)> {
+pub fn commands() -> Vec<(String, String, String)> {
     COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// A command as a Java plugin would add it, for tests of what is done with them.
+#[cfg(test)]
+pub fn add_command_for_tests(name: &str, help: &str, plugin: &str) {
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_owned(), help.to_owned(), plugin.to_owned()));
 }
 
 /// Starts Java and the plugins in `dir`, if the settings ask for them and there are any.
@@ -587,11 +593,11 @@ extern "system" fn native_teleport<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, 
     act(Action::Teleport { player, to: (x, y, z) });
 }
 
-extern "system" fn native_register<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>, description: JString<'l>) {
-    let (name, description) = (said(&mut env, &name).to_ascii_lowercase(), said(&mut env, &description));
+extern "system" fn native_register<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>, description: JString<'l>, plugin: JString<'l>) {
+    let (name, description, plugin) = (said(&mut env, &name).to_ascii_lowercase(), said(&mut env, &description), said(&mut env, &plugin));
     let mut commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
-    if !name.is_empty() && !commands.iter().any(|(n, _)| *n == name) {
-        commands.push((name, description));
+    if !name.is_empty() && !commands.iter().any(|(n, ..)| *n == name) {
+        commands.push((name, description, plugin));
     }
 }
 
@@ -644,7 +650,7 @@ fn natives() -> Vec<NativeMethod> {
         one("blockState", &format!("(III){S}"), native_block_state as *mut _),
         one("time", "()J", native_time as *mut _),
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
-        one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
+        one("registerCommand", &format!("({S}{S}{S})V"), native_register as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
     ]
 }
@@ -672,7 +678,7 @@ mod tests {
     fn nothing_is_asked_of_java_while_it_is_off() {
         assert!(!running());
         assert_eq!(chat("Nobody", "hello"), Some("hello".to_owned()));
-        assert!(!command("Nobody", "hello") && commands().is_empty() && list().is_empty());
+        assert!(!command("Nobody", "hello") && list().is_empty());
         tick();
         stop();
     }

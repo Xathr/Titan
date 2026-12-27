@@ -395,7 +395,8 @@ To turn it on:
    (the Paper API, about 35 MB) into a `libraries` folder.
 
 `/plugins` lists them after Titan's own: green for running, red for one that would not
-start, and the log says why. If Titan finds the wrong Java, or none, name the right one
+start, and the log says why. `/plugins <name>` or `/help <name>` lists the commands one
+plugin added. If Titan finds the wrong Java, or none, name the right one
 with `java_home`.
 
 Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`

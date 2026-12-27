@@ -248,7 +248,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/defaultgamemode <mode>", "the game mode new players start in", ""),
     ("Server", "/save-off", "stop the world being saved by itself, until /save-on", "/save-on"),
     ("Chat", "/teammsg <message>", "say something to your team only", "/tm"),
-    ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
+    ("Chat", "/help [page | topic | command | plugin]", "this list, or one topic, command or plugin's commands in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
     ("Chat", "/r <message>", "answer whoever last messaged you", ""),
@@ -325,7 +325,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/fetchprofile", "where a player's skin comes from", ""),
     ("Server", "/publish", "the address the server listens on", ""),
     ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
-    ("Server", "/plugins", "plugins loaded (Titan has its features built in)", "/pl"),
+    ("Server", "/plugins [plugin]", "plugins loaded, or one plugin's commands", "/pl"),
     ("Admin", "/op <player>", "make a player an operator (ops.txt)", ""),
     ("Admin", "/deop <player>", "take a player's operator rights away", ""),
     ("Admin", "/ops", "list the operators", ""),
@@ -345,7 +345,29 @@ fn help_name(usage: &str) -> &str {
     usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default()
 }
 
-/// `/help [page | topic | command]`: the commands whoever asks may use, by topic.
+/// The commands of one plugin, by its name (whatever the case), a page at a time for a player.
+/// `None` if no plugin of that name has added any.
+fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Option<Vec<String>> {
+    let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+    let name = all.iter().find(|c| c.owner.eq_ignore_ascii_case(plugin)).map(|c| c.owner.clone())?;
+    let mut mine: Vec<&crate::plugins::PluginCommand> = all.iter().filter(|c| c.owner == name && (ctx.op || !c.op_only)).collect();
+    mine.sort_by(|a, b| a.name.cmp(&b.name));
+    let per_page = if ctx.name == CONSOLE { mine.len().max(1) } else { HELP_PAGE };
+    let pages = mine.len().div_ceil(per_page).max(1);
+    let page = match page.map(str::parse::<usize>) {
+        None => 1,
+        Some(Ok(n)) if (1..=pages).contains(&n) => n,
+        Some(_) => return Some(vec![format!("! There are pages 1 to {pages}: /help {name} <page>")]),
+    };
+    let mut lines = vec![if pages > 1 { format!("# {name} commands §7({}, page {page} of {pages})", mine.len()) } else { format!("# {name} commands §7({})", mine.len()) }];
+    lines.extend(mine.iter().skip((page - 1) * per_page).take(per_page).map(|c| if c.help.is_empty() { format!("§b/{}", c.name) } else { format!("§b/{} §8- §7{}", c.name, c.help) }));
+    if page < pages {
+        lines.push(format!("§8More: /help {name} {}", page + 1));
+    }
+    Some(lines)
+}
+
+/// `/help [page | topic | command | plugin]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // The commands plugins added come last, under their own topic.
     let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| ctx.op || !c.op_only).map(|c| (format!("/{}", c.name), c.help)).collect();
@@ -355,6 +377,10 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let arg = command.split_whitespace().nth(1).map(|w| w.trim_start_matches('/').to_ascii_lowercase());
     // One command in full, found by any of its names.
     if let Some(word) = arg.as_deref().filter(|w| w.parse::<usize>().is_err()) {
+        // A plugin's name lists that plugin's commands (`/help WorldEdit`, and a page after it for a long list).
+        if let Some(lines) = plugin_commands(ctx, word, command.split_whitespace().nth(2)) {
+            return lines;
+        }
         // A topic first (so "plugins" lists the plugins' commands), then a command.
         let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(&line).collect();
         if !topic.is_empty() {
@@ -524,6 +550,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Vec::new()
         }
         "plugins" | "pl" => {
+            // With a plugin's name, that plugin's commands.
+            let mut words = command.split_whitespace().skip(1);
+            if let Some(plugin) = words.next() {
+                return plugin_commands(ctx, plugin, words.next()).unwrap_or_else(|| vec![format!("! No plugin called {plugin} has added commands. /plugins lists the plugins.")]);
+            }
             let mut names: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§a{n}")).collect();
             // Java plugins after Titan's own: green when on, red when one would not start.
             names.extend(crate::java::list().into_iter().map(|(name, _, on)| format!("{}{name}", if on { "§a" } else { "§c" })));
@@ -1438,6 +1469,29 @@ mod tests {
     /// Reply lines without their colour codes.
     fn plain(lines: Vec<String>) -> Vec<String> {
         lines.iter().map(|l| titan_protocol::text::colour_runs(l).into_iter().map(|(t, _)| t).collect()).collect()
+    }
+
+    #[test]
+    fn help_lists_one_plugins_commands() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        for i in 0..20 {
+            crate::java::add_command_for_tests(&format!("/brush{i:02}"), "paints", "WorldEdit");
+        }
+        crate::java::add_command_for_tests("warp", "", "Warps");
+        let (name, position) = ("Near", (0.5, -60.0, 0.5));
+        let player = Context { players: &shared.players, name, world: &shared.world, position, stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        // By the plugin's name, whatever the case, a page at a time for a player.
+        let first = run("help worldedit", &player);
+        assert!(first[0].contains("WorldEdit commands") && first[0].contains("page 1 of"), "{first:?}");
+        assert!(first[1].contains("//brush00") && first[1].contains("paints") && first.last().unwrap().contains("/help WorldEdit 2"));
+        assert!(run("help WorldEdit 2", &player).iter().any(|l| l.contains("//brush1")));
+        assert!(run("help WorldEdit 99", &player)[0].starts_with("! There are pages"));
+        // The same from /plugins, and a plugin with one command and nothing said of it.
+        assert_eq!(run("plugins Warps", &player), ["# Warps commands §7(1)", "§b/warp"]);
+        assert!(run("plugins Nothing", &player)[0].starts_with("! No plugin called Nothing"));
+        // The console is shown the whole list at once.
+        let console = Context { name: CONSOLE, ..player };
+        assert_eq!(run("help WorldEdit", &console).len(), 21);
     }
 
     #[test]

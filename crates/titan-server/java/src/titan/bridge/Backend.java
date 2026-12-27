@@ -65,8 +65,8 @@ public interface Backend {
 
     void teleport(String player, double x, double y, double z, float yaw, float pitch);
 
-    /** A command plugins add, so that the server lists and completes it. */
-    void registerCommand(String name, String description);
+    /** A command a plugin adds, so that the server lists and completes it, and whose it is. */
+    void registerCommand(String name, String description, String plugin);
 
     /** A setting of the server by name ("motd", "max_players", "port", "version", "minecraft"). */
     String setting(String name);

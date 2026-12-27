@@ -140,6 +140,8 @@ pub struct PluginCommand {
     pub help: String,
     pub op_only: bool,
     pub plugin: String,
+    /// The plugin's name as it is shown (`/help <plugin>` lists its commands).
+    pub owner: String,
 }
 
 struct Plugin {
@@ -698,7 +700,7 @@ impl Plugins {
     pub fn commands(&self) -> Vec<PluginCommand> {
         let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
         // Those of Java plugins, which decide for themselves who may use them.
-        all.extend(crate::java::commands().into_iter().map(|(name, help)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned() }));
+        all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned(), owner }));
         all
     }
 
@@ -870,7 +872,7 @@ impl Plugins {
             match action {
                 Action::Register { name, help, op_only } => {
                     if !plugin.commands.iter().any(|c| c.name == name) {
-                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone(), owner: plugin.name.clone() });
                     }
                 }
                 Action::Schedule { id, delay, period } => {

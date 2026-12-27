@@ -96,10 +96,19 @@ public final class Host {
         return op;
     }
 
+    /** The name of the plugin a command is of. */
+    static String owner(Command command) {
+        if (command instanceof org.bukkit.command.PluginIdentifiableCommand known) {
+            return known.getPlugin().getName();
+        }
+        return command.getClass().getClassLoader() instanceof PluginLoader loader ? loader.description.getName() : "";
+    }
+
     static void announce(Command command) {
-        backend.registerCommand(command.getName(), command.getDescription());
+        String owner = owner(command);
+        backend.registerCommand(command.getName(), command.getDescription(), owner);
         for (String alias : command.getAliases()) {
-            backend.registerCommand(alias, command.getDescription());
+            backend.registerCommand(alias, command.getDescription(), owner);
         }
     }
 
@@ -161,7 +170,7 @@ public final class Host {
                     boolean done = super.register(label, fallbackPrefix, command);
                     if (Plugins.ours(command)) {
                         announce(command);
-                        backend.registerCommand(label, command.getDescription());
+                        backend.registerCommand(label, command.getDescription(), owner(command));
                     }
                     return done;
                 }
