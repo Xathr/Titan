@@ -910,6 +910,14 @@ mod tests {
         // Walking quietly near a listening sculk sensor or warden.
         adv.trigger(p, "avoid_vibration", &Event::default());
         assert!(has(&adv, "adventure/avoid_vibration"));
+        // Looking through a spyglass at the three creatures it asks about.
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ghast"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_ghast") && !has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("stick"), entity: Some("parrot"), ..Default::default() });
+        assert!(!has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("parrot"), ..Default::default() });
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ender_dragon"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_parrot") && has(&adv, "adventure/spyglass_at_dragon"));
         // A trade high above the world: at build limit 319, not just below it.
         adv.trigger(p, "villager_trade", &Event { amount: Some(318.0), ..Default::default() });
         assert!(!has(&adv, "adventure/trade_at_world_height"));

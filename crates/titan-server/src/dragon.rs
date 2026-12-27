@@ -435,6 +435,11 @@ impl Fight {
         entity_id != 0 && self.state().dragon.as_ref().is_some_and(|d| d.id == entity_id)
     }
 
+    /// The dragon's own entity id, if it is out and not yet dying.
+    pub fn dragon_id(&self) -> Option<i32> {
+        self.state().dragon.as_ref().filter(|d| d.phase != Phase::Dying).map(|d| d.id)
+    }
+
     /// Something hit one of [`Self::boxes`]. `None` if it is none of them, else whether it was hurt.
     pub fn shot(&self, shared: &Shared, entity_id: i32, by: Option<(Uuid, i32)>, damage: f32, arrow: bool) -> Option<bool> {
         let mut state = self.state();
