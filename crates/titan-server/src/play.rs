@@ -840,9 +840,10 @@ where
                                 let soft = soft || slot.is_gliding();
                                 // What is landed on takes some of the fall: slime all of it (unless sneaking),
                                 // hay bales and honey four fifths, beds half.
-                                let under = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).map_or("", |s| blocks.name_of(s));
+                                let ground = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz);
+                                let under = ground.map_or("", |s| blocks.name_of(s));
                                 // Landing on the point of a stalagmite hurts twice over, and from lower down.
-                                let spike = under == "pointed_dripstone" && shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
+                                let spike = under == "pointed_dripstone" && ground.is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
                                 let multiplier = match under {
                                     _ if spike => 2.0,
                                     "slime_block" if !slot.is_sneaking() => 0.0,
@@ -859,8 +860,11 @@ where
                                     crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
                                 }
                                 // Sliding down a honey block while sneaking: `slide_down_block`.
-                                if mv.on_ground && under == "honey_block" && slot.is_sneaking() {
-                                    crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event::default());
+                                if mv.on_ground && y < py && ground.is_some_and(|s| blocks.name_of(s) == "honey_block") && slot.is_sneaking()
+                                    && let Some(state) = ground
+                                {
+                                    let blocks = shared.world.blocks();
+                                    crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event { block: Some((blocks, state)), ..Default::default() });
                                 }
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,

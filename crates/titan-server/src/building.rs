@@ -360,7 +360,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 // creative one with bees or honey falls as it is.
                 if let Some(state) = old.filter(|s| crate::mobs::hive::is_hive(shared.world.blocks().name_of(*s))) {
                     let bees = kept.as_ref().and_then(|k| k.get("bees")).map(crate::blockentity::Occupant::list).unwrap_or_default();
-                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0;
+                    let held_name = crate::drops::item_name(slot.held_stack().item);
+                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0 || held_name == Some("shears");
                     if mode == 0 && !silky {
                         shared.mobs.empty_hive(shared, pos, state, bees, Some(slot.uuid()));
                         shared.mobs.anger_near_hive(shared, pos);
@@ -369,12 +370,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                         for stack in crate::script::loot::block(shared, pos, state, silk.as_ref(), kept.clone(), None) {
                             shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0), f64::from(pos.1), f64::from(pos.2)), stack);
                         }
-                        // Silk touch took the nest whole: `bee_nest_destroyed`.
-                        if silky {
-                            let blocks = shared.world.blocks();
-                            crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: Some("shears"), block: Some((blocks, state)), ..Default::default() });
-                        }
                     }
+                    // A hive broken by a player with silk touch or shears: `bee_nest_destroyed`.
+                    let blocks = shared.world.blocks();
+                    crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), ..Default::default() });
                 }
                 if mode == 0 {
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
