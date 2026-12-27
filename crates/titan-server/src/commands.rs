@@ -758,7 +758,8 @@ fn intern(name: &str) -> &'static str {
 }
 
 /// A line a command answered with, as a player is shown it in chat: gold for a heading, red for
-/// a problem, and with `symbols` each kind of line marked by a sign of its own.
+/// a problem; with `symbols` each kind of line is marked by a sign of its own and takes the
+/// colours of Titan's site.
 pub fn shown(line: &str, symbols: bool) -> String {
     let (heading, problem) = (line.strip_prefix("# "), line.strip_prefix("! "));
     if !symbols {
@@ -768,28 +769,72 @@ pub fn shown(line: &str, symbols: bool) -> String {
             _ => line.to_owned(),
         };
     }
+    // The colours of Titan's site: violet and ice on the dark of space.
+    const VIOLET: &str = "§#9b6bff";
+    const LILAC: &str = "§#c9a3ff";
+    const ICE: &str = "§#6fd6f0";
+    const TEXT: &str = "§#dfe5ee";
+    const MUTED: &str = "§#98a4b5";
+    const DIM: &str = "§#5d6878";
+    const ROSE: &str = "§#f87171";
+    // The game's sixteen colours within a line give way to the nearest of the site's.
+    let themed = |text: &str| {
+        let mut out = String::with_capacity(text.len() + 32);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let code = if c == '§' { chars.peek().copied() } else { None };
+            let colour = match code {
+                Some('b' | '3' | '9') => Some(ICE),
+                Some('7') => Some(MUTED),
+                Some('8' | '0') => Some(DIM),
+                Some('a' | '2') => Some("§#3ecf8e"),
+                Some('c' | '4') => Some(ROSE),
+                Some('e') => Some("§#f5c451"),
+                Some('6') => Some("§#f5a524"),
+                Some('f') => Some("§#ffffff"),
+                Some('d') => Some(LILAC),
+                Some('5' | '1') => Some(VIOLET),
+                _ => None,
+            };
+            match (colour, code) {
+                (Some(colour), _) => {
+                    chars.next();
+                    out.push_str(colour);
+                }
+                // Back to the plain colour of a line, which here is the site's soft white.
+                (None, Some('r')) => {
+                    chars.next();
+                    out.push_str("§r");
+                    out.push_str(TEXT);
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let arrow = format!(" {DIM}\u{00bb} ");
     if let Some(heading) = heading {
-        return format!("§6\u{2726} {heading}");
+        return format!("{VIOLET}\u{2726} {LILAC}{}", themed(heading));
     }
     if let Some(problem) = problem {
-        return format!("§c\u{2716} {problem}");
+        return format!("{ROSE}\u{2716} {}", themed(problem));
     }
     // A line of a list (a command in /help), set in a little.
     if let Some(entry) = line.strip_prefix(' ') {
-        return format!(" §8\u{2022} §r{}", entry.replace(" §8- ", " §8\u{00bb} "));
+        return format!(" {VIOLET}\u{2022} {TEXT}{}", themed(&entry.replace(" §8- ", &arrow)));
     }
     // A topic within a list.
     if let Some(topic) = line.strip_prefix("§e") {
-        return format!("§e\u{25b8} {topic}");
+        return format!("{ICE}\u{25b8} {}", themed(topic));
     }
     // A hint or a footer.
     if let Some(hint) = line.strip_prefix("§8") {
-        return format!("§8\u{27a5} {hint}");
+        return format!("{MUTED}\u{27a5} {}", themed(hint));
     }
     if line.is_empty() {
         return String::new();
     }
-    format!("§7\u{00bb} §r{}", line.replace(" §8- ", " §8\u{00bb} "))
+    format!("{VIOLET}\u{00bb} {TEXT}{}", themed(&line.replace(" §8- ", &arrow)))
 }
 
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
@@ -1546,12 +1591,14 @@ mod tests {
 
     #[test]
     fn answers_are_marked_for_chat() {
-        assert_eq!(shown("# Titan commands", true), "§6\u{2726} Titan commands");
-        assert_eq!(shown("! No such player", true), "§c\u{2716} No such player");
-        assert_eq!(shown(" §b/list §8- §7who is on", true), " §8\u{2022} §r§b/list §8\u{00bb} §7who is on");
-        assert_eq!(shown("§eChat", true), "§e\u{25b8} Chat");
-        assert_eq!(shown("§8More: /help 2", true), "§8\u{27a5} More: /help 2");
-        assert_eq!(shown("Set the time to 1000", true), "§7\u{00bb} §rSet the time to 1000");
+        assert_eq!(shown("# Titan commands §7(page 1)", true), "§#9b6bff\u{2726} §#c9a3ffTitan commands §#98a4b5(page 1)");
+        assert_eq!(shown("! No such player", true), "§#f87171\u{2716} No such player");
+        assert_eq!(shown(" §b/list §8- §7who is on", true), " §#9b6bff\u{2022} §#dfe5ee§#6fd6f0/list §#5d6878\u{00bb} §#98a4b5who is on");
+        assert_eq!(shown("§eChat", true), "§#6fd6f0\u{25b8} Chat");
+        assert_eq!(shown("§8More: /help 2", true), "§#98a4b5\u{27a5} More: /help 2");
+        assert_eq!(shown("Set §aSteve§r's time", true), "§#9b6bff\u{00bb} §#dfe5eeSet §#3ecf8eSteve§r§#dfe5ee's time");
+        // (Every line is one the game's own text reader takes whole.)
+        assert!(titan_protocol::text::styled_runs(&shown("# A §lbold§r one", true)).len() >= 3);
         // Without them, as before: colour alone.
         assert_eq!(shown("# Titan commands", false), "§6Titan commands");
         assert_eq!(shown("! No such player", false), "§cNo such player");

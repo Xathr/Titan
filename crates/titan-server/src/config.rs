@@ -435,9 +435,10 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
-# true = what Titan's own commands answer in chat is marked with symbols: a
-# heading with ✦, a problem with ✖, a line of help with • and so on. false =
-# plain lines. The console is always plain.
+# true = what Titan's own commands answer in chat takes the look of Titan's
+# site: violet and ice blue, with a symbol before each kind of line (✦ a
+# heading, ✖ a problem, • a line of help). false = plain lines in the game's
+# own colours. The console is always plain.
 command_symbols = {command_symbols}
 
 # true = chat is passed on as each player's own game signed it, so other

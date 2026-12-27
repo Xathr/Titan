@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Command answers in the site's colours.** With `command_symbols` on, what Titan's own commands say in chat is coloured as Titan's site is: violet and lilac for headings, ice blue for commands, a soft white for the rest, with the game's sixteen colours inside a line swapped for the nearest of them.
 - **Java plugins complete their own commands.** What a plugin offers for the word being typed is passed on to the player: WorldEdit's block names and their properties after `//set`, LuckPerms' own words after `/lp`.
 - **Symbols in what commands answer.** What Titan's own commands say in chat is marked: ✦ before a heading, ✖ before a problem, • before each line of `/help`, » before the rest. `command_symbols = false` gives plain lines; the console stays plain.
 - **Commands given by a permissions plugin are offered while typing, and a join does not hold the tick.** A player's list of commands is made from what the plugin gives them, and sent again when that changes. Players coming and going are told to Java plugins on a thread of their own, so a plugin reading its database as somebody joins no longer stops the world for it.
