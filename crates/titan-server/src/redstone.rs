@@ -1485,6 +1485,11 @@ pub fn play_note(shared: &Shared, p: Pos) {
 fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     let Some(state) = v.state(p) else { return };
     let name = v.shared.world.blocks().name_of(state);
+    sound(v.shared, &door_sound_name(name, open), p, 1.0, 1.0);
+}
+
+/// The sound a door, trapdoor or gate makes opening or shutting.
+pub fn door_sound_name(name: &str, open: bool) -> String {
     let kind = if name.ends_with("_fence_gate") {
         "fence_gate"
     } else if name.starts_with("iron_") && name.ends_with("_trapdoor") {
@@ -1496,7 +1501,7 @@ fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     } else {
         "wooden_door"
     };
-    sound(v.shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), p, 1.0, 1.0);
+    format!("block.{kind}.{}", if open { "open" } else { "close" })
 }
 
 pub fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {

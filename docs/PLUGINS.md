@@ -459,6 +459,16 @@ says what it asked for, once:
 
     A Java plugin used Player.getInventory, which Titan does not have yet
 
+### How much memory they take
+
+Java itself takes about 35 MB once it is running, before any plugin. Each plugin then adds
+what it keeps: measured here, LuckPerms about 45 MB and WorldEdit about 25 MB, much the same
+as they take on Paper. Titan without Java plugins runs in about 80 MB with a player on.
+
+LuckPerms keeps its messages in every language it has fetched, 35 of them, which is about
+17 MB of that. If English is enough, set `auto-install-translations: false` in
+`plugins/LuckPerms/config.yml` and delete the folder `plugins/LuckPerms/translations/repository`.
+
 ### Plugins tried
 
 | Plugin | How it does |

@@ -77,6 +77,10 @@ const LEAN: &[&str] = &[
     "-Xms8m",
     "-XX:MinHeapFreeRatio=5",
     "-XX:MaxHeapFreeRatio=15",
+    // A small nursery: by default it is a third of the heap, held whether used or not. Measured
+    // with three plugins, this takes 8 MB off and costs nothing in starting.
+    "-XX:NewSize=2m",
+    "-XX:MaxNewSize=6m",
     "-Xss512k",
     "-XX:ReservedCodeCacheSize=48m",
     "-XX:-UsePerfData",
