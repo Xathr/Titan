@@ -2623,6 +2623,8 @@ pub struct Turn {
     pub took: std::time::Duration,
     pub at: (i32, i32, i32),
     pub chunks_made: u32,
+    /// How many were read back from the disk in those turns, and how long that took.
+    pub read_back: (u32, std::time::Duration),
     /// How long the turns of that tick waited for locks other threads held, the longest
     /// such wait and what it was for; and how long they spent searching out paths.
     pub waited: std::time::Duration,
@@ -4462,6 +4464,9 @@ impl Mobs {
         // (Whose turn takes longest is kept, for the warning when a tick runs late.)
         let mut worst_turn = Turn::default();
         let made_before = crate::world::made_on_this_thread();
+        let read_before = crate::world::read_on_this_thread();
+        // Whether the land round a chunk is in memory, asked once a tick for each chunk creatures stand in.
+        let mut settled: std::collections::HashMap<(i32, i32), bool> = std::collections::HashMap::new();
         let _ = (crate::stats::take_waits(), crate::stats::take_searched());
         if ticks % 20 == 0 {
             let started = std::time::Instant::now();
@@ -4517,6 +4522,15 @@ impl Mobs {
                 let took = started.elapsed();
                 if took > worst_turn.took {
                     worst_turn = Turn { whose, took, at, ..worst_turn };
+                }
+            }
+            // A creature takes its turn only where the land round it is in memory, as the game
+            // only moves what is in loaded chunks: looking about would otherwise read chunks back
+            // from the disk in the middle of the tick. It waits the moment that takes.
+            if m.dead == 0 {
+                let chunk = (cell(m.pos.0) >> 4, cell(m.pos.2) >> 4);
+                if !*settled.entry(chunk).or_insert_with(|| shared.world.settled_round(chunk.0, chunk.1)) {
+                    continue;
                 }
             }
             if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && m.dead == 0 {
@@ -5573,6 +5587,8 @@ impl Mobs {
             }
         }
         worst_turn.chunks_made = crate::world::made_on_this_thread() - made_before;
+        let read_now = crate::world::read_on_this_thread();
+        worst_turn.read_back = (read_now.0 - read_before.0, read_now.1.saturating_sub(read_before.1));
         let (waited, longest, which) = crate::stats::take_waits();
         worst_turn.waited = waited;
         worst_turn.longest_wait = (longest, which);

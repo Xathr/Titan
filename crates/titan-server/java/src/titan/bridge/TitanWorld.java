@@ -43,6 +43,9 @@ public final class TitanWorld {
         public World getWorld() { return Host.world.api; }
     }
 
+    public org.bukkit.NamespacedKey getKey() { return org.bukkit.NamespacedKey.minecraft("overworld"); }
+    public net.kyori.adventure.key.Key key() { return getKey(); }
+
     private final org.bukkit.WorldBorder border = Stub.of(org.bukkit.WorldBorder.class, new Border());
     public org.bukkit.WorldBorder getWorldBorder() { return border; }
 
@@ -67,6 +70,14 @@ public final class TitanWorld {
     public org.bukkit.Chunk getChunkAt(int x, int z, boolean generate) { return getChunkAt(x, z); }
     public org.bukkit.Chunk getChunkAt(Location at) { return getChunkAt(at.getBlockX() >> 4, at.getBlockZ() >> 4); }
     public org.bukkit.Chunk getChunkAt(org.bukkit.block.Block block) { return getChunkAt(block.getX() >> 4, block.getZ() >> 4); }
+    // Titan makes a chunk when it is first wanted and has no queue to wait in: one asked for is there at once.
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z) { return java.util.concurrent.CompletableFuture.completedFuture(getChunkAt(x, z)); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z, boolean generate) { return getChunkAtAsync(x, z); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z, boolean generate, boolean urgent) { return getChunkAtAsync(x, z); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(Location at) { return getChunkAtAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(Location at, boolean generate) { return getChunkAtAsync(at); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(int x, int z) { return getChunkAtAsync(x, z); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(Location at) { return getChunkAtAsync(at); }
     public boolean isChunkLoaded(int x, int z) { return true; }
     public boolean isChunkGenerated(int x, int z) { return true; }
     public boolean loadChunk(int x, int z, boolean generate) { return true; }

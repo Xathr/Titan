@@ -53,9 +53,11 @@ public final class Plugins {
         Map<String, PluginLoader> waiting = new LinkedHashMap<>();
         for (File jar : jars) {
             try (JarFile zip = new JarFile(jar)) {
-                ZipEntry entry = zip.getEntry("plugin.yml");
+                // A plugin made for Paper says so in a file of its own; where it has both, the other
+                // one often only leads to a notice that Paper is needed.
+                ZipEntry entry = zip.getEntry("paper-plugin.yml");
                 if (entry == null) {
-                    entry = zip.getEntry("paper-plugin.yml");
+                    entry = zip.getEntry("plugin.yml");
                 }
                 if (entry == null) {
                     Host.backend.log(1, jar.getName() + " is not a Bukkit or Paper plugin (it has no plugin.yml)");
@@ -65,7 +67,26 @@ public final class Plugins {
                 try (InputStream in = zip.getInputStream(entry)) {
                     description = new PluginDescriptionFile(in);
                 }
-                waiting.put(description.getName(), new PluginLoader(jar, description, new File(folder, description.getName())));
+                PluginLoader made = new PluginLoader(jar, description, new File(folder, description.getName()));
+                // A Paper plugin may name a class that lists its libraries and one that runs before it is made.
+                if (entry.getName().equals("paper-plugin.yml")) {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        if (new org.yaml.snakeyaml.Yaml().load(in) instanceof Map<?, ?> all) {
+                            made.librariesBy = all.get("loader") instanceof String s ? s : null;
+                            made.bootstrapBy = all.get("bootstrapper") instanceof String s ? s : null;
+                            // (A Paper plugin names the plugins it goes with here, each with whether it must be there.)
+                            if (all.get("dependencies") instanceof Map<?, ?> kinds && kinds.get("server") instanceof Map<?, ?> others) {
+                                for (Map.Entry<?, ?> other : others.entrySet()) {
+                                    boolean must = other.getValue() instanceof Map<?, ?> how && Boolean.TRUE.equals(how.get("required"));
+                                    (must ? made.needs : made.wishes).add(String.valueOf(other.getKey()));
+                                }
+                            }
+                        }
+                    }
+                }
+                made.needs.addAll(description.getDepend());
+                made.wishes.addAll(description.getSoftDepend());
+                waiting.put(description.getName(), made);
             } catch (Throwable t) {
                 Host.backend.log(2, "Could not read " + jar.getName() + ": " + t);
             }
@@ -76,10 +97,10 @@ public final class Plugins {
             PluginLoader next = null;
             for (PluginLoader l : waiting.values()) {
                 boolean ready = true;
-                for (String need : l.description.getDepend()) {
+                for (String need : l.needs) {
                     ready &= placed.contains(need) || !waiting.containsKey(need);
                 }
-                for (String wish : l.description.getSoftDepend()) {
+                for (String wish : l.wishes) {
                     ready &= !waiting.containsKey(wish);
                 }
                 if (ready) {
@@ -96,15 +117,15 @@ public final class Plugins {
         }
         for (PluginLoader loader : order) {
             String name = loader.description.getName();
-            List<String> missing = new ArrayList<>(loader.description.getDepend());
+            List<String> missing = new ArrayList<>(loader.needs);
             missing.removeIf(byName::containsKey);
             if (!missing.isEmpty()) {
                 Host.backend.log(2, name + " needs " + String.join(", ", missing) + ", which is not here; it is left out");
                 continue;
             }
             try {
-                Class<?> main = Class.forName(loader.description.getMain(), true, loader);
-                JavaPlugin plugin = (JavaPlugin) main.getDeclaredConstructor().newInstance();
+                loader.libraries();
+                JavaPlugin plugin = loader.make();
                 byName.put(name, plugin);
                 // The permissions it names, with who has each to begin with.
                 for (Permission permission : loader.description.getPermissions()) {
@@ -198,6 +219,8 @@ public final class Plugins {
         }
         // Other plugins are told (some set themselves up for the ones they work with as each comes on).
         if (plugin.isEnabled()) {
+            // (And the commands it asked to add the newer way are gathered.)
+            Lifecycle.tell();
             callEvent(new org.bukkit.event.server.PluginEnableEvent(plugin));
         }
     }
@@ -342,6 +365,6 @@ public final class Plugins {
     /** Whether a command of a plugin, and so worth telling the server of. */
     static boolean ours(Command command) {
         // (Not the few the API itself puts in every command map, which Titan has its own of.)
-        return command instanceof PluginCommand || command.getClass().getClassLoader() instanceof PluginLoader;
+        return command instanceof PluginCommand || command instanceof org.bukkit.command.PluginIdentifiableCommand || command.getClass().getClassLoader() instanceof PluginLoader;
     }
 }

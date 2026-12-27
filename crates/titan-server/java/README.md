@@ -18,7 +18,7 @@ libraries listed in `../data/java_libraries.txt` in a folder (Titan fetches them
 `libraries` the first time Java plugins are turned on, so a server folder has them).
 
 ```bash
-javac --release 25 -d build -cp "path/to/libraries/*" src/titan/bridge/*.java
+javac --release 25 -d build -cp "path/to/libraries/*" $(find src -name "*.java")
 ```
 ```bash
 cp -r services/META-INF build/

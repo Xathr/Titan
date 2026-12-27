@@ -19,6 +19,76 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
     final File file;
     final File dataFolder;
     JavaPlugin plugin;
+    /** From a paper-plugin.yml: the class that says which libraries the plugin needs, and the one run before it is made. */
+    String librariesBy;
+    /** The plugins this one needs, and those it would use if they are here: from either kind of description. */
+    final java.util.List<String> needs = new java.util.ArrayList<>();
+    final java.util.List<String> wishes = new java.util.ArrayList<>();
+    String bootstrapBy;
+
+    /** What a plugin is made in: who it is, where it keeps its files, and how it asks to be told of things. */
+    public final class Context {
+        public io.papermc.paper.plugin.configuration.PluginMeta getConfiguration() { return description; }
+        public java.nio.file.Path getDataDirectory() { return dataFolder.toPath(); }
+        public java.nio.file.Path getPluginSource() { return file.toPath(); }
+        public net.kyori.adventure.text.logger.slf4j.ComponentLogger getLogger() { return net.kyori.adventure.text.logger.slf4j.ComponentLogger.logger(description.getName()); }
+        public io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<?> getLifecycleManager() { return Lifecycle.manager(() -> plugin); }
+        public io.papermc.paper.plugin.loader.PluginClasspathBuilder addLibrary(io.papermc.paper.plugin.loader.library.ClassPathLibrary library) {
+            try {
+                library.register(this::add);
+            } catch (Throwable t) {
+                throw new IllegalStateException(description.getName() + "'s libraries could not be fetched: " + t, t);
+            }
+            return builder;
+        }
+
+        public io.papermc.paper.plugin.loader.PluginClasspathBuilder addToPluginClasspath(java.nio.file.Path jar) { add(jar); return builder; }
+        public io.papermc.paper.plugin.bootstrap.PluginProviderContext getContext() { return Stub.of(io.papermc.paper.plugin.bootstrap.PluginProviderContext.class, this); }
+
+        private void add(java.nio.file.Path jar) {
+            try {
+                addURL(jar.toUri().toURL());
+            } catch (java.net.MalformedURLException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        final io.papermc.paper.plugin.loader.PluginClasspathBuilder builder = Stub.of(io.papermc.paper.plugin.loader.PluginClasspathBuilder.class, this);
+    }
+
+    /**
+     * Fetches the libraries the plugin asks the server for (into the libraries folder, as on
+     * Paper): those its plugin.yml lists, and those its own loader names.
+     */
+    void libraries() throws Exception {
+        Context context = new Context();
+        java.util.List<String> listed = description.getLibraries();
+        if (!listed.isEmpty()) {
+            Host.backend.log(0, "Fetching " + listed.size() + " libraries for " + description.getName());
+            io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver resolver = new io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver();
+            resolver.addRepository(new org.eclipse.aether.repository.RemoteRepository.Builder("central", "default", io.papermc.paper.plugin.loader.library.impl.MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR).build());
+            for (String one : listed) {
+                resolver.addDependency(new org.eclipse.aether.graph.Dependency(new org.eclipse.aether.artifact.DefaultArtifact(one), null));
+            }
+            context.addLibrary(resolver);
+        }
+        if (librariesBy != null) {
+            Host.backend.log(0, "Fetching the libraries " + description.getName() + " asks for");
+            Object by = Class.forName(librariesBy, true, this).getDeclaredConstructor().newInstance();
+            ((io.papermc.paper.plugin.loader.PluginLoader) by).classloader(context.builder);
+        }
+    }
+
+    /** Makes the plugin: by its own bootstrapper if it has one, else from its main class. */
+    JavaPlugin make() throws Exception {
+        if (bootstrapBy != null) {
+            Context context = new Context();
+            io.papermc.paper.plugin.bootstrap.PluginBootstrap by = (io.papermc.paper.plugin.bootstrap.PluginBootstrap) Class.forName(bootstrapBy, true, this).getDeclaredConstructor().newInstance();
+            by.bootstrap(Stub.of(io.papermc.paper.plugin.bootstrap.BootstrapContext.class, context));
+            return by.createPlugin(Stub.of(io.papermc.paper.plugin.bootstrap.PluginProviderContext.class, context));
+        }
+        return (JavaPlugin) Class.forName(description.getMain(), true, this).getDeclaredConstructor().newInstance();
+    }
 
     static {
         ClassLoader.registerAsParallelCapable();

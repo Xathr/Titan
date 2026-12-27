@@ -24,7 +24,7 @@ public final class ApiBridge implements InternalAPIBridge {
 
     @Override
     public java.util.function.Predicate<io.papermc.paper.command.brigadier.CommandSourceStack> restricted(java.util.function.Predicate<io.papermc.paper.command.brigadier.CommandSourceStack> a0, boolean a1) {
-        return null;
+        return a0;
     }
 
     @Override
@@ -100,7 +100,7 @@ public final class ApiBridge implements InternalAPIBridge {
     @Override
     @SuppressWarnings("unchecked")
     public io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<org.bukkit.plugin.Plugin> createPluginLifecycleEventManager(org.bukkit.plugin.java.JavaPlugin a0, java.util.function.BooleanSupplier a1) {
-        return Stub.of(io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager.class, new Object());
+        return Lifecycle.manager(() -> a0);
     }
 
     @Override

@@ -346,6 +346,24 @@ fn help_name(usage: &str) -> &str {
     usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default()
 }
 
+/// What the box over a Java plugin's name in `/plugins` says: its version, whether it runs,
+/// what it says of itself, who made it and how many commands it added.
+fn plugin_hover(plugin: &crate::java::About, commands: usize) -> String {
+    let mut lines = vec![format!("§b{} §7{}", plugin.name, plugin.version), if plugin.on { "§aRunning".to_owned() } else { "§cWould not start §7(the log says why)".to_owned() }];
+    if !plugin.description.is_empty() {
+        lines.push(format!("§f{}", plugin.description));
+    }
+    if !plugin.authors.is_empty() {
+        lines.push(format!("§7By: §f{}", plugin.authors));
+    }
+    if !plugin.website.is_empty() {
+        lines.push(format!("§7Site: §f{}", plugin.website));
+    }
+    lines.push(format!("§7A Java plugin · Commands: §f{commands}"));
+    // (The marks that open and close the box are not for the plugin's own words to use.)
+    lines.join("\n").replace("§<", "").replace("§>", "")
+}
+
 /// The commands of one plugin, by its name (whatever the case), a page at a time for a player.
 /// `None` if no plugin of that name has added any.
 fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Option<Vec<String>> {
@@ -557,8 +575,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 return plugin_commands(ctx, plugin, words.next()).unwrap_or_else(|| vec![format!("! No plugin called {plugin} has added commands. /plugins lists the plugins.")]);
             }
             // A section for each kind there are any of: Titan's own first, then Java's (green when on, red when one would not start).
-            let rust: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§a{n}")).collect();
-            let java: Vec<String> = crate::java::list().into_iter().map(|(name, _, on)| format!("{}{name}", if on { "§a" } else { "§c" })).collect();
+            // Each name tells more of the plugin in a box when the pointer rests on it.
+            let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+            let adds = |name: &str| all.iter().filter(|c| c.owner == name).count();
+            let rust: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§<§b{n}\n§7A Titan plugin (.wasm)\n§7Commands: §f{}§>§a{n}§<§>", adds(&n))).collect();
+            let java: Vec<String> = crate::java::details().into_iter().map(|p| format!("§<{}§>{}{}§<§>", plugin_hover(&p, adds(&p.name)), if p.on { "§a" } else { "§c" }, p.name)).collect();
             if rust.is_empty() && java.is_empty() {
                 return vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()];
             }

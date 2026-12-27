@@ -124,11 +124,13 @@ pub struct Run {
     pub underlined: bool,
     pub strikethrough: bool,
     pub obfuscated: bool,
+    /// Text shown in a box when the pointer rests on the run (itself with `§` codes).
+    pub hover: Option<String>,
 }
 
 impl Run {
     fn is_plain(&self) -> bool {
-        self.colour.is_none() && !(self.bold || self.italic || self.underlined || self.strikethrough || self.obfuscated)
+        self.colour.is_none() && self.hover.is_none() && !(self.bold || self.italic || self.underlined || self.strikethrough || self.obfuscated)
     }
 }
 
@@ -150,7 +152,8 @@ pub fn ampersand(text: &str) -> String {
 /// Splits text with `§` codes into runs of one style each: `§0`-`§f` and
 /// `§#rrggbb` set the colour (and, as in the game, clear bold and the rest),
 /// `§l` `§o` `§n` `§m` `§k` are bold, italic, underlined, struck through and
-/// obfuscated, and `§r` goes back to plain.
+/// obfuscated, and `§r` goes back to plain. `§<words§>` has `words` shown in a box when the
+/// pointer rests on what follows, until an empty `§<§>`.
 pub fn styled_runs(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut style = Run::default();
@@ -170,9 +173,17 @@ pub fn styled_runs(text: &str) -> Vec<Run> {
         let Some(&code) = chars.get(i + 1) else { break };
         flush(&mut style, &mut runs);
         i += 2;
+        if code == '<' {
+            // (Up to the `§>` that closes it; left open, it takes the rest.)
+            let end = (i..chars.len().saturating_sub(1)).find(|&j| chars[j] == '§' && chars[j + 1] == '>').unwrap_or(chars.len());
+            let words: String = chars[i..end].iter().collect();
+            style.hover = (!words.is_empty()).then_some(words);
+            i = (end + 2).min(chars.len());
+            continue;
+        }
         if code == '#' && chars.get(i..i + 6).is_some_and(|hex| hex.iter().all(char::is_ascii_hexdigit)) {
             let hex: String = chars[i..i + 6].iter().collect();
-            style = Run { colour: Some(format!("#{}", hex.to_ascii_lowercase())), ..Run::default() };
+            style = Run { colour: Some(format!("#{}", hex.to_ascii_lowercase())), hover: style.hover.take(), ..Run::default() };
             i += 6;
             continue;
         }
@@ -182,10 +193,10 @@ pub fn styled_runs(text: &str) -> Vec<Run> {
             'n' => style.underlined = true,
             'm' => style.strikethrough = true,
             'k' => style.obfuscated = true,
-            'r' => style = Run::default(),
+            'r' => style = Run { hover: style.hover.take(), ..Run::default() },
             other => {
                 if let Some(name) = legacy_colour(other) {
-                    style = Run { colour: Some(name.to_owned()), ..Run::default() };
+                    style = Run { colour: Some(name.to_owned()), hover: style.hover.take(), ..Run::default() };
                 }
             }
         }
@@ -253,6 +264,20 @@ pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
                 out.write_bytes(name.as_bytes());
                 out.write_u8(1);
             }
+        }
+        // What is shown when the pointer rests on it: a text of its own, written the same way.
+        if let Some(hover) = &run.hover {
+            out.write_u8(TAG_COMPOUND);
+            out.write_u16(11);
+            out.write_bytes(b"hover_event");
+            write_string(out, "action", "show_text");
+            let mut shown = Vec::new();
+            write_styled_nbt(&mut shown, hover);
+            out.write_u8(shown[0]);
+            out.write_u16(5);
+            out.write_bytes(b"value");
+            out.write_bytes(&shown[1..]);
+            out.write_u8(TAG_END);
         }
         out.write_u8(TAG_END);
     }
@@ -346,6 +371,23 @@ mod tests {
         );
         assert_eq!(colour_runs("no codes"), vec![("no codes".to_owned(), None)]);
         assert_eq!(colour_runs("§aab§l§cde§"), vec![("ab".to_owned(), Some("green")), ("de".to_owned(), Some("red"))]);
+    }
+
+    #[test]
+    fn words_shown_when_the_pointer_rests() {
+        let runs = styled_runs("Plugins: §<§bWorldEdit\n§7Running§>§aWorldEdit§<§>, §cOther");
+        assert_eq!(runs.len(), 4);
+        assert_eq!((runs[0].text.as_str(), &runs[0].hover), ("Plugins: ", &None));
+        // The box stays over what follows whatever its colour, until it is closed.
+        assert_eq!((runs[1].text.as_str(), runs[1].colour.as_deref(), runs[1].hover.as_deref()), ("WorldEdit", Some("green"), Some("§bWorldEdit\n§7Running")));
+        assert!(runs[2].hover.is_none() && runs[3].hover.is_none());
+        // The console is shown the words alone.
+        assert_eq!(strip_codes("§<a box§>§aName§<§> rest"), "Name rest");
+        // Written out, the box is a text of its own under the name the game knows.
+        let mut out = Vec::new();
+        write_styled_nbt(&mut out, "§<§bBox§>§aName");
+        let has = |needle: &[u8]| out.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"hover_event") && has(b"show_text") && has(b"value") && has(b"Box"));
     }
 
     #[test]

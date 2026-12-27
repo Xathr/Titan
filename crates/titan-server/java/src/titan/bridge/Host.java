@@ -200,7 +200,12 @@ public final class Host {
         Plugin[] all = plugins.getPlugins();
         String[] out = new String[all.length];
         for (int i = 0; i < all.length; i++) {
-            out[i] = all[i].getName() + " " + all[i].getDescription().getVersion() + " " + all[i].isEnabled();
+            org.bukkit.plugin.PluginDescriptionFile about = all[i].getDescription();
+            // (And after tabs: what it says of itself, who made it, and where it is from.)
+            out[i] = all[i].getName() + " " + about.getVersion() + " " + all[i].isEnabled()
+                + "\t" + (about.getDescription() == null ? "" : about.getDescription().replace('\t', ' ').replace('\n', ' '))
+                + "\t" + String.join(", ", about.getAuthors())
+                + "\t" + (about.getWebsite() == null ? "" : about.getWebsite());
         }
         return out;
     }

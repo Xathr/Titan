@@ -516,16 +516,30 @@ pub fn told(name: &str, what: &str) {
 }
 
 /// The plugins there are: each one's name, version and whether it is on.
-pub fn list() -> Vec<(String, String, bool)> {
+/// A Java plugin as `/plugins` tells of it.
+#[derive(Debug, Clone, Default)]
+pub struct About {
+    pub name: String,
+    pub version: String,
+    pub on: bool,
+    pub description: String,
+    pub authors: String,
+    pub website: String,
+}
+
+/// The Java plugins, with what each says of itself.
+pub fn details() -> Vec<About> {
     with(|env, host| {
         let all = JObjectArray::from(env.call_static_method(host, "list", "()[Ljava/lang/String;", &[])?.l()?);
         let mut out = Vec::new();
         for i in 0..env.get_array_length(&all)? {
             let one = JString::from(env.get_object_array_element(&all, i)?);
             let line = String::from(env.get_string(&one)?);
-            let mut parts = line.rsplitn(3, ' ');
+            let mut fields = line.split('\t');
+            let mut parts = fields.next().unwrap_or("").rsplitn(3, ' ');
             let (on, version, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            out.push((name.to_owned(), version.to_owned(), on == "true"));
+            let mut next = || fields.next().unwrap_or("").to_owned();
+            out.push(About { name: name.to_owned(), version: version.to_owned(), on: on == "true", description: next(), authors: next(), website: next() });
         }
         Ok(out)
     })
@@ -815,7 +829,7 @@ mod tests {
     fn nothing_is_asked_of_java_while_it_is_off() {
         assert!(!running());
         assert_eq!(chat("Nobody", "hello"), Some("hello".to_owned()));
-        assert!(!command("Nobody", "hello") && list().is_empty());
+        assert!(!command("Nobody", "hello") && details().is_empty());
         tick();
         stop();
     }

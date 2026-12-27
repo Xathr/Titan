@@ -70,4 +70,4 @@ jobs:
             echo "$hash  libraries/$(basename "$path")" | sha256sum -c -
           done < crates/titan-server/data/java_libraries.txt
       - name: Compile the bridge
-        run: javac --release 25 -Werror -Xlint:-removal -Xlint:-deprecation -d build -cp "libraries/*" crates/titan-server/java/src/titan/bridge/*.java
+        run: javac --release 25 -Werror -Xlint:-removal -Xlint:-deprecation -d build -cp "libraries/*" $(find crates/titan-server/java/src -name "*.java")

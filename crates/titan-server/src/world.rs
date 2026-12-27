@@ -292,6 +292,18 @@ thread_local! {
     static MADE_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// How many chunks this thread has read back from the disk to answer a question about a
+    /// block, and how long that took in all (nanoseconds).
+    static READ_HERE: std::cell::Cell<(u32, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// How many chunks the calling thread has read back from the disk so far, and how long it
+/// spent at it (the tick says so when it runs late).
+pub fn read_on_this_thread() -> (u32, std::time::Duration) {
+    READ_HERE.with(|n| (n.get().0, std::time::Duration::from_nanos(n.get().1)))
+}
+
 /// How many chunks the calling thread has made so far (the tick says so when it runs late:
 /// making one takes about as long as a whole tick).
 pub fn made_on_this_thread() -> u32 {
@@ -605,6 +617,8 @@ pub struct World {
     cache: Mutex<GenCache>,
     /// Whether land is being read back from disk for those near it.
     fetching: std::sync::atomic::AtomicBool,
+    /// Chunks creatures stand by that are not in memory: read back with the land near players.
+    wanted: Mutex<Vec<(i32, i32)>>,
     chunks: RwLock<ChunkMap>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -714,6 +728,7 @@ impl World {
             flat_sections,
             cache: Mutex::default(),
             fetching: Default::default(),
+            wanted: Default::default(),
             chunks: RwLock::default(),
             storage: None,
             gen_store: None,
@@ -975,7 +990,10 @@ impl World {
         if let Some(found) = crate::stats::locked("the chunk cache", &self.cache).section(key) {
             return Some(found);
         }
-        let kept = Arc::new(self.gen_store.as_ref()?.get(key, self.blocks.state_count)?);
+        let started = std::time::Instant::now();
+        let kept = self.gen_store.as_ref()?.get(key, self.blocks.state_count);
+        READ_HERE.with(|n| n.set((n.get().0 + 1, n.get().1 + started.elapsed().as_nanos() as u64)));
+        let kept = Arc::new(kept?);
         if keep {
             crate::stats::locked("the chunk cache", &self.cache).put_section(key, kept.clone());
         }
@@ -993,9 +1011,11 @@ impl World {
             .map(|p| ((p.0.floor() as i32) >> 4, (p.2.floor() as i32) >> 4))
             .flat_map(|(x, z)| (-KEEP_NEAR..=KEEP_NEAR).flat_map(move |dx| (-KEEP_NEAR..=KEEP_NEAR).map(move |dz| (x + dx, z + dz))))
             .collect();
+        let wanted = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
         let mut missing: Vec<(i32, i32)> = {
             let mut cache = crate::stats::locked("the chunk cache", &self.cache);
-            let missing = near.iter().filter(|k| !cache.sections.contains_key(k)).copied().collect();
+            // (And what creatures further off are waiting for.)
+            let missing = near.iter().chain(&wanted).filter(|k| !cache.sections.contains_key(k)).copied().collect();
             cache.near = near;
             missing
         };
@@ -1055,6 +1075,25 @@ impl World {
             out.retain(|k| edited.contains_key(k) || cache.sections.contains_key(k));
         }
         out
+    }
+
+    /// Whether a chunk and the eight round it are in memory, so that whatever stands in it can
+    /// look about without anything being read from the disk or made. What is missing is asked
+    /// for, to be read back away from the tick.
+    pub fn settled_round(&self, cx: i32, cz: i32) -> bool {
+        if !self.generator.kind().is_generated() || self.flat_sections.is_some() {
+            return true;
+        }
+        let keys: Vec<(i32, i32)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (cx + dx, cz + dz))).collect();
+        let here = self.residents(&keys);
+        if here.len() == keys.len() {
+            return true;
+        }
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.len() < 512 {
+            wanted.extend(keys.into_iter().filter(|k| !here.contains(k)));
+        }
+        false
     }
 
     /// Whether a chunk's blocks are in memory (edited, or recently made), so
