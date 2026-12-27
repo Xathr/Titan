@@ -373,12 +373,57 @@ and exported functions works; the module must not need WASI. Some notes:
 
 ## What about Bukkit, Spigot or Paper plugins?
 
-Those are Java programs written against the Bukkit API: thousands of Java
-classes describing worlds, entities, inventories and events exactly as the
-Java server holds them. Running them would mean starting a Java virtual
-machine inside Titan (hundreds of megabytes of memory where Titan uses a few)
-and re-creating that whole API on top of Titan's own world. That is a second
-server's worth of work and would give up what makes Titan light, so Titan
-does not run them. WebAssembly plugins do the common jobs (commands, chat,
-welcome messages, protection, building) in a few kilobytes, and any language
-can make them.
+Titan can run some of them: see [Java plugins](#java-plugins) below. They are Java
+programs written against the Bukkit API (thousands of Java classes describing worlds,
+entities, inventories and events as the Java server holds them), so running them means
+loading a Java runtime into Titan and standing in for that API. Titan does that only
+when asked, and so far for a small part of the API. Where a WebAssembly plugin can do
+the job (commands, chat, welcome messages, protection, building), it does it in a few
+kilobytes and without Java, and any language can make one.
+
+## Java plugins
+
+Titan can also run plugins made for Paper, Spigot and Bukkit: the `.jar` files those
+servers use. This is new and far from complete; read "What works" before counting on it.
+
+To turn it on:
+
+1. Install Java 25 or newer on the computer the server runs on.
+2. Set `java_plugins = true` in `titan.toml`.
+3. Put the plugins' `.jar` files in the `plugins` folder, beside Titan's own `.wasm` ones.
+4. Start the server. The first time, it fetches what the plugins are written against
+   (the Paper API, about 35 MB) into a `libraries` folder.
+
+`/plugins` lists them after Titan's own: green for running, red for one that would not
+start, and the log says why. If Titan finds the wrong Java, or none, name the right one
+with `java_home`.
+
+Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`
+off, or no `.jar` files, Titan never loads it. When it does run, it takes memory of its
+own (up to `java_memory_mb`), so a server with Java plugins is not the small server one
+without them is.
+
+### What works
+
+- Plugins load in the order their `plugin.yml` asks for (`depend`, `softdepend`), with
+  their own data folder and `config.yml`.
+- Commands from `plugin.yml`, with their aliases, for players and the console, and tab
+  completion of them.
+- Events: a player joining, leaving, speaking (which a plugin may change or stop) and
+  typing a command (likewise).
+- The scheduler: tasks now, later and repeating, on the tick or on another thread.
+- Players: their name and id, messages, kicking, where they are, teleporting, whether
+  they are an operator, running a command as them.
+- The console as a sender, the server's settings, broadcasting, and services plugins
+  offer each other.
+
+### What does not, yet
+
+Everything else: blocks and worlds, inventories and items, entities, most events,
+permissions beyond "operators may do everything", scoreboards, and anything that reaches
+into the game's own code (often called NMS), which Titan does not have at all. A plugin
+that asks for one of these is given nothing back, and the log says what it asked for, once:
+
+    A Java plugin used Player.getInventory, which Titan does not have yet
+
+Those lines are the list of what to add next, so they are worth sending in with a report.

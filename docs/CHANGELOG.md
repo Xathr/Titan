@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins, a first step.** With `java_plugins = true` and Java 25 or newer installed, plugins made for Paper, Spigot and Bukkit (`.jar` files in `plugins`) are run, by a Java runtime loaded into the server itself only when there is one to run. So far: loading with dependencies and `config.yml`, commands and their completion, joining, leaving, chat and command events, the scheduler, and the basics of players (messages, kicking, position, teleporting). Blocks, inventories, entities and the rest are still to come, and the log names each thing a plugin asked for that is not there yet. See `docs/PLUGINS.md`.
 - **No more stalls on Windows after exploring.** A few seconds after new land stopped being made, the server tidied its memory in a way that, on Windows, kept every other thread waiting and had the next tick fetch all its memory back: a tick of fifty milliseconds or more, blamed on whichever creature was having its turn. With players in the world Windows is now left alone; the memory goes back when the server empties.
 - **Slow tick warnings tell waiting from working.** They add how long the creatures waited for locks other threads held (and the longest wait, with what it was for) and how long they spent finding paths.
 - **Opened screens are read back by the game too.** The test player now opens some forty-five kinds of block (chests, furnaces, anvils, signs and more) and trades with villagers, and every packet of that goes through the game's own reading code.

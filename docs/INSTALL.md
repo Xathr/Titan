@@ -138,6 +138,9 @@ they're added to your file without touching what you've set.
 | `hardcore` | `false` | A player who dies only watches from then on. |
 | `simulation_distance` | `10` | Chunks round each player where crops grow and creatures spawn. |
 | `tab_header`, `tab_footer` | none | Lines above and below the player list. |
+| `java_plugins` | `false` | Run plugins made for Paper, Spigot or Bukkit (`.jar` files in `plugins`). Needs Java 25 or newer; see [PLUGINS.md](PLUGINS.md#java-plugins). |
+| `java_home` | `""` | Where that Java is, if not the one a terminal runs. |
+| `java_memory_mb` | `512` | The most memory Java may take for the plugins. |
 | `bonus_chest` | `false` | A new world starts with a chest of tools and food by the spawn. |
 | `bungeecord` | `false` | Behind BungeeCord or Waterfall (old-style forwarding). Close the port to everything but the proxy. |
 | `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |

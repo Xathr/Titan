@@ -1,0 +1,149 @@
+package titan.bridge;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
+import java.util.logging.Logger;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Server;
+import org.bukkit.World;
+import org.bukkit.command.CommandMap;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.ServicesManager;
+import org.bukkit.plugin.SimpleServicesManager;
+import org.bukkit.plugin.messaging.Messenger;
+import org.bukkit.plugin.messaging.StandardMessenger;
+import org.bukkit.scheduler.BukkitScheduler;
+
+/** The server, as plugins see it. */
+public final class TitanServer {
+    final Server api = Stub.of(Server.class, this);
+    private final ServicesManager services = new SimpleServicesManager();
+    private final Messenger messenger = new StandardMessenger();
+    private final Logger logger = Logger.getLogger("Titan");
+    private final Thread main = Thread.currentThread();
+
+    public String getName() { return "Titan"; }
+    public String getVersion() { return Host.backend.setting("version") + " (MC: " + getMinecraftVersion() + ")"; }
+    public String getBukkitVersion() { return getMinecraftVersion() + "-R0.1-SNAPSHOT"; }
+    public String getMinecraftVersion() { return Host.backend.setting("minecraft"); }
+    public Logger getLogger() { return logger; }
+    public PluginManager getPluginManager() { return Host.plugins.api; }
+    public BukkitScheduler getScheduler() { return Host.scheduler.api; }
+    public ServicesManager getServicesManager() { return services; }
+    public Messenger getMessenger() { return messenger; }
+    public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
+    public CommandMap getCommandMap() { return Host.commands; }
+    public File getWorldContainer() { return new File("."); }
+    public File getPluginsFolder() { return Host.folder; }
+    public File getUpdateFolderFile() { return new File(Host.folder, "update"); }
+    public String getUpdateFolder() { return "update"; }
+    public boolean isPrimaryThread() { return Host.onMain(); }
+    public boolean isStopping() { return Host.stopping; }
+    public int getCurrentTick() { return Host.ticks; }
+    public double[] getTPS() { return new double[] {20, 20, 20}; }
+
+    public String getMotd() { return Host.backend.setting("motd"); }
+    public Component motd() { return Component.text(getMotd()); }
+    public int getMaxPlayers() { return number("max_players"); }
+    public int getPort() { return number("port"); }
+    public String getIp() { return ""; }
+    public boolean getOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
+    public int getViewDistance() { return number("view_distance"); }
+    public int getSimulationDistance() { return number("simulation_distance"); }
+
+    private static int number(String setting) {
+        try {
+            return Integer.parseInt(Host.backend.setting(setting));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    public Collection<? extends Player> getOnlinePlayers() {
+        List<Player> out = new ArrayList<>();
+        Host.players.values().forEach(p -> out.add(p.api));
+        return out;
+    }
+
+    public Player getPlayer(String name) {
+        Player exact = getPlayerExact(name);
+        if (exact != null) {
+            return exact;
+        }
+        String low = name.toLowerCase(java.util.Locale.ROOT);
+        for (TitanPlayer p : Host.players.values()) {
+            if (p.name.toLowerCase(java.util.Locale.ROOT).startsWith(low)) {
+                return p.api;
+            }
+        }
+        return null;
+    }
+
+    public Player getPlayerExact(String name) {
+        for (TitanPlayer p : Host.players.values()) {
+            if (p.name.equalsIgnoreCase(name)) {
+                return p.api;
+            }
+        }
+        return null;
+    }
+
+    public Player getPlayer(UUID id) {
+        TitanPlayer p = Host.players.get(id);
+        return p == null ? null : p.api;
+    }
+
+    public List<Player> matchPlayer(String name) {
+        Player p = getPlayer(name);
+        return p == null ? List.of() : List.of(p);
+    }
+
+    public List<World> getWorlds() { return List.of(Host.world.api); }
+    public World getWorld(String name) { return "world".equalsIgnoreCase(name) ? Host.world.api : null; }
+    public World getWorld(UUID id) { return Host.world.getUID().equals(id) ? Host.world.api : null; }
+
+    public int broadcastMessage(String text) {
+        Host.backend.broadcast(text == null ? "" : text);
+        return Host.players.size();
+    }
+
+    public int broadcast(Component text) { return broadcastMessage(TitanPlayer.plain(text)); }
+    public int broadcast(String text, String permission) { return broadcastMessage(text); }
+    public int broadcast(Component text, String permission) { return broadcast(text); }
+    public void sendMessage(Component text) { broadcast(text); }
+
+    public boolean dispatchCommand(CommandSender sender, String line) {
+        if (Host.commands.dispatch(sender, line)) {
+            return true;
+        }
+        // Not a plugin's: the server's own.
+        if (sender instanceof Player player) {
+            Host.backend.commandAs(player.getName(), line);
+        } else {
+            Host.backend.command(line);
+        }
+        return true;
+    }
+
+    public PluginCommand getPluginCommand(String name) {
+        return Host.commands.getCommand(name) instanceof PluginCommand command ? command : null;
+    }
+
+    public void shutdown() { Host.backend.command("stop"); }
+    public void savePlayers() { Host.backend.command("save-all"); }
+    public void reload() { }
+    public void reloadData() { }
+    public boolean hasWhitelist() { return false; }
+    public boolean isHardcore() { return "true".equals(Host.backend.setting("hardcore")); }
+    public boolean getAllowFlight() { return "true".equals(Host.backend.setting("allow_flight")); }
+    public boolean getAllowNether() { return true; }
+    public boolean getAllowEnd() { return true; }
+    @Override public String toString() { return "TitanServer"; }
+}

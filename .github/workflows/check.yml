@@ -51,3 +51,23 @@ jobs:
           restore-keys: check-${{ runner.os }}-
       - name: Check that the server and the proxy build
         run: cargo check -p titan-server -p titan-proxy
+
+  bridge:
+    name: Build the Java bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      # What the bridge is written against, as Titan itself fetches it.
+      - name: Fetch the libraries
+        run: |
+          mkdir -p libraries
+          while read -r hash size path; do
+            curl -fsSL -o "libraries/$(basename "$path")" "https://repo.papermc.io/repository/maven-public/$path"
+            echo "$hash  libraries/$(basename "$path")" | sha256sum -c -
+          done < crates/titan-server/data/java_libraries.txt
+      - name: Compile the bridge
+        run: javac --release 25 -Werror -Xlint:-removal -Xlint:-deprecation -d build -cp "libraries/*" crates/titan-server/java/src/titan/bridge/*.java

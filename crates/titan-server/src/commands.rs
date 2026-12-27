@@ -524,11 +524,13 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Vec::new()
         }
         "plugins" | "pl" => {
-            let names = ctx.server.map(|s| s.plugins.names()).unwrap_or_default();
+            let mut names: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§a{n}")).collect();
+            // Java plugins after Titan's own: green when on, red when one would not start.
+            names.extend(crate::java::list().into_iter().map(|(name, _, on)| format!("{}{name}", if on { "§a" } else { "§c" })));
             if names.is_empty() {
-                vec!["Plugins (0): §7none loaded. WebAssembly plugins (.wasm) go in the plugins folder.".to_owned()]
+                vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()]
             } else {
-                vec![format!("Plugins ({}): §a{}", names.len(), names.join("§r, §a"))]
+                vec![format!("Plugins ({}): {}", names.len(), names.join("§r, "))]
             }
         }
         "stop" => match ctx.server {

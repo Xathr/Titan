@@ -1,0 +1,485 @@
+//! Java plugins: plugins made for Paper, Spigot or Bukkit (`.jar` files in the `plugins`
+//! folder), run by a Java runtime loaded into the server itself.
+//!
+//! It is off unless `java_plugins = true`, and even then Java is only loaded when there is
+//! a `.jar` to run: a server without Java plugins never touches it. The Java side (the
+//! bridge, `java/src`) stands in for the game's server as plugins know it and is carried
+//! inside this program; what the plugins are written against (the Paper API and what it
+//! needs) is fetched once into `libraries`. Titan calls the bridge when something happens
+//! (a tick, a player joining, a command typed), and the bridge calls back through the
+//! functions at the foot of this file.
+//!
+//! This is a start and not all of the game's API: a plugin that asks for something Titan
+//! does not have yet is told nothing (and the log says what it asked for, once).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
+use jni::sys::{jboolean, jdouble, jdoubleArray, jfloat, jint, jobjectArray};
+use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM, NativeMethod};
+use uuid::Uuid;
+
+use crate::plugins::Action;
+use crate::state::Shared;
+
+/// The bridge, built from `java/src` (see `java/README.md`).
+const BRIDGE: &[u8] = include_bytes!("../java/titan-bridge.jar");
+/// What the plugins are written against: each file's SHA-256, its size, and where it is in a Maven repository.
+const LIBRARIES: &str = include_str!("../data/java_libraries.txt");
+/// Where those are fetched from (it carries Maven Central's files as well as Paper's own).
+const REPOSITORY: &str = "https://repo.papermc.io/repository/maven-public/";
+/// The oldest Java the game's API runs on.
+const JAVA_NEEDED: u32 = 25;
+
+struct Java {
+    vm: JavaVM,
+    host: GlobalRef,
+}
+
+static JAVA: OnceLock<Java> = OnceLock::new();
+static SHARED: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+/// The commands Java plugins have added: each one's name and what it is for.
+static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// Who is in the world as the bridge knows them (a player who has left is still told of by name).
+static KNOWN: Mutex<Option<HashMap<String, Uuid>>> = Mutex::new(None);
+
+fn shared() -> Option<Arc<Shared>> {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+}
+
+/// Whether Java plugins are running.
+pub fn running() -> bool {
+    JAVA.get().is_some()
+}
+
+/// The commands Java plugins have added.
+pub fn commands() -> Vec<(String, String)> {
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Starts Java and the plugins in `dir`, if the settings ask for them and there are any.
+pub fn start(shared: &Arc<Shared>, dir: &Path) {
+    if !shared.config.java_plugins || running() {
+        return;
+    }
+    let jars = std::fs::read_dir(dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "jar")).count()).unwrap_or(0);
+    if jars == 0 {
+        tracing::info!("java_plugins is on, but there are no .jar files in {}: Java is not started", dir.display());
+        return;
+    }
+    *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(shared);
+    match launch(shared, dir) {
+        Ok(java) => {
+            let _ = JAVA.set(java);
+            let count = with(|env, host| env.call_static_method(host, "count", "()I", &[])?.i()).unwrap_or(0);
+            tracing::info!("Java plugins: {count} running");
+        }
+        Err(why) => tracing::error!("Java plugins could not be started: {why}"),
+    }
+}
+
+fn launch(shared: &Arc<Shared>, dir: &Path) -> Result<Java, String> {
+    let home = java_home(&shared.config.java_home)?;
+    let library = [("bin/server/jvm.dll"), ("lib/server/libjvm.so"), ("lib/server/libjvm.dylib")]
+        .iter()
+        .map(|rel| home.join(rel))
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("{} holds no Java runtime (no jvm.dll or libjvm)", home.display()))?;
+    let jars = libraries(Path::new("libraries"))?;
+    let path = jars.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(if cfg!(windows) { ";" } else { ":" });
+    let args = InitArgsBuilder::new()
+        .version(JNIVersion::V8)
+        .option(format!("-Djava.class.path={path}"))
+        // Titan answers Ctrl+C itself; Java is to leave the signals alone.
+        .option("-Xrs")
+        .option("-XX:+UseSerialGC")
+        .option(format!("-Xmx{}m", shared.config.java_memory_mb.max(64)))
+        .option("-Djava.awt.headless=true")
+        .option("-Dfile.encoding=UTF-8")
+        .option("--enable-native-access=ALL-UNNAMED")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let vm = JavaVM::with_libjvm(args, || Ok(library.clone())).map_err(|e| format!("{} would not start: {e}", library.display()))?;
+    let host = {
+        let mut env = vm.attach_current_thread_as_daemon().map_err(|e| e.to_string())?;
+        let told = |env: &mut JNIEnv<'_>, what: jni::errors::Error| {
+            let why = describe(env);
+            if why.is_empty() { what.to_string() } else { why }
+        };
+        let native = match env.find_class("titan/bridge/Native") {
+            Ok(class) => class,
+            Err(e) => return Err(told(&mut env, e)),
+        };
+        if let Err(e) = env.register_native_methods(&native, &natives()) {
+            return Err(told(&mut env, e));
+        }
+        let host = match env.find_class("titan/bridge/Host") {
+            Ok(class) => class,
+            Err(e) => return Err(told(&mut env, e)),
+        };
+        let folder = env.new_string(dir.to_string_lossy()).map_err(|e| e.to_string())?;
+        if let Err(e) = env.call_static_method(&host, "start", "(Ljava/lang/String;)V", &[JValue::Object(&folder)]) {
+            return Err(told(&mut env, e));
+        }
+        env.new_global_ref(&host).map_err(|e| e.to_string())?
+    };
+    Ok(Java { vm, host })
+}
+
+/// The Java to use: the one the settings name, else `JAVA_HOME`, else the `java` that a
+/// terminal would run. It has to be new enough for the game's API.
+fn java_home(named: &str) -> Result<PathBuf, String> {
+    let program = |home: &Path| home.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" });
+    let from = if !named.is_empty() {
+        Some(PathBuf::from(named))
+    } else {
+        std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| program(h).exists())
+    };
+    let asked = from.as_deref().map_or_else(|| PathBuf::from("java"), program);
+    let out = std::process::Command::new(&asked)
+        .args(["-XshowSettings:properties", "-version"])
+        .output()
+        .map_err(|_| format!("no Java was found (looked for {}). Install Java {JAVA_NEEDED} or newer, or set java_home in titan.toml", asked.display()))?;
+    let text = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    let property = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.trim().strip_prefix('=').map(|v| v.trim().to_owned()));
+    let home = property("java.home").ok_or("Java did not say where it is installed")?;
+    let version: u32 = property("java.specification.version").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if version < JAVA_NEEDED {
+        return Err(format!("the Java at {home} is version {version}, and plugins for this version of the game need Java {JAVA_NEEDED} or newer. Install it, or set java_home in titan.toml to one that is"));
+    }
+    Ok(PathBuf::from(home))
+}
+
+/// The files Java is started with, in `dir`: the bridge (written afresh, since it goes with
+/// this build of Titan) and the libraries, fetched the first time and checked every time.
+fn libraries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    use sha2::Digest;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let bridge = dir.join("titan-bridge.jar");
+    if std::fs::read(&bridge).ok().as_deref() != Some(BRIDGE) {
+        std::fs::write(&bridge, BRIDGE).map_err(|e| format!("{}: {e}", bridge.display()))?;
+    }
+    let mut all = vec![bridge];
+    let mut fetched = 0;
+    for line in LIBRARIES.lines() {
+        let mut parts = line.split(' ');
+        let (Some(hash), Some(_size), Some(rel)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let file = dir.join(rel.rsplit('/').next().unwrap_or(rel));
+        let right = |bytes: &[u8]| sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == hash;
+        if !std::fs::read(&file).is_ok_and(|bytes| right(&bytes)) {
+            if fetched == 0 {
+                tracing::info!("Fetching what Java plugins are written against into {} (once, about 35 MB)", dir.display());
+            }
+            let bytes = fetch(&format!("{REPOSITORY}{rel}"))?;
+            if !right(&bytes) {
+                return Err(format!("{rel} did not arrive as it should (its checksum is wrong)"));
+            }
+            std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            fetched += 1;
+        }
+        all.push(file);
+    }
+    Ok(all)
+}
+
+#[cfg(feature = "online")]
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(120)).build();
+    let mut bytes = Vec::new();
+    agent.get(url).call().map_err(|e| format!("{url}: {e}"))?.into_reader().take(64 << 20).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
+    Ok(bytes)
+}
+
+#[cfg(not(feature = "online"))]
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    Err(format!("this build of Titan cannot fetch files; put {url} in the libraries folder by hand"))
+}
+
+/// What Java has to say about what just went wrong, with the exception put away.
+fn describe(env: &mut JNIEnv<'_>) -> String {
+    if !env.exception_check().unwrap_or(false) {
+        return String::new();
+    }
+    let Ok(thrown) = env.exception_occurred() else { return String::new() };
+    let _ = env.exception_clear();
+    let text = env.call_method(&thrown, "toString", "()Ljava/lang/String;", &[]).and_then(|v| v.l());
+    match text {
+        Ok(text) => env.get_string(&JString::from(text)).map(String::from).unwrap_or_default(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            "an exception".to_owned()
+        }
+    }
+}
+
+/// Calls into the bridge, from whichever thread this is. `None` if Java is not running or
+/// the call failed (which is logged).
+fn with<R>(call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<R>) -> Option<R> {
+    let java = JAVA.get()?;
+    let mut env = java.vm.attach_current_thread_as_daemon().ok()?;
+    let host: &JClass<'_> = java.host.as_obj().into();
+    // (What a call makes is let go of when it is done, not kept for as long as the thread lives.)
+    let made = env.with_local_frame(32, |env| -> jni::errors::Result<Result<R, (jni::errors::Error, String)>> { Ok(call(env, host).map_err(|e| (e, describe(env)))) });
+    match made {
+        Ok(Ok(value)) => Some(value),
+        Err(e) => {
+            tracing::error!("A call into the Java plugins failed: {e}");
+            None
+        }
+        Ok(Err((e, why))) => {
+            tracing::error!("A call into the Java plugins failed: {}", if why.is_empty() { e.to_string() } else { why });
+            None
+        }
+    }
+}
+
+fn text<'l>(env: &mut JNIEnv<'l>, value: &str) -> jni::errors::Result<JString<'l>> {
+    env.new_string(value)
+}
+
+fn uuid_of(name: &str) -> Option<Uuid> {
+    if let Some(id) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(&name.to_ascii_lowercase()).copied()) {
+        return Some(id);
+    }
+    shared()?.players.uuid_of(name).map(|(id, _)| id)
+}
+
+/// One tick of the server: the plugins' tasks that are due are run.
+pub fn tick() {
+    with(|env, host| env.call_static_method(host, "tick", "()V", &[]).map(|_| ()));
+}
+
+pub fn stop() {
+    with(|env, host| env.call_static_method(host, "stop", "()V", &[]).map(|_| ()));
+}
+
+pub fn joined(shared: &Shared, name: &str) {
+    if !running() {
+        return;
+    }
+    let Some((id, _)) = shared.players.uuid_of(name) else { return };
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(name.to_ascii_lowercase(), id);
+    with(|env, host| {
+        let (name, id) = (text(env, name)?, text(env, &id.to_string())?);
+        env.call_static_method(host, "joined", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&name), JValue::Object(&id)]).map(|_| ())
+    });
+}
+
+pub fn left(name: &str) {
+    if !running() {
+        return;
+    }
+    let Some(id) = uuid_of(name) else { return };
+    with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        env.call_static_method(host, "left", "(Ljava/lang/String;)V", &[JValue::Object(&id)]).map(|_| ())
+    });
+    if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        known.remove(&name.to_ascii_lowercase());
+    }
+}
+
+/// What a player said, after the plugins have had it: `None` if one stopped it, else the
+/// words to be said (which a plugin may have changed).
+pub fn chat(name: &str, said: &str) -> Option<String> {
+    if !running() {
+        return Some(said.to_owned());
+    }
+    let Some(id) = uuid_of(name) else { return Some(said.to_owned()) };
+    with(|env, host| {
+        let (id, words) = (text(env, &id.to_string())?, text(env, said)?);
+        let back = env.call_static_method(host, "chat", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&id), JValue::Object(&words)])?.l()?;
+        if back.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(String::from(env.get_string(&JString::from(back))?)))
+    })
+    .unwrap_or_else(|| Some(said.to_owned()))
+}
+
+/// A command somebody typed (no slash; an empty name is the console). True if a Java
+/// plugin took it or stopped it, so that the server is to do nothing more with it.
+pub fn command(name: &str, line: &str) -> bool {
+    if !running() {
+        return false;
+    }
+    let id = if name.is_empty() || name.eq_ignore_ascii_case(crate::commands::CONSOLE) {
+        String::new()
+    } else {
+        match uuid_of(name) {
+            Some(id) => id.to_string(),
+            None => return false,
+        }
+    };
+    with(|env, host| {
+        let (id, line) = (text(env, &id)?, text(env, line)?);
+        env.call_static_method(host, "command", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&id), JValue::Object(&line)])?.z()
+    })
+    .unwrap_or(false)
+}
+
+/// The plugins there are: each one's name, version and whether it is on.
+pub fn list() -> Vec<(String, String, bool)> {
+    with(|env, host| {
+        let all = JObjectArray::from(env.call_static_method(host, "list", "()[Ljava/lang/String;", &[])?.l()?);
+        let mut out = Vec::new();
+        for i in 0..env.get_array_length(&all)? {
+            let one = JString::from(env.get_object_array_element(&all, i)?);
+            let line = String::from(env.get_string(&one)?);
+            let mut parts = line.rsplitn(3, ' ');
+            let (on, version, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            out.push((name.to_owned(), version.to_owned(), on == "true"));
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
+// ---- What the bridge asks of Titan (`titan.bridge.Native`) ----
+
+fn said(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
+    env.get_string(value).map(String::from).unwrap_or_default()
+}
+
+fn act(action: Action) {
+    if let Some(shared) = shared() {
+        crate::plugins::apply(&shared, "java", action);
+    }
+}
+
+extern "system" fn native_log<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, level: jint, line: JString<'l>) {
+    let line = said(&mut env, &line);
+    match level {
+        2 => tracing::error!("{line}"),
+        1 => tracing::warn!("{line}"),
+        _ => tracing::info!("{line}"),
+    }
+}
+
+extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, words: JString<'l>) {
+    let (player, text) = (said(&mut env, &player), said(&mut env, &words));
+    act(Action::Message { player, text });
+}
+
+extern "system" fn native_broadcast<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, words: JString<'l>) {
+    act(Action::Broadcast(said(&mut env, &words)));
+}
+
+extern "system" fn native_kick<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, reason: JString<'l>) {
+    let (player, reason) = (said(&mut env, &player), said(&mut env, &reason));
+    act(Action::Kick { player, reason });
+}
+
+extern "system" fn native_command<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, line: JString<'l>) {
+    act(Action::Command(said(&mut env, &line)));
+}
+
+extern "system" fn native_command_as<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, line: JString<'l>) {
+    let (player, line) = (said(&mut env, &player), said(&mut env, &line));
+    act(Action::Command(format!("execute as {player} at {player} run {line}")));
+}
+
+extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) -> jobjectArray {
+    let lines: Vec<String> = shared().map(|s| s.players.names().into_iter().filter_map(|n| s.players.uuid_of(&n).map(|(id, name)| format!("{name} {id}"))).collect()).unwrap_or_default();
+    let Ok(array) = env.new_object_array(lines.len() as i32, "java/lang/String", JObject::null()) else { return std::ptr::null_mut() };
+    for (i, line) in lines.iter().enumerate() {
+        if let Ok(one) = env.new_string(line) {
+            let _ = env.set_object_array_element(&array, i as i32, one);
+        }
+    }
+    array.into_raw()
+}
+
+extern "system" fn native_is_op<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jboolean {
+    u8::from(crate::access::is_op(&said(&mut env, &player)))
+}
+
+extern "system" fn native_position<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jdoubleArray {
+    let name = said(&mut env, &player);
+    let Some((_, at)) = shared().and_then(|s| s.players.position_of(&name)) else { return std::ptr::null_mut() };
+    let Ok(array) = env.new_double_array(5) else { return std::ptr::null_mut() };
+    let _ = env.set_double_array_region(&array, 0, &[at.0, at.1, at.2, 0.0, 0.0]);
+    array.into_raw()
+}
+
+extern "system" fn native_teleport<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, x: jdouble, y: jdouble, z: jdouble, _yaw: jfloat, _pitch: jfloat) {
+    let player = said(&mut env, &player);
+    act(Action::Teleport { player, to: (x, y, z) });
+}
+
+extern "system" fn native_register<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>, description: JString<'l>) {
+    let (name, description) = (said(&mut env, &name).to_ascii_lowercase(), said(&mut env, &description));
+    let mut commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
+    if !name.is_empty() && !commands.iter().any(|(n, _)| *n == name) {
+        commands.push((name, description));
+    }
+}
+
+extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, name: JString<'l>) -> jni::sys::jstring {
+    let name = said(&mut env, &name);
+    let value = shared().map_or_else(String::new, |s| match name.as_str() {
+        "minecraft" => titan_protocol::GAME_VERSION.to_owned(),
+        "version" => crate::updates::version().to_owned(),
+        "motd" => s.config.motd.clone(),
+        "max_players" => s.config.max_players.to_string(),
+        "port" => s.config.port.to_string(),
+        "online_mode" => s.config.online_mode.to_string(),
+        "view_distance" => s.config.view_distance.to_string(),
+        "simulation_distance" => s.config.simulation_distance.to_string(),
+        "hardcore" => s.config.hardcore.to_string(),
+        "allow_flight" => s.config.allow_flight.to_string(),
+        _ => String::new(),
+    });
+    env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+fn natives() -> Vec<NativeMethod> {
+    let one = |name: &str, sig: &str, at: *mut std::ffi::c_void| NativeMethod { name: name.into(), sig: sig.into(), fn_ptr: at };
+    const S: &str = "Ljava/lang/String;";
+    vec![
+        one("log", &format!("(I{S})V"), native_log as *mut _),
+        one("tell", &format!("({S}{S})V"), native_tell as *mut _),
+        one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
+        one("kick", &format!("({S}{S})V"), native_kick as *mut _),
+        one("command", &format!("({S})V"), native_command as *mut _),
+        one("commandAs", &format!("({S}{S})V"), native_command_as as *mut _),
+        one("online", &format!("()[{S}"), native_online as *mut _),
+        one("isOp", &format!("({S})Z"), native_is_op as *mut _),
+        one("position", &format!("({S})[D"), native_position as *mut _),
+        one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
+        one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
+        one("setting", &format!("({S}){S}"), native_setting as *mut _),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_libraries_are_listed_whole() {
+        let mut names = Vec::new();
+        for line in LIBRARIES.lines() {
+            let parts: Vec<&str> = line.split(' ').collect();
+            assert_eq!(parts.len(), 3, "{line}");
+            assert!(parts[0].len() == 64 && parts[0].bytes().all(|b| b.is_ascii_hexdigit()), "a SHA-256: {line}");
+            assert!(parts[1].parse::<u64>().is_ok_and(|n| n > 0) && parts[2].ends_with(".jar") && !parts[2].contains(".."), "{line}");
+            names.push(parts[2].rsplit('/').next().unwrap());
+        }
+        assert!(names.iter().any(|n| n.starts_with("paper-api-")) && names.iter().any(|n| n.starts_with("adventure-api-")));
+        // The bridge is a jar (a zip) holding the class Titan starts.
+        assert!(BRIDGE.starts_with(b"PK") && BRIDGE.windows(b"titan/bridge/Host.class".len()).any(|w| w == b"titan/bridge/Host.class"));
+    }
+
+    #[test]
+    fn nothing_is_asked_of_java_while_it_is_off() {
+        assert!(!running());
+        assert_eq!(chat("Nobody", "hello"), Some("hello".to_owned()));
+        assert!(!command("Nobody", "hello") && commands().is_empty() && list().is_empty());
+        tick();
+        stop();
+    }
+}

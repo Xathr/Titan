@@ -72,7 +72,11 @@ async fn run(shared: Arc<Shared>) {
                 loop {
                     tokio::select! {
                         () = shared.players.wait_for_players() => break,
-                        _ = idle.tick() => shared.plugins.deliver_network(&shared),
+                        _ = idle.tick() => {
+                            shared.plugins.deliver_network(&shared);
+                            // (Java plugins' tasks run on, as they would on the game's own server.)
+                            crate::java::tick();
+                        }
                     }
                 }
             } else {

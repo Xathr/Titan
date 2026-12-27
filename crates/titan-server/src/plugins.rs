@@ -57,6 +57,9 @@ pub enum Action {
     Travel { player: String, dim: u8, to: (f64, f64, f64) },
 }
 
+/// What the commands of Java plugins are listed under.
+const JAVA: &str = "java";
+
 /// A plugin's timer waiting to go off.
 struct Timer {
     plugin: String,
@@ -654,6 +657,9 @@ impl Plugins {
     pub fn start(&self, shared: &std::sync::Arc<Shared>) {
         let _ = self.shared.set(std::sync::Arc::downgrade(shared));
         self.start_loaded(shared);
+        if let Some(dir) = &self.dir {
+            crate::java::start(shared, dir);
+        }
     }
 
     fn start_loaded(&self, shared: &Shared) {
@@ -689,7 +695,10 @@ impl Plugins {
 
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
+        let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
+        // Those of Java plugins, which decide for themselves who may use them.
+        all.extend(crate::java::commands().into_iter().map(|(name, help)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned() }));
+        all
     }
 
     /// Calls every plugin that has `export`; true if any returned non-zero (asked to cancel).
@@ -733,10 +742,12 @@ impl Plugins {
 
     pub fn on_join(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_join", &[player], &[]);
+        crate::java::joined(shared, player);
     }
 
     pub fn on_leave(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_leave", &[player], &[]);
+        crate::java::left(player);
     }
 
     /// True if a plugin stopped the message.
@@ -769,7 +780,7 @@ impl Plugins {
 
     /// True if a plugin stopped a command before it ran (any command, typed by anyone).
     pub fn on_command_any(&self, shared: &Shared, player: &str, line: &str) -> bool {
-        self.each(shared, "on_command_any", &[player, line], &[])
+        self.each(shared, "on_command_any", &[player, line], &[]) || crate::java::command(player, line)
     }
 
     /// A player has stepped into another block.
@@ -779,6 +790,7 @@ impl Plugins {
 
     pub fn on_server_stop(&self, shared: &Shared) {
         self.each(shared, "on_server_stop", &[], &[]);
+        crate::java::stop();
         self.net.close_all();
     }
 
@@ -874,6 +886,7 @@ impl Plugins {
     /// Every tick: notes the time and sets off the timers that are due.
     pub fn tick(&self, shared: &Shared, now: i64) {
         self.now.store(now, std::sync::atomic::Ordering::Relaxed);
+        crate::java::tick();
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
             if timers.is_empty() {
@@ -904,6 +917,10 @@ impl Plugins {
     pub fn command(&self, shared: &Shared, player: &str, line: &str, op: bool) -> Option<Vec<String>> {
         let name = line.split_whitespace().next()?.to_ascii_lowercase();
         let command = self.commands().into_iter().find(|c| c.name == name)?;
+        if command.plugin == JAVA {
+            // (A player's was taken before it got here; this is the console's.)
+            return crate::java::command(player, line).then(Vec::new);
+        }
         if command.op_only && !op {
             return Some(vec![format!("! You may not use /{name}. Ask an operator.")]);
         }
@@ -928,7 +945,7 @@ impl Plugins {
 }
 
 /// Carries out what a plugin asked for.
-fn apply(shared: &Shared, plugin: &str, action: Action) {
+pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
     use titan_protocol::packets::play::SystemChat;
     match action {
         Action::Log(text) => info!("[{plugin}] {text}"),

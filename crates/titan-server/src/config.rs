@@ -121,6 +121,12 @@ pub struct Config {
     pub hardcore: bool,
     /// How many chunks round each player the world lives in: plants grow, creatures spawn.
     pub simulation_distance: u8,
+    /// Whether plugins made for Paper, Spigot or Bukkit (`.jar` files in `plugins`) are run.
+    pub java_plugins: bool,
+    /// The Java to run them with; empty for `JAVA_HOME` or the `java` on the path.
+    pub java_home: String,
+    /// The most memory Java may take for them, in megabytes.
+    pub java_memory_mb: u32,
     /// Lines shown above and below the player list (Tab); `\n` starts a new line.
     pub tab_header: String,
     pub tab_footer: String,
@@ -210,6 +216,9 @@ impl Default for Config {
             bonus_chest: false,
             hardcore: false,
             simulation_distance: 10,
+            java_plugins: false,
+            java_home: String::new(),
+            java_memory_mb: 512,
             tab_header: String::new(),
             tab_footer: String::new(),
             resource_pack: String::new(),
@@ -450,6 +459,21 @@ hardcore = {hardcore}
 # are shown but stand still. Lower it to save CPU. 2 to 32.
 simulation_distance = {simulation_distance}
 
+# true = plugins made for Paper, Spigot or Bukkit are run: put their .jar
+# files in the plugins folder, beside Titan's own. This needs Java 25 or
+# newer on this computer, and takes more memory (Java's own, and each
+# plugin's). Java is only started when there is a .jar to run. It is a start:
+# plugins that only use commands, chat, joining and leaving, and timers work;
+# those that reach into the game's own code do not.
+java_plugins = {java_plugins}
+
+# Where that Java is, if not the one a terminal runs: the folder holding its
+# bin folder, e.g. "C:/Program Files/Java/jdk-25". "" = find it.
+java_home = {java_home}
+
+# The most memory Java may take for the plugins, in megabytes.
+java_memory_mb = {java_memory_mb}
+
 # Text above and below the list of players shown while Tab is held. Colour
 # codes work, and \\n starts a new line. "" = nothing.
 tab_header = {tab_header}
@@ -590,6 +614,9 @@ seed = {seed}
             bonus_chest = self.bonus_chest,
             hardcore = self.hardcore,
             simulation_distance = self.simulation_distance,
+            java_plugins = self.java_plugins,
+            java_home = toml::Value::String(self.java_home.clone()),
+            java_memory_mb = self.java_memory_mb,
             tab_header = toml::Value::String(self.tab_header.clone()),
             tab_footer = toml::Value::String(self.tab_footer.clone()),
             resource_pack = toml::Value::String(self.resource_pack.clone()),

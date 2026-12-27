@@ -1,0 +1,297 @@
+package titan.bridge;
+
+import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import org.bukkit.command.Command;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.event.Event;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.permissions.Permission;
+import org.bukkit.plugin.EventExecutor;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.RegisteredListener;
+import org.bukkit.plugin.java.JavaPlugin;
+
+/** The plugins there are, and the events they listen for. */
+public final class Plugins {
+    private final Map<String, Plugin> byName = new LinkedHashMap<>();
+    private final Map<String, Permission> permissions = new ConcurrentHashMap<>();
+    final PluginManager api = Stub.of(PluginManager.class, this);
+
+    /** Reads every plugin jar of a folder, in an order that puts each after those it depends on. */
+    void loadAll(File folder) {
+        File[] jars = folder.listFiles((dir, name) -> name.endsWith(".jar"));
+        if (jars == null) {
+            return;
+        }
+        Map<String, PluginLoader> waiting = new LinkedHashMap<>();
+        for (File jar : jars) {
+            try (JarFile zip = new JarFile(jar)) {
+                ZipEntry entry = zip.getEntry("plugin.yml");
+                if (entry == null) {
+                    entry = zip.getEntry("paper-plugin.yml");
+                }
+                if (entry == null) {
+                    Host.backend.log(1, jar.getName() + " is not a Bukkit or Paper plugin (it has no plugin.yml)");
+                    continue;
+                }
+                PluginDescriptionFile description;
+                try (InputStream in = zip.getInputStream(entry)) {
+                    description = new PluginDescriptionFile(in);
+                }
+                waiting.put(description.getName(), new PluginLoader(jar, description, new File(folder, description.getName())));
+            } catch (Throwable t) {
+                Host.backend.log(2, "Could not read " + jar.getName() + ": " + t);
+            }
+        }
+        List<PluginLoader> order = new ArrayList<>();
+        Set<String> placed = new java.util.HashSet<>();
+        while (!waiting.isEmpty()) {
+            PluginLoader next = null;
+            for (PluginLoader l : waiting.values()) {
+                boolean ready = true;
+                for (String need : l.description.getDepend()) {
+                    ready &= placed.contains(need) || !waiting.containsKey(need);
+                }
+                for (String wish : l.description.getSoftDepend()) {
+                    ready &= !waiting.containsKey(wish);
+                }
+                if (ready) {
+                    next = l;
+                    break;
+                }
+            }
+            if (next == null) {
+                next = waiting.values().iterator().next(); // a ring of plugins waiting on each other: one has to go first
+            }
+            waiting.remove(next.description.getName());
+            placed.add(next.description.getName());
+            order.add(next);
+        }
+        for (PluginLoader loader : order) {
+            String name = loader.description.getName();
+            List<String> missing = new ArrayList<>(loader.description.getDepend());
+            missing.removeIf(byName::containsKey);
+            if (!missing.isEmpty()) {
+                Host.backend.log(2, name + " needs " + String.join(", ", missing) + ", which is not here; it is left out");
+                continue;
+            }
+            try {
+                Class<?> main = Class.forName(loader.description.getMain(), true, loader);
+                JavaPlugin plugin = (JavaPlugin) main.getDeclaredConstructor().newInstance();
+                byName.put(name, plugin);
+                addCommands(plugin);
+                plugin.onLoad();
+            } catch (Throwable t) {
+                Host.failed(name, "loading", t);
+            }
+        }
+    }
+
+    private void addCommands(JavaPlugin plugin) throws Exception {
+        Map<String, Map<String, Object>> commands = plugin.getDescription().getCommands();
+        if (commands == null) {
+            return;
+        }
+        Constructor<PluginCommand> make = PluginCommand.class.getDeclaredConstructor(String.class, Plugin.class);
+        make.setAccessible(true);
+        for (Map.Entry<String, Map<String, Object>> e : commands.entrySet()) {
+            PluginCommand command = make.newInstance(e.getKey(), plugin);
+            Map<String, Object> said = e.getValue() == null ? Map.of() : e.getValue();
+            if (said.get("description") != null) {
+                command.setDescription(said.get("description").toString());
+            }
+            if (said.get("usage") != null) {
+                command.setUsage(said.get("usage").toString());
+            }
+            if (said.get("permission") != null) {
+                command.setPermission(said.get("permission").toString());
+            }
+            Object aliases = said.get("aliases");
+            if (aliases instanceof List<?> list) {
+                List<String> names = new ArrayList<>();
+                list.forEach(a -> names.add(a.toString()));
+                command.setAliases(names);
+            } else if (aliases != null) {
+                command.setAliases(List.of(aliases.toString()));
+            }
+            Host.commands.register(plugin.getName(), command);
+            Host.announce(command);
+        }
+    }
+
+    void enableAll() {
+        for (Plugin plugin : new ArrayList<>(byName.values())) {
+            enablePlugin(plugin);
+        }
+    }
+
+    void disableAll() {
+        List<Plugin> all = new ArrayList<>(byName.values());
+        java.util.Collections.reverse(all);
+        for (Plugin plugin : all) {
+            disablePlugin(plugin);
+        }
+    }
+
+    // ---- What plugins ask of the plugin manager ----
+
+    public Plugin getPlugin(String name) {
+        return byName.get(name);
+    }
+
+    public Plugin[] getPlugins() {
+        return byName.values().toArray(new Plugin[0]);
+    }
+
+    public boolean isPluginEnabled(String name) {
+        Plugin p = byName.get(name);
+        return p != null && p.isEnabled();
+    }
+
+    public boolean isPluginEnabled(Plugin plugin) {
+        return plugin != null && plugin.isEnabled();
+    }
+
+    public void enablePlugin(Plugin plugin) {
+        if (plugin.isEnabled() || !(plugin instanceof JavaPlugin java)) {
+            return;
+        }
+        try {
+            Host.backend.log(0, "Enabling " + plugin.getName() + " " + plugin.getDescription().getVersion());
+            Method set = JavaPlugin.class.getDeclaredMethod("setEnabled", boolean.class);
+            set.setAccessible(true);
+            set.invoke(java, true);
+        } catch (Throwable t) {
+            Host.failed(plugin, "being enabled", t);
+        }
+    }
+
+    public void disablePlugin(Plugin plugin) {
+        if (!plugin.isEnabled() || !(plugin instanceof JavaPlugin java)) {
+            return;
+        }
+        try {
+            Method set = JavaPlugin.class.getDeclaredMethod("setEnabled", boolean.class);
+            set.setAccessible(true);
+            set.invoke(java, false);
+        } catch (Throwable t) {
+            Host.failed(plugin, "being disabled", t);
+        }
+        Host.scheduler.cancelTasks(plugin);
+        HandlerList.unregisterAll(plugin);
+    }
+
+    public void disablePlugins() {
+        disableAll();
+    }
+
+    public void registerEvents(Listener listener, Plugin plugin) {
+        for (Class<?> c = listener.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method method : c.getDeclaredMethods()) {
+                EventHandler how = method.getAnnotation(EventHandler.class);
+                if (how == null || method.isBridge() || method.isSynthetic() || method.getParameterCount() != 1 || !Event.class.isAssignableFrom(method.getParameterTypes()[0])) {
+                    continue;
+                }
+                Class<? extends Event> kind = method.getParameterTypes()[0].asSubclass(Event.class);
+                method.setAccessible(true);
+                EventExecutor run = (l, event) -> {
+                    if (kind.isInstance(event)) {
+                        try {
+                            method.invoke(l, event);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw new org.bukkit.event.EventException(e.getCause());
+                        } catch (Throwable t) {
+                            throw new org.bukkit.event.EventException(t);
+                        }
+                    }
+                };
+                registerEvent(kind, listener, how.priority(), run, plugin, how.ignoreCancelled());
+            }
+        }
+    }
+
+    public void registerEvent(Class<? extends Event> kind, Listener listener, org.bukkit.event.EventPriority priority, EventExecutor run, Plugin plugin) {
+        registerEvent(kind, listener, priority, run, plugin, false);
+    }
+
+    public void registerEvent(Class<? extends Event> kind, Listener listener, org.bukkit.event.EventPriority priority, EventExecutor run, Plugin plugin, boolean ignoreCancelled) {
+        HandlerList handlers = handlersOf(kind);
+        if (handlers == null) {
+            Host.backend.log(1, plugin.getName() + " listens for " + kind.getSimpleName() + ", which cannot be listened for");
+            return;
+        }
+        handlers.register(new RegisteredListener(listener, run, priority, plugin, ignoreCancelled));
+    }
+
+    private static HandlerList handlersOf(Class<?> kind) {
+        for (Class<?> c = kind; c != null && Event.class.isAssignableFrom(c); c = c.getSuperclass()) {
+            try {
+                Method get = c.getDeclaredMethod("getHandlerList");
+                get.setAccessible(true);
+                return (HandlerList) get.invoke(null);
+            } catch (NoSuchMethodException e) {
+                // its parent's
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    public void callEvent(Event event) {
+        for (RegisteredListener listener : event.getHandlers().getRegisteredListeners()) {
+            if (!listener.getPlugin().isEnabled()) {
+                continue;
+            }
+            try {
+                listener.callEvent(event);
+            } catch (Throwable t) {
+                Host.failed(listener.getPlugin(), "handling " + event.getEventName(), t.getCause() != null ? t.getCause() : t);
+            }
+        }
+    }
+
+    public Permission getPermission(String name) {
+        return permissions.get(name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public void addPermission(Permission permission) {
+        permissions.put(permission.getName().toLowerCase(java.util.Locale.ROOT), permission);
+    }
+
+    public void removePermission(Permission permission) {
+        permissions.remove(permission.getName().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public void removePermission(String name) {
+        permissions.remove(name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public Set<Permission> getPermissions() {
+        return new java.util.HashSet<>(permissions.values());
+    }
+
+    public boolean useTimings() {
+        return false;
+    }
+
+    /** Whether a command of a plugin, and so worth telling the server of. */
+    static boolean ours(Command command) {
+        return command instanceof PluginCommand;
+    }
+}

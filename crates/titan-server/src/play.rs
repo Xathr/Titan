@@ -1658,7 +1658,9 @@ where
                             }
                         };
                         let text = clean_chat(&chat.message);
-                        if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
+                        // (A Java plugin may stop what was said, or change it.)
+                        let heard = if text.is_empty() || shared.plugins.on_chat(&shared, name, &text) { None } else { crate::java::chat(name, &text) };
+                        if let Some(text) = heard.map(|said| clean_chat(&said)).filter(|said| !said.is_empty()) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             // A player on a team speaks under the team's colour, prefix and suffix.
                             let team = shared.scoreboard.team_of(name);
