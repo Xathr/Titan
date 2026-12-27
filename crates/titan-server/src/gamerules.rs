@@ -20,6 +20,9 @@ pub enum Kind {
 /// Every rule of the game: name, kind, default (1/0 for true/false).
 /// (`max_minecart_speed` is left out: as in the game, it is only there with the
 /// minecart experiment, which Titan does not have.)
+/// Where the game keeps its rules in a world folder.
+const GAME_FILE: &str = "data/minecraft/game_rules.dat";
+
 pub const RULES: [(&str, Kind, i32); 58] = [
     ("advance_time", Kind::Bool, 1),
     ("advance_weather", Kind::Bool, 1),
@@ -198,6 +201,17 @@ impl Rules {
         }
         let Some(dir) = dir else { return rules };
         let file = dir.join("gamerules.txt");
+        // A world from the game's own server has its rules in the game's file only: taken from there.
+        if !file.exists() {
+            if let Some(crate::nbt::Tag::Compound(kept)) = crate::nbt::read_data(&dir.join(GAME_FILE)) {
+                for (name, value) in kept.iter() {
+                    let name = name.trim_start_matches("minecraft:");
+                    let Some((_, kind, _)) = RULES.iter().find(|r| r.0 == name) else { continue };
+                    let Some(number) = value.as_number() else { continue };
+                    rules.apply(name, &if matches!(kind, Kind::Bool) { (number != 0.0).to_string() } else { (number as i64).to_string() });
+                }
+            }
+        }
         let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         if let Ok(text) = std::fs::read_to_string(&file) {
             for line in text.lines() {
@@ -260,6 +274,18 @@ impl Rules {
         }
         if let Err(err) = std::fs::write(&file, text) {
             tracing::warn!(%err, "could not save the game rules");
+        }
+        // And as the game keeps its rules, for a world taken to the game's own server
+        // (`data/minecraft/game_rules.dat`): each rule by its full name, true or false or a number.
+        use crate::nbt::Tag;
+        let rules = RULES.iter().enumerate().map(|(i, (name, kind, _))| {
+            let value = self.values[i].load(Ordering::Relaxed);
+            (format!("minecraft:{name}"), if matches!(kind, Kind::Bool) { Tag::Byte(i8::from(value != 0)) } else { Tag::Int(value) })
+        });
+        if let Some(dat) = file.parent().map(|world| world.join(GAME_FILE)) {
+            if let Err(err) = crate::nbt::save_data(&dat, Tag::Compound(rules.collect())) {
+                tracing::warn!(%err, "could not save the game rules as the game keeps them");
+            }
         }
     }
 
@@ -400,6 +426,19 @@ mod tests {
         // And kept on the start after that.
         third.set_difficulty("easy").unwrap();
         assert_eq!(Rules::load(Some(&dir), &changed).difficulty_name(), "easy");
+        // The rules are also kept as the game keeps them, and a world that has only that file
+        // (one from the game's own server) takes its rules from it.
+        let data = crate::nbt::read_data(&dir.join(GAME_FILE)).unwrap();
+        assert_eq!(data.get("minecraft:keep_inventory").and_then(crate::nbt::Tag::as_number), Some(1.0));
+        assert_eq!(data.get("minecraft:random_tick_speed").and_then(crate::nbt::Tag::as_int), Some(10));
+        assert!(matches!(data.get("minecraft:pvp"), Some(crate::nbt::Tag::Byte(0))));
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(dir.join(GAME_FILE), std::path::Path::new(&to).join("game_rules.dat"));
+        }
+        std::fs::remove_file(dir.join("gamerules.txt")).unwrap();
+        let from_game = Rules::load(Some(&dir), &crate::config::Config::default());
+        assert!(from_game.on(rule::KEEP_INVENTORY));
+        assert_eq!(from_game.number(rule::RANDOM_TICK_SPEED), 10);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

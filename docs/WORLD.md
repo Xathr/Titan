@@ -115,9 +115,11 @@ world/
   titan.dimensions     the number each of those worlds has (keep it with the world)
   commands.dat         tags, forced chunks, scheduled functions and the like
   biomes.dat           chunks whose biomes `/fillbiome` changed
-  scoreboard.txt       objectives, scores and teams
   data/<namespace>/command_storage.dat   what `/data ... storage` keeps (the game's format)
   data/minecraft/world_border.dat        the world border (the game's format)
+  data/minecraft/scoreboard.dat          objectives, scores and teams (the game's format)
+  data/minecraft/game_rules.dat          the game rules, as the game keeps them (Titan reads gamerules.txt)
+  data/minecraft/custom_boss_events.dat  `/bossbar` bars, as the game keeps them (Titan reads bossbars.txt)
   data/minecraft/world_clocks.dat        the time of day (the game's format)
   data/minecraft/weather.dat             the weather (the game's format)
   data/minecraft/maps/<number>.dat       one file a map, and last_id.dat (the game's format)

@@ -2,7 +2,8 @@
 //! each player (or any name), shown in the sidebar, the player list or below
 //! names; and teams, with their colour, prefix and suffix on names, whether
 //! teammates may hurt each other, and whether name tags show. `/scoreboard`
-//! and `/team` change them; they are kept in `scoreboard.txt` in the world
+//! and `/team` change them; they are kept as the game keeps them, in
+//! `data/minecraft/scoreboard.dat` in the world
 //! folder, the same in every dimension.
 
 use std::collections::BTreeMap;
@@ -86,15 +87,7 @@ impl Shown {
         }
     }
 
-    /// As a kind and its words, for the file.
-    fn kept(&self) -> (&'static str, &str) {
-        match self {
-            Self::Blank => ("blank", ""),
-            Self::Fixed(words) => ("fixed", words),
-            Self::Styled(style) => ("styled", style),
-        }
-    }
-
+    /// One kept in Titan's older file: its kind and its words.
     fn of(kind: &str, words: &str) -> Option<Self> {
         Some(match kind {
             "blank" => Self::Blank,
@@ -143,7 +136,7 @@ impl Team {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Debug)]
 struct Board {
     /// Who may use `/trigger` once on which objective.
     leave: std::collections::BTreeSet<(String, String)>,
@@ -157,7 +150,149 @@ struct Board {
     lines: BTreeMap<(String, String), Line>,
 }
 
+/// Where the scoreboard is kept in the world folder, as the game keeps it.
+const FILE: &str = "data/minecraft/scoreboard.dat";
+const NAMETAGS: [&str; 4] = ["always", "never", "hideForOtherTeams", "hideForOwnTeam"];
+const COLLISIONS: [&str; 4] = ["always", "never", "pushOtherTeams", "pushOwnTeam"];
+
+/// How a number shows, as the game keeps it: `{type:"blank"}`, `{type:"fixed",value:…}`, or
+/// `{type:"styled",…}` with the style's own fields beside the type.
+fn format_tag(shown: &Shown) -> Tag {
+    let named = |kind: &str| ("type".to_owned(), Tag::String(format!("minecraft:{kind}")));
+    Tag::Compound(match shown {
+        Shown::Blank => vec![named("blank")],
+        Shown::Fixed(words) => vec![named("fixed"), ("value".to_owned(), crate::textdata::to_tag(words))],
+        Shown::Styled(style) => {
+            let mut all = vec![named("styled")];
+            if let Ok(Tag::Compound(fields)) = crate::script::snbt::parse(style) {
+                all.extend(fields.into_iter().filter(|(key, _)| key != "type"));
+            }
+            all
+        }
+    }.into_iter().collect())
+}
+
+fn format_of(tag: &Tag) -> Option<Shown> {
+    match tag.get("type")?.as_str()?.trim_start_matches("minecraft:") {
+        "blank" => Some(Shown::Blank),
+        "fixed" => Some(Shown::Fixed(crate::textdata::from_tag(tag.get("value")?))),
+        "styled" => {
+            let Tag::Compound(fields) = tag else { return None };
+            let style = Tag::Compound(fields.iter().filter(|(key, _)| key.as_str() != "type").map(|(k, v)| (k.clone(), v.clone())).collect());
+            Some(Shown::Styled(crate::script::snbt::print(&style)))
+        }
+        _ => None,
+    }
+}
+
+fn slot_name(slot: i32) -> Option<String> {
+    match slot {
+        0..=2 => Some(SLOTS[slot as usize].to_owned()),
+        3..=18 => Some(format!("sidebar.team.{}", COLORS[slot as usize - 3])),
+        _ => None,
+    }
+}
+
 impl Board {
+    /// The whole board as the game keeps it (`ScoreboardSaveData`).
+    fn to_game(&self) -> Tag {
+        use crate::textdata::to_tag;
+        let text = |key: &str, value: &str| (key.to_owned(), Tag::String(value.to_owned()));
+        let flag = |key: &str, on: bool| (key.to_owned(), Tag::Byte(i8::from(on)));
+        let objectives = self.objectives.iter().map(|(name, o)| {
+            let mut tag = vec![text("Name", name), text("CriteriaName", &o.criteria), ("DisplayName".to_owned(), to_tag(&o.display)), text("RenderType", if o.hearts { "hearts" } else { "integer" }), flag("display_auto_update", o.auto)];
+            tag.extend(o.format.as_ref().map(|f| ("format".to_owned(), format_tag(f))));
+            Tag::Compound(tag.into_iter().collect())
+        });
+        let scores = self.scores.iter().flat_map(|(owner, scores)| scores.iter().map(move |(objective, score)| (owner, objective, score))).map(|(owner, objective, score)| {
+            // (A trigger is locked until its holder is given leave to use it.)
+            let trigger = self.objectives.get(objective).is_some_and(|o| o.criteria == "trigger");
+            let locked = trigger && !self.leave.contains(&(owner.clone(), objective.clone()));
+            let mut tag = vec![text("Name", owner), text("Objective", objective), ("Score".to_owned(), Tag::Int(*score)), flag("Locked", locked)];
+            if let Some(line) = self.lines.get(&(owner.clone(), objective.clone())) {
+                tag.extend(line.name.as_ref().map(|n| ("display".to_owned(), to_tag(n))));
+                tag.extend(line.format.as_ref().map(|f| ("format".to_owned(), format_tag(f))));
+            }
+            Tag::Compound(tag.into_iter().collect())
+        });
+        let slots = self.display.iter().filter_map(|(slot, objective)| Some((slot_name(*slot)?, Tag::String(objective.clone()))));
+        let teams = self.teams.iter().map(|(name, t)| {
+            let mut tag = vec![
+                text("Name", name),
+                ("DisplayName".to_owned(), to_tag(&t.display)),
+                flag("AllowFriendlyFire", t.friendly_fire),
+                flag("SeeFriendlyInvisibles", t.see_invisible),
+                ("MemberNamePrefix".to_owned(), to_tag(&t.prefix)),
+                ("MemberNameSuffix".to_owned(), to_tag(&t.suffix)),
+                text("NameTagVisibility", NAMETAGS[t.nametag.clamp(0, 3) as usize]),
+                text("DeathMessageVisibility", "always"),
+                text("CollisionRule", COLLISIONS[t.collision.clamp(0, 3) as usize]),
+                ("Players".to_owned(), Tag::List(t.members.iter().map(|m| Tag::String(m.clone())).collect())),
+            ];
+            tag.extend(t.color.and_then(|c| COLORS.get(c as usize)).map(|c| text("TeamColor", c)));
+            Tag::Compound(tag.into_iter().collect())
+        });
+        crate::nbt::compound([
+            ("Objectives", Tag::List(objectives.collect())),
+            ("PlayerScores", Tag::List(scores.collect())),
+            ("DisplaySlots", Tag::Compound(slots.collect())),
+            ("Teams", Tag::List(teams.collect())),
+        ])
+    }
+
+    /// A board the game (or Titan) kept.
+    fn from_game(data: &Tag) -> Self {
+        use crate::textdata::from_tag;
+        let mut board = Self::default();
+        let list = |key: &str| data.get(key).and_then(Tag::as_list).unwrap_or(&[]);
+        let word = |tag: &Tag, key: &str| tag.get(key).and_then(Tag::as_str).map(str::to_owned);
+        let on = |tag: &Tag, key: &str, otherwise: bool| tag.get(key).and_then(Tag::as_number).map_or(otherwise, |n| n != 0.0);
+        for o in list("Objectives") {
+            let Some(name) = word(o, "Name") else { continue };
+            let criteria = word(o, "CriteriaName").unwrap_or_else(|| "dummy".to_owned());
+            let display = o.get("DisplayName").map_or_else(|| name.clone(), from_tag);
+            board.objectives.insert(name, Objective { display, criteria, hearts: word(o, "RenderType").as_deref() == Some("hearts"), format: o.get("format").and_then(format_of), auto: on(o, "display_auto_update", false) });
+        }
+        for s in list("PlayerScores") {
+            let (Some(owner), Some(objective)) = (word(s, "Name"), word(s, "Objective")) else { continue };
+            let score = s.get("Score").and_then(Tag::as_number).unwrap_or(0.0) as i32;
+            board.scores.entry(owner.clone()).or_default().insert(objective.clone(), score);
+            let trigger = board.objectives.get(&objective).is_some_and(|o| o.criteria == "trigger");
+            if trigger && !on(s, "Locked", false) {
+                board.leave.insert((owner.clone(), objective.clone()));
+            }
+            let line = Line { name: s.get("display").map(from_tag), format: s.get("format").and_then(format_of) };
+            if line != Line::default() {
+                board.lines.insert((owner, objective), line);
+            }
+        }
+        if let Some(Tag::Compound(slots)) = data.get("DisplaySlots") {
+            for (slot, objective) in slots.iter() {
+                let number = (0..19).find(|n| slot_name(*n).as_deref() == Some(slot.as_str()));
+                if let Some((number, objective)) = number.zip(objective.as_str()) {
+                    board.display.insert(number, objective.to_owned());
+                }
+            }
+        }
+        for t in list("Teams") {
+            let Some(name) = word(t, "Name") else { continue };
+            let place = |key: &str, names: &[&str; 4]| word(t, key).and_then(|w| names.iter().position(|n| *n == w)).unwrap_or(0) as i32;
+            let text = |key: &str| t.get(key).map(from_tag).unwrap_or_default();
+            board.teams.insert(name.clone(), Team {
+                display: t.get("DisplayName").map_or(name, from_tag),
+                prefix: text("MemberNamePrefix"),
+                suffix: text("MemberNameSuffix"),
+                color: word(t, "TeamColor").and_then(|c| COLORS.iter().position(|n| *n == c)).map(|c| c as i32),
+                friendly_fire: on(t, "AllowFriendlyFire", true),
+                see_invisible: on(t, "SeeFriendlyInvisibles", true),
+                nametag: place("NameTagVisibility", &NAMETAGS),
+                collision: place("CollisionRule", &COLLISIONS),
+                members: t.get("Players").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|m| m.as_str().map(str::to_owned)).collect(),
+            });
+        }
+        board
+    }
+
     /// An objective as the game is told of it: made (0) or changed (2).
     fn objective_frame(&self, name: &str, method: u8) -> Option<SetObjective> {
         let o = self.objectives.get(name)?;
@@ -182,9 +317,15 @@ pub struct Scoreboard {
 
 impl Scoreboard {
     pub fn load(dir: Option<PathBuf>) -> Self {
-        let file = dir.map(|d| d.join("scoreboard.txt"));
+        let old = dir.as_ref().map(|d| d.join("scoreboard.txt"));
+        let file = dir.map(|d| d.join(FILE));
+        // As the game keeps it; else Titan's older `scoreboard.txt`, read once and written the new way.
+        if let Some(board) = file.as_ref().and_then(|f| crate::nbt::read_data(f)).map(|data| Board::from_game(&data)) {
+            return Self { board: Mutex::new(board), file, dirty: Default::default() };
+        }
+        let moved = old.as_ref().is_some_and(|f| f.exists());
         let mut board = Board::default();
-        for line in file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines() {
+        for line in old.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines() {
             let p: Vec<&str> = line.split('\t').collect();
             match p.as_slice() {
                 ["O", name, criteria, hearts, display] => {
@@ -238,7 +379,14 @@ impl Scoreboard {
                 _ => {}
             }
         }
-        Self { board: Mutex::new(board), file, dirty: Default::default() }
+        let this = Self { board: Mutex::new(board), file, dirty: std::sync::atomic::AtomicBool::new(moved) };
+        if moved {
+            this.save();
+            if this.file.as_ref().is_some_and(|f| f.exists()) {
+                let _ = old.map(std::fs::remove_file);
+            }
+        }
+        this
     }
 
     fn board(&self) -> std::sync::MutexGuard<'_, Board> {
@@ -251,43 +399,8 @@ impl Scoreboard {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let b = self.board().clone();
-        let clean = |s: &str| s.replace(['\t', '\n'], " ");
-        let mut out = String::new();
-        for (name, o) in &b.objectives {
-            out.push_str(&format!("O\t{name}\t{}\t{}\t{}\n", o.criteria, u8::from(o.hearts), clean(&o.display)));
-            if let Some((kind, words)) = o.format.as_ref().map(Shown::kept) {
-                out.push_str(&format!("F\t{name}\t{kind}\t{}\n", clean(words)));
-            }
-            if o.auto {
-                out.push_str(&format!("A\t{name}\n"));
-            }
-        }
-        for ((owner, objective), line) in &b.lines {
-            if let Some(words) = &line.name {
-                out.push_str(&format!("N\t{}\t{objective}\t{}\n", clean(owner), clean(words)));
-            }
-            if let Some((kind, words)) = line.format.as_ref().map(Shown::kept) {
-                out.push_str(&format!("G\t{}\t{objective}\t{kind}\t{}\n", clean(owner), clean(words)));
-            }
-        }
-        for (owner, scores) in &b.scores {
-            for (objective, score) in scores {
-                out.push_str(&format!("S\t{}\t{objective}\t{score}\n", clean(owner)));
-            }
-        }
-        for (slot, objective) in &b.display {
-            out.push_str(&format!("D\t{slot}\t{objective}\n"));
-        }
-        for (name, t) in &b.teams {
-            let flags = format!("{}{}", if t.friendly_fire { "f" } else { "" }, if t.see_invisible { "s" } else { "" });
-            let color = t.color.map_or_else(|| "-".to_owned(), |c| c.to_string());
-            out.push_str(&format!("T\t{name}\t{}\t{}\t{}\t{color}\t{flags}\t{}\t{}\t{}\n", clean(&t.display), clean(&t.prefix), clean(&t.suffix), t.nametag, t.collision, t.members.join(",")));
-        }
-        for (holder, objective) in &b.leave {
-            out.push_str(&format!("L\t{}\t{objective}\n", clean(holder)));
-        }
-        if std::fs::write(file, out).is_err() {
+        let data = self.board().to_game();
+        if crate::nbt::save_data(file, data).is_err() {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -798,6 +911,46 @@ mod tests {
         board.reset(&players, "Bob", Some("kills"));
         board.update(&players, "Bob", "kills", |_| 1).unwrap();
         assert_eq!(told(&board).2.format, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_board_kept_the_older_way_is_written_as_the_game_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("titan-score-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("scoreboard.txt"), "O\tkills\ttotalKillCount\t0\t§cKills\nO\tgo\ttrigger\t0\tgo\nF\tkills\tstyled\t{color:\"gold\"}\nS\tAmy\tkills\t7\nS\tAmy\tgo\t0\nS\tBob\tgo\t2\nL\tAmy\tgo\nN\tAmy\tkills\t§aAmy the Bold\nG\tAmy\tkills\tfixed\tfirst\nD\t1\tkills\nD\t15\tkills\nT\tred\tRed Team\t[R] \t\t12\ts\t2\t3\tAmy,Bob\n").unwrap();
+        let board = Scoreboard::load(Some(dir.clone()));
+        assert!(dir.join(FILE).exists() && !dir.join("scoreboard.txt").exists());
+        // As the game has it.
+        let data = crate::nbt::read_data(&dir.join(FILE)).unwrap();
+        let find = |list: &str, key: &str, name: &str| data.get(list).and_then(Tag::as_list).unwrap().iter().find(|t| t.get(key).and_then(Tag::as_str) == Some(name)).cloned().unwrap();
+        let kills = find("Objectives", "Name", "kills");
+        assert_eq!(kills.get("CriteriaName").and_then(Tag::as_str), Some("totalKillCount"));
+        assert_eq!(kills.get("format").and_then(|f| f.get("type")).and_then(Tag::as_str), Some("minecraft:styled"));
+        assert_eq!(kills.get("format").and_then(|f| f.get("color")).and_then(Tag::as_str), Some("gold"));
+        let scores = data.get("PlayerScores").and_then(Tag::as_list).unwrap();
+        let score = |who: &str, what: &str| scores.iter().find(|s| s.get("Name").and_then(Tag::as_str) == Some(who) && s.get("Objective").and_then(Tag::as_str) == Some(what)).cloned().unwrap();
+        assert_eq!(score("Amy", "kills").get("Score").and_then(Tag::as_int), Some(7));
+        assert_eq!(score("Amy", "kills").get("format").and_then(|f| f.get("type")).and_then(Tag::as_str), Some("minecraft:fixed"));
+        // A trigger is locked for all but those given leave to use it.
+        assert_eq!((score("Amy", "go").get("Locked").and_then(Tag::as_number), score("Bob", "go").get("Locked").and_then(Tag::as_number)), (Some(0.0), Some(1.0)));
+        assert_eq!(data.get("DisplaySlots").and_then(|d| d.get("sidebar")).and_then(Tag::as_str), Some("kills"));
+        assert_eq!(data.get("DisplaySlots").and_then(|d| d.get("sidebar.team.red")).and_then(Tag::as_str), Some("kills"));
+        let red = find("Teams", "Name", "red");
+        assert_eq!((red.get("TeamColor").and_then(Tag::as_str), red.get("NameTagVisibility").and_then(Tag::as_str), red.get("CollisionRule").and_then(Tag::as_str)), (Some("red"), Some("hideForOtherTeams"), Some("pushOwnTeam")));
+        assert_eq!(red.get("AllowFriendlyFire").and_then(Tag::as_number), Some(0.0));
+        // And read back the same.
+        let again = Scoreboard::load(Some(dir.clone()));
+        let (was, now) = (board.board().clone(), again.board().clone());
+        assert_eq!((&now.scores, &now.leave, &now.display, &now.teams, &now.lines), (&was.scores, &was.leave, &was.display, &was.teams, &was.lines));
+        assert_eq!(now.objectives["kills"].display, "§cKills");
+        assert_eq!(now.objectives["kills"].format.as_ref().map(Shown::packed), was.objectives["kills"].format.as_ref().map(Shown::packed));
+        assert!(again.take_leave("Amy", "go") && !again.take_leave("Bob", "go"));
+        // (With `TITAN_KEEP_SAVED` set to a folder, the file is copied there for the game's own code to read back.)
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(dir.join(FILE), std::path::Path::new(&to).join("scoreboard.dat"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

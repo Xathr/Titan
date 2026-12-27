@@ -124,6 +124,7 @@ mod uses;
 mod wear;
 mod weapons;
 mod clock;
+mod textdata;
 mod weather;
 mod world;
 mod xp;
