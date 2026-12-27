@@ -366,8 +366,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 // creative one with bees or honey falls as it is.
                 if let Some(state) = old.filter(|s| crate::mobs::hive::is_hive(shared.world.blocks().name_of(*s))) {
                     let bees = kept.as_ref().and_then(|k| k.get("bees")).map(crate::blockentity::Occupant::list).unwrap_or_default();
+                    let bee_count = bees.len();
                     let held_name = crate::drops::item_name(slot.held_stack().item);
-                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0 || held_name == Some("shears");
+                    let silk_touch = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0;
+                    let silky = silk_touch || held_name == Some("shears");
                     if mode == 0 && !silky {
                         shared.mobs.empty_hive(shared, pos, state, bees, Some(slot.uuid()));
                         shared.mobs.anger_near_hive(shared, pos);
@@ -379,7 +381,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     }
                     // A hive broken by a player with silk touch or shears: `bee_nest_destroyed`.
                     let blocks = shared.world.blocks();
-                    crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), ..Default::default() });
+                    crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), amount: Some(bee_count as f64), silk_touch, ..Default::default() });
                 }
                 if mode == 0 {
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
@@ -865,6 +867,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let reaches = slot.reaches(click.pos);
     // What was in hand and what the block was, for advancements that ask what was used on what.
     let (item_before, block_before) = (slot.held_item().and_then(crate::drops::item_name), shared.world.block_at(click.pos.0, click.pos.1, click.pos.2));
+    // (A jukebox takes the record from the hand, so whether it was playable is asked before.)
+    let playable = crate::blockuse::song_of(&slot.held_stack()).is_some();
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     let served = opened || block_first && reaches && crate::farming::use_block(shared, slot, click);
     // Players in adventure mode use blocks, but what they hold on them only if it says it may be.
@@ -883,12 +887,17 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     if used || opened {
         // (Some ask for the block as it was, some as it has become.)
         let after = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2);
+        let biome = shared.world.biome_at(click.pos.0, click.pos.1, click.pos.2);
+        let smokey = crate::mobs::hive::smoked(shared, click.pos);
         for state in [block_before, after.filter(|a| Some(*a) != block_before)].into_iter().flatten() {
-            crate::advancements::award(shared, slot.uuid(), "item_used_on_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), ..Default::default() });
+            crate::advancements::award(shared, slot.uuid(), "item_used_on_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), biome: Some(&biome), smokey, playable, ..Default::default() });
         }
     }
-    if let Some(state) = placed.and_then(|at| shared.world.block_at(at.0, at.1, at.2)) {
-        crate::advancements::award(shared, slot.uuid(), "placed_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), ..Default::default() });
+    if let Some(at) = placed
+        && let Some(state) = shared.world.block_at(at.0, at.1, at.2)
+    {
+        let arrangement = arrangement(shared, at, state);
+        crate::advancements::award(shared, slot.uuid(), "placed_block", &crate::advancements::Event { item: item_before, block: Some((shared.world.blocks(), state)), arrangement, ..Default::default() });
     }
     if (used && !opened && !clicked.ends_with("cake") && !clicked.ends_with("_bed") && clicked != "respawn_anchor") || placed.is_some() {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, held, 1);
@@ -1073,6 +1082,50 @@ fn use_spawn_egg(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
+}
+
+/// The named block arrangements some advancements ask for around a block just placed.
+fn arrangement(shared: &Shared, at: (i32, i32, i32), state: u16) -> Option<&'static str> {
+    let blocks = shared.world.blocks();
+    let here = blocks.name_of(state);
+    let pale_log = |name: &str| crate::script::packs::in_tag("block", "pale_oak_logs", name);
+    // A pale oak log with a creaking heart and another pale oak log along the same axis.
+    if pale_log(here) {
+        for (axis, (dx, dy, dz)) in [("x", (1, 0, 0)), ("y", (0, 1, 0)), ("z", (0, 0, 1))] {
+            if blocks.property(state, "axis") != Some(axis) {
+                continue;
+            }
+            let log = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| pale_log(blocks.name_of(s)) && blocks.property(s, "axis") == Some(axis));
+            for sign in [-1, 1] {
+                let heart = (at.0 + dx * sign, at.1 + dy * sign, at.2 + dz * sign);
+                let end = (at.0 + dx * sign * 2, at.1 + dy * sign * 2, at.2 + dz * sign * 2);
+                if shared.world.block_at(heart.0, heart.1, heart.2).is_some_and(|s| blocks.name_of(s) == "creaking_heart" && blocks.property(s, "axis") == Some(axis)) && log(end) {
+                    return Some("heart_line");
+                }
+            }
+        }
+    }
+    // A chiseled bookshelf with a comparator beside it facing it (or that comparator placed).
+    if here == "chiseled_bookshelf" {
+        for (dx, dz, facing) in [(1, 0, "west"), (-1, 0, "east"), (0, 1, "north"), (0, -1, "south")] {
+            if shared.world.block_at(at.0 + dx, at.1, at.2 + dz).is_some_and(|s| blocks.name_of(s) == "comparator" && blocks.property(s, "facing") == Some(facing)) {
+                return Some("powers_shelf");
+            }
+        }
+    }
+    if here == "comparator" {
+        let (dx, dz) = match blocks.property(state, "facing")? {
+            "north" => (0, -1),
+            "south" => (0, 1),
+            "west" => (-1, 0),
+            "east" => (1, 0),
+            _ => return None,
+        };
+        if shared.world.block_at(at.0 + dx, at.1, at.2 + dz).is_some_and(|s| blocks.name_of(s) == "chiseled_bookshelf") {
+            return Some("powers_shelf");
+        }
+    }
+    None
 }
 
 /// Whether a block stops players walking through it.

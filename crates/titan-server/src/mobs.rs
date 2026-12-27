@@ -1995,6 +1995,10 @@ pub struct Deed {
     pub creature: Option<&'static str>,
     pub variety: Option<String>,
     pub item: Option<&'static str>,
+    /// Whether the creature was a baby.
+    pub baby: bool,
+    /// What rode along, if anything (a goat in a boat).
+    pub passenger: Option<&'static str>,
 }
 
 /// What harmed a creature: the kind of harm (the game's damage type) and the creature
@@ -3113,12 +3117,12 @@ impl Mobs {
         m.target = None;
         m.path.clear();
         shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: vec![rider.1] }));
-        shared.mobs.did(Deed { who: rider.0, trigger: "started_riding", creature: Some(m.kind.name()), variety: None, item: None });
+        shared.mobs.did(Deed { who: rider.0, trigger: "started_riding", creature: Some(m.kind.name()), variety: None, item: None, baby: false, passenger: None });
         if horse && !m.tamed {
             // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
             if (rng.next() % 100) < u64::from(m.temper) {
                 m.tamed = true;
-                shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
+                shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None, baby: false, passenger: None });
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
             } else {
@@ -3907,6 +3911,11 @@ impl Mobs {
         Ok(())
     }
 
+    /// Whether a player wears any piglin-safe armour (gold).
+    pub(crate) fn piglin_safe_armor(shared: &Shared, who: Uuid) -> bool {
+        shared.players.worn_by(who).iter().any(|name| crate::script::packs::in_tag("item", "piglin_safe_armor", name))
+    }
+
     /// A player holds `food` out to a creature. True if it ate it: a grown
     /// animal that likes it then looks for a mate, a baby grows a little.
     pub fn feed(&self, shared: &Shared, entity_id: i32, food: &str, player: Uuid) -> bool {
@@ -3921,6 +3930,9 @@ impl Mobs {
             }
             if let Some(sound) = crate::sounds::id("entity.piglin.admiring_item") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            if !Self::piglin_safe_armor(shared, player) {
+                self.did(Deed { who: player, trigger: "player_interacted_with_entity", creature: Some("piglin"), variety: None, item: Some("gold_ingot"), baby: false, passenger: None });
             }
             return true;
         }
@@ -3939,6 +3951,8 @@ impl Mobs {
         if !m.kind.eats(food) || matches!(m.kind, Kind::Wolf | Kind::Cat) {
             return false;
         }
+        let was_baby = m.baby > 0;
+        let sniffer_baby = m.kind == Kind::Sniffer && was_baby;
         if m.baby > 0 {
             m.baby -= (m.baby / 10).max(1);
         } else if m.love == 0 && m.rest == 0 {
@@ -3947,6 +3961,10 @@ impl Mobs {
             state.lovers.insert(entity_id, player);
         } else {
             return false;
+        }
+        if sniffer_baby {
+            let item = crate::drops::item_named(food).and_then(crate::drops::item_name);
+            self.did(Deed { who: player, trigger: "player_interacted_with_entity", creature: Some("sniffer"), variety: None, item, baby: true, passenger: None });
         }
         true
     }
@@ -4139,7 +4157,7 @@ impl Mobs {
         // here and awarded once it is let go.
         let mut earned_kills: Vec<Deed> = Vec::new();
         // What a player's kill was done with, for `player_killed_entity` criteria.
-        let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>)> = None;
+        let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>, bool)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4262,14 +4280,16 @@ impl Mobs {
             reward = m.kind.experience();
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
+            // A raider captain's ominous banner makes the kill `voluntary_exile`.
+            let captain = m.gear.iter().any(|p| p.ominous_banner());
             // Killed by a projectile: the weapon and what struck decide the trigger.
             if let Some((who, _)) = by {
                 let struck = w.direct.as_ref().map(|b| b.kind);
                 let weapon = w.weapon.and_then(|s| crate::drops::item_name(s.item));
                 let distance = shared.players.target_of(who).map(|p| (p.0 - died_at.0).hypot(p.2 - died_at.2));
-                killed_by = Some((who, m.kind.name(), struck, weapon, distance));
+                killed_by = Some((who, m.kind.name(), struck, weapon, distance, captain));
                 if struck == Some("arrow") || struck == Some("spectral_arrow") || struck == Some("trident") {
-                    earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon });
+                    earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon, baby: m.baby != 0, passenger: None });
                 }
             }
             let had_chest = m.pack.is_some();
@@ -4384,10 +4404,31 @@ impl Mobs {
             let spot = (at.0 + 0.7, at.1, at.2 + 0.7);
             list.push(make(shared, kind, spot, None, rng));
         }
+        // An axolotl that the victim hurt gives its helper regeneration when it is avenged.
+        let mut avenging: Option<Uuid> = None;
+        if let Some((who, ..)) = killed_by {
+            let now = shared.world_ticks();
+            let remembers = list.iter().any(|o| {
+                o.dead == 0
+                    && o.id != entity_id
+                    && (o.pos.0 - died_at.0).powi(2) + (o.pos.2 - died_at.2).powi(2) <= 256.0
+                    && (o.pos.1 - died_at.1).abs() <= 10.0
+                    && quirks::avenges(o, entity_id, now)
+            });
+            if remembers {
+                avenging = Some(who);
+            }
+        }
         drop(state);
-        if let Some((who, victim, direct, item, distance)) = killed_by {
+        if let Some(who) = avenging {
+            if let Some(id) = crate::effects::effect_id("regeneration") {
+                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100 });
+            }
+            crate::advancements::award(shared, who, "effects_changed", &crate::advancements::Event { source: Some("axolotl"), ..Default::default() });
+        }
+        if let Some((who, victim, direct, item, distance, captain)) = killed_by {
             let dimension = crate::land::name_of(shared.dim).trim_start_matches("minecraft:");
-            crate::advancements::award(shared, who, "player_killed_entity", &crate::advancements::Event { entity: Some(victim), direct, item, amount: distance, dimension: Some(dimension), ..Default::default() });
+            crate::advancements::award(shared, who, "player_killed_entity", &crate::advancements::Event { entity: Some(victim), direct, item, amount: distance, dimension: Some(dimension), ominous_banner: captain, ..Default::default() });
         }
         for deed in earned_kills {
             self.did(deed);

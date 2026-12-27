@@ -790,6 +790,13 @@ impl Players {
         }
     }
 
+    /// The names of what a player wears.
+    pub fn worn_by(&self, uuid: Uuid) -> Vec<&'static str> {
+        let members = self.members();
+        let Some(m) = members.get(&uuid) else { return Vec::new() };
+        (5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name).collect()
+    }
+
     /// Where a player joined from.
     pub fn ip_of(&self, name: &str) -> Option<std::net::IpAddr> {
         self.members().values().find(|m| m.name.eq_ignore_ascii_case(name))?.ip
@@ -2122,9 +2129,7 @@ impl PlayerSlot<'_> {
 
     /// The names of what the player wears.
     pub fn worn(&self) -> Vec<&'static str> {
-        let members = self.players.members();
-        let Some(m) = members.get(&self.uuid) else { return Vec::new() };
-        (5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name).collect()
+        self.players.worn_by(self.uuid)
     }
 
     /// Harm of a named kind dealt since the last call.

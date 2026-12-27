@@ -47,6 +47,11 @@ impl Piece {
         Self(HEAD, CAPTAIN_BANNER, Some(Box::new(More { stack: Stack::from_raw(&ominous_banner()), chance: KEPT })))
     }
 
+    /// Whether this is the illagers' ominous banner.
+    pub fn ominous_banner(&self) -> bool {
+        self.0 == HEAD && self.1 == CAPTAIN_BANNER && self.stack().to_raw() == ominous_banner()
+    }
+
     pub fn stack(&self) -> Stack {
         match &self.2 {
             Some(more) => more.stack.clone(),
@@ -499,8 +504,9 @@ pub(super) fn look_about(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             // A thrown item a creature picks up: whoever threw it earns the advancement.
             if let Some(who) = thrower
                 && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
+                && !(m.kind == Kind::Piglin && Mobs::piglin_safe_armor(shared, who))
             {
-                shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item) });
+                shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
             }
             if let Some(old) = old {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, old.to_raw());
@@ -600,7 +606,7 @@ pub(super) fn fox_mouth(shared: &Shared, m: &mut Mob, idle: bool, rng: &mut Rng)
         if let Some(who) = thrower
             && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
         {
-            shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item) });
+            shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
         }
         if let Some(old) = held {
             // What it had it spits out ahead of it.

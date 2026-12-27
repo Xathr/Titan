@@ -496,6 +496,7 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
 
 /// Whether one of the game's own tags has this in it.
 pub fn in_tag(kind: &str, tag: &str, name: &str) -> bool {
+    let tag = tag.trim_start_matches('#').trim_start_matches("minecraft:");
     game_tag(kind, tag).is_some_and(|l| l.iter().any(|n| bare(n) == name))
 }
 
