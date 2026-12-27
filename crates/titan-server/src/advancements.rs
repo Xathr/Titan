@@ -907,6 +907,11 @@ mod tests {
         assert!(!has(&adv, "adventure/very_very_frightening"));
         adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
         assert!(has(&adv, "adventure/very_very_frightening"));
+        // A lightning strike with a villager standing by, and no fire.
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("cow"), ..Default::default() });
+        assert!(!has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
         // Powder snow only counts when stepped on in leather boots.
         adv.trigger(p, "location", &Event { item: Some("iron_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
         assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));

@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Lightning strikes with a villager nearby reach the `lightning_strike` trigger.** A bolt that sets nothing on fire now checks the players and bystander villagers within range at the end of its flash, awarding `adventure/lightning_rod_with_villager_no_fire` (Surge Protector). Fire counts are tracked per bolt.
 - **Channeling tridents call lightning and grant Very Very Frightening.** A thrown trident enchanted with Channeling now summons a lightning bolt on the entity it hits during a thunderstorm under open sky, and strikes on villagers reach the `channeled_lightning` trigger.
 - **Advancement: walk on powder snow in leather boots.** The location trigger now reports the block a player stands on and their boots, so stepping onto powder snow in leather boots earns `adventure/walk_on_powder_snow_with_leather_boots`.
 - **Damage statistics match the game.** Absorption hearts now count toward `damage_absorbed`, the Resistance effect toward `damage_resisted`, and `damage_taken` counts only health lost after absorption. Armour and protection enchantments no longer inflate either statistic.
