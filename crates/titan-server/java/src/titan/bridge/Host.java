@@ -145,6 +145,10 @@ public final class Host {
             });
             // WorldEdit asks by this name for what stands between it and the server (see WorldEditShim).
             System.setProperty("worldedit.bukkit.adapter", WorldEditShim.NAME);
+            // Plugins that log through Log4j get its plain logger, there being no other here.
+            if (System.getProperty("log4j2.loggerContextFactory") == null) {
+                System.setProperty("log4j2.loggerContextFactory", "org.apache.logging.log4j.simple.SimpleLoggerContextFactory");
+            }
             scheduler = new Scheduler();
             console = new TitanConsole();
             world = new TitanWorld();
@@ -191,6 +195,12 @@ public final class Host {
     }
 
     public static void tick() {
+        // While a plugin is busy on another thread (a long command, a player joining), the tick
+        // does not wait for it: its tasks run a tick later, and the world carries on meanwhile.
+        Thread busy = holder;
+        if (busy != null && busy != Thread.currentThread()) {
+            return;
+        }
         synchronized (TURN) {
             holder = Thread.currentThread();
             ticks++;

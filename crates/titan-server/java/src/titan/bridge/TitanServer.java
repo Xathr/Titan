@@ -48,7 +48,30 @@ public final class TitanServer {
     public Messenger getMessenger() { return messenger; }
     public ConsoleCommandSender getConsoleSender() { return Host.console.api; }
     public CommandMap getCommandMap() { return Host.commands; }
-    private final org.bukkit.help.HelpMap help = Stub.of(org.bukkit.help.HelpMap.class, new Object());
+    /** The help the game's own /help would show, which Titan has its own of: what plugins add to it is taken and left. */
+    public static final class Help {
+        public void registerHelpTopicFactory(Class<?> commandClass, org.bukkit.help.HelpTopicFactory<?> factory) { }
+        public void addTopic(org.bukkit.help.HelpTopic topic) { }
+        public void clear() { }
+        public org.bukkit.help.HelpTopic getHelpTopic(String name) { return null; }
+        public java.util.Collection<org.bukkit.help.HelpTopic> getHelpTopics() { return List.of(); }
+        public List<String> getIgnoredPlugins() { return List.of(); }
+    }
+
+    /** A tag of the game's (logs, wool and so on). Titan does not hand these to plugins yet: each is empty. */
+    public static final class NoTag {
+        final org.bukkit.NamespacedKey key;
+        NoTag(org.bukkit.NamespacedKey key) { this.key = key; }
+        public boolean isTagged(org.bukkit.Keyed item) { return false; }
+        public java.util.Set<org.bukkit.Keyed> getValues() { return java.util.Set.of(); }
+        public org.bukkit.NamespacedKey getKey() { return key; }
+        public net.kyori.adventure.key.Key key() { return key; }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public <T extends org.bukkit.Keyed> org.bukkit.Tag<T> getTag(String registry, org.bukkit.NamespacedKey tag, Class<T> kind) { return (org.bukkit.Tag<T>) Stub.of(org.bukkit.Tag.class, new NoTag(tag)); }
+    public <T extends org.bukkit.Keyed> Iterable<org.bukkit.Tag<T>> getTags(String registry, Class<T> kind) { return List.of(); }
+    private final org.bukkit.help.HelpMap help = Stub.of(org.bukkit.help.HelpMap.class, new Help());
     public org.bukkit.help.HelpMap getHelpMap() { return help; }
     public File getWorldContainer() { return new File("."); }
     public File getPluginsFolder() { return Host.folder; }

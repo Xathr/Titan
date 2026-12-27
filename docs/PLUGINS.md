@@ -444,7 +444,7 @@ asked for, once:
 |---|---|
 | PlaceholderAPI | Loads and runs; its commands work. |
 | LuckPerms | Loads, opens its storage and runs; it cannot yet put its permissions on players. |
-| WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
+| WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace`, `//copy`, `//paste` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
 | EssentialsX | Stops while starting, at working out which version of the game it is on. |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

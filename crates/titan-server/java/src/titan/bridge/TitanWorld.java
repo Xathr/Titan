@@ -29,6 +29,32 @@ public final class TitanWorld {
     public org.bukkit.block.data.BlockData getBlockData(Location at) { return getBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData to) { Host.backend.setBlock(x, y, z, to.getAsString()); }
     public void setBlockData(Location at, org.bukkit.block.data.BlockData to) { setBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ(), to); }
+    /** A chunk, which to a plugin here is little more than where it is. */
+    public static final class TitanChunk {
+        final int x, z;
+        TitanChunk(int x, int z) { this.x = x; this.z = z; }
+        public int getX() { return x; }
+        public int getZ() { return z; }
+        public World getWorld() { return Host.world.api; }
+        public boolean isLoaded() { return true; }
+        public boolean isGenerated() { return true; }
+        public boolean load() { return true; }
+        public boolean load(boolean generate) { return true; }
+        public org.bukkit.block.Block getBlock(int bx, int y, int bz) { return new TitanBlock(x * 16 + bx, y, z * 16 + bz).api; }
+        public long getChunkKey() { return (long) x & 0xffffffffL | ((long) z & 0xffffffffL) << 32; }
+        @Override public boolean equals(Object other) { return other instanceof TitanChunk c && c.x == x && c.z == z; }
+        @Override public int hashCode() { return x * 31 + z; }
+    }
+
+    public org.bukkit.Chunk getChunkAt(int x, int z) { return Stub.of(org.bukkit.Chunk.class, new TitanChunk(x, z)); }
+    public org.bukkit.Chunk getChunkAt(int x, int z, boolean generate) { return getChunkAt(x, z); }
+    public org.bukkit.Chunk getChunkAt(Location at) { return getChunkAt(at.getBlockX() >> 4, at.getBlockZ() >> 4); }
+    public org.bukkit.Chunk getChunkAt(org.bukkit.block.Block block) { return getChunkAt(block.getX() >> 4, block.getZ() >> 4); }
+    public boolean isChunkLoaded(int x, int z) { return true; }
+    public boolean isChunkGenerated(int x, int z) { return true; }
+    public boolean loadChunk(int x, int z, boolean generate) { return true; }
+    public void loadChunk(int x, int z) { }
+    public boolean refreshChunk(int x, int z) { return true; }
     public long getTime() { return Host.backend.time(); }
     public long getFullTime() { return Host.backend.time(); }
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }
