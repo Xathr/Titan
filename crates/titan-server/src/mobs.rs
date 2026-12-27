@@ -2024,6 +2024,9 @@ struct Marks {
     speed: Option<f64>,
     most_health: Option<f64>,
     scale: Option<f64>,
+    /// Its own spawn reinforcements odds and tempt range, where not the default.
+    reinforcements: Option<f64>,
+    tempt: Option<f64>,
 }
 
 /// The switches: their names in a creature's NBT.
@@ -2044,7 +2047,14 @@ impl Marks {
     /// These, without the attributes that are only what its kind has.
     fn beside(self, kind: Kind) -> Self {
         let attr = kind.attr();
-        Self { speed: self.speed.filter(|v| (v - attr.speed).abs() > 1e-6), most_health: self.most_health.filter(|v| (v - f64::from(kind.health())).abs() > 1e-6), scale: self.scale.filter(|v| *v != 1.0), ..self }
+        Self {
+            speed: self.speed.filter(|v| (v - attr.speed).abs() > 1e-6),
+            most_health: self.most_health.filter(|v| (v - f64::from(kind.health())).abs() > 1e-6),
+            scale: self.scale.filter(|v| *v != 1.0),
+            reinforcements: self.reinforcements.filter(|v| *v != 0.0),
+            tempt: self.tempt.filter(|v| *v != 10.0),
+            ..self
+        }
     }
 
     fn has(&self, switch: u16) -> bool {
@@ -2057,7 +2067,7 @@ impl Marks {
         if !self.tags.is_empty() {
             out.push(("Tags".to_owned(), Tag::List(self.tags.iter().cloned().map(Tag::String).collect())));
         }
-        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
+        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
         if !own.is_empty() {
             out.push(("attributes".to_owned(), Tag::List(own)));
         }
@@ -2076,7 +2086,7 @@ impl Marks {
         set = if picked { set | PICKS_UP } else { set & !PICKS_UP };
         let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
         let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
-        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale") }
+        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range") }
     }
 }
 
@@ -4050,7 +4060,7 @@ impl Mobs {
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
         // A zombie villager hurt while hunting may call reinforcements (Hard only).
-        let mut reinforce: Option<(f64, f64, f64)> = None;
+        let mut reinforce: Option<((f64, f64, f64), Kind)> = None;
         let mut reward = 0;
         // What it had on it as it died.
         let mut worn: Vec<Piece> = Vec::new();
@@ -4123,10 +4133,17 @@ impl Mobs {
         }
         m.health -= damage;
         gear::saved(shared, m, cause);
-        // On Hard, a zombie villager that is hunting and takes a blow may call
-        // reinforcements: the game's own roll is 0-10% per blow, so half of it.
-        if m.health > 0.0 && m.kind == Kind::ZombieVillager && m.target.is_some() && shared.rules.difficulty() == 3 && rng.unit() < 0.05 {
-            reinforce = Some(m.pos);
+        // On Hard, a hurt zombie that has a target may call reinforcements, by its
+        // spawn_reinforcements attribute (`Zombie.hurtServer`).
+        let odds = m.marks.reinforcements.unwrap_or(0.0).clamp(0.0, 1.0);
+        if m.health > 0.0
+            && matches!(m.kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite)
+            && m.target.is_some()
+            && shared.rules.difficulty() == 3
+            && odds > 0.0
+            && rng.unit() < odds
+        {
+            reinforce = Some((m.pos, m.kind));
         }
         if full {
             m.hurt = HURT_TICKS;
@@ -4295,11 +4312,11 @@ impl Mobs {
             }
         }
         // Reinforcements ring the wounded zombie villager, as in the game.
-        if let Some(at) = reinforce {
+        if let Some((at, kind)) = reinforce {
             for i in 0..4 {
                 let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 + 0.3;
                 let spot = (at.0 + angle.cos() * 1.5, at.1, at.2 + angle.sin() * 1.5);
-                list.push(make(shared, Kind::ZombieVillager, spot, None, rng));
+                list.push(make(shared, kind, spot, None, rng));
             }
         }
         drop(state);
@@ -6523,16 +6540,17 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
             return;
         }
     }
-    // Food held out within ten blocks draws it, up to two and a half blocks off, looking
+    // Food held out draws it, up to its tempt range (ten blocks by default) off, looking
     // at whoever holds it (the game's TemptGoal); when they put it away it pays no heed
     // to food for five seconds.
     let kind = m.kind;
+    let tempt_range = m.marks.tempt.unwrap_or(10.0).max(0.0);
     let tempter = if m.view.calm > 0 {
         m.view.calm -= 1;
         None
     } else {
         let grown_cube = kind == Kind::SulfurCube && m.baby == 0;
-        around.holding.iter().filter(|h| d2(h.1) < 100.0 && h.2.iter().flatten().any(|item| if grown_cube { cube::swallows(item) } else { kind.eats(item) })).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))
+        around.holding.iter().filter(|h| d2(h.1) < tempt_range * tempt_range && h.2.iter().flatten().any(|item| if grown_cube { cube::swallows(item) } else { kind.eats(item) })).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))
     };
     if let Some((_, at, _)) = tempter {
         m.view.tempted = true;
@@ -9582,6 +9600,10 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    // Zombies of every kind call for help on Hard at the game's own odds.
+    if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
+        m.marks.reinforcements = Some(0.1);
+    }
     show_variety(shared, &m);
     let hard = gear::hardness(shared, at);
     m.gear = gear::equipment(kind, shared.rules.difficulty(), hard, rng);

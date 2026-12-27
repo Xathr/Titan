@@ -2724,46 +2724,19 @@ fn update_pose(shared: &Shared, slot: &PlayerSlot<'_>, at: (f64, f64, f64)) {
 /// (falls, magic, drowning), and some through its enchantments too (starving, `/kill`).
 fn shielded_by_armour(shared: &Shared, slot: &PlayerSlot<'_>, strike: Option<&crate::powers::Strike<'_>>, cause: &str, amount: f32) -> f32 {
     use crate::powers::harm_is;
-    let before = amount;
-    let mut absorbed = false;
     let amount = if harm_is(shared, cause, "bypasses_armor") {
         amount
     } else {
         let (points, toughness) = slot.armour();
         wear_armour(shared, slot, cause, amount);
         let keeps = f64::from(crate::combat::armour_keeps(amount, points, toughness));
-        absorbed = true;
         amount * (1.0 - strike.map_or(keeps, |s| s.weigh(shared, "armor_effectiveness", keeps)).clamp(0.0, 1.0) as f32)
     };
-    let resisted = amount;
-    let amount = if amount <= 0.0 || harm_is(shared, cause, "bypasses_effects") || harm_is(shared, cause, "bypasses_enchantments") {
-        if absorbed {
-            record_absorbed(shared, slot, before - amount);
-        }
+    if amount <= 0.0 || harm_is(shared, cause, "bypasses_effects") || harm_is(shared, cause, "bypasses_enchantments") {
         return amount;
-    } else {
-        let points = strike.zip(shared.players.look_of(slot.uuid())).map_or(0.0, |(s, look)| s.protection(shared, &look.gear));
-        amount * (1.0 - points.clamp(0.0, 20.0) as f32 / 25.0)
-    };
-    if absorbed {
-        record_absorbed(shared, slot, before - resisted);
     }
-    record_resisted(shared, slot, resisted - amount);
-    amount
-}
-
-/// The damage armour or an enchantment kept off a player (`damage_absorbed`).
-fn record_absorbed(shared: &Shared, slot: &PlayerSlot<'_>, amount: f32) {
-    if amount > 0.0 {
-        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_ABSORBED, (amount * 10.0).round() as i32);
-    }
-}
-
-/// The damage an enchantment resisted that armour let through (`damage_resisted`).
-fn record_resisted(shared: &Shared, slot: &PlayerSlot<'_>, amount: f32) {
-    if amount > 0.0 {
-        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_RESISTED, (amount * 10.0).round() as i32);
-    }
+    let points = strike.zip(shared.players.look_of(slot.uuid())).map_or(0.0, |(s, look)| s.protection(shared, &look.gear));
+    amount * (1.0 - points.clamp(0.0, 20.0) as f32 / 25.0)
 }
 
 /// Each piece worn wears by a quarter of the blow, once at least (`Player.hurtArmor`); a falling
@@ -3036,9 +3009,11 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let unsoftened = amount;
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
-    // What resistance and absorption kept off them is counted.
-    for (name, kept) in [("damage_resisted", unsoftened - amount), ("damage_absorbed", amount.min(vitals.absorption()))] {
-        if let Some(stat) = crate::statistics::custom_id(name).filter(|_| kept > 0.0) {
+    let soaked = amount.min(vitals.absorption());
+    // What resistance and absorption kept off them is counted. Only the Resistance effect is
+    // `damage_resisted`; armour and enchantments are not either statistic.
+    for (stat, kept) in [(crate::statistics::custom::DAMAGE_RESISTED, unsoftened - amount), (crate::statistics::custom::DAMAGE_ABSORBED, soaked)] {
+        if kept > 0.0 {
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
         }
     }
@@ -3074,7 +3049,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
     {
         use crate::statistics::{custom, kind};
         let stats = &shared.statistics;
-        stats.add(slot.uuid(), kind::CUSTOM, custom::DAMAGE_TAKEN, (amount * 10.0).round() as i32);
+        let to_health = amount - soaked;
+        if to_health > 0.0 {
+            stats.add(slot.uuid(), kind::CUSTOM, custom::DAMAGE_TAKEN, (to_health * 10.0).round() as i32);
+        }
         if died {
             stats.add(slot.uuid(), kind::CUSTOM, custom::DEATHS, 1);
             stats.set(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_DEATH, 0);

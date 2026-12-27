@@ -458,6 +458,8 @@ fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
         self.with(id, |m| match name {
             "movement_speed" => Some(m.kind.attr().speed),
             "max_health" => Some(f64::from(if m.size > 0 { cube_health(m.kind, m.size) } else { m.kind.health() })),
+            "spawn_reinforcements" => Some(m.marks.reinforcements.unwrap_or(0.0)),
+            "tempt_range" => Some(m.marks.tempt.unwrap_or(10.0)),
             _ => None,
         }).flatten()
     }
@@ -469,6 +471,8 @@ fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
                 "movement_speed" => m.marks.speed = Some(value),
                 "max_health" => m.marks.most_health = Some(value),
                 "scale" => m.marks.scale = Some(value),
+                "spawn_reinforcements" => m.marks.reinforcements = Some(value),
+                "tempt_range" => m.marks.tempt = Some(value),
                 _ => return,
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);
