@@ -1364,6 +1364,11 @@ fn try_place(
     if blocks.name_of(placement.state).ends_with("shulker_box") {
         crate::station::unpack_box(&held_stack.to_raw(), 27)?;
     }
+    // A wire takes the shape and power its neighbours give it the moment it is placed, so the
+    // client is not first shown a cross that the next redstone tick then changes (which flickers).
+    if blocks.name_of(placement.state) == "redstone_wire" {
+        placement.state = crate::redstone::placed(shared, placement.pos, placement.state);
+    }
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
         // The other half of a tall plant that was replaced goes too.

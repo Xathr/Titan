@@ -272,14 +272,19 @@ fn plain_to_redstone(name: &str, role: Role) -> bool {
 struct View<'a> {
     shared: &'a Shared,
     roles: &'a [Role],
+    /// A block to read as another state: a wire about to be placed, before it is there.
+    spot: Option<(Pos, u16)>,
 }
 
 impl<'a> View<'a> {
     fn new(shared: &'a Shared) -> Self {
-        Self { shared, roles: shared.redstone.role_table(shared) }
+        Self { shared, roles: shared.redstone.role_table(shared), spot: None }
     }
 
     fn state(&self, p: Pos) -> Option<u16> {
+        if let Some((at, state)) = self.spot.filter(|(at, _)| *at == p) {
+            return Some(state);
+        }
         self.shared.world.block_at_resident(p.0, p.1, p.2)
     }
 
@@ -491,6 +496,16 @@ impl<'a> View<'a> {
         }
         (from_blocks.max(from_wire.saturating_sub(1)), shape)
     }
+}
+
+/// Redstone wire at `p` as it should be the moment it is placed: its power and its shape taken
+/// from what is already beside it, so the client is never shown a cross that the first redstone
+/// tick then takes away (which flickers).
+pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
+    let view = View { shared, roles: shared.redstone.role_table(shared), spot: Some((p, state)) };
+    let (power, shape) = view.wire_wanted(p);
+    let power = power.to_string();
+    shared.world.blocks().changed(state, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])])
 }
 
 /// Looks at the redstone round every block changed since the last tick.
@@ -1551,6 +1566,17 @@ mod tests {
         assert_eq!(blocks.name_of(dust), "redstone_wire");
         let string = blocks.state_for_item(crate::drops::item_named("string").unwrap()).unwrap();
         assert_eq!(blocks.name_of(string), "tripwire");
+    }
+
+    #[test]
+    fn wire_is_placed_already_shaped_not_as_a_cross() {
+        let shared = flat();
+        // A straight run of wire east to west, then one placed against its side.
+        put(&shared, (0, Y, 0), "redstone_wire[north=none,south=none,east=side,west=none,power=0]");
+        let wire = shared.world.blocks().parse_state("redstone_wire[north=none,south=none,east=none,west=none,power=0]").unwrap();
+        let shaped = placed(&shared, (0, Y, 1), wire);
+        let text = shared.world.blocks().describe(shaped);
+        assert!(text.contains("north=side") && !text.contains("east=side"), "took its shape from the wire beside it: {text}");
     }
 
     #[test]
