@@ -253,27 +253,28 @@ impl Packs {
         (this, recipes)
     }
 
-    /// The markers the packs' timelines put on `/time set` suggestions:
-    /// `(name, ticks)`, for those with `show_in_commands`.
-    pub fn time_markers(&self) -> Vec<(String, i64)> {
+    /// The packs' timelines: each one's name, the clock it goes by, how long before it comes
+    /// round again (if it does), and the markers on it that commands may name, with their ticks.
+    #[allow(clippy::type_complexity)]
+    pub fn timelines(&self) -> Vec<(String, String, Option<i64>, Vec<(String, i64)>)> {
         let mut out = Vec::new();
         for (kind, id, json) in &self.others {
             if kind != "timeline" {
                 continue;
             }
-            let Some(markers) = json["time_markers"].as_object() else { continue };
-            for (name, marker) in markers {
+            let mut marked = Vec::new();
+            for (name, marker) in json["time_markers"].as_object().into_iter().flatten() {
                 let (ticks, shown) = match marker {
-                    Value::Number(n) => (n.as_i64(), true),
+                    Value::Number(n) => (n.as_i64(), false),
                     Value::Object(_) => (marker["ticks"].as_i64(), marker["show_in_commands"].as_bool().unwrap_or(false)),
                     _ => (None, false),
                 };
                 if let Some(ticks) = ticks.filter(|_| shown) {
-                    out.push((format!("{id}:{name}"), ticks));
+                    marked.push((if name.contains(':') { name.clone() } else { format!("minecraft:{name}") }, ticks));
                 }
             }
+            out.push((id.clone(), json["clock"].as_str().unwrap_or("minecraft:overworld").to_owned(), json["period_ticks"].as_i64(), marked));
         }
-        out.sort();
         out
     }
 

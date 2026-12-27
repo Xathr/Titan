@@ -39,9 +39,12 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
     };
     let times = || {
         let mut words: Vec<Spec> = ["day", "noon", "night", "midnight"].into_iter().map(|w| Spec::word(w, vec![])).collect();
-        words.push(Spec::arg("ticks", ArgType::Integer, vec![]));
+        // (A number of ticks, or one with a letter after it: 30s, 2d.)
+        words.push(Spec::arg("time", ArgType::Word, vec![]));
         words
     };
+    // How a scoreboard number shows: not at all, as fixed words, or in a style.
+    let formats = || vec![Spec::word("blank", vec![]), Spec::word_then("fixed", vec![Spec::arg("words", ArgType::Text, vec![])]), Spec::word_then("styled", vec![Spec::arg("style", ArgType::Text, vec![])])];
     let speed_kinds = |tail: bool| -> Vec<Spec> {
         let mut next = vec![Spec::word("walk", vec![player()]), Spec::word("fly", vec![player()])];
         if tail {
@@ -80,11 +83,26 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
             "time" => Spec::word_then(
                 name,
-                vec![
-                    Spec::word_then("set", times()),
-                    Spec::word_then("add", vec![Spec::arg("ticks", ArgType::Integer, vec![])]),
-                    Spec::word_then("query", vec![simple("daytime"), simple("gametime")]),
-                ],
+                {
+                    // What may be done to a clock; `/time of <clock>` takes the same.
+                    let timelines = || ["day", "moon", "early_game", "villager_schedule"].into_iter().map(|t| Spec::word(t, vec![simple("repetition")]));
+                    let of_clock = |with_game_time: bool| {
+                        let mut query = vec![simple("time")];
+                        query.extend(with_game_time.then(|| simple("gametime")));
+                        query.extend(timelines());
+                        vec![
+                            Spec::word_then("set", times()),
+                            Spec::word_then("add", vec![Spec::arg("time", ArgType::Word, vec![])]),
+                            Spec::word_then("query", query),
+                            simple("pause"),
+                            simple("resume"),
+                            Spec::word_then("rate", vec![Spec::arg("rate", ArgType::Float, vec![])]),
+                        ]
+                    };
+                    let mut all = of_clock(true);
+                    all.push(Spec::word_then("of", crate::clock::NAMES.iter().map(|clock| Spec::word_then(clock, of_clock(false))).collect()));
+                    all
+                },
             ),
             "weather" => Spec::word_then(name, vec![simple("clear"), simple("rain"), simple("thunder")]),
             "gamerule" => Spec::word(
@@ -174,7 +192,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                             Spec::word_then("add", vec![Spec::arg_then("name", ArgType::Word, crate::scoreboard::CRITERIA.iter().map(|c| Spec::word(c, vec![Spec::arg("display name", ArgType::Text, vec![])])).collect())]),
                             Spec::word_then("remove", vec![Spec::arg("name", ArgType::Word, vec![])]),
                             Spec::word_then("setdisplay", ["list", "sidebar", "below_name"].into_iter().map(|slot| Spec::word(slot, vec![Spec::arg("objective", ArgType::Word, vec![])])).collect()),
-                            Spec::word_then("modify", vec![Spec::arg_then("name", ArgType::Word, vec![Spec::word_then("displayname", vec![Spec::arg("text", ArgType::Text, vec![])]), Spec::word_then("rendertype", vec![simple("integer"), simple("hearts")])])]),
+                            Spec::word_then("modify", vec![Spec::arg_then("name", ArgType::Word, vec![Spec::word_then("displayname", vec![Spec::arg("text", ArgType::Text, vec![])]), Spec::word_then("rendertype", vec![simple("integer"), simple("hearts")]), Spec::word("numberformat", formats()), Spec::word_then("displayautoupdate", vec![simple("true"), simple("false")])])]),
                         ],
                     ),
                     Spec::word_then(
@@ -186,6 +204,13 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                             Spec::word_then("add", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
                             Spec::word_then("remove", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
                             Spec::word_then("reset", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![])])]),
+                            Spec::word_then(
+                                "display",
+                                vec![
+                                    Spec::word_then("name", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![Spec::arg("name", ArgType::Text, vec![])])])]),
+                                    Spec::word_then("numberformat", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, formats())])]),
+                                ],
+                            ),
                         ],
                     ),
                 ],
@@ -750,11 +775,11 @@ pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spe
     let op = level >= 2;
     let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")));
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
-    let markers = server.script.packs().time_markers();
+    let markers: Vec<String> = server.script.packs().timelines().into_iter().flat_map(|timeline| timeline.3).map(|(name, _)| name).collect();
     if !markers.is_empty() {
         if let Some(time) = specs.iter_mut().find(|s| s.name == "time") {
             if let Some(set) = time.next.iter_mut().find(|s| s.name == "set") {
-                set.next.extend(markers.into_iter().map(|(name, _)| Spec::word(intern(&name), vec![])));
+                set.next.extend(markers.iter().filter(|name| !["day", "noon", "night", "midnight"].iter().any(|own| name.strip_prefix("minecraft:") == Some(own))).map(|name| Spec::word(intern(name), vec![])));
             }
         }
     }
@@ -938,6 +963,17 @@ fn meant(ctx: &Context<'_>, word: &str) -> Vec<String> {
     picked.into_iter().filter(|b| matches!(b.who, crate::script::Who::Player)).map(|b| b.name).collect()
 }
 
+/// Where the word of a command that names a player (the `index`th) is a selector, the command
+/// as run for each player it picks, one after another; `None` where it is a plain name.
+fn for_each_meant(command: &str, ctx: &Context<'_>, index: usize, run: fn(&str, &Context<'_>) -> Vec<String>) -> Option<Vec<String>> {
+    let who = command.split_whitespace().nth(index).filter(|w| w.starts_with('@'))?;
+    let all = meant(ctx, who);
+    if all.is_empty() {
+        return Some(vec![crate::lang::tr_with("no_player", &[("name", who)])]);
+    }
+    Some(all.iter().flat_map(|name| run(&command.replacen(who, name, 1), ctx)).collect())
+}
+
 fn kick(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /kick <player> [reason]".to_owned()] };
     let reason = match rest_after(command, 2) {
@@ -983,6 +1019,9 @@ fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// `/ban-ip <address|player> [reason]`: nobody joins from there, and whoever is on from there goes.
 fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    if let Some(done) = for_each_meant(command, ctx, 1, ban_ip) {
+        return done;
+    }
     let Some(target) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban-ip <address|player> [reason]".to_owned()] };
     let Some(ip) = target.parse::<std::net::IpAddr>().ok().or_else(|| ctx.players.ip_of(target)) else { return vec!["! Invalid IP address or unknown player".to_owned()] };
     let given = rest_after(command, 2);
@@ -1037,6 +1076,9 @@ fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// `/transfer <host> [port] [player]`: sends players on to another server (games from 1.20.5).
 fn transfer(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    if let Some(done) = for_each_meant(command, ctx, 3, transfer) {
+        return done;
+    }
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     let Some(host) = words.first() else { return vec!["! Usage: /transfer <host> [port] [player]".to_owned()] };
     let Some(port) = words.get(1).map_or(Some(25565), |p| p.parse::<u16>().ok().filter(|p| *p > 0)) else { return vec!["! The port is a number from 1 to 65535".to_owned()] };
@@ -1061,6 +1103,10 @@ fn pardon(command: &str) -> Vec<String> {
 
 fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
     use crate::access::List;
+    // (`/whitelist add @a` puts everyone who is on now onto it.)
+    if let Some(done) = for_each_meant(command, ctx, 2, whitelist) {
+        return done;
+    }
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
     match lower.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -1107,6 +1153,10 @@ static LAST_MESSAGED: std::sync::Mutex<Option<std::collections::HashMap<String, 
 /// `/msg <player> <message>` and `/r <message>`.
 fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let replying = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("r"));
+    // (A selector whispers to everyone it picks.)
+    if let Some(done) = (!replying).then(|| for_each_meant(command, ctx, 1, message)).flatten() {
+        return done;
+    }
     let (who, text) = if replying {
         let last = LAST_MESSAGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ctx.name.to_lowercase()).cloned());
         let Some(who) = last else { return vec!["! Nobody has messaged you yet".to_owned()] };
@@ -1150,39 +1200,137 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 const SPEED_USAGE: &str = "! Usage: /speed <0-10> [walk|fly] [player]";
 
+/// `/time`: the clock of the dimension it is run in, or `/time of <clock> …` for another.
+/// It sets, moves, pauses and paces a clock and says where it and its timelines are (`TimeCommand`).
 fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let Some(server) = ctx.server else { return needs_server() };
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let number = |w: &str| w.parse::<i64>().ok();
+    match ctx.server {
+        Some(server) => time_of(server, command).1,
+        None => needs_server(),
+    }
+}
+
+/// The same for a server, with the number the command comes to (what `/execute store` keeps):
+/// the clock's ticks, or what was asked.
+pub fn time_of(server: &crate::state::Shared, command: &str) -> (i64, Vec<String>) {
+    let (said, value) = time_said(server, command);
+    (value.unwrap_or_else(|| i64::from(!said.first().is_some_and(|line| line.starts_with('!')))), said)
+}
+
+fn time_said(server: &crate::state::Shared, command: &str) -> (Vec<String>, Option<i64>) {
+    use crate::clock::{self, Marker, Timeline};
+    const USAGE: &str = "! Usage: /time [of <clock>] set <time or marker>, add <time>, query <time|gametime|a timeline [repetition]>, pause, resume, rate <rate>";
+    let mut words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    // Which clock: one that is named, or the one the dimension goes by.
+    let named = words.first().is_some_and(|w| w.eq_ignore_ascii_case("of"));
+    let clock = if named {
+        let Some(name) = words.get(1).copied() else { return (vec![USAGE.to_owned()], None) };
+        let Some(clock) = clock::named(name) else { return (vec![format!("! There is no clock called {name} (there are {})", clock::NAMES.join(" and "))], None) };
+        words.drain(..2);
+        clock
+    } else if matches!(words.as_slice(), ["query", "gametime"]) {
+        return (vec![format!("The game time is §a{}§r tick(s)", server.world_ticks())], Some(server.world_ticks()));
+    } else {
+        match clock::of_dimension(server.dim) {
+            Some(clock) => clock,
+            None => return (vec![format!("! There is no default clock in dimension {}", server.dimension_name())], None),
+        }
+    };
+    let name = clock::NAMES[clock];
+    // The timelines and markers: the game's own, and those of data packs.
+    let (mut timelines, mut markers) = clock::builtin();
+    for (id, of, period, marked) in server.script.packs().timelines() {
+        let Some(of) = clock::named(&of) else { continue };
+        markers.retain(|m| !marked.iter().any(|(marker, _)| *marker == m.name));
+        markers.extend(marked.into_iter().map(|(marker, ticks)| Marker { name: marker, clock: of, ticks, period }));
+        timelines.retain(|t| t.name != id);
+        timelines.push(Timeline { name: id, clock: of, period });
+    }
+    let same = |have: &str, asked: &str| have.eq_ignore_ascii_case(asked) || have.strip_prefix("minecraft:").is_some_and(|h| h.eq_ignore_ascii_case(asked));
+    let ticks_of = |w: &str| crate::script::ticks(&mut crate::script::Reader::new(w), "A time").ok();
+    let total = server.clock_total(clock);
+    // What the command comes to, where it is not the clock's ticks afterwards.
+    let mut value = None;
+    let said = 'said: {
     match words.as_slice() {
         ["set", what] => {
-            let ticks = match what.to_ascii_lowercase().as_str() {
-                "day" => 1000,
-                "noon" => 6000,
-                "night" => 13000,
-                "midnight" => 18000,
-                other => match number(other) {
-                    Some(n) => n,
-                    None => match server.script.packs().time_markers().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(other)) {
-                        Some((_, ticks)) => ticks,
-                        None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight, a timeline marker or a number of ticks)")],
-                    },
-                },
-            };
-            server.set_day_time(ticks);
-            vec![format!("Set the time to §a{}", server.day_time())]
-        }
-        ["add", n] => match number(n) {
-            Some(n) => {
-                server.add_day_time(n);
-                vec![format!("Set the time to §a{}", server.day_time())]
+            if let Some(marker) = markers.iter().find(|m| same(&m.name, what)) {
+                if marker.clock != clock {
+                    break 'said vec![format!("! Time marker {} does not exist for clock {name}", marker.name)];
+                }
+                if marker.is_at(total) {
+                    break 'said vec![format!("! Clock {name} is already at time marker {}", marker.name)];
+                }
+                server.set_clock_total(clock, marker.from(total));
+                break 'said vec![format!("Set §f{name}§r to time marker §a{}", marker.name)];
             }
-            None => vec![format!("! Not a number: {n}")],
+            // A number of ticks is where the clock is put, counted from its start.
+            match ticks_of(what) {
+                Some(n) if n == total => vec![format!("! Clock {name} is already set to {n} tick(s)")],
+                Some(n) => {
+                    server.set_clock_total(clock, n);
+                    vec![format!("Set §f{name}§r to §a{n}§r tick(s)")]
+                }
+                None if what.parse::<f64>().is_err() && !what.ends_with(['t', 's', 'd']) => vec![format!("! Time marker {what} does not exist for clock {name}")],
+                None => vec![format!("! Not a time: {what} (such as 1000, 30s or 2d, or a marker such as day, noon, night or midnight)")],
+            }
+        }
+        ["add", n] => match n.parse::<i64>().ok().or_else(|| ticks_of(n)) {
+            Some(n) => {
+                server.clocks.add(clock, server.world_ticks(), n);
+                server.tell_time();
+                vec![format!("Set §f{name}§r to §a{}§r tick(s)", server.clock_total(clock))]
+            }
+            None => vec![format!("! Not a time: {n} (such as 1000, 30s or 2d)")],
         },
-        ["query"] | ["query", "daytime"] => vec![format!("The time is §a{}", server.day_time())],
-        ["query", "gametime"] => vec![format!("The game time is §a{}", server.world_ticks())],
-        _ => vec!["! Usage: /time set <day|noon|night|midnight|ticks>, /time add <ticks>, /time query [daytime|gametime]".to_owned()],
+        ["query", "gametime"] => vec!["! /time query gametime is asked of the world, not of a clock".to_owned()],
+        ["query"] | ["query", "time"] => vec![format!("Clock §f{name}§r is at §a{total}§r tick(s)")],
+        // (As it was asked before the game had clocks: the time of day.)
+        ["query", "daytime"] => vec![format!("The time is §a{}", total.rem_euclid(24_000))],
+        ["query", timeline, rest @ ..] if rest.is_empty() || matches!(rest, ["repetition"]) => {
+            let Some(timeline) = timelines.iter().find(|t| same(&t.name, timeline)) else { break 'said vec![format!("! There is no timeline called {timeline}")] };
+            if timeline.clock != clock {
+                break 'said vec![format!("! Timeline {} is not valid for clock {name}", timeline.name)];
+            }
+            match (rest.is_empty(), timeline.period) {
+                (true, period) => {
+                    value = Some(period.map_or(total, |p| total % p));
+                    vec![format!("Timeline §f{}§r is at §a{}§r tick(s)", timeline.name, period.map_or(total, |p| total % p))]
+                }
+                (false, period) => {
+                    value = Some(period.map_or(0, |p| total / p));
+                    vec![format!("Timeline §f{}§r has passed §a{}§r repetition(s)", timeline.name, period.map_or(0, |p| total / p))]
+                }
+            }
+        }
+        ["pause"] | ["resume"] => {
+            let pause = words[0] == "pause";
+            if server.clocks.paused(clock) == pause {
+                break 'said vec![format!("! Clock {name} is already {}", if pause { "paused" } else { "running" })];
+            }
+            server.clocks.set_paused(clock, pause);
+            server.tell_time();
+            vec![format!("{} clock §f{name}", if pause { "Paused" } else { "Resumed" })]
+        }
+        ["rate", rate] => match rate.parse::<f32>().ok().filter(|r| (1.0e-5..=1000.0).contains(r)) {
+            Some(rate) if server.clocks.rate(clock) == rate => vec![format!("! Clock {name} is already advancing at {rate:?}x normal rate")],
+            Some(rate) => {
+                server.clocks.set_rate(clock, rate);
+                server.tell_time();
+                vec![format!("Clock §f{name}§r will now advance at §a{rate:?}x§r normal rate")]
+            }
+            None => vec![format!("! Not a rate: {rate} (a number from 0.00001 to 1000; 1 is the usual)")],
+        },
+        _ => vec![USAGE.to_owned()],
     }
+    };
+    let failed = said.first().is_some_and(|line| line.starts_with('!'));
+    let kept = match words.first().copied() {
+        _ if failed => Some(0),
+        Some("pause" | "resume" | "rate") => Some(1),
+        Some("set" | "add") => Some(server.clock_total(clock) % i64::from(i32::MAX)),
+        _ => value.or(Some(total)).map(|v| v % i64::from(i32::MAX)),
+    };
+    (said, kept)
 }
 
 fn weather(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -1632,6 +1780,54 @@ mod tests {
         assert_eq!(shown("# Titan commands", false), "§6Titan commands");
         assert_eq!(shown("! No such player", false), "§cNo such player");
         assert_eq!(shown("Set the time to 1000", false), "Set the time to 1000");
+    }
+
+    #[test]
+    fn time_sets_moves_pauses_and_paces_the_clocks() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let ctx = Context { players: &shared.players, name: CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let say = |line: &str| time(line, &ctx).join(" ");
+        use crate::clock::{END, OVERWORLD};
+        // A number puts the clock there, counted from its start; a marker is gone on to.
+        assert!(say("time set 31000").contains("to §a31000"), "{}", say("time query time"));
+        assert_eq!(shared.clock_total(OVERWORLD), 31_000);
+        assert!(say("time set 31000").starts_with("! Clock minecraft:overworld is already set"));
+        let noon = say("time set noon");
+        assert!(noon.contains("time marker §aminecraft:noon"), "{noon}");
+        assert_eq!(shared.clock_total(OVERWORLD), 54_000, "the next noon, the days kept");
+        assert!(say("time set minecraft:noon").starts_with("! Clock minecraft:overworld is already at time marker"));
+        assert!(say("time set 2d").contains("48000"));
+        assert!(say("time add 500").contains("48500"));
+        assert!(say("time set teatime").starts_with("! Time marker teatime does not exist"));
+        // Asked: the clock, the time of day, its timelines and how often they have come round.
+        assert!(say("time query time").contains("is at §a48500"));
+        assert!(say("time query daytime").contains("§a500"));
+        assert!(say("time query day").contains("minecraft:day§r is at §a500"));
+        assert!(say("time query moon repetition").contains("§a0§r repetition"));
+        assert!(say("time query day repetition").contains("§a2§r repetition"));
+        assert!(say("time query gametime").contains("game time"));
+        // Paused and paced.
+        assert!(say("time pause").starts_with("Paused clock"));
+        assert!(say("time pause").starts_with("! Clock minecraft:overworld is already paused"));
+        shared.advance_world();
+        assert_eq!(shared.clock_total(OVERWORLD), 48_500);
+        assert!(say("time resume").starts_with("Resumed clock"));
+        assert!(say("time resume").starts_with("! Clock minecraft:overworld is already running"));
+        assert!(say("time rate 3").contains("§a3.0x"));
+        assert!(say("time rate 3").starts_with("! Clock minecraft:overworld is already advancing at 3.0x"));
+        assert!(say("time rate 5000").starts_with("! Not a rate"));
+        shared.advance_world();
+        assert_eq!(shared.clock_total(OVERWORLD), 48_503);
+        // The End's clock is its own, and the overworld's markers are not on it.
+        assert!(say("time of minecraft:the_end set 77").contains("minecraft:the_end§r to §a77"));
+        assert_eq!((shared.clock_total(END), shared.clock_total(OVERWORLD)), (77, 48_503));
+        assert!(say("time of the_end set noon").starts_with("! Time marker minecraft:noon does not exist for clock minecraft:the_end"));
+        assert!(say("time of the_end query day").starts_with("! Timeline minecraft:day is not valid for clock minecraft:the_end"));
+        assert!(say("time of sundial pause").starts_with("! There is no clock called sundial"));
+        assert!(say("time of the_end rate 0.5").contains("0.5x"));
+        // Where a player sleeps the night away, the day is the next one, not the same one again.
+        shared.set_day_time(0);
+        assert_eq!(shared.clock_total(OVERWORLD), 72_000);
     }
 
     #[test]

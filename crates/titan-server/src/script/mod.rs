@@ -403,13 +403,15 @@ pub fn run(src: &Source, line: &str) -> Out {
         "place" => land::place(src, r),
         "test" => crate::trials::test(src, r),
         "seed" => Ok((src.shared.world.seed() as i32, format!("Seed: §a{}§r (§7{} world§r)", src.shared.world.seed() as i64, src.shared.world.kind().name()))),
-        "time" if r.rest().trim_start().starts_with("query") => {
-            let ticks = match r.rest().trim_start().trim_start_matches("query").trim() {
-                "day" => src.shared.day_time().div_euclid(24_000),
-                "gametime" => src.shared.world_ticks(),
-                _ => src.shared.day_time().rem_euclid(24_000),
-            };
-            Ok((ticks as i32, format!("The time is {ticks}")))
+        // (`/time query day` was the count of days, before the game had clocks.)
+        "time" if r.rest().split_whitespace().eq(["query", "day"]) => {
+            let days = src.shared.clock_total(crate::clock::OVERWORLD).div_euclid(24_000);
+            Ok((days as i32, format!("The time is {days}")))
+        }
+        "time" => {
+            let (value, said) = crate::commands::time_of(&src.shared, line);
+            let line = said.into_iter().next().unwrap_or_default();
+            if line.starts_with('!') { Err(line) } else { Ok((value as i32, line)) }
         }
         "scoreboard" if r.rest().trim_start().starts_with("players") => deeds::scores(src, r),
         _ => return older(src, line),

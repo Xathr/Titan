@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{ResetScore, SetDisplayObjective, SetObjective, SetPlayerTeam, SetScore, TeamSettings};
+use titan_protocol::packets::play::{NumberFormat, ResetScore, SetDisplayObjective, SetObjective, SetPlayerTeam, SetScore, TeamSettings};
 
+use crate::nbt::Tag;
 use crate::players::{Frame, Players, frame};
 
 /// What an objective counts. `dummy` is only changed by commands; the rest the game keeps up.
@@ -45,6 +46,70 @@ pub struct Objective {
     pub display: String,
     pub criteria: String,
     pub hearts: bool,
+    /// How its numbers show, unless a line says otherwise.
+    pub format: Option<Shown>,
+    /// Whether its lines' names are worked out again each time they show (`displayautoupdate`).
+    pub auto: bool,
+}
+
+/// How the number beside a line shows, when not as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Blank,
+    /// As these words in its place.
+    Fixed(String),
+    /// In a style, as it was typed (`{color:"red",bold:true}`).
+    Styled(String),
+}
+
+impl Shown {
+    /// What a command says: `blank`, `fixed <words>` or `styled <style>`.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (kind, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(k, r)| (k, r.trim()));
+        match kind {
+            "blank" if rest.is_empty() => Ok(Self::Blank),
+            "fixed" if !rest.is_empty() => Ok(Self::Fixed(crate::admin::text_of(rest))),
+            "styled" => match crate::script::snbt::parse(rest) {
+                Ok(Tag::Compound(_)) => Ok(Self::Styled(rest.to_owned())),
+                _ => Err(format!("! Not a style: {rest} (such as {{color:\"red\",bold:true}})")),
+            },
+            _ => Err("! A number format is blank, fixed <words> or styled <style>".to_owned()),
+        }
+    }
+
+    fn packed(&self) -> NumberFormat {
+        match self {
+            Self::Blank => NumberFormat::Blank,
+            Self::Fixed(words) => NumberFormat::Fixed(words.clone()),
+            Self::Styled(style) => NumberFormat::Styled(crate::nbt::write_network(&crate::script::snbt::parse(style).unwrap_or_else(|_| Tag::Compound(Default::default())))),
+        }
+    }
+
+    /// As a kind and its words, for the file.
+    fn kept(&self) -> (&'static str, &str) {
+        match self {
+            Self::Blank => ("blank", ""),
+            Self::Fixed(words) => ("fixed", words),
+            Self::Styled(style) => ("styled", style),
+        }
+    }
+
+    fn of(kind: &str, words: &str) -> Option<Self> {
+        Some(match kind {
+            "blank" => Self::Blank,
+            "fixed" => Self::Fixed(words.to_owned()),
+            "styled" => Self::Styled(words.to_owned()),
+            _ => return None,
+        })
+    }
+}
+
+/// What one line shows that is its own: words in place of the holder's name, and how its number shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Line {
+    name: Option<String>,
+    format: Option<Shown>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +153,23 @@ struct Board {
     /// The objective shown in each place (0 to 18).
     display: BTreeMap<i32, String>,
     teams: BTreeMap<String, Team>,
+    /// What lines show that is their own, by holder and objective.
+    lines: BTreeMap<(String, String), Line>,
+}
+
+impl Board {
+    /// An objective as the game is told of it: made (0) or changed (2).
+    fn objective_frame(&self, name: &str, method: u8) -> Option<SetObjective> {
+        let o = self.objectives.get(name)?;
+        Some(SetObjective { name: name.to_owned(), method, display: o.display.clone(), hearts: o.hearts, format: o.format.as_ref().map(Shown::packed) })
+    }
+
+    /// A score as the game is told of it, with what its line shows of its own.
+    fn score_frame(&self, owner: &str, objective: &str) -> Option<SetScore> {
+        let score = *self.scores.get(owner)?.get(objective)?;
+        let line = self.lines.get(&(owner.to_owned(), objective.to_owned()));
+        Some(SetScore { owner: owner.to_owned(), objective: objective.to_owned(), score, shown: line.and_then(|l| l.name.clone()), format: line.and_then(|l| l.format.as_ref()).map(Shown::packed) })
+    }
 }
 
 #[derive(Default)]
@@ -106,7 +188,25 @@ impl Scoreboard {
             let p: Vec<&str> = line.split('\t').collect();
             match p.as_slice() {
                 ["O", name, criteria, hearts, display] => {
-                    board.objectives.insert((*name).to_owned(), Objective { display: (*display).to_owned(), criteria: (*criteria).to_owned(), hearts: *hearts == "1" });
+                    board.objectives.insert((*name).to_owned(), Objective { display: (*display).to_owned(), criteria: (*criteria).to_owned(), hearts: *hearts == "1", format: None, auto: false });
+                }
+                // How an objective's numbers show, and whether its names are worked out afresh.
+                ["F", name, kind, words] => {
+                    if let Some(o) = board.objectives.get_mut(*name) {
+                        o.format = Shown::of(kind, words);
+                    }
+                }
+                ["A", name] => {
+                    if let Some(o) = board.objectives.get_mut(*name) {
+                        o.auto = true;
+                    }
+                }
+                // What a line shows of its own: its words, and how its number shows.
+                ["N", owner, objective, words] => {
+                    board.lines.entry(((*owner).to_owned(), (*objective).to_owned())).or_default().name = Some((*words).to_owned());
+                }
+                ["G", owner, objective, kind, words] => {
+                    board.lines.entry(((*owner).to_owned(), (*objective).to_owned())).or_default().format = Shown::of(kind, words);
                 }
                 ["S", owner, objective, score] => {
                     if let Ok(score) = score.parse() {
@@ -156,6 +256,20 @@ impl Scoreboard {
         let mut out = String::new();
         for (name, o) in &b.objectives {
             out.push_str(&format!("O\t{name}\t{}\t{}\t{}\n", o.criteria, u8::from(o.hearts), clean(&o.display)));
+            if let Some((kind, words)) = o.format.as_ref().map(Shown::kept) {
+                out.push_str(&format!("F\t{name}\t{kind}\t{}\n", clean(words)));
+            }
+            if o.auto {
+                out.push_str(&format!("A\t{name}\n"));
+            }
+        }
+        for ((owner, objective), line) in &b.lines {
+            if let Some(words) = &line.name {
+                out.push_str(&format!("N\t{}\t{objective}\t{}\n", clean(owner), clean(words)));
+            }
+            if let Some((kind, words)) = line.format.as_ref().map(Shown::kept) {
+                out.push_str(&format!("G\t{}\t{objective}\t{kind}\t{}\n", clean(owner), clean(words)));
+            }
         }
         for (owner, scores) in &b.scores {
             for (objective, score) in scores {
@@ -194,12 +308,16 @@ impl Scoreboard {
     /// Everything, for a player arriving.
     pub fn join_packets(&self, out: &mut Vec<u8>) {
         let b = self.board();
-        for (name, o) in &b.objectives {
-            let _ = titan_protocol::encode_typed(out, &SetObjective { name: name.clone(), method: 0, display: o.display.clone(), hearts: o.hearts });
+        for name in b.objectives.keys() {
+            if let Some(packet) = b.objective_frame(name, 0) {
+                let _ = titan_protocol::encode_typed(out, &packet);
+            }
         }
         for (owner, scores) in &b.scores {
-            for (objective, score) in scores {
-                let _ = titan_protocol::encode_typed(out, &SetScore { owner: owner.clone(), objective: objective.clone(), score: *score });
+            for objective in scores.keys() {
+                if let Some(packet) = b.score_frame(owner, objective) {
+                    let _ = titan_protocol::encode_typed(out, &packet);
+                }
             }
         }
         for (slot, objective) in &b.display {
@@ -220,8 +338,8 @@ impl Scoreboard {
                 return Err(format!("! An objective called {name} already exists"));
             }
             let hearts = criteria == "health";
-            b.objectives.insert(name.to_owned(), Objective { display: display.to_owned(), criteria: criteria.to_owned(), hearts });
-            frames.push(frame(&SetObjective { name: name.to_owned(), method: 0, display: display.to_owned(), hearts }));
+            b.objectives.insert(name.to_owned(), Objective { display: display.to_owned(), criteria: criteria.to_owned(), hearts, format: None, auto: false });
+            frames.extend(b.objective_frame(name, 0).map(|packet| frame(&packet)));
             Ok(())
         })
     }
@@ -235,7 +353,8 @@ impl Scoreboard {
                 scores.remove(name);
             }
             b.display.retain(|_, o| o != name);
-            frames.push(frame(&SetObjective { name: name.to_owned(), method: 1, display: String::new(), hearts: false }));
+            b.lines.retain(|(_, objective), _| objective != name);
+            frames.push(frame(&SetObjective { name: name.to_owned(), method: 1, display: String::new(), hearts: false, format: None }));
             true
         })
     }
@@ -249,8 +368,49 @@ impl Scoreboard {
             if let Some(h) = hearts {
                 o.hearts = h;
             }
-            frames.push(frame(&SetObjective { name: name.to_owned(), method: 2, display: o.display.clone(), hearts: o.hearts }));
+            frames.extend(b.objective_frame(name, 2).map(|packet| frame(&packet)));
             true
+        })
+    }
+
+    /// Sets how an objective's numbers show (as they are, with `None`), or whether its lines'
+    /// names are worked out afresh. False if there is no such objective.
+    pub fn style_objective(&self, players: &Players, name: &str, format: Option<Option<Shown>>, auto: Option<bool>) -> bool {
+        self.change(players, |b, frames| {
+            let Some(o) = b.objectives.get_mut(name) else { return false };
+            if let Some(format) = format {
+                o.format = format;
+            }
+            if let Some(auto) = auto {
+                o.auto = auto;
+            }
+            frames.extend(b.objective_frame(name, 2).map(|packet| frame(&packet)));
+            true
+        })
+    }
+
+    /// Sets what a holder's line shows of its own in an objective: words in place of their
+    /// name (`name`), or how its number shows (`format`); `Some(None)` clears either. A holder
+    /// with no score there is given one of 0, as the game does.
+    pub fn style_line(&self, players: &Players, owner: &str, objective: &str, name: Option<Option<String>>, format: Option<Option<Shown>>) -> Result<(), String> {
+        self.change(players, |b, frames| {
+            if !b.objectives.contains_key(objective) {
+                return Err(format!("! There is no objective called {objective}"));
+            }
+            b.scores.entry(owner.to_owned()).or_default().entry(objective.to_owned()).or_insert(0);
+            let key = (owner.to_owned(), objective.to_owned());
+            let line = b.lines.entry(key.clone()).or_default();
+            if let Some(name) = name {
+                line.name = name;
+            }
+            if let Some(format) = format {
+                line.format = format;
+            }
+            if *line == Line::default() {
+                b.lines.remove(&key);
+            }
+            frames.extend(b.score_frame(owner, objective).map(|packet| frame(&packet)));
+            Ok(())
         })
     }
 
@@ -331,8 +491,9 @@ impl Scoreboard {
             }
             let slot = b.scores.entry(owner.to_owned()).or_default().entry(objective.to_owned()).or_insert(0);
             *slot = f(*slot);
-            frames.push(frame(&SetScore { owner: owner.to_owned(), objective: objective.to_owned(), score: *slot }));
-            Ok(*slot)
+            let now = *slot;
+            frames.extend(b.score_frame(owner, objective).map(|packet| frame(&packet)));
+            Ok(now)
         })
     }
 
@@ -343,9 +504,11 @@ impl Scoreboard {
                     if let Some(s) = b.scores.get_mut(owner) {
                         s.remove(o);
                     }
+                    b.lines.remove(&(owner.to_owned(), o.to_owned()));
                 }
                 None => {
                     b.scores.remove(owner);
+                    b.lines.retain(|(holder, _), _| holder != owner);
                 }
             }
             frames.push(frame(&ResetScore { owner: owner.to_owned(), objective: objective.map(str::to_owned) }));
@@ -478,13 +641,20 @@ pub fn command(command: &str, ctx: &crate::commands::Context<'_>) -> Result<Stri
             })
         }
         (Some("objectives"), Some("modify")) => {
-            let (Some(name), Some(what)) = (words.get(3), words.get(4)) else { return Err("! Usage: /scoreboard objectives modify <name> <displayname|rendertype> <value>".to_owned()) };
-            let done = match *what {
-                "displayname" => board.modify_objective(players, name, Some(&crate::admin::text_of(&rest(5))), None),
-                "rendertype" => board.modify_objective(players, name, None, Some(words.get(5) == Some(&"hearts"))),
-                _ => return Err("! Change displayname or rendertype".to_owned()),
+            let (Some(name), Some(what)) = (words.get(3), words.get(4)) else { return Err("! Usage: /scoreboard objectives modify <name> <displayname|rendertype|numberformat|displayautoupdate> <value>".to_owned()) };
+            let (done, said) = match *what {
+                "displayname" => (board.modify_objective(players, name, Some(&crate::admin::text_of(&rest(5))), None), format!("Changed the display name of {name}")),
+                "rendertype" => (board.modify_objective(players, name, None, Some(words.get(5) == Some(&"hearts"))), format!("Changed the render type of objective {name}")),
+                // How its numbers show: `blank`, `fixed <words>`, `styled <style>`, or nothing after it for as they are.
+                "numberformat" if words.len() == 5 => (board.style_objective(players, name, Some(None), None), format!("Cleared the default number format of objective {name}")),
+                "numberformat" => (board.style_objective(players, name, Some(Some(Shown::read(&rest(5))?)), None), format!("Changed the default number format of objective {name}")),
+                "displayautoupdate" => match words.get(5).copied() {
+                    Some(on @ ("true" | "false")) => (board.style_objective(players, name, None, Some(on == "true")), format!("{} display auto-update for objective {name}", if on == "true" { "Enabled" } else { "Disabled" })),
+                    _ => return Err("! Usage: /scoreboard objectives modify <name> displayautoupdate <true|false>".to_owned()),
+                },
+                _ => return Err("! Change displayname, rendertype, numberformat or displayautoupdate".to_owned()),
             };
-            if done { Ok(format!("Changed objective {name}")) } else { Err(format!("! There is no objective called {name}")) }
+            if done { Ok(said) } else { Err(format!("! There is no objective called {name}")) }
         }
         _ => Err("! Usage: /scoreboard <objectives|players> ...".to_owned()),
     }
@@ -584,6 +754,52 @@ pub fn team_command(command: &str, ctx: &crate::commands::Context<'_>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_and_names_show_as_they_are_told_to() {
+        let dir = std::env::temp_dir().join(format!("titan-score-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let players = Players::new(4);
+        let board = Scoreboard::load(Some(dir.clone()));
+        board.add_objective(&players, "kills", "dummy", "Kills").unwrap();
+        board.update(&players, "Amy", "kills", |_| 3).unwrap();
+        // What a command says is read: blank, fixed words, a style.
+        assert_eq!(Shown::read("blank"), Ok(Shown::Blank));
+        assert_eq!(Shown::read("fixed  first place"), Ok(Shown::Fixed("first place".to_owned())));
+        assert!(matches!(Shown::read("styled {color:\"red\",bold:true}"), Ok(Shown::Styled(_))));
+        assert!(Shown::read("styled red").is_err() && Shown::read("wavy").is_err() && Shown::read("fixed").is_err());
+        // The objective's numbers in red, Amy's line with words of its own and no number, Bob's (who had no score) fixed.
+        assert!(board.style_objective(&players, "kills", Some(Some(Shown::read("styled {color:\"red\"}").unwrap())), Some(true)));
+        assert!(!board.style_objective(&players, "deaths", Some(None), None));
+        board.style_line(&players, "Amy", "kills", Some(Some("Amy the Bold".to_owned())), Some(Some(Shown::Blank))).unwrap();
+        board.style_line(&players, "Bob", "kills", None, Some(Some(Shown::Fixed("out".to_owned())))).unwrap();
+        assert!(board.style_line(&players, "Bob", "deaths", None, Some(None)).is_err());
+        assert_eq!(board.get("Bob", "kills"), Some(0));
+        let told = |board: &Scoreboard| {
+            let b = board.board();
+            (b.objective_frame("kills", 0).unwrap(), b.score_frame("Amy", "kills").unwrap(), b.score_frame("Bob", "kills").unwrap())
+        };
+        let (objective, amy, bob) = told(&board);
+        assert!(matches!(&objective.format, Some(NumberFormat::Styled(style)) if style.first() == Some(&10)), "a style, as NBT");
+        assert_eq!((amy.shown.as_deref(), amy.format.clone(), amy.score), (Some("Amy the Bold"), Some(NumberFormat::Blank), 3));
+        assert_eq!((bob.shown.clone(), bob.format.clone()), (None, Some(NumberFormat::Fixed("out".to_owned()))));
+        // On the wire: the score, then that it has words of its own, and its format's kind.
+        let mut wire = Vec::new();
+        titan_protocol::Encode::encode(&bob, &mut wire);
+        assert_eq!(&wire[..14], b"\x03Bob\x05kills\x00\x00\x01\x02", "no words of its own; a format, the fixed kind");
+        // Kept in the world folder and read back.
+        board.save();
+        let again = Scoreboard::load(Some(dir.clone()));
+        assert_eq!(told(&again), told(&board));
+        assert!(again.objectives().iter().any(|(name, o)| name == "kills" && o.auto));
+        // Cleared, a line is as it was; a score reset takes what its line showed with it.
+        board.style_line(&players, "Amy", "kills", Some(None), Some(None)).unwrap();
+        assert_eq!((told(&board).1.shown, told(&board).1.format), (None, None));
+        board.reset(&players, "Bob", Some("kills"));
+        board.update(&players, "Bob", "kills", |_| 1).unwrap();
+        assert_eq!(told(&board).2.format, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn scores_and_teams_are_kept_and_read_back() {

@@ -3541,7 +3541,7 @@ mod tests {
         add("SectionBlocksUpdate", &|o| encode_typed(o, &SectionBlocksUpdate { section: (0, 4, -1), blocks: vec![(1, 2, 3, 9), (15, 0, 15, 100)] }).unwrap());
         add("SetCenterChunk", &|o| encode_typed(o, &SetCenterChunk { x: -3, z: 7 }).unwrap());
         add("SetDefaultSpawnPosition", &|o| encode_typed(o, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".into(), x: 1, y: 70, z: 2, yaw: 0.0, pitch: 0.0 }).unwrap());
-        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, rate: 1.0 }).unwrap());
+        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, partial: 0.0, second: Some((1, 40, 0.5, 2.0)), rate: 1.0 }).unwrap());
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
@@ -3556,8 +3556,8 @@ mod tests {
         add("BorderLerp", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderLerpSize { from: 100.0, target: 50.0, ticks: 200 }).unwrap());
         add("ClearTitles", &|o| encode_typed(o, &titan_protocol::packets::play::ClearTitles { reset: true }).unwrap());
         add("BossStyle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Style { color: 3, notches: 2 } }).unwrap());
-        add("Objective", &|o| encode_typed(o, &titan_protocol::packets::play::SetObjective { name: "kills".into(), method: 0, display: "§cKills".into(), hearts: false }).unwrap());
-        add("Score", &|o| encode_typed(o, &titan_protocol::packets::play::SetScore { owner: "Amy".into(), objective: "kills".into(), score: 7 }).unwrap());
+        add("Objective", &|o| encode_typed(o, &titan_protocol::packets::play::SetObjective { name: "kills".into(), method: 0, display: "§cKills".into(), hearts: false, format: Some(titan_protocol::packets::play::NumberFormat::Blank) }).unwrap());
+        add("Score", &|o| encode_typed(o, &titan_protocol::packets::play::SetScore { owner: "Amy".into(), objective: "kills".into(), score: 7, shown: Some("§aAmy the Bold".into()), format: Some(titan_protocol::packets::play::NumberFormat::Fixed("§6first".into())) }).unwrap());
         add("ScoreGone", &|o| encode_typed(o, &titan_protocol::packets::play::ResetScore { owner: "Amy".into(), objective: Some("kills".into()) }).unwrap());
         add("ShowObjective", &|o| encode_typed(o, &titan_protocol::packets::play::SetDisplayObjective { slot: 1, objective: "kills".into() }).unwrap());
         add("Team", &|o| encode_typed(o, &titan_protocol::packets::play::SetPlayerTeam { name: "red".into(), method: 0, settings: Some(titan_protocol::packets::play::TeamSettings { display: "Red".into(), prefix: "[R] ".into(), suffix: String::new(), nametag: 2, collision: 0, color: Some(12), options: 2 }), players: vec!["Amy".into(), "Bob".into()] }).unwrap());

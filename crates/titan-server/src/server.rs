@@ -239,6 +239,7 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
     shared.script.save();
     shared.scoreboard.save();
     shared.skies.save();
+    shared.clocks.save(shared.world_ticks());
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.

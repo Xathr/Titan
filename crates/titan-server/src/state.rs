@@ -10,9 +10,6 @@ use crate::players::{Frame, Players, frame};
 use crate::world::{EditError, World, WorldBlocks};
 use titan_protocol::packets::play::{BlockUpdate, SetTime};
 
-/// Time of day when the world is first created: early morning.
-const START_CLOCK_TICKS: i64 = 1000;
-
 /// Timing of the play-state keep-alive exchange.
 #[derive(Debug, Clone, Copy)]
 pub struct PlayTiming {
@@ -135,12 +132,14 @@ pub struct Shared {
     pub advancements: Arc<crate::advancements::Advancements>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
+    /// And the End's, if the registry has one.
+    end_clock: Option<i32>,
+    /// The world's clocks, which `/time` moves.
+    pub clocks: Arc<crate::clock::Clocks>,
     pub players: Players,
     pub drops: crate::drops::Drops,
     pub mobs: crate::mobs::Mobs,
     world_ticks: Arc<AtomicI64>,
-    /// Ticks the clock has been moved by `/time`.
-    time_offset: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
     /// The weather, and lightning on its way.
     pub skies: Arc<crate::weather::Skies>,
@@ -321,8 +320,9 @@ impl Shared {
             nether_type,
             end_type,
             overworld_clock,
+            end_clock: registry_entry_id("world_clock", "the_end"),
+            clocks: Arc::new(crate::clock::Clocks::load(world_folder.clone())),
             world_ticks: Arc::default(),
-            time_offset: Arc::default(),
             skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
             scheduled: std::sync::Mutex::default(),
             falling: Default::default(),
@@ -454,8 +454,9 @@ impl Shared {
             nether_type: self.nether_type,
             end_type: self.end_type,
             overworld_clock: self.overworld_clock,
+            end_clock: self.end_clock,
+            clocks: self.clocks.clone(),
             world_ticks: self.world_ticks.clone(),
-            time_offset: self.time_offset.clone(),
             skies: self.skies.clone(),
             scheduled: std::sync::Mutex::default(),
             falling: Default::default(),
@@ -715,9 +716,7 @@ impl Shared {
     /// Advances the world by one tick and returns the new tick count.
     /// With `advance_time` off the time of day stays where it is.
     pub fn advance_world(&self) -> i64 {
-        if !self.rules.on(crate::gamerules::rule::ADVANCE_TIME) {
-            self.time_offset.fetch_sub(1, Ordering::Relaxed);
-        }
+        self.clocks.tick(self.rules.on(crate::gamerules::rule::ADVANCE_TIME));
         self.world_ticks.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -802,30 +801,47 @@ impl Shared {
     /// The current clock state, ready to broadcast or send to a new player.
     pub fn time_frame(&self) -> Frame {
         let ticks = self.world_ticks();
-        frame(&SetTime {
-            game_time: ticks,
-            clock: self.overworld_clock,
-            clock_ticks: START_CLOCK_TICKS + ticks + self.time_offset.load(Ordering::Relaxed),
-            // The client runs its own clock on between updates, unless time stands still.
-            rate: if self.rules.on(crate::gamerules::rule::ADVANCE_TIME) { 1.0 } else { 0.0 },
-        })
+        use crate::clock::{END, OVERWORLD};
+        // The client runs its own clocks on between updates, at the rate it is told.
+        let advance = self.rules.on(crate::gamerules::rule::ADVANCE_TIME);
+        let (partial, rate) = self.clocks.shown(OVERWORLD, advance);
+        let second = self.end_clock.map(|clock| {
+            let (partial, rate) = self.clocks.shown(END, advance);
+            (clock, self.clocks.total(END, ticks), partial, rate)
+        });
+        frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, second })
+    }
+
+    /// The ticks on a clock (`crate::clock::OVERWORLD` or `END`).
+    pub fn clock_total(&self, clock: usize) -> i64 {
+        self.clocks.total(clock, self.world_ticks())
+    }
+
+    /// Sets a clock to so many ticks and tells every player.
+    pub fn set_clock_total(&self, clock: usize, total: i64) {
+        self.clocks.set(clock, self.world_ticks(), total);
+        self.tell_time();
+    }
+
+    /// Tells every player the time as it now is (a clock was moved, paused or set to another rate).
+    pub fn tell_time(&self) {
+        self.players.broadcast_everywhere(self.time_frame());
     }
 
     /// The time of day, 0 to 23999.
     pub fn day_time(&self) -> i64 {
-        (START_CLOCK_TICKS + self.world_ticks() + self.time_offset.load(Ordering::Relaxed)).rem_euclid(24_000)
+        self.clock_total(crate::clock::OVERWORLD).rem_euclid(24_000)
     }
 
-    /// Moves the clock (to a time of day, or forward) and tells every player.
+    /// Moves the overworld's clock on to a time of day (the next time it comes round, as the
+    /// game goes to a marker: the days that have passed are kept) and tells every player.
     pub fn set_day_time(&self, time: i64) {
-        let now = self.day_time();
-        self.time_offset.fetch_add(time.rem_euclid(24_000) - now, Ordering::Relaxed);
-        self.players.broadcast_everywhere(self.time_frame());
+        self.add_day_time((time.rem_euclid(24_000) - self.day_time()).rem_euclid(24_000));
     }
 
     pub fn add_day_time(&self, ticks: i64) {
-        self.time_offset.fetch_add(ticks, Ordering::Relaxed);
-        self.players.broadcast_everywhere(self.time_frame());
+        self.clocks.add(crate::clock::OVERWORLD, self.world_ticks(), ticks);
+        self.tell_time();
     }
 
     /// Whether it is raining (or thundering).

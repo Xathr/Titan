@@ -123,6 +123,7 @@ mod vitals;
 mod uses;
 mod wear;
 mod weapons;
+mod clock;
 mod weather;
 mod world;
 mod xp;

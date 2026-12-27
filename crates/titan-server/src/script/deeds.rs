@@ -799,7 +799,7 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
         let name = word(r, "The objective")?;
         if board.has_objective(name) { Ok(name.to_owned()) } else { Err(format!("! There is no objective called {name}")) }
     };
-    match word(r, "list, get, set, add, remove, reset, enable or operation")? {
+    match word(r, "list, get, set, add, remove, reset, enable, display or operation")? {
         "list" if done(r) => {
             let all = board.holders();
             Ok((all.len() as i32, if all.is_empty() { "There are no tracked entities".to_owned() } else { format!("There are {} tracked entities: {}", all.len(), all.join(", ")) }))
@@ -834,6 +834,33 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
                 [one] => format!("Set [{what}] for {one} to {last}"),
                 _ => format!("Changed [{what}] for {} entities", who.len()),
             }))
+        }
+        // What a line shows of its own: words in place of the holder's name, or how its number
+        // shows. With nothing after the objective it is as it was.
+        "display" => {
+            let what = word(r, "name or numberformat")?;
+            if !matches!(what, "name" | "numberformat") {
+                return Err("! Usage: /scoreboard players display <name|numberformat> <targets> <objective> [what to show]".to_owned());
+            }
+            let who = holders(src, r)?;
+            let on = objective(r)?;
+            let rest = r.rest().trim().to_owned();
+            r.at = r.text.len();
+            let (name, format) = match (what, rest.is_empty()) {
+                ("name", true) => (Some(None), None),
+                ("name", false) => (Some(Some(crate::admin::text_of(&rest))), None),
+                (_, true) => (None, Some(None)),
+                (_, false) => (None, Some(Some(crate::scoreboard::Shown::read(&rest)?))),
+            };
+            for holder in &who {
+                board.style_line(players, holder, &on, name.clone(), format.clone())?;
+            }
+            let whom = match who.as_slice() {
+                [one] => one.clone(),
+                many => format!("{} entities", many.len()),
+            };
+            let thing = if what == "name" { "display name" } else { "number format" };
+            Ok((who.len() as i32, if rest.is_empty() { format!("Cleared the {thing} for {whom} in [{on}]") } else { format!("Changed the {thing} for {whom} in [{on}]") }))
         }
         "reset" => {
             let who = holders(src, r)?;

@@ -35,6 +35,25 @@ fn score(shared: &Shared, who: &str) -> Option<i32> {
 }
 
 #[test]
+fn scoreboard_lines_are_styled_by_command() {
+    let shared = flat(None);
+    player(&shared, "Amy", (2.5, -60.0, 2.5));
+    say(&shared, "scoreboard objectives add shown dummy").unwrap();
+    say(&shared, "scoreboard players set Amy shown 4").unwrap();
+    let run = |line: &str| run(&Source::server(&shared, "Server"), line).lines.join(" ");
+    assert_eq!(run("scoreboard objectives modify shown numberformat styled {color:\"gold\"}"), "Changed the default number format of objective shown");
+    assert_eq!(run("scoreboard objectives modify shown numberformat"), "Cleared the default number format of objective shown");
+    assert_eq!(run("scoreboard objectives modify shown displayautoupdate true"), "Enabled display auto-update for objective shown");
+    assert!(run("scoreboard objectives modify shown numberformat wavy").starts_with("! A number format is"));
+    assert_eq!(run("scoreboard players display name Amy shown The Bold"), "Changed the display name for Amy in [shown]");
+    assert_eq!(run("scoreboard players display numberformat @a shown fixed top"), "Changed the number format for Amy in [shown]");
+    assert_eq!(run("scoreboard players display numberformat Amy shown"), "Cleared the number format for Amy in [shown]");
+    assert_eq!(run("scoreboard players display name Amy shown"), "Cleared the display name for Amy in [shown]");
+    assert!(run("scoreboard players display name Amy nothing x").starts_with("! There is no objective"));
+    assert_eq!(say(&shared, "scoreboard players get Amy shown"), Ok(4));
+}
+
+#[test]
 fn selectors_find_who_they_ask_for() {
     let shared = flat(None);
     player(&shared, "Amy", (2.5, -60.0, 0.5));
@@ -753,6 +772,23 @@ fn effects_are_given_to_creatures_as_to_players() {
     assert!((before - health(&shared) - 6.0).abs() < 0.01, "{} then {}", before, health(&shared));
     assert_eq!(say(&shared, "effect give @e speed 10 2"), Ok(2));
     assert!(say(&shared, "effect give @e[type=cow] no_such_effect").is_err());
+}
+
+#[test]
+fn whispers_and_transfers_take_selectors() {
+    let shared = flat(None);
+    player(&shared, "Anna", (0.5, -60.0, 0.5));
+    player(&shared, "Bob", (3.5, -60.0, 0.5));
+    let ctx = crate::commands::Context { players: &shared.players, name: crate::commands::CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    let run = |line: &str| crate::commands::run(line, &ctx);
+    // Each one a selector picks is whispered to, or sent on; a selector that picks nobody says so.
+    assert_eq!(run("msg @a hello there").len(), 2, "{:?}", run("msg @a hello there"));
+    let one = run("tell @a[name=!Anna] psst");
+    assert!(one.len() == 1 && one[0].contains("Bob"), "{one:?}");
+    assert!(run("msg @a[name=Nobody] hello")[0].contains("@a[name=Nobody]"));
+    let sent = run("transfer example.org 25565 @a[name=Bob]");
+    assert!(sent.len() == 1 && sent[0].contains("Bob") && sent[0].contains("example.org:25565"), "{sent:?}");
+    assert_eq!(run("transfer example.org 25565 @a").len(), 2);
 }
 
 #[test]
