@@ -475,6 +475,8 @@ where
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
+    // Where riding a vehicle in lava began (`ServerPlayer.trackEnteredOrExitedLavaOnVehicle`).
+    let mut entered_lava_on_vehicle: Option<(f64, f64, f64)> = None;
     // The latest step, in any game mode: where it ended, when, how far across, and whether on the ground.
     type Stride = ((f64, f64, f64), Instant, f64, bool);
     let mut stride: Option<Stride> = None;
@@ -736,6 +738,23 @@ where
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                                 let blocks = shared.world.blocks();
                                 let at_feet = shared.world.block_at(bx, by, bz);
+                                // Riding a strider across overworld lava for fifty blocks (`ride_entity_in_lava`).
+                                let riding = shared.mobs.ridden_kind(slot.uuid());
+                                let riding_in_lava = riding.is_some() && at_feet.is_some_and(|s| blocks.liquid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava));
+                                if riding_in_lava {
+                                    if let Some((fx, _, fz)) = entered_lava_on_vehicle {
+                                        if riding == Some("strider") && shared.dim == 0 {
+                                            let across = ((x - fx).powi(2) + (z - fz).powi(2)).sqrt();
+                                            let dimension = shared.dimension_name();
+                                            let dimension = dimension.trim_start_matches("minecraft:");
+                                            crate::advancements::award(&shared, slot.uuid(), "ride_entity_in_lava", &crate::advancements::Event { amount: Some(across), dimension: Some(dimension), entity: Some("strider"), ..Default::default() });
+                                        }
+                                    } else {
+                                        entered_lava_on_vehicle = Some((x, y, z));
+                                    }
+                                } else {
+                                    entered_lava_on_vehicle = None;
+                                }
                                 // Water and lava, ladders, vines and scaffolding, cobwebs and powder snow break a fall,
                                 // as do slow falling and levitation.
                                 let soft = at_feet.is_some_and(|s| {
@@ -1299,6 +1318,7 @@ where
                         // A teleport is not a fall, whatever height it started from.
                         vitals.forget_fall();
                         last_move = None;
+                        entered_lava_on_vehicle = None;
                         awaiting_teleport = false;
                         slot.take_put();
                         moves.reset();
@@ -2446,6 +2466,7 @@ where
             ready = 0;
             hotbar.leave();
             last_move = None;
+            entered_lava_on_vehicle = None;
             vitals.forget_fall();
         }
     }

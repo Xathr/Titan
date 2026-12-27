@@ -3487,6 +3487,11 @@ impl Mobs {
         self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| m.pos)
     }
 
+    /// The kind of creature a player rides now, if a creature.
+    pub fn ridden_kind(&self, rider: Uuid) -> Option<&'static str> {
+        self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| m.kind.name())
+    }
+
     /// The rider of a creature moved it (their game steers horses, camels,
     /// and pigs and striders while they hold the stick).
     pub fn steer(&self, shared: &Shared, rider: Uuid, pos: (f64, f64, f64), yaw: f32) -> Option<&'static str> {

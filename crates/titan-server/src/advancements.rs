@@ -907,6 +907,15 @@ mod tests {
         assert!(!has(&adv, "adventure/very_very_frightening"));
         adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
         assert!(has(&adv, "adventure/very_very_frightening"));
+        // Fifty blocks ridden on a strider in overworld lava.
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(49.9), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("the_nether"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("pig"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(has(&adv, "nether/ride_strider_in_overworld_lava"));
         // A lightning strike with a villager standing by, and no fire.
         adv.trigger(p, "lightning_strike", &Event { entity: Some("cow"), ..Default::default() });
         assert!(!has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
