@@ -596,6 +596,20 @@ impl Shared {
         changed.len()
     }
 
+    /// Changes blocks without telling the players, who are told another way (a piston's
+    /// move, which their games work out for themselves). What the changes set off is the same.
+    pub fn edit_unseen(&self, edits: &[((i32, i32, i32), u16)]) {
+        for &(pos, state) in edits {
+            let mut old = state;
+            if matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)) {
+                crate::fluid::touch(self, pos);
+                self.redstone.changed_from(self, pos, old, state);
+                crate::support::changed(self, pos, state);
+                self.redstone.vibration_at(self, pos, old, state);
+            }
+        }
+    }
+
     /// Tells every player about blocks that have already been changed.
     pub fn announce(&self, changed: &[((i32, i32, i32), u16)]) {
         let mut sections: std::collections::HashMap<(i32, i32, i32), Vec<SectionEntry>> = Default::default();

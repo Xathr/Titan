@@ -208,6 +208,12 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 /// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
 /// that need it now.
 async fn save_world(shared: &Arc<Shared>, all: bool) {
+    // (Nothing is written as on its way to somewhere: what pistons are moving is put down first.)
+    if all {
+        for dim in shared.dimensions() {
+            crate::redstone::settle_moves(&dim);
+        }
+    }
     for dim in shared.dimensions() {
         if let Err(err) = dim.portals.save() {
             error!(%err, "could not save the list of portals");

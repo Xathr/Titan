@@ -1979,6 +1979,8 @@ struct State {
     queue: Vec<(i32, i32)>,
     /// The pale garden's creaking hearts, and the creaking each has called up.
     hearts: std::collections::HashMap<(i32, i32, i32), Option<i32>>,
+    /// When each creaking heart may next bleed resin.
+    resin_wait: std::collections::HashMap<(i32, i32, i32), i64>,
     /// Who fed each animal in love, for the advancement breeding earns.
     lovers: std::collections::HashMap<i32, Uuid>,
     /// Advancements earned while the creatures were locked: who, the trigger, the creature and its variety.
@@ -2724,55 +2726,65 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
 /// Whether an animal can walk through the block (air and small plants).
-/// A creaking heart grows a resin clump on a pale oak log beside it, on the face towards the heart.
-fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) {
+/// A creaking heart puts a resin clump on the pale oak wood about it: on an open face of the
+/// first log it comes to that has one, looking out from the heart through logs that touch, two
+/// blocks at most (`CreakingHeartBlockEntity.spreadResin`). Where it grew, if it did.
+fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) -> Option<(i32, i32, i32)> {
     let blocks = shared.world.blocks();
-    let Some(clump) = blocks.state_of("resin_clump") else { return };
+    let clump = blocks.state_of("resin_clump")?;
     const SIDES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
-    let start = (rng.next() % 6) as usize;
-    for n in 0..6 {
-        let (d, face) = SIDES[(start + n) % 6];
-        let q = (heart.0 + d.0, heart.1 + d.1, heart.2 + d.2);
-        let Some(state) = shared.world.block_at_resident(q.0, q.1, q.2) else { continue };
-        if blocks.name_of(state) != "pale_oak_log" {
-            continue;
+    let shuffled = |rng: &mut Rng| {
+        let mut order = [0usize, 1, 2, 3, 4, 5];
+        for i in (1..6).rev() {
+            order.swap(i, (rng.next() % (i as u64 + 1)) as usize);
         }
-        // A resin clump grows on the log's face that is open to air (on the heart's side
-        // when it is free), facing out that way (`CreakingHeartBlockEntity.spawnResinClump`).
-        let away = match face {
-            "down" => "down",
-            "up" => "up",
-            "north" => "north",
-            "south" => "south",
-            "west" => "west",
-            _ => "east",
-        };
-        let mut order: Vec<&str> = vec![away];
-        order.extend(["down", "up", "north", "south", "west", "east"].into_iter().filter(|f| *f != away));
-        for side in order {
-            let off = match side {
-                "down" => (0, -1, 0),
-                "up" => (0, 1, 0),
-                "north" => (0, 0, -1),
-                "south" => (0, 0, 1),
-                "west" => (-1, 0, 0),
-                _ => (1, 0, 0),
-            };
-            let at = (q.0 + off.0, q.1 + off.1, q.2 + off.2);
-            if at != heart
-                && shared.world.block_at_resident(at.0, at.1, at.2).is_some_and(|s| blocks.is_air(s))
-            {
-                let _ = shared.edit_block(at, blocks.changed(clump, &[(side, "true")]));
-                return;
+        order
+    };
+    let log = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| crate::script::packs::in_tag("block", "pale_oak_logs", blocks.name_of(s)));
+    let mut seen = std::collections::HashSet::from([heart]);
+    let mut queue = std::collections::VecDeque::from([(heart, 0)]);
+    let mut visited = 0;
+    while let Some((at, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 64 {
+            break;
+        }
+        if log(at) {
+            for i in shuffled(rng) {
+                let (d, _) = SIDES[i];
+                let beside = (at.0 + d.0, at.1 + d.1, at.2 + d.2);
+                let Some(state) = shared.world.block_at_resident(beside.0, beside.1, beside.2) else { continue };
+                // The clump's face that is against the log looks back at it.
+                let back = SIDES[i ^ 1].1;
+                let grown = if blocks.is_air(state) {
+                    blocks.changed(clump, &[(back, "true")])
+                } else if blocks.name_of(state) == "water" && blocks.property(state, "level") == Some("0") {
+                    blocks.changed(clump, &[(back, "true"), ("waterlogged", "true")])
+                } else if blocks.name_of(state) == "resin_clump" && blocks.property(state, back) != Some("true") {
+                    blocks.changed(state, &[(back, "true")])
+                } else {
+                    continue;
+                };
+                let _ = shared.edit_block(beside, grown);
+                return Some(beside);
             }
         }
-        return;
+        if depth < 2 {
+            for i in shuffled(rng) {
+                let (d, _) = SIDES[i];
+                let next = (at.0 + d.0, at.1 + d.1, at.2 + d.2);
+                if log(next) && seen.insert(next) {
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
     }
+    None
 }
 
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
@@ -4197,7 +4209,7 @@ impl Mobs {
         let striker = round.then(|| crate::powers::being(shared, behind?)).flatten().map(|b| cube::Striker { at: b.pos, eye: b.eye, look: b.rot });
         let through = crate::powers::harm_is(shared, cause, "bypasses_armor");
         let mut state = self.state();
-        let State { list, rng, obituaries, .. } = &mut *state;
+        let State { list, rng, obituaries, hearts, resin_wait, .. } = &mut *state;
         let universal = shared.rules.on(crate::gamerules::rule::UNIVERSAL_ANGER);
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
@@ -4264,6 +4276,23 @@ impl Mobs {
         if m.kind == Kind::Creaking {
             if let Some(sound) = crate::sounds::id("entity.creaking.sway") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            // Struck by a player, its heart bleeds resin onto the pale oak about it: two or three
+            // clumps if the heart is awake, and not again for five seconds (`creakingHurt`).
+            let heart = hearts.iter().find(|(_, creaking)| **creaking == Some(entity_id)).map(|(heart, _)| *heart);
+            if let Some(heart) = heart.filter(|_| by.is_some()) {
+                let now = shared.world_ticks();
+                let blocks = shared.world.blocks();
+                if resin_wait.get(&heart).is_none_or(|until| now >= *until) {
+                    resin_wait.retain(|_, until| *until > now);
+                    resin_wait.insert(heart, now + 100);
+                    let awake = shared.world.block_at_resident(heart.0, heart.1, heart.2).is_some_and(|s| blocks.property(s, "creaking_heart_state") == Some("awake"));
+                    for _ in 0..if awake { 2 + rng.next() % 2 } else { 0 } {
+                        if let Some(at) = resin(shared, heart, rng) {
+                            crate::redstone::sound(shared, "block.resin.place", at, 1.0, 1.0);
+                        }
+                    }
+                }
             }
             return Hurt::No;
         }
@@ -6080,13 +6109,8 @@ impl Mobs {
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
                         hearts.insert(heart, None);
                     }
-                    Some(_) => {
-                        // An awake heart with its creaking about now and then grows resin on the
-                        // pale oak logs round it (`CreakingHeartBlockEntity`).
-                        if rng.next() % 40 == 0 {
-                            resin(shared, heart, rng);
-                        }
-                    }
+                    // (Resin comes when a player strikes the creaking, not with time: see `wound`.)
+                    Some(_) => {}
                     None if alive_heart && dark_sky && near && monsters => {
                         let spot = (0..12).find_map(|_| {
                             let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);
@@ -10379,12 +10403,12 @@ pub(crate) mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut state = State { knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
@@ -10903,8 +10927,38 @@ pub(crate) mod tests {
         let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
         assert!(shared.mobs.alive(creaking));
         // Nothing hurts it.
-        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        // (Pale oak above and below the heart, and one more log beside the upper one.)
+        for at in [(0, -57, 0), (0, -59, 0), (1, -57, 0)] {
+            shared.edit_block(at, blocks.parse_state("pale_oak_log[axis=y]").unwrap()).unwrap();
+        }
+        let clumps = || {
+            let mut faces = 0;
+            for x in -2..=3 {
+                for y in -61..=-55 {
+                    for z in -2..=2 {
+                        let state = shared.world.block_at(x, y, z).unwrap();
+                        if blocks.name_of(state) == "resin_clump" {
+                            faces += ["down", "up", "north", "south", "west", "east"].iter().filter(|f| blocks.property(state, f) == Some("true")).count();
+                        }
+                    }
+                }
+            }
+            faces
+        };
+        assert_eq!(clumps(), 0, "none comes with time");
+        // (Struck from beside it: out of reach, a blow is no blow.)
+        let beside = shared.mobs.with(creaking, |m| (m.pos.0 + 1.0, m.pos.1, m.pos.2)).unwrap();
+        assert!(shared.mobs.attack_with(&shared, beside, (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
         assert!(shared.mobs.alive(creaking));
+        // Struck by a player, its heart bleeds two or three clumps of resin onto the logs, and
+        // no more for five seconds.
+        let bled = clumps();
+        assert!((2..=3).contains(&bled), "{bled} clumps");
+        assert!(shared.mobs.attack_with(&shared, beside, (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert_eq!(clumps(), bled);
+        shared.age_for_tests(shared.world_ticks() + 100);
+        assert!(shared.mobs.attack_with(&shared, beside, (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!(clumps() > bled);
         // Its heart broken, it goes.
         shared.edit_block(heart, 0).unwrap();
         for t in 41..=80 {
@@ -12562,7 +12616,7 @@ pub(crate) mod tests {
             assert_eq!(kept.name.as_deref(), Some("Old Bones"));
             state.to_text()
         };
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         let zombie = back.away.values().flatten().find(|k| k.kind == Kind::Zombie).unwrap().clone();
         assert_eq!(zombie.name.as_deref(), Some("Old Bones"), "the name, spaces and all, read back");

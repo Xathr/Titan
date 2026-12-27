@@ -156,41 +156,56 @@ impl Here<'_> {
         }
     }
 
-    /// A lichen or vein spread one face across onto a solid block beside it (`GlowLichen`/`SculkVein`).
+    /// Glow lichen spreads from one of its faces, one way: onto another face of its own block,
+    /// along the wall to the block beside it, or round a corner, whichever comes first that it
+    /// can (`MultifaceSpreader.spreadFromRandomFaceTowardRandomDirection`).
     fn creep(&self, pos: Pos, name: &str, state: u16) -> bool {
         let blocks = self.shared.world.blocks();
-        let sides = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
-        let order = chance(6) as usize;
-        for n in 0..6 {
-            let (d, face) = sides[(order + n) % 6];
-            let q = add(pos, d);
-            let Some(s) = self.state(q) else { continue };
-            if blocks.is_air(s) || crate::physics::boxes_of(s).is_empty() {
+        const SIDES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+        let shuffled = || {
+            let mut order = [0usize, 1, 2, 3, 4, 5];
+            for i in (1..6).rev() {
+                order.swap(i, chance(i as u32 + 1) as usize);
+            }
+            order
+        };
+        // Whether it can grow on the `face` of the block at `q`: room for it there (air, more
+        // of itself without that face, or still water) and something whole to cling to.
+        let can = |q: Pos, face: usize| -> Option<u16> {
+            let existing = self.state(q)?;
+            let (d, side) = SIDES[face];
+            let own = blocks.name_of(existing) == name;
+            let water = blocks.name_of(existing) == "water" && blocks.property(existing, "level") == Some("0");
+            if !(blocks.is_air(existing) || own || water) || (own && blocks.property(existing, side) == Some("true")) {
+                return None;
+            }
+            if !self.state(add(q, d)).is_some_and(|s| crate::support::sturdy(s, (-d.0, -d.1, -d.2))) {
+                return None;
+            }
+            Some(if own {
+                blocks.changed(existing, &[(side, "true")])
+            } else {
+                let fresh = blocks.changed(blocks.state_of(name)?, &SIDES.map(|(_, s)| (s, if s == side { "true" } else { "false" })));
+                if water { blocks.changed(fresh, &[("waterlogged", "true")]) } else { fresh }
+            })
+        };
+        for from in shuffled() {
+            let (f, from_side) = SIDES[from];
+            if blocks.property(state, from_side) != Some("true") {
                 continue;
             }
-            let beside = blocks.property(state, face);
-            if beside == Some("true") {
-                continue;
-            }
-            // The new growth covers the face that looks back at us.
-            let back = match face {
-                "down" => "up",
-                "up" => "down",
-                "north" => "south",
-                "south" => "north",
-                "west" => "east",
-                _ => "west",
-            };
-            // Onto another clump of the same kind: it gains the face looking back at us.
-            if self.state(q).is_some_and(|s| blocks.name_of(s) == name && blocks.property(s, back) != Some("true")) {
-                self.set(q, blocks.changed(s, &[(back, "true")]));
-                self.set(pos, blocks.changed(state, &[(face, "true")]));
-                return true;
-            }
-            // Onto a solid block: our own clump covers the face against it.
-            if self.state(q).is_some_and(|s| crate::support::sturdy(s, (-d.0, -d.1, -d.2))) {
-                self.set(pos, blocks.changed(state, &[(face, "true")]));
-                return true;
+            for toward in shuffled() {
+                let (t, toward_side) = SIDES[toward];
+                // Not along the face's own axis, nor where it has a face already.
+                if toward / 2 == from / 2 || blocks.property(state, toward_side) == Some("true") {
+                    continue;
+                }
+                let back = toward ^ 1;
+                let spots = [(pos, toward), (add(pos, t), from), (add(add(pos, t), f), back)];
+                if let Some((q, grown)) = spots.into_iter().find_map(|(q, face)| Some((q, can(q, face)?))) {
+                    self.set(q, grown);
+                    return true;
+                }
             }
         }
         false
@@ -261,7 +276,8 @@ pub(super) fn feed(here: &Here<'_>, pos: Pos, state: u16) -> Option<bool> {
         }
         "bush" | "firefly_bush" => here.beside(pos, name),
         // Glow lichen and sculk vein creep onto a nearby face when fed bone meal.
-        "glow_lichen" | "sculk_vein" => here.creep(pos, name, state),
+        // (Sculk veins take no bone meal: only a catalyst spreads them.)
+        "glow_lichen" => here.creep(pos, name, state),
         "sunflower" | "lilac" | "rose_bush" | "peony" => {
             here.falls(pos, name);
             true
@@ -365,6 +381,61 @@ mod tests {
         put(&shared, (30, -60, 30), "bush");
         assert_eq!(meal(&shared, (30, -60, 30)), Some(true));
         assert_eq!(ROUND.iter().filter(|r| here.name(add((30, -60, 30), r.0)) == "bush").count(), 1);
+    }
+
+    #[test]
+    fn glow_lichen_spreads_along_walls_and_round_corners() {
+        let shared = flat(None);
+        let here = Here { shared: &shared };
+        let blocks = shared.world.blocks();
+        // On the floor in the open: it can only go along the floor.
+        put(&shared, (40, -60, 40), "glow_lichen[down=true]");
+        let lichen = |p: Pos| blocks.name_of(here.state(p).unwrap()) == "glow_lichen";
+        let around = || [(41, -60, 40), (39, -60, 40), (40, -60, 41), (40, -60, 39)].into_iter().filter(|p| lichen(*p)).count();
+        for n in 1..=4 {
+            assert_eq!(meal(&shared, (40, -60, 40)), Some(true));
+            assert_eq!(around(), n, "one more beside it each time");
+        }
+        assert!([(41, -60, 40), (39, -60, 40)].into_iter().all(|p| blocks.property(here.state(p).unwrap(), "down") == Some("true")));
+        assert_eq!(meal(&shared, (40, -60, 40)), Some(false), "nowhere left to go");
+        // Beside a wall it may take the wall's face in its own block.
+        put(&shared, (50, -60, 51), "stone");
+        put(&shared, (50, -60, 50), "glow_lichen[down=true]");
+        for _ in 0..4 {
+            meal(&shared, (50, -60, 50));
+        }
+        assert_eq!(blocks.property(here.state((50, -60, 50)).unwrap(), "south"), Some("true"));
+        // On top of a lone block, it goes round the corner and down a side.
+        put(&shared, (60, -58, 60), "stone");
+        put(&shared, (60, -57, 60), "glow_lichen[down=true]");
+        assert_eq!(meal(&shared, (60, -57, 60)), Some(true));
+        let sides = [((61, -58, 60), "west"), ((59, -58, 60), "east"), ((60, -58, 61), "north"), ((60, -58, 59), "south")];
+        assert_eq!(sides.iter().filter(|(p, face)| lichen(*p) && blocks.property(here.state(*p).unwrap(), face) == Some("true")).count(), 1);
+        // A sculk vein takes no bone meal.
+        put(&shared, (70, -60, 70), "sculk_vein[down=true]");
+        assert_ne!(meal(&shared, (70, -60, 70)), Some(true));
+    }
+
+    #[test]
+    fn a_mushroom_cap_keeps_its_skin_when_a_neighbour_goes() {
+        let shared = flat(None);
+        let here = Here { shared: &shared };
+        let blocks = shared.world.blocks();
+        let all = "down=true,east=true,north=true,south=true,up=true,west=true";
+        put(&shared, (40, -58, 40), &format!("red_mushroom_block[{all}]"));
+        let face = |p: Pos, side: &str| blocks.property(here.state(p).unwrap(), side) == Some("true");
+        // Another cap beside it: the sides that meet lose their skin.
+        put(&shared, (41, -58, 40), &format!("red_mushroom_block[{all}]"));
+        assert!(!face((40, -58, 40), "east") && !face((41, -58, 40), "west"));
+        assert!(face((40, -58, 40), "west") && face((40, -58, 40), "down"));
+        // A stem, a brown cap or stone beside it changes nothing.
+        put(&shared, (40, -59, 40), "mushroom_stem");
+        put(&shared, (39, -58, 40), &format!("brown_mushroom_block[{all}]"));
+        put(&shared, (40, -58, 41), "stone");
+        assert!(face((40, -58, 40), "down") && face((40, -58, 40), "west") && face((40, -58, 40), "south"));
+        // The neighbour gone, the bare side stays bare.
+        shared.edit_block((41, -58, 40), 0).unwrap();
+        assert!(!face((40, -58, 40), "east"));
     }
 
     #[test]
