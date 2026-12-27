@@ -907,6 +907,13 @@ mod tests {
         assert!(!has(&adv, "adventure/very_very_frightening"));
         adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
         assert!(has(&adv, "adventure/very_very_frightening"));
+        // An allay bringing cake to a note block.
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("bread"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("stone"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
         // Falling seven blocks after a wind charge launched you.
         adv.trigger(p, "fall_after_explosion", &Event { entity: Some("breeze_wind_charge"), amount: Some(8.0), ..Default::default() });
         assert!(!has(&adv, "adventure/who_needs_rockets"));
