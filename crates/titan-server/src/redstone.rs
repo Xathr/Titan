@@ -190,6 +190,7 @@ pub struct Redstone {
     /// Sculk sensors, which listen for vibrations.
     sensors: Mutex<BTreeSet<Pos>>,
     /// Where players and creatures were last tick, with player ids (their steps make vibrations).
+    #[allow(clippy::type_complexity)]
     walkers: Mutex<Vec<(Option<uuid::Uuid>, (f64, f64, f64))>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
@@ -1463,6 +1464,7 @@ fn plates(v: &View<'_>) {
     for at in &spots {
         crate::nature::changing::stood_on(v.shared, *at, None);
     }
+    #[allow(clippy::type_complexity)]
     let mut walkers: Vec<(Option<uuid::Uuid>, bool, (f64, f64, f64))> = bodies.iter().map(|(id, at, sneaking)| (Some(*id), *sneaking, *at)).collect();
     for (kind, at) in v.shared.mobs.walking() {
         crate::nature::changing::stood_on(v.shared, at, Some(kind));

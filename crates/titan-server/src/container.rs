@@ -122,6 +122,8 @@ pub enum Kind {
     Lectern(Pos),
     /// What a mount (its entity id) wears and carries.
     Mount(i32),
+    /// A menu a Java plugin made, by its number: what is in it is the plugin's.
+    Plugin(i64),
     /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
     Merchant { villager: i32, pick: i32 },
 }
@@ -329,6 +331,29 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
     let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, title("Ender Chest"));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Opens one of a Java plugin's menus: rows of nine like a chest's, or a hopper's five.
+pub fn open_plugin(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, menu: i64, slots: usize, name: &str) {
+    let Some(mut stacks) = crate::java::menu_stacks(menu) else { return };
+    // (Whatever was open is shut first, as when one block is opened after another.)
+    close_for_plugin(shared, slot, hotbar);
+    const HOPPER: i32 = 17;
+    let kind = if slots == 5 { HOPPER } else { (slots.div_ceil(9).clamp(1, 6) - 1) as i32 };
+    stacks.resize(if slots == 5 { 5 } else { slots.div_ceil(9).clamp(1, 6) * 9 }, EMPTY.to_vec());
+    let mut shown = Vec::new();
+    titan_protocol::text::write_styled_nbt(&mut shown, name);
+    let id = open_plain(shared, slot, hotbar, stacks, kind, shown);
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Plugin(menu), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Closes whatever window the player has open, because a Java plugin said to.
+pub fn close_for_plugin(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let open = hotbar.window.borrow().as_ref().map(|w| w.id);
+    if let Some(window) = open {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window }));
+        hotbar.leave();
+    }
 }
 
 /// Opens a workstation's window.
@@ -680,6 +705,7 @@ fn stored(shared: &Shared, kind: &Kind, owner: uuid::Uuid) -> Option<Vec<Vec<u8>
         Kind::Box(pos) => kept.chest(*pos),
         Kind::Ender(_) => Some(kept.ender(&owner.to_string())),
         Kind::Mount(entity) => shared.mobs.mount_store(*entity).map(|m| m.stacks),
+        Kind::Plugin(menu) => crate::java::menu_stacks(*menu),
         _ => None,
     }
 }
@@ -789,7 +815,7 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
         return out;
     }
     // What others, hoppers and jukeboxes put in or take out of an open chest shows at once.
-    if matches!(window.kind, Kind::Chest(_) | Kind::Box(_) | Kind::Ender(_) | Kind::Mount(_)) {
+    if matches!(window.kind, Kind::Chest(_) | Kind::Box(_) | Kind::Ender(_) | Kind::Mount(_) | Kind::Plugin(_)) {
         let Some(items) = stored(shared, &window.kind, owner) else {
             // A mount that died or went.
             if matches!(window.kind, Kind::Mount(_)) {
@@ -872,6 +898,16 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         show_again(shared, slot, hotbar);
         return;
     }
+    // A Java plugin's menu: the plugin hears of the click first, and may have it come to nothing
+    // (a menu of buttons does, for every click).
+    if let Some(Kind::Plugin(menu)) = guard.as_ref().map(|w| &w.kind) {
+        let menu = *menu;
+        if crate::java::menu_click(slot.name(), menu, i32::from(click.slot), i32::from(click.button), click.mode) {
+            drop(guard);
+            show_again(shared, slot, hotbar);
+            return;
+        }
+    }
     let close = |guard: &mut Option<Window>| {
         *guard = None;
         shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window: click.window }));
@@ -907,6 +943,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                 (MenuKind::Chest(mount.stacks.len()), mount.stacks.iter().map(|s| Stack::from_raw(s)).collect())
             }
             _ => return close(&mut guard),
+        },
+        Some(Kind::Plugin(menu)) => match crate::java::menu_stacks(*menu) {
+            Some(items) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            None => return close(&mut guard),
         },
         Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
@@ -1080,6 +1120,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                     shared.mobs.store_mount(shared, *entity, &raw(0..n));
                 }
                 Kind::Ender(_) => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
+                Kind::Plugin(id) => {
+                    let MenuKind::Chest(n) = menu.kind else { return };
+                    crate::java::menu_put(*id, raw(0..n));
+                }
                 Kind::Box(pos) => {
                     let n = shared.world.entities().chest(*pos).map_or(0, |items| items.len());
                     shared.world.entities().set_chest(*pos, raw(0..n));
@@ -1380,6 +1424,12 @@ pub fn shut(shared: &Shared, who: uuid::Uuid, window: Window) {
     match &window.kind {
         Kind::Chest(parts) => lid(shared, parts, false),
         Kind::Box(pos) | Kind::Ender(pos) => opened(shared, *pos, false),
+        // (The plugin is told its menu was closed.)
+        Kind::Plugin(menu) => {
+            if let Some(name) = shared.players.name_of_uuid(who) {
+                crate::java::menu_closed(&name, *menu);
+            }
+        }
         _ => {}
     }
     let mut items = window.grid;

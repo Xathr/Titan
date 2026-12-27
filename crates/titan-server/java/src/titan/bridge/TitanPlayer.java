@@ -207,7 +207,36 @@ public final class TitanPlayer {
     };
     public Player.Spigot spigot() { return spigot; }
     public void updateInventory() { }
-    public void closeInventory() { }
+    /** The menu the player has open, and those being closed to make way for it (the server says when each is shut). */
+    Menu.View view;
+    final java.util.ArrayDeque<Menu.View> closing = new java.util.ArrayDeque<>();
+
+    public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory what) {
+        if (!(Stub.behind(what) instanceof Menu menu)) {
+            return null;
+        }
+        Menu.View next = new Menu.View(menu, this);
+        org.bukkit.event.inventory.InventoryOpenEvent event = new org.bukkit.event.inventory.InventoryOpenEvent(next.api);
+        Host.plugins.callEvent(event);
+        if (event.isCancelled()) {
+            return null;
+        }
+        if (view != null) {
+            closing.add(view);
+        }
+        view = next;
+        if (!menu.viewers.contains(this)) {
+            menu.viewers.add(this);
+        }
+        menu.show();
+        Host.backend.menuOpen(name, menu.id, menu.size, plain(menu.title));
+        return next.api;
+    }
+
+    public void openInventory(org.bukkit.inventory.InventoryView what) { if (Stub.behind(what) instanceof Menu.View v) openInventory(v.menu.api); }
+    public org.bukkit.inventory.InventoryView getOpenInventory() { return view == null ? null : view.api; }
+    public void closeInventory() { if (view != null) Host.backend.menuClose(name); }
+    public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason why) { closeInventory(); }
 
     public Location getEyeLocation() { return getLocation().add(0, 1.62, 0); }
 

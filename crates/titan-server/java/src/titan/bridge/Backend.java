@@ -57,6 +57,21 @@ public interface Backend {
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
     String blockState(int x, int y, int z);
 
+    /** Has the server keep a copy of a menu of so many slots, by its number. */
+    void menuMake(long menu, int slots);
+
+    /** Puts a stack in a slot of the server's copy: the item's name ("" for nothing), how many, and its components as JSON ("" for none). */
+    void menuSet(long menu, int slot, String item, int count, String components);
+
+    /** The server lets go of its copy of a menu. */
+    void menuDrop(long menu);
+
+    /** Opens a menu for a player under a title (with section-sign colour codes). */
+    void menuOpen(String player, long menu, int slots, String title);
+
+    /** Closes whatever window a player has open. */
+    void menuClose(String player);
+
     /** What is in a tag of the game's, by full names: kind "block" or "item", name "minecraft:logs". */
     String[] tag(String kind, String name);
 

@@ -275,6 +275,12 @@ public final class Host {
             TitanPlayer player = players.get(UUID.fromString(uuid));
             if (player != null) {
                 plugins.callEvent(new PlayerQuitEvent(player.api, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+                // (Whatever menu they had open is let go of.)
+                for (Menu menu : new java.util.ArrayList<>(Menu.OPEN.values())) {
+                    if (menu.viewers.remove(player)) {
+                        menu.hide();
+                    }
+                }
                 players.remove(player.uuid);
             }
             holder = null;
@@ -364,6 +370,71 @@ public final class Host {
             | (heard(org.bukkit.event.entity.PlayerDeathEvent.class) ? 32 : 0)
             | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0);
         backend.listening(kinds);
+    }
+
+    /** A player clicked in a menu a plugin made; true if the plugin would have nothing come of it. */
+    public static boolean menuClicked(String uuid, long id, int slot, int button, int mode) {
+        return tell(uuid, player -> {
+            Menu.View view = player.view;
+            if (view == null || view.menu.id != id) {
+                return true;
+            }
+            boolean outside = slot < 0;
+            org.bukkit.event.inventory.ClickType how = switch (mode) {
+                case 0 -> outside ? (button == 0 ? org.bukkit.event.inventory.ClickType.WINDOW_BORDER_LEFT : org.bukkit.event.inventory.ClickType.WINDOW_BORDER_RIGHT) : button == 0 ? org.bukkit.event.inventory.ClickType.LEFT : org.bukkit.event.inventory.ClickType.RIGHT;
+                case 1 -> button == 0 ? org.bukkit.event.inventory.ClickType.SHIFT_LEFT : org.bukkit.event.inventory.ClickType.SHIFT_RIGHT;
+                case 2 -> button == 40 ? org.bukkit.event.inventory.ClickType.SWAP_OFFHAND : org.bukkit.event.inventory.ClickType.NUMBER_KEY;
+                case 3 -> org.bukkit.event.inventory.ClickType.MIDDLE;
+                case 4 -> button == 0 ? org.bukkit.event.inventory.ClickType.DROP : org.bukkit.event.inventory.ClickType.CONTROL_DROP;
+                case 6 -> org.bukkit.event.inventory.ClickType.DOUBLE_CLICK;
+                default -> org.bukkit.event.inventory.ClickType.LEFT;
+            };
+            org.bukkit.inventory.ItemStack there = view.getItem(slot);
+            boolean empty = there == null || there.getType() == org.bukkit.Material.AIR;
+            org.bukkit.event.inventory.InventoryAction does = empty && mode != 0 ? org.bukkit.event.inventory.InventoryAction.NOTHING : switch (mode) {
+                case 0 -> empty ? org.bukkit.event.inventory.InventoryAction.PLACE_ALL : button == 0 ? org.bukkit.event.inventory.InventoryAction.PICKUP_ALL : org.bukkit.event.inventory.InventoryAction.PICKUP_HALF;
+                case 1 -> org.bukkit.event.inventory.InventoryAction.MOVE_TO_OTHER_INVENTORY;
+                case 2 -> org.bukkit.event.inventory.InventoryAction.HOTBAR_SWAP;
+                case 3 -> org.bukkit.event.inventory.InventoryAction.CLONE_STACK;
+                case 4 -> button == 0 ? org.bukkit.event.inventory.InventoryAction.DROP_ONE_SLOT : org.bukkit.event.inventory.InventoryAction.DROP_ALL_SLOT;
+                case 6 -> org.bukkit.event.inventory.InventoryAction.COLLECT_TO_CURSOR;
+                default -> org.bukkit.event.inventory.InventoryAction.PLACE_SOME;
+            };
+            org.bukkit.event.inventory.InventoryClickEvent event = mode == 2 && button < 9
+                ? new org.bukkit.event.inventory.InventoryClickEvent(view.api, view.getSlotType(slot), slot, how, does, button)
+                : new org.bukkit.event.inventory.InventoryClickEvent(view.api, view.getSlotType(slot), slot, how, does);
+            plugins.callEvent(event);
+            return event.isCancelled() || event.getResult() == org.bukkit.event.Event.Result.DENY;
+        });
+    }
+
+    /** A click that was let be changed what is in a slot of a menu. */
+    public static void menuChanged(long id, int slot, int count, String item) {
+        Menu menu = Menu.OPEN.get(id);
+        if (menu != null) {
+            menu.changed(slot, item, count);
+        }
+    }
+
+    /** A player's window on a plugin's menu was shut (by them, or to make way for another). */
+    public static void menuClosed(String uuid, long id) {
+        tell(uuid, player -> {
+            Menu.View shut = player.closing.poll();
+            if (shut == null) {
+                shut = player.view;
+                player.view = null;
+            }
+            if (shut == null) {
+                return false;
+            }
+            plugins.callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(shut.api));
+            // (Still looking at the same menu in a new window: it is not let go of.)
+            if (player.view == null || player.view.menu != shut.menu) {
+                shut.menu.viewers.remove(player);
+                shut.menu.hide();
+            }
+            return false;
+        });
     }
 
     /** Whether a plugin that manages permissions gives a player one; false when none has a say. */

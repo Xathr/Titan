@@ -335,6 +335,7 @@ fn open_way(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool
 }
 
 /// Hurts and throws players and creatures as an explosion does (`ServerExplosion.hurtEntities`).
+#[allow(clippy::too_many_arguments)]
 fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool, cause: Option<&'static str>) {
     let reach = f64::from(power) * 2.0;
     if reach <= 0.0 {

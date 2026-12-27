@@ -418,6 +418,10 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
 - Events: a player joining, leaving, speaking (which a plugin may change or stop),
   typing a command (likewise), hitting, breaking or placing a block or using one (which
   a plugin may stop), moving, dying and coming back.
+- Menus: inventories a plugin makes and opens for a player, with named items, clicks the
+  plugin may stop, and opening and closing told of. Not yet: anvils, workbenches and the
+  other special windows, what the cursor holds, and enchantments on a plugin's items
+  beyond the shimmer.
 - The scheduler, Bukkit's and Paper's newer ones: tasks now, later and repeating, on
   the tick or on another thread.
 - Players: their name and id, messages, the action bar, titles, sounds, kicking, where

@@ -351,7 +351,7 @@ fn dispensers_dress_by_the_equippable_component() {
     assert!(!dispenser_slot(&allay, MAIN));
 
     // Piglins have their own pickiness: brutes only take a golden axe, and babies ignore leather.
-    let mut brute = make(&shared, Kind::PiglinBrute, (0.5, -60.0, 4.5), None, &mut Rng(2));
+    let brute = make(&shared, Kind::PiglinBrute, (0.5, -60.0, 4.5), None, &mut Rng(2));
     assert!(wants(&brute, &item("golden_axe", &[])));
     assert!(!wants(&brute, &item("golden_sword", &[])));
     let mut piglin = make(&shared, Kind::Piglin, (0.5, -60.0, 5.5), None, &mut Rng(2));

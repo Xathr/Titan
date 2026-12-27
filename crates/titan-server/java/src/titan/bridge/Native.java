@@ -24,6 +24,11 @@ final class Native implements Backend {
     @Override public native String[] names(String kind);
     @Override public native String defaultState(String block);
     @Override public native String blockState(int x, int y, int z);
+    @Override public native void menuMake(long menu, int slots);
+    @Override public native void menuSet(long menu, int slot, String item, int count, String components);
+    @Override public native void menuDrop(long menu);
+    @Override public native void menuOpen(String player, long menu, int slots, String title);
+    @Override public native void menuClose(String player);
     @Override public native String[] tag(String kind, String name);
     @Override public native String[] tagNames(String kind);
     @Override public native String[] listed(String list);

@@ -21,6 +21,9 @@ use uuid::Uuid;
 /// A complete, ready-to-send packet frame shared between connections.
 pub type Frame = Arc<[u8]>;
 
+/// Where an explosion went off by a player, and what set it off (if that is known).
+type Impact = ((f64, f64, f64), Option<&'static str>);
+
 /// A shared frame plus who should not receive it.
 #[derive(Clone)]
 pub struct Message {
@@ -328,7 +331,7 @@ struct Member {
     /// Where a gust of wind (or a mace) caught them: they fall from no higher than that.
     softened: Option<f64>,
     /// Where an explosion caught them, and what caused it, for `fall_after_explosion`.
-    explosion_impact: Option<((f64, f64, f64), Option<&'static str>)>,
+    explosion_impact: Option<Impact>,
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -378,6 +381,8 @@ struct Member {
     /// to them by a block (a slice of cake) for their connection to take.
     food: i32,
     fed: (i32, f32),
+    /// A window a Java plugin asked for: one of its menus to open (its number, slots and title), or whatever is open to close.
+    menu: Option<Option<(i64, usize, String)>>,
     /// Their health, as their connection last told them.
     health: f32,
     /// The recipes they know.
@@ -1333,7 +1338,7 @@ impl Players {
     }
 
     /// Takes where an explosion last caught a player, as they start to fall.
-    pub fn take_explosion_impact(&self, uuid: Uuid) -> Option<((f64, f64, f64), Option<&'static str>)> {
+    pub fn take_explosion_impact(&self, uuid: Uuid) -> Option<Impact> {
         self.members().get_mut(&uuid).and_then(|m| m.explosion_impact.take())
     }
 
@@ -1373,6 +1378,13 @@ impl Players {
     pub fn feed(&self, uuid: Uuid, nutrition: i32, saturation: f32) {
         if let Some(m) = self.members().get_mut(&uuid) {
             m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
+        }
+    }
+
+    /// Has a player's connection open one of a Java plugin's menus, or close what is open.
+    pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, usize, String)>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.menu = Some(menu);
         }
     }
 
@@ -1716,6 +1728,7 @@ impl Players {
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
+                menu: None,
                 health: 20.0,
                 book,
             },
@@ -1874,6 +1887,11 @@ impl PlayerSlot<'_> {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
         }
+    }
+
+    /// What a Java plugin asked this player's window to do since the last look.
+    pub fn take_menu(&self) -> Option<Option<(i64, usize, String)>> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.menu.take())
     }
 
     pub fn take_fed(&self) -> (i32, f32) {
