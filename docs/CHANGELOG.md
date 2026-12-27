@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **WorldEdit runs.** On Paper, WorldEdit reaches into the game's own code through a part it brings for each version; without that it will not start. Titan now stands in for that part, answering from what it knows of blocks itself, so WorldEdit 7.4.7 starts and its wand, `//pos1`, `//pos2`, `//set`, `//replace` and `//undo` work. Java plugins are also told of a block being hit (a left click), which the wand needs, and of which hotbar slot is in hand.
 - **Java plugins: blocks are blocks.** Plugins were told every item was also a block; they are now given the game's real lists of blocks and items, a block's properties as well as its name, and the older `Player.spigot()` way of sending messages.
 - **Java plugins reach further.** Items, what players carry, blocks, health, food and game mode, titles, sounds and the action bar, permissions from `plugin.yml`, Paper's newer schedulers, the game's lists of sounds, enchantments and the rest, commands added while a plugin starts, and the events for breaking, placing and using blocks, moving, dying and coming back. PlaceholderAPI runs; LuckPerms and WorldEdit load and get part of the way. `docs/PLUGINS.md` says what each of the plugins tried does.
 - **The tick no longer waits its turn on Windows.** On a computer also running the game, the server's tick could be kept waiting about fifty milliseconds for a core, with nothing in it slow; its thread is now of a higher priority than the rest.

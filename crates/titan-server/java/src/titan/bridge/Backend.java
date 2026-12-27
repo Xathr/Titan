@@ -23,7 +23,7 @@ public interface Backend {
 
     boolean isOp(String player);
 
-    /** x, y, z, yaw, pitch, health, food, game mode (0 to 3) and dimension (0 to 2); null for nobody. */
+    /** x, y, z, yaw, pitch, health, food, game mode (0 to 3), dimension (0 to 2) and the hotbar slot in hand (0 to 8); null for nobody. */
     double[] state(String player);
 
     /** The block at a place of the overworld, as "minecraft:oak_log"; null where there is none to tell of. */
@@ -56,6 +56,9 @@ public interface Backend {
 
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
     String blockState(int x, int y, int z);
+
+    /** A block's properties, each as "name=first,second,third" with every value it can take. */
+    String[] blockProperties(String block);
 
     /** The time of day, in ticks. */
     long time();

@@ -77,6 +77,11 @@ impl States {
     }
 
     /// The state a block is in when nothing has been set on it.
+    /// A block's properties, each with every value it can take, in the game's order.
+    pub fn properties(&self, name: &str) -> &[(String, Vec<String>)] {
+        self.by_name.get(name).map_or(&[], |&i| &self.blocks[i].props)
+    }
+
     /// Every block's name.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.blocks.iter().map(|b| b.name.as_str())

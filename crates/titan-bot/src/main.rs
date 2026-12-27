@@ -449,7 +449,9 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                         let index = steps.checked_sub(60).filter(|s| s % 40 == 0).map(|s| (s / 40) as usize);
                         if let Some(command) = index.and_then(|i| line.split(';').nth(i)) {
                             let mut body = Vec::new();
-                            body.write_string(command.trim().trim_start_matches('/'));
+                            let command = command.trim();
+                            // (Only the slash that makes it a command: some plugins' commands begin with one of their own.)
+                            body.write_string(command.strip_prefix('/').unwrap_or(command));
                             send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
                         }
                     }

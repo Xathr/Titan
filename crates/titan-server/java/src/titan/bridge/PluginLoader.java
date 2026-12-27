@@ -63,6 +63,25 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
         }
     }
 
+    /** A class Titan makes for this plugin to find by name (see {@link WorldEditShim}). */
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (name.equals(WorldEditShim.NAME) || name.equals(WorldEditShim.ACCESS)) {
+            try {
+                boolean adapter = name.equals(WorldEditShim.NAME);
+                Class<?> wanted = Class.forName(adapter ? "com.sk89q.worldedit.bukkit.adapter.BukkitImplAdapter" : "com.sk89q.worldedit.internal.wna.WorldNativeAccess", false, this);
+                Subclass.expect(name, adapter ? new WorldEditShim(this) : new WorldEditShim.Access(this));
+                byte[] bytes = Subclass.shape(name, wanted);
+                Class<?> made = defineClass(name, bytes, 0, bytes.length);
+                Subclass.mine(made);
+                return made;
+            } catch (ClassNotFoundException | LinkageError e) {
+                throw new ClassNotFoundException(name, e);
+            }
+        }
+        return super.findClass(name);
+    }
+
     @Override
     public void init(JavaPlugin made) {
         this.plugin = made;

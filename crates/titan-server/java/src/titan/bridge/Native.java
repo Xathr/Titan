@@ -24,6 +24,7 @@ final class Native implements Backend {
     @Override public native String[] names(String kind);
     @Override public native String defaultState(String block);
     @Override public native String blockState(int x, int y, int z);
+    @Override public native String[] blockProperties(String block);
     @Override public native long time();
     @Override public native void teleport(String player, double x, double y, double z, float yaw, float pitch);
     @Override public native void registerCommand(String name, String description);

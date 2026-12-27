@@ -143,6 +143,8 @@ public final class Host {
                 @Override
                 public void close() { }
             });
+            // WorldEdit asks by this name for what stands between it and the server (see WorldEditShim).
+            System.setProperty("worldedit.bukkit.adapter", WorldEditShim.NAME);
             scheduler = new Scheduler();
             console = new TitanConsole();
             world = new TitanWorld();
@@ -289,6 +291,15 @@ public final class Host {
             org.bukkit.event.block.BlockPlaceEvent event = new org.bukkit.event.block.BlockPlaceEvent(placed, null, placed.getRelative(0, -1, 0), Items.stack(TitanBlock.material(block), 1), player.api, true, org.bukkit.inventory.EquipmentSlot.HAND);
             plugins.callEvent(event);
             return event.isCancelled() || !event.canBuild();
+        });
+    }
+
+    /** The first hit of a block; true if a plugin took it for itself. */
+    public static boolean hit(String uuid, int x, int y, int z) {
+        return tell(uuid, player -> {
+            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.LEFT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(x, y, z).api, org.bukkit.block.BlockFace.UP);
+            plugins.callEvent(event);
+            return event.isCancelled() || event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
         });
     }
 

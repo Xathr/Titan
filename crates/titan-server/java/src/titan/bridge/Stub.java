@@ -60,9 +60,26 @@ public final class Stub implements InvocationHandler {
                 mine.setAccessible(true);
                 return mine;
             } catch (NoSuchMethodException e) {
+                // One written to take anything of the kind (for types that are a plugin's own, and not here to name).
+                for (Method mine : target.getClass().getMethods()) {
+                    if (mine.getName().equals(m.getName()) && mine.getParameterCount() == m.getParameterCount() && mine.getDeclaringClass() != Object.class) {
+                        boolean fits = true;
+                        for (int i = 0; i < m.getParameterCount(); i++) {
+                            fits &= mine.getParameterTypes()[i].isAssignableFrom(m.getParameterTypes()[i]);
+                        }
+                        if (fits) {
+                            mine.setAccessible(true);
+                            return mine;
+                        }
+                    }
+                }
                 return NONE;
             }
         });
+        if (method.getName().equals("equals") && method.getParameterCount() == 1 && args != null) {
+            // (Two stand-ins are the same thing if what is behind them is.)
+            return proxy == args[0] || target.equals(Subclass.behind(behind(args[0])));
+        }
         if (own instanceof Method mine) {
             try {
                 return mine.invoke(target, args);

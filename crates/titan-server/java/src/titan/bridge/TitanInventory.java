@@ -80,7 +80,14 @@ public final class TitanInventory {
     public boolean isEmpty() { for (ItemStack s : getContents()) { if (s != null) return false; } return true; }
     public void clear() { Host.backend.command("clear " + owner.name); }
     public void clear(int slot) { Host.backend.setSlot(owner.name, slot, "", 0); }
-    public ItemStack getItemInMainHand() { ItemStack held = getItem(0); return held == null ? Items.stack(Material.AIR, 0) : held; }
+    public int getHeldItemSlot() {
+        double[] state = Host.backend.state(owner.name);
+        return state == null || state.length < 10 ? 0 : (int) state[9];
+    }
+
+    public ItemStack getItemInMainHand() { ItemStack held = getItem(getHeldItemSlot()); return held == null ? Items.stack(Material.AIR, 0) : held; }
+    public ItemStack getItemInHand() { return getItemInMainHand(); }
+    public ItemStack getItem(org.bukkit.inventory.EquipmentSlot slot) { return slot == org.bukkit.inventory.EquipmentSlot.OFF_HAND ? getItemInOffHand() : getItemInMainHand(); }
     public ItemStack getItemInOffHand() { ItemStack held = getItem(40); return held == null ? Items.stack(Material.AIR, 0) : held; }
     public ItemStack getHelmet() { return getItem(39); }
     public ItemStack getChestplate() { return getItem(38); }

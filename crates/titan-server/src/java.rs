@@ -349,6 +349,11 @@ pub fn block_placed(name: &str, pos: (i32, i32, i32), block: &str) -> bool {
     at_block(name, "blockPlaced", pos, Some(block))
 }
 
+/// A player hit a block (the first of breaking it); true if a plugin took the hit for itself.
+pub fn hit(name: &str, pos: (i32, i32, i32)) -> bool {
+    at_block(name, "hit", pos, None)
+}
+
 pub fn interacted(name: &str, pos: (i32, i32, i32)) -> bool {
     at_block(name, "interacted", pos, None)
 }
@@ -458,9 +463,11 @@ extern "system" fn native_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, pla
     let Some(shared) = shared() else { return std::ptr::null_mut() };
     let Some((_, at)) = shared.players.position_of(&name) else { return std::ptr::null_mut() };
     let view = shared.players.plugin_view(&name);
-    let (yaw, pitch, health, food, mode, dim) = view.map_or((0.0, 0.0, 20.0, 20.0, 0.0, 0.0), |v| (f64::from(v.yaw), f64::from(v.pitch), f64::from(v.health), f64::from(v.food), f64::from(v.game_mode), f64::from(v.dim)));
-    let Ok(array) = env.new_double_array(9) else { return std::ptr::null_mut() };
-    let _ = env.set_double_array_region(&array, 0, &[at.0, at.1, at.2, yaw, pitch, health, food, mode, dim]);
+    let (yaw, pitch, health, food, mode, dim) = view.as_ref().map_or((0.0, 0.0, 20.0, 20.0, 0.0, 0.0), |v| (f64::from(v.yaw), f64::from(v.pitch), f64::from(v.health), f64::from(v.food), f64::from(v.game_mode), f64::from(v.dim)));
+    // (And which hotbar slot is in hand.)
+    let held = view.and_then(|v| shared.players.held_key(v.uuid)).map_or(0.0, |key| f64::from(key.saturating_sub(36)));
+    let Ok(array) = env.new_double_array(10) else { return std::ptr::null_mut() };
+    let _ = env.set_double_array_region(&array, 0, &[at.0, at.1, at.2, yaw, pitch, health, food, mode, dim, held]);
     array.into_raw()
 }
 
@@ -553,6 +560,12 @@ extern "system" fn native_names<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kin
     strings(&mut env, &lines)
 }
 
+extern "system" fn native_block_properties<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, block: JString<'l>) -> jobjectArray {
+    let name = said(&mut env, &block);
+    let lines: Vec<String> = crate::anvil::States::get().properties(name.trim_start_matches("minecraft:")).iter().map(|(key, values)| format!("{key}={}", values.join(","))).collect();
+    strings(&mut env, &lines)
+}
+
 extern "system" fn native_default_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, block: JString<'l>) -> jni::sys::jstring {
     let name = said(&mut env, &block);
     let bare = name.trim_start_matches("minecraft:");
@@ -626,6 +639,7 @@ fn natives() -> Vec<NativeMethod> {
         one("inventory", &format!("({S})[{S}"), native_inventory as *mut _),
         one("setSlot", &format!("({S}I{S}I)V"), native_set_slot as *mut _),
         one("names", &format!("({S})[{S}"), native_names as *mut _),
+        one("blockProperties", &format!("({S})[{S}"), native_block_properties as *mut _),
         one("defaultState", &format!("({S}){S}"), native_default_state as *mut _),
         one("blockState", &format!("(III){S}"), native_block_state as *mut _),
         one("time", "()J", native_time as *mut _),

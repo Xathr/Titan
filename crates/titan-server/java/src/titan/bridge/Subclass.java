@@ -54,6 +54,32 @@ public final class Subclass {
         }
     }
 
+    /**
+     * The bytes of a stand-in for an interface that somebody else will define and make (a plugin
+     * that looks for a class by name and makes one itself): what it is made over is found by the
+     * class's name when it is made, so it has to be told of first with {@link #expect}.
+     */
+    static byte[] shape(String name, Class<?> type) {
+        return bytes(name, type, false, true);
+    }
+
+    private static final Map<String, Object> EXPECTED = new ConcurrentHashMap<>();
+
+    static void expect(String name, Object target) {
+        EXPECTED.put(name, target);
+    }
+
+    /** What a class made by somebody else is made over; called as it is made. */
+    public static Object expected(String name) {
+        Object target = EXPECTED.get(name);
+        return target == null ? null : Stub.over(target, name.substring(name.lastIndexOf('.') + 1));
+    }
+
+    /** Has a class defined elsewhere counted as a stand-in. */
+    static void mine(Class<?> made) {
+        MINE.add(made);
+    }
+
     /** Defines classes in packages that are not the bridge's own. */
     private static final class Definer extends ClassLoader {
         Definer() {
@@ -94,6 +120,22 @@ public final class Subclass {
      * the class does itself is ask a server that is not there.
      */
     private static Class<?> make(String named, Class<?> type, boolean whole) {
+        byte[] bytes = bytes(named, type, whole, false);
+        if (named != null) {
+            Class<?> made = new Definer().define(named, bytes);
+            MINE.add(made);
+            return made;
+        }
+        try {
+            Class<?> made = MethodHandles.lookup().defineClass(bytes);
+            MINE.add(made);
+            return made;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] bytes(String named, Class<?> type, boolean whole, boolean findsItsOwn) {
         Map<String, Method> todo = new LinkedHashMap<>();
         java.util.Set<String> done = new java.util.HashSet<>();
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
@@ -138,7 +180,13 @@ public final class Subclass {
                 cb.withInterfaceSymbols(type.describeConstable().orElseThrow());
             }
             cb.withField(FIELD, ConstantDescs.CD_Object, ClassFile.ACC_PUBLIC);
-            cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> code.aload(0).invokespecial(parent, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void).return_());
+            cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> {
+                code.aload(0).invokespecial(parent, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void);
+                if (findsItsOwn) {
+                    code.aload(0).ldc(named).invokestatic(here, "expected", MethodTypeDesc.of(ConstantDescs.CD_Object, ConstantDescs.CD_String)).putfield(mine, FIELD, ConstantDescs.CD_Object);
+                }
+                code.return_();
+            });
             for (Map.Entry<String, Method> e : todo.entrySet()) {
                 Method m = e.getValue();
                 String key = type.getName() + "#" + e.getKey();
@@ -170,18 +218,7 @@ public final class Subclass {
                 });
             }
         });
-        if (named != null) {
-            Class<?> made = new Definer().define(named, bytes);
-            MINE.add(made);
-            return made;
-        }
-        try {
-            Class<?> made = MethodHandles.lookup().defineClass(bytes);
-            MINE.add(made);
-            return made;
-        } catch (IllegalAccessException e) {
-            throw new IllegalStateException(e);
-        }
+        return bytes;
     }
 
     private static String descriptor(Method m) {
