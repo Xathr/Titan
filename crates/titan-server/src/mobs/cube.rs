@@ -166,8 +166,17 @@ pub(super) fn tick(shared: &Shared, m: &mut Mob) -> bool {
                 m.target = Some((at.0, at.2));
                 m.high = at.1;
                 m.hunting = true;
-                if (at.0 - m.pos.0).abs() < 1.5 && (at.2 - m.pos.2).abs() < 1.5 && (at.1 - m.pos.1).abs() < 1.5 && let Some(one) = shared.drops.take_one(&shared.players, id) {
-                    swallow(shared, m, &Stack::from_raw(&one));
+                if (at.0 - m.pos.0).abs() < 1.5 && (at.2 - m.pos.2).abs() < 1.5 && (at.1 - m.pos.1).abs() < 1.5 {
+                    let thrower = shared.drops.lying(m.pos, 1.5, 2.0).into_iter().find(|(i, _, _)| *i == id).and_then(|(_, _, thrower)| thrower);
+                    if let Some(one) = shared.drops.take_one(&shared.players, id) {
+                        let stack = Stack::from_raw(&one);
+                        if swallow(shared, m, &stack)
+                            && let Some(who) = thrower
+                            && let Some(item) = crate::drops::item_name(stack.item)
+                        {
+                            shared.mobs.did(Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some("sulfur_cube"), variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
+                        }
+                    }
                 }
             }
         }

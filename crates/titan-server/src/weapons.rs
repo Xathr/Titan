@@ -415,6 +415,7 @@ impl Weapons {
         let along = |v: Vec3| (way.0 * v.0 + way.1 * v.1 + way.2 * v.2) * 20.0;
         let speed = along(me.goes.speed);
         let mut struck = false;
+        let mut hits: Vec<i32> = Vec::new();
         for victim in reached(shared, me) {
             {
                 let mut users = self.users();
@@ -432,8 +433,16 @@ impl Weapons {
             let hurts = ticks <= s.hurts && closing >= HURTS_AT;
             if unseats || throws || hurts {
                 let damage = 1.0 + (closing * s.harm).floor() as f32;
-                struck |= stab(shared, me, &victim, stack, damage, hurts, throws, unseats);
+                if stab(shared, me, &victim, stack, damage, hurts, throws, unseats) {
+                    struck = true;
+                    if !hits.contains(&victim.id) {
+                        hits.push(victim.id);
+                    }
+                }
             }
+        }
+        if hits.len() >= 5 {
+            crate::advancements::award(shared, me.uuid, "spear_mobs", &crate::advancements::Event { amount: Some(hits.len() as f64), ..Default::default() });
         }
         if struck {
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntityEvent { entity_id: me.id, event: 2 }), me.pos.0.floor() as i32, me.pos.2.floor() as i32);
@@ -447,8 +456,17 @@ impl Weapons {
         let name = name_in(&stack);
         let Some(me) = select::player_of(shared, slot.uuid()).filter(|_| spear(name).is_some()) else { return false };
         let mut struck = false;
+        let mut hits: Vec<i32> = Vec::new();
         for victim in reached(shared, &me) {
-            struck |= stab(shared, &me, &victim, &stack, damage, true, true, false);
+            if stab(shared, &me, &victim, &stack, damage, true, true, false) {
+                struck = true;
+                if !hits.contains(&victim.id) {
+                    hits.push(victim.id);
+                }
+            }
+        }
+        if hits.len() >= 5 {
+            crate::advancements::award(shared, slot.uuid(), "spear_mobs", &crate::advancements::Event { amount: Some(hits.len() as f64), ..Default::default() });
         }
         crate::powers::thrust(shared, me.id, &stack);
         if struck {

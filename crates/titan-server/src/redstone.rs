@@ -1263,7 +1263,30 @@ fn extend(v: &View<'_>, p: Pos) {
     let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "true")]));
     let _ = shared.edit_block(add(p, face), head);
     carry(shared, add(p, face), face);
+    push_creatures(shared, add(p, face), face);
     sound(shared, "block.piston.extend", p, 0.5, 0.7);
+}
+
+/// A piston's head came out at `at`, facing `face`: whoever stands in its way is shoved
+/// along by `PistonMovingBlockEntity.moveCollidedEntities` (one block in a tick).
+fn push_creatures(shared: &Shared, at: Pos, face: Dir) {
+    let (fx, fy, fz) = (f64::from(face.0), f64::from(face.1), f64::from(face.2));
+    let (x0, y0, z0) = (f64::from(at.0), f64::from(at.1), f64::from(at.2));
+    let (x1, y1, z1) = (x0 + 1.0, y0 + 1.0, z0 + 1.0);
+    // The cuboid a head fills, widened a hair so anything touching it is caught.
+    let inside = |pos: (f64, f64, f64), half: f64, tall: f64| {
+        pos.0 + half > x0 && pos.0 - half < x1 && pos.2 + half > z0 && pos.2 - half < z1 && pos.1 + tall > y0 && pos.1 < y1
+    };
+    for (uuid, pos) in shared.players.targets_all() {
+        if inside(pos, 0.3, 1.8) {
+            shared.players.fling(uuid, (fx * 0.51, fy * 0.51, fz * 0.51));
+        }
+    }
+    for m in shared.mobs.seen() {
+        if inside(m.pos, m.size.0 / 2.0, m.size.1) {
+            shared.mobs.fling(m.id, (fx * 0.51, fy * 0.51, fz * 0.51));
+        }
+    }
 }
 
 /// Pulls a piston's head back in, and with it (if it is sticky) the block in

@@ -2078,6 +2078,11 @@ where
                         if what == "spyglass" {
                             crate::hands::others_hear(&shared, slot, "item.spyglass.stop_using", 1.0, 1.0);
                         }
+                    } else if what == "spyglass" {
+                        // What the spyglass is pointed at earns the game's three spyglass advancements.
+                        for kind in spyglass_targets(&shared, slot) {
+                            crate::advancements::award(&shared, slot.uuid(), "using_item", &crate::advancements::Event { item: Some("spyglass"), entity: Some(kind), ..Default::default() });
+                        }
                     } else if what.ends_with("bundle") && until.duration_since(now) < std::time::Duration::from_millis(9500) {
                         crate::hands::shake_out(&shared, slot, 2 + usize::from(until.duration_since(now).as_millis() / 250 % 2 == 0));
                     }
@@ -2713,6 +2718,74 @@ fn turned_from(yaw: f32, push: (f64, f64)) -> f32 {
 }
 
 /// Shows others that a player holds a shield up (in the other hand or not), or has put it down.
+/// Where a player's eyes are and which way they look.
+fn gaze_ray(slot: &PlayerSlot<'_>) -> ((f64, f64, f64), (f64, f64, f64)) {
+    let (x, y, z) = slot.position();
+    let eye = y + if slot.is_swimming() || slot.is_gliding() { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
+    let (yaw, pitch) = slot.rotation();
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    ((x, eye, z), (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()))
+}
+
+/// Whether the ray from `o` along `d` meets a box, within a spyglass's reach.
+fn ray_hits_box((ox, oy, oz): (f64, f64, f64), (dx, dy, dz): (f64, f64, f64), (x0, y0, z0): (f64, f64, f64), (x1, y1, z1): (f64, f64, f64)) -> bool {
+    let (mut near, mut far) = (0.0_f64, 256.0_f64);
+    for (o, d, lo, hi) in [(ox, dx, x0, x1), (oy, dy, y0, y1), (oz, dz, z0, z1)] {
+        if d.abs() < 1e-9 {
+            if o < lo || o > hi {
+                return false;
+            }
+        } else {
+            let (a, b) = ((lo - o) / d, (hi - o) / d);
+            let (a, b) = if a < b { (a, b) } else { (b, a) };
+            near = near.max(a);
+            far = far.min(b);
+            if near > far {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The creatures a raised spyglass is pointed at that the game's advancements ask for.
+fn spyglass_targets(shared: &Shared, slot: &PlayerSlot<'_>) -> Vec<&'static str> {
+    let (eye, dir) = gaze_ray(slot);
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let mut add = |kind: &'static str| {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    };
+    for (id, p, height) in shared.mobs.bodies() {
+        let Some(kind) = shared.mobs.type_of(id).and_then(crate::mobs::entity_name_of) else { continue };
+        if !matches!(kind, "ghast" | "parrot") {
+            continue;
+        }
+        let half = (height * 0.5).max(0.6);
+        if ray_hits_box(eye, dir, (p.0 - half, p.1, p.2 - half), (p.0 + half, p.1 + height, p.2 + half))
+            && crate::mobs::in_sight(shared, eye, (p.0, p.1 + height * 0.5, p.2))
+        {
+            add(kind);
+        }
+    }
+    if let Some(head) = shared.fight.dragon_id() {
+        for (id, p, width, height) in shared.fight.boxes() {
+            if !(head..=head + 8).contains(&id) {
+                continue;
+            }
+            let half = width * 0.5;
+            if ray_hits_box(eye, dir, (p.0 - half, p.1, p.2 - half), (p.0 + half, p.1 + height, p.2 + half))
+                && crate::mobs::in_sight(shared, eye, (p.0, p.1 + height * 0.5, p.2))
+            {
+                add("ender_dragon");
+                break;
+            }
+        }
+    }
+    kinds
+}
+
 fn show_shield(shared: &Shared, slot: &PlayerSlot<'_>, raised: Option<bool>) {
     use titan_protocol::packets::play::{DataEntry, SetEntityData};
     // The living entity's flags: 1 using an item, 2 with the other hand.
@@ -3555,6 +3628,19 @@ mod tests {
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }
 }
+#[cfg(test)]
+mod spyglass_aim {
+    use super::ray_hits_box;
+
+    #[test]
+    fn a_ray_meets_a_box_only_when_it_points_into_it() {
+        let eye = (0.0, 0.0, 0.0);
+        assert!(ray_hits_box(eye, (1.0, 0.0, 0.0), (5.0, -1.0, -1.0), (6.0, 1.0, 1.0)));
+        assert!(!ray_hits_box(eye, (0.0, 1.0, 0.0), (5.0, -1.0, -1.0), (6.0, 1.0, 1.0)));
+        assert!(!ray_hits_box(eye, (-1.0, 0.0, 0.0), (5.0, -1.0, -1.0), (6.0, 1.0, 1.0)), "behind");
+    }
+}
+
 #[cfg(test)]
 mod death_messages {
     use super::{death_message, death_message_after};

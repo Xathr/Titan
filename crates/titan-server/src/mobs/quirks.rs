@@ -29,8 +29,9 @@ pub(super) struct Quirk {
     home: Option<(i32, i32, i32)>,
     egg: bool,
     digging: u16,
-    /// An axolotl: ticks more it plays dead.
+    /// An axolotl: ticks more it plays dead, and what hurt it, when.
     limp: u16,
+    avenged: Option<(i32, i64)>,
     /// A villager: ticks until it may next throw a hero a gift.
     gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
@@ -68,7 +69,9 @@ const GOAT_LEFT_HORN: u8 = 19;
 const AXOLOTL_LIMP: u8 = 19;
 
 fn says(shared: &Shared, m: &Mob, name: &str) {
-    if let Some(sound) = crate::sounds::id(name) {
+    // A screaming goat uses its screaming sounds for everything it says.
+    let scream = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { name.replacen("entity.goat.", "entity.goat.screaming.", 1) } else { name.to_owned() };
+    if let Some(sound) = crate::sounds::id(&scream) {
         shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
     }
 }
@@ -147,11 +150,17 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
             teleport(shared, m, rng);
         }
-        // Hurt in the water, one time in three an axolotl goes limp and mends (`Axolotl.hurtServer`).
-        Kind::Axolotl if m.view.quirk.limp == 0 && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() => {
-            m.view.quirk.limp = 200;
-            m.panic = 0;
-            shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
+        Kind::Axolotl => {
+            // It remembers what hurt it, so its helper is rewarded for avenging it.
+            if let Some(id) = other {
+                m.view.quirk.avenged = Some((id, shared.world_ticks()));
+            }
+            // Hurt in the water, one time in three an axolotl goes limp and mends (`Axolotl.hurtServer`).
+            if m.view.quirk.limp == 0 && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() {
+                m.view.quirk.limp = 200;
+                m.panic = 0;
+                shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
+            }
         }
         Kind::Llama | Kind::TraderLlama if foe.is_some() => {
             m.view.quirk.spit_at = foe;
@@ -159,6 +168,11 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         _ => {}
     }
+}
+
+/// Whether an axolotl remembers this creature hurting it recently.
+pub(super) fn avenges(m: &Mob, victim: i32, now: i64) -> bool {
+    m.kind == Kind::Axolotl && m.view.quirk.avenged.is_some_and(|(hurt_by, when)| hurt_by == victim && now.saturating_sub(when) <= 1200)
 }
 
 // ---- Pandas (`Panda.sneeze`) ----

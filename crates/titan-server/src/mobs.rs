@@ -1995,6 +1995,10 @@ pub struct Deed {
     pub creature: Option<&'static str>,
     pub variety: Option<String>,
     pub item: Option<&'static str>,
+    /// Whether the creature was a baby.
+    pub baby: bool,
+    /// What rode along, if anything (a goat in a boat).
+    pub passenger: Option<&'static str>,
 }
 
 /// What harmed a creature: the kind of harm (the game's damage type) and the creature
@@ -2034,7 +2038,7 @@ struct Marks {
 }
 
 /// The switches: their names in a creature's NBT.
-const SWITCHES: [&str; 10] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited"];
+const SWITCHES: [&str; 11] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited", "IsScreamingGoat"];
 const NO_AI: u16 = 1;
 const SILENT: u16 = 2;
 const INVULNERABLE: u16 = 4;
@@ -2046,6 +2050,7 @@ const PICKS_UP: u16 = 128;
 /// A baby that a golden dandelion keeps one, and a creeper set alight.
 const AGE_LOCKED: u16 = 256;
 const LIT: u16 = 512;
+const SCREAMING: u16 = 1024;
 
 impl Marks {
     /// These, without the attributes that are only what its kind has.
@@ -2670,6 +2675,52 @@ impl Default for Mobs {
 }
 
 /// Whether an animal can walk through the block (air and small plants).
+/// A creaking heart grows a resin clump on a pale oak log beside it, on the face towards the heart.
+fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) {
+    let blocks = shared.world.blocks();
+    let Some(clump) = blocks.state_of("resin_clump") else { return };
+    const SIDES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
+    let start = (rng.next() % 6) as usize;
+    for n in 0..6 {
+        let (d, face) = SIDES[(start + n) % 6];
+        let q = (heart.0 + d.0, heart.1 + d.1, heart.2 + d.2);
+        let Some(state) = shared.world.block_at_resident(q.0, q.1, q.2) else { continue };
+        if blocks.name_of(state) != "pale_oak_log" {
+            continue;
+        }
+        // A resin clump grows on the log's face that is open to air (on the heart's side
+        // when it is free), facing out that way (`CreakingHeartBlockEntity.spawnResinClump`).
+        let away = match face {
+            "down" => "down",
+            "up" => "up",
+            "north" => "north",
+            "south" => "south",
+            "west" => "west",
+            _ => "east",
+        };
+        let mut order: Vec<&str> = vec![away];
+        order.extend(["down", "up", "north", "south", "west", "east"].into_iter().filter(|f| *f != away));
+        for side in order {
+            let off = match side {
+                "down" => (0, -1, 0),
+                "up" => (0, 1, 0),
+                "north" => (0, 0, -1),
+                "south" => (0, 0, 1),
+                "west" => (-1, 0, 0),
+                _ => (1, 0, 0),
+            };
+            let at = (q.0 + off.0, q.1 + off.1, q.2 + off.2);
+            if at != heart
+                && shared.world.block_at_resident(at.0, at.1, at.2).is_some_and(|s| blocks.is_air(s))
+            {
+                let _ = shared.edit_block(at, blocks.changed(clump, &[(side, "true")]));
+                return;
+            }
+        }
+        return;
+    }
+}
+
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     cell_flags(shared, x, y, z) & PASS != 0
 }
@@ -3066,12 +3117,12 @@ impl Mobs {
         m.target = None;
         m.path.clear();
         shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: vec![rider.1] }));
-        shared.mobs.did(Deed { who: rider.0, trigger: "started_riding", creature: Some(m.kind.name()), variety: None, item: None });
+        shared.mobs.did(Deed { who: rider.0, trigger: "started_riding", creature: Some(m.kind.name()), variety: None, item: None, baby: false, passenger: None });
         if horse && !m.tamed {
             // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
             if (rng.next() % 100) < u64::from(m.temper) {
                 m.tamed = true;
-                shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
+                shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None, baby: false, passenger: None });
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
             } else {
@@ -3380,7 +3431,7 @@ impl Mobs {
         let (filled, sound) = match (m.kind, held) {
             (Kind::Cow, "bucket") => ("milk_bucket", "entity.cow.milk"),
             (Kind::Mooshroom, "bucket") => ("milk_bucket", "entity.cow.milk"),
-            (Kind::Goat, "bucket") => ("milk_bucket", "entity.goat.milk"),
+            (Kind::Goat, "bucket") => ("milk_bucket", if m.marks.has(SCREAMING) { "entity.goat.screaming.milk" } else { "entity.goat.milk" }),
             _ => return None,
         };
         if let Some(sound) = crate::sounds::id(sound) {
@@ -3860,6 +3911,11 @@ impl Mobs {
         Ok(())
     }
 
+    /// Whether a player wears any piglin-safe armour (gold).
+    pub(crate) fn piglin_safe_armor(shared: &Shared, who: Uuid) -> bool {
+        shared.players.worn_by(who).iter().any(|name| crate::script::packs::in_tag("item", "piglin_safe_armor", name))
+    }
+
     /// A player holds `food` out to a creature. True if it ate it: a grown
     /// animal that likes it then looks for a mate, a baby grows a little.
     pub fn feed(&self, shared: &Shared, entity_id: i32, food: &str, player: Uuid) -> bool {
@@ -3874,6 +3930,9 @@ impl Mobs {
             }
             if let Some(sound) = crate::sounds::id("entity.piglin.admiring_item") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            if !Self::piglin_safe_armor(shared, player) {
+                self.did(Deed { who: player, trigger: "player_interacted_with_entity", creature: Some("piglin"), variety: None, item: Some("gold_ingot"), baby: false, passenger: None });
             }
             return true;
         }
@@ -3892,6 +3951,8 @@ impl Mobs {
         if !m.kind.eats(food) || matches!(m.kind, Kind::Wolf | Kind::Cat) {
             return false;
         }
+        let was_baby = m.baby > 0;
+        let sniffer_baby = m.kind == Kind::Sniffer && was_baby;
         if m.baby > 0 {
             m.baby -= (m.baby / 10).max(1);
         } else if m.love == 0 && m.rest == 0 {
@@ -3900,6 +3961,10 @@ impl Mobs {
             state.lovers.insert(entity_id, player);
         } else {
             return false;
+        }
+        if sniffer_baby {
+            let item = crate::drops::item_named(food).and_then(crate::drops::item_name);
+            self.did(Deed { who: player, trigger: "player_interacted_with_entity", creature: Some("sniffer"), variety: None, item, baby: true, passenger: None });
         }
         true
     }
@@ -3937,6 +4002,10 @@ impl Mobs {
             // Statistics: damage dealt, in tenths.
             use crate::statistics::{custom, kind};
             shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, (took * 10.0).round() as i32);
+            // A mace smash dealing a hundred damage or more in one blow: Overkill, over and over.
+            if cause == "mace_smash" && crate::drops::item_name(weapon.item).is_some_and(|n| n == "mace") && damage >= 100.0 {
+                crate::advancements::award(shared, by.0, "player_hurt_entity", &crate::advancements::Event { amount: Some(f64::from(damage)), ..Default::default() });
+            }
             // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
             if boost > 0.0 {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
@@ -4087,6 +4156,9 @@ impl Mobs {
         // Kill triggers earned during the blow: the creature is still locked, so they are noted
         // here and awarded once it is let go.
         let mut earned_kills: Vec<Deed> = Vec::new();
+        // What a player's kill was done with, for `player_killed_entity` criteria.
+        #[allow(clippy::type_complexity)]
+        let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>, bool)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4209,15 +4281,16 @@ impl Mobs {
             reward = m.kind.experience();
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
-            // Killed by a projectile or a spear: the weapon and what struck decide the trigger.
+            // A raider captain's ominous banner makes the kill `voluntary_exile`.
+            let captain = m.gear.iter().any(|p| p.ominous_banner());
+            // Killed by a projectile: the weapon and what struck decide the trigger.
             if let Some((who, _)) = by {
                 let struck = w.direct.as_ref().map(|b| b.kind);
                 let weapon = w.weapon.and_then(|s| crate::drops::item_name(s.item));
+                let distance = shared.players.target_of(who).map(|p| (p.0 - died_at.0).hypot(p.2 - died_at.2));
+                killed_by = Some((who, m.kind.name(), struck, weapon, distance, captain));
                 if struck == Some("arrow") || struck == Some("spectral_arrow") || struck == Some("trident") {
-                    earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon });
-                }
-                if weapon.is_some_and(|n| n.ends_with("_spear")) {
-                    earned_kills.push(Deed { who, trigger: "spear_mobs", creature: Some(m.kind.name()), variety: None, item: weapon });
+                    earned_kills.push(Deed { who, trigger: "killed_by_arrow", creature: Some(m.kind.name()), variety: None, item: weapon, baby: m.baby != 0, passenger: None });
                 }
             }
             let had_chest = m.pack.is_some();
@@ -4332,7 +4405,32 @@ impl Mobs {
             let spot = (at.0 + 0.7, at.1, at.2 + 0.7);
             list.push(make(shared, kind, spot, None, rng));
         }
+        // An axolotl that the victim hurt gives its helper regeneration when it is avenged.
+        let mut avenging: Option<Uuid> = None;
+        if let Some((who, ..)) = killed_by {
+            let now = shared.world_ticks();
+            let remembers = list.iter().any(|o| {
+                o.dead == 0
+                    && o.id != entity_id
+                    && (o.pos.0 - died_at.0).powi(2) + (o.pos.2 - died_at.2).powi(2) <= 256.0
+                    && (o.pos.1 - died_at.1).abs() <= 10.0
+                    && quirks::avenges(o, entity_id, now)
+            });
+            if remembers {
+                avenging = Some(who);
+            }
+        }
         drop(state);
+        if let Some(who) = avenging {
+            if let Some(id) = crate::effects::effect_id("regeneration") {
+                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100 });
+            }
+            crate::advancements::award(shared, who, "effects_changed", &crate::advancements::Event { source: Some("axolotl"), ..Default::default() });
+        }
+        if let Some((who, victim, direct, item, distance, captain)) = killed_by {
+            let dimension = crate::land::name_of(shared.dim).trim_start_matches("minecraft:");
+            crate::advancements::award(shared, who, "player_killed_entity", &crate::advancements::Event { entity: Some(victim), direct, item, amount: distance, dimension: Some(dimension), ominous_banner: captain, ..Default::default() });
+        }
         for deed in earned_kills {
             self.did(deed);
         }
@@ -5663,7 +5761,13 @@ impl Mobs {
             }
             if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
-                let ambient = if m.kind == Kind::Allay && m.held().is_some() { "entity.allay.ambient_with_item" } else { m.kind.ambient() };
+                let ambient = if m.kind == Kind::Allay && m.held().is_some() {
+                    "entity.allay.ambient_with_item"
+                } else if m.kind == Kind::Goat && m.marks.has(SCREAMING) {
+                    "entity.goat.screaming.ambient"
+                } else {
+                    m.kind.ambient()
+                };
                 if let Some(sound) = crate::sounds::id(ambient) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -5806,7 +5910,7 @@ impl Mobs {
                 }
             }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
-            let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
+            let base = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { "entity.goat.screaming" } else { m.kind.ambient().split(".ambient").next().unwrap_or_default() };
             if let Some(sound) = crate::sounds::id(&format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" })) {
                 let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                 shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -5883,7 +5987,13 @@ impl Mobs {
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
                         hearts.insert(heart, None);
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        // An awake heart with its creaking about now and then grows resin on the
+                        // pale oak logs round it (`CreakingHeartBlockEntity`).
+                        if rng.next() % 40 == 0 {
+                            resin(shared, heart, rng);
+                        }
+                    }
                     None if alive_heart && dark_sky && near && monsters => {
                         let spot = (0..12).find_map(|_| {
                             let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);
@@ -9581,12 +9691,21 @@ impl Mob {
             crate::effects::id::SLOWNESS => n * (1.0 - 0.15 * (f64::from(e.amplifier) + 1.0)).max(0.0),
             _ => n,
         });
-        (self.marks.speed.unwrap_or(self.kind.attr().speed) - freeze::drag(self)).max(0.0) * pace
+        // A lazy panda is half as fast as the rest (`Panda` gene: lazy, 0.07 against 0.15).
+        let kind_speed = if self.kind == Kind::Panda && panda_lazy(self) { self.kind.attr().speed * 0.5 } else { self.kind.attr().speed };
+        (self.marks.speed.unwrap_or(kind_speed) - freeze::drag(self)).max(0.0) * pace
     }
 
     /// The most health it can have.
     fn most_health(&self) -> f32 {
-        self.marks.most_health.map_or_else(|| self.kind.health(), |h| h as f32)
+        if let Some(h) = self.marks.most_health {
+            return h as f32;
+        }
+        // A weak panda has half the health of any other (`Panda` gene: weak).
+        if self.kind == Kind::Panda && panda_gene(self) {
+            return self.kind.health() * 0.5;
+        }
+        self.kind.health()
     }
 
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
@@ -9605,6 +9724,26 @@ const SLOT_NAMES: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "
 
 /// A panda's genes, as the game names them in order.
 const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"];
+
+/// Whether a panda's visible gene is `gene` (its main gene if dominant, else its hidden one).
+fn panda_has(m: &Mob, gene: i32) -> bool {
+    let main = m.look & 0xFF;
+    let hidden = (m.look >> 8) & 0xFF;
+    // Weak and brown are recessive: only shown when both genes carry them.
+    if matches!(PANDA_GENES.get(gene as usize), Some(&"weak" | &"brown")) {
+        main == gene && hidden == gene
+    } else {
+        main == gene
+    }
+}
+
+fn panda_gene(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "weak").unwrap_or(5) as i32)
+}
+
+fn panda_lazy(m: &Mob) -> bool {
+    panda_has(m, PANDA_GENES.iter().position(|g| *g == "lazy").unwrap_or(1) as i32)
+}
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
@@ -9632,6 +9771,10 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    // One goat in fifty screams (the game's `Goat` picks IsScreamingGoat at 2%).
+    if kind == Kind::Goat && rng.next() % 50 == 0 {
+        m.marks.set |= SCREAMING;
+    }
     // Zombies of every kind call for help on Hard, at the odds the game gives them.
     if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
         m.marks.reinforcements = Some(0.1);
