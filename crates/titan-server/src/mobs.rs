@@ -427,6 +427,58 @@ const EVOKER_FANGS: i32 = 48;
 /// Where a spellcaster's spell is in its entity data: none, vexes, fangs.
 const ILLAGER_SPELL: u8 = 17;
 
+/// An illusioner's spells (`Illusioner`'s two goals): it makes itself unseen for a minute,
+/// which the game shows as four false images of it, and on Hard it blinds whoever it is after
+/// for twenty seconds, once for each new one it goes after. True while it is casting (it holds its fire).
+fn illusioner_casts(shared: &Shared, m: &mut Mob, prey: Uuid, ticks: i64) -> bool {
+    const DISAPPEAR: u8 = 4;
+    const BLINDNESS: u8 = 5;
+    let spell = |m: &Mob, which: u8| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(ILLAGER_SPELL, which)] }), cell(m.pos.0), cell(m.pos.2));
+    let sound = |m: &Mob, name: &str| {
+        if let Some(sound) = crate::sounds::id(name) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    };
+    if m.view.casting > 0 {
+        m.view.casting -= 1;
+        if m.view.warmup > 0 {
+            m.view.warmup -= 1;
+            if m.view.warmup == 0 {
+                if m.view.spell == DISAPPEAR {
+                    m.view.under.retain(|e| e.id != crate::effects::id::INVISIBILITY);
+                    m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 1200 });
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+                } else {
+                    shared.players.give_effect(prey, crate::effects::Effect { id: crate::effects::id::BLINDNESS, amplifier: 0, ticks: 400 });
+                }
+                sound(m, "entity.illusioner.cast_spell");
+            }
+        }
+        if m.view.casting == 0 {
+            spell(m, 0);
+        }
+        // It stands while it casts.
+        m.target = None;
+        m.path.clear();
+        return true;
+    }
+    let unseen = m.view.under.iter().any(|e| e.id == crate::effects::id::INVISIBILITY);
+    let (which, name) = if ticks >= m.view.next_vexes && !unseen {
+        m.view.next_vexes = ticks + 340;
+        (DISAPPEAR, "entity.illusioner.prepare_mirror")
+    } else if ticks >= m.view.next_fangs && m.view.blinded != Some(prey) && shared.rules.difficulty() == 3 {
+        m.view.next_fangs = ticks + 180;
+        m.view.blinded = Some(prey);
+        (BLINDNESS, "entity.illusioner.prepare_blindness")
+    } else {
+        return false;
+    };
+    (m.view.spell, m.view.casting, m.view.warmup) = (which, 20, 20);
+    spell(m, which);
+    sound(m, name);
+    true
+}
+
 /// An evoker's spells, as the game's are: with a target, it calls up three vexes
 /// every seventeen seconds (less likely the more vexes are near, the game's
 /// `nextInt(8) + 1 > vexes`), else sends fangs every five; each spell is a second
@@ -1050,7 +1102,7 @@ impl Kind {
             Kind::Slime => Style::Melee(4.0),
             Kind::ZombieNautilus => Style::Melee(3.0),
             Kind::Wolf => Style::Melee(4.0),
-            Kind::PolarBear => Style::Melee(6.0),
+            Kind::PolarBear | Kind::Panda => Style::Melee(6.0),
             _ => Style::Melee(HIT_DAMAGE),
         }
     }
@@ -1726,6 +1778,8 @@ struct View {
     warmup: u16,
     next_vexes: i64,
     next_fangs: i64,
+    /// An illusioner: whom it last blinded (it does not blind the same one twice running).
+    blinded: Option<Uuid>,
     /// A piglin: whether what it admires is its to keep (not to barter), ticks it has
     /// tried to reach gold, and ticks it leaves gold alone after giving up.
     admire_keeps: bool,
@@ -4150,6 +4204,8 @@ impl Mobs {
         let mut splits: Vec<Split> = Vec::new();
         // A zombie hurt on Hard may call others of its kind, by its spawn_reinforcements odds.
         let mut reinforce: Option<((f64, f64, f64), Kind)> = None;
+        // Where a shulker was when a bullet sent it elsewhere: another may be left there.
+        let mut budded: Option<(f64, f64, f64)> = None;
         let mut reward = 0;
         // What it had on it as it died.
         let mut worn: Vec<Piece> = Vec::new();
@@ -4240,7 +4296,7 @@ impl Mobs {
         let odds = m.marks.reinforcements.unwrap_or(0.0).clamp(0.0, 1.0);
         if m.health > 0.0
             && matches!(m.kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite)
-            && m.target.is_some()
+            && (m.target.is_some() || by.is_some() || w.other.is_some())
             && shared.rules.difficulty() == 3
             && odds > 0.0
             && rng.unit() < odds
@@ -4282,7 +4338,8 @@ impl Mobs {
             shared.players.broadcast(frame(&BossEvent { id: m.uuid, change }));
         }
         if m.health > 0.0 && full {
-            quirks::hurt(shared, m, by.map(|b| b.0), w.other, cause, rng);
+            let bullet = w.direct.as_ref().is_some_and(|d| d.kind == "shulker_bullet");
+            budded = quirks::hurt(shared, m, by.map(|b| b.0), w.other, cause, bullet, rng);
         }
         if m.health <= 0.0 {
             m.dead = 1;
@@ -4342,7 +4399,8 @@ impl Mobs {
             // A baby piglin only runs, for five seconds.
             (m.panic, m.target, m.wait) = (100, None, 0);
             m.path.clear();
-        } else if m.kind.neutral() && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
+        // (A panda bites back whoever hurt it: `PandaHurtByTargetGoal`.)
+        } else if (m.kind.neutral() || (m.kind == Kind::Panda && m.baby == 0)) && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
             m.angry = ANGRY_TICKS;
             // With the `universal_anger` rule it is angry with players at large, not with one.
             m.view.grudge = by.map(|b| b.0).filter(|_| !universal);
@@ -4415,9 +4473,26 @@ impl Mobs {
             }
         }
         // One more of its kind, beside the one that called.
+        if let Some(at) = budded {
+            // The more shulkers there are within eight blocks of where it was, the less likely
+            // another is: none once there are six.
+            let near = list.iter().filter(|o| o.kind == Kind::Shulker && o.dead == 0 && (o.pos.0 - at.0).abs() <= 8.5 && (o.pos.1 - at.1).abs() <= 9.0 && (o.pos.2 - at.2).abs() <= 8.5).count();
+            if rng.unit() >= (near as f64 - 1.0) / 5.0 {
+                list.push(make(shared, Kind::Shulker, at, None, rng));
+            }
+        }
         if let Some((at, kind)) = reinforce {
-            let spot = (at.0 + 0.7, at.1, at.2 + 0.7);
-            list.push(make(shared, kind, spot, None, rng));
+            // It comes up somewhere dark, seven to forty blocks off, with no player within seven
+            // of it; fifty spots are tried (`Zombie.hurtServer`). Each call makes the caller, and
+            // the one that came, less likely to call again.
+            if let Some(spot) = reinforcement_spot(shared, at, rng) {
+                let mut helper = make(shared, kind, spot, None, rng);
+                helper.marks.reinforcements = Some(helper.marks.reinforcements.unwrap_or(0.0) - 0.05);
+                list.push(helper);
+                if let Some(caller) = list.iter_mut().find(|m| m.id == entity_id) {
+                    caller.marks.reinforcements = Some(caller.marks.reinforcements.unwrap_or(0.0) - 0.05);
+                }
+            }
         }
         // An axolotl that the victim hurt gives its helper regeneration when it is avenged.
         let mut avenging: Option<Uuid> = None;
@@ -5436,6 +5511,8 @@ impl Mobs {
                     }
                     m.view.strafe = None;
                     match style {
+                        // (An illusioner casting holds its fire.)
+                        Style::Arrows(_) if m.kind == Kind::Illusioner && illusioner_casts(shared, m, id, ticks) => {}
                         Style::Arrows(sound_name) if bow_user(m.kind) => archer(shared, m, p, sound_name, rng),
                         Style::Arrows(sound_name) if m.kind == Kind::Pillager && m.holds("crossbow") => crossbowman(shared, m, p, sound_name, rng),
                         // A piglin holding a crossbow shoots as a pillager does, backing off from
@@ -5492,18 +5569,6 @@ impl Mobs {
                             }
                             if m.view.attack_time <= 0 {
                                 m.view.attack_time = (least + (most - least) * far) as i32;
-                            }
-                        }
-                        // An illusioner makes itself invisible for three seconds,
-                        // then comes on again (its disguise spells are not kept).
-                        Style::Arrows(_) if m.kind == Kind::Illusioner => {
-                            if m.cooldown == 0 && !m.view.under.iter().any(|e| e.id == crate::effects::id::INVISIBILITY) {
-                                m.cooldown = 60;
-                                m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 60 });
-                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
-                                if let Some(sound) = crate::sounds::id("entity.illusioner.cast_spell") {
-                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                                }
                             }
                         }
                         // An archer without its weapon only comes nearer.
@@ -5688,6 +5753,16 @@ impl Mobs {
                                 }
                                 // The player's wolves go for whatever hit them.
                                 foes.insert(id, m.id);
+                                // A panda that has bitten back is content with that, unless it is an
+                                // aggressive one, which goes on (`Panda.doHurtTarget`, `didBite`).
+                                if m.kind == Kind::Panda {
+                                    if let Some(sound) = crate::sounds::id("entity.panda.bite") {
+                                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                    }
+                                    if !panda_is(m, "aggressive") {
+                                        (m.angry, m.prey, m.view.grudge, m.hunting) = (0, None, None, false);
+                                    }
+                                }
                                 // A bee that stings loses its sting: it calms down, and dies within a minute.
                                 if m.kind == Kind::Bee {
                                     m.angry = 0;
@@ -5779,6 +5854,10 @@ impl Mobs {
                     "entity.allay.ambient_with_item"
                 } else if m.kind == Kind::Goat && m.marks.has(SCREAMING) {
                     "entity.goat.screaming.ambient"
+                } else if panda_is(m, "aggressive") {
+                    "entity.panda.aggressive_ambient"
+                } else if panda_is(m, "worried") {
+                    "entity.panda.worried_ambient"
                 } else {
                     m.kind.ambient()
                 };
@@ -6557,6 +6636,8 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
         Kind::Rabbit => (&[(|k| k == Kind::Wolf, 10.0, 2.2, 2.2), (|k| k.hostile(), 4.0, 2.2, 2.2)], Some((8.0, 2.2, 2.2))),
         Kind::Fox => (&[(|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 1.6, 1.4)], Some((16.0, 1.6, 1.4))),
         Kind::Ocelot => (&[], Some((16.0, 0.8, 1.33))),
+        // A worried panda keeps away from players and from monsters (`PandaAvoidGoal`).
+        Kind::Panda if panda_is(m, "worried") && m.view.pose.is_none() => (&[(|k| k.hostile(), 4.0, 2.0, 2.0)], Some((8.0, 2.0, 2.0))),
         Kind::Cat if !m.tamed => (&[], Some((16.0, 0.8, 1.33))),
         Kind::Evoker => (&[(|k| k == Kind::Creaking, 8.0, 0.6, 1.0)], Some((8.0, 0.6, 1.0))),
         // A piglin keeps six blocks from the zombified (its brain's AVOID_ZOMBIFIED).
@@ -6620,8 +6701,20 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     if m.panic > 0 {
         return;
     }
+    // A worried panda sits through a thunderstorm, out of the water, and does nothing else
+    // (`Panda.tick`, `isScared`).
+    if panda_is(m, "worried") && shared.weather() == 2 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_none() {
+        if m.view.pose.is_none() {
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(PANDA_FLAGS, PANDA_SITS)] }), cell(m.pos.0), cell(m.pos.2));
+        }
+        // (Held a few ticks at a time, so it gets up once the thunder is over.)
+        m.view.pose = Some((5, 3));
+        (m.target, m.angry, m.prey) = (None, 0, None);
+        m.path.clear();
+        return;
+    }
     // A panda with nothing to do sits, then gets up again after a while.
-    if m.kind == Kind::Panda && m.target.is_none() && m.love == 0 && m.view.flee.is_none() {
+    if m.kind == Kind::Panda && m.target.is_none() && m.love == 0 && m.view.flee.is_none() && m.angry == 0 {
         if m.view.pose.is_none() {
             if (ticks + i64::from(m.id)).rem_euclid(200) == 0 && rng.next() % 2 == 0 {
                 m.view.pose = Some((5, 100 + (rng.next() % 100) as u8));
@@ -7671,7 +7764,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
         m.view.grudge = None;
     }
     // Angry with one player, it leaves the others alone.
-    let grudge = m.view.grudge.filter(|_| m.kind.neutral());
+    let grudge = m.view.grudge.filter(|_| m.kind.neutral() || m.kind == Kind::Panda);
     if let Some(id) = m.prey {
         let kept = targets.iter().find(|t| t.0 == id).filter(|t| d3(&t.1) <= range * range);
         match kept {
@@ -8424,6 +8517,32 @@ fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &s
             list.push(m);
         }
     }
+}
+
+/// Where a zombie called by one that was hurt comes up: a dark spot to stand on, seven to
+/// forty blocks off along each way it is off at all, with no player within seven blocks.
+fn reinforcement_spot(shared: &Shared, at: (f64, f64, f64), rng: &mut Rng) -> Option<(f64, f64, f64)> {
+    let players = shared.players.targets();
+    let night = !(0..12_542).contains(&shared.day_time());
+    for _ in 0..50 {
+        let mut off = || (7 + (rng.next() % 34) as i32) * ((rng.next() % 3) as i32 - 1);
+        let (x, y, z) = (cell(at.0) + off(), cell(at.1) + off(), cell(at.2) + off());
+        if !standable(shared, x, y, z) {
+            continue;
+        }
+        // As dark as a monster needs to come out of nowhere.
+        let Some((sky, block)) = shared.world.light_kept(x, y, z).or_else(|| shared.world.light_resident(x, y, z)) else { continue };
+        let sky_now = if night { sky.saturating_sub(11) } else { sky };
+        if block > 0 || u64::from(sky) > rng.next() % 32 || u64::from(sky_now) > rng.next() % 8 {
+            continue;
+        }
+        let spot = (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+        if players.iter().any(|(_, p)| (p.0 - spot.0).powi(2) + (p.1 - spot.1).powi(2) + (p.2 - spot.2).powi(2) < 49.0) {
+            continue;
+        }
+        return Some(spot);
+    }
+    None
 }
 
 /// Whether a creature can stand in the cell: room for it, and floor under it.
@@ -9757,6 +9876,11 @@ fn panda_has(m: &Mob, gene: i32) -> bool {
 
 fn panda_gene(m: &Mob) -> bool {
     panda_has(m, PANDA_GENES.iter().position(|g| *g == "weak").unwrap_or(5) as i32)
+}
+
+/// The gene a panda shows, by name.
+fn panda_is(m: &Mob, gene: &str) -> bool {
+    m.kind == Kind::Panda && PANDA_GENES.iter().position(|g| *g == gene).is_some_and(|i| panda_has(m, i as i32))
 }
 
 fn panda_lazy(m: &Mob) -> bool {
@@ -12011,6 +12135,39 @@ pub(crate) mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn an_illusioner_hides_itself_and_on_hard_blinds_whom_it_hunts() {
+        let shared = flat();
+        let mut illusioner = pig((0.5, -60.0, 0.5));
+        illusioner.kind = Kind::Illusioner;
+        let (prey, other) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        let unseen = |m: &Mob| m.view.under.iter().find(|e| e.id == crate::effects::id::INVISIBILITY).map(|e| e.ticks);
+        // It begins at once, stands a second casting, and is then unseen for a minute.
+        let mut cast = Vec::new();
+        for t in 0..60 {
+            if illusioner_casts(&shared, &mut illusioner, prey, t) {
+                cast.push(t);
+            }
+            if t == 18 {
+                assert_eq!(unseen(&illusioner), None);
+            }
+        }
+        assert_eq!(cast, (0..=20).collect::<Vec<i64>>(), "a second of casting, and no other spell on Normal");
+        assert_eq!(unseen(&illusioner), Some(1200));
+        assert_eq!(illusioner.view.blinded, None);
+        // On Hard it then blinds whom it is after: once, until it goes after someone else.
+        shared.rules.set_difficulty("hard").unwrap();
+        let blinds = |m: &mut Mob, who: Uuid, from: i64| (from..from + 400).filter(|t| illusioner_casts(&shared, m, who, *t)).count();
+        assert_eq!(blinds(&mut illusioner, prey, 60), 21);
+        assert_eq!(illusioner.view.blinded, Some(prey));
+        assert_eq!(blinds(&mut illusioner, prey, 500), 0, "not the same one twice, and still unseen");
+        assert_eq!(blinds(&mut illusioner, other, 900), 21);
+        // Seen again, it hides again.
+        illusioner.view.under.clear();
+        assert_eq!(blinds(&mut illusioner, other, 1400), 21);
+        assert_eq!(unseen(&illusioner), Some(1200));
     }
 
     #[test]

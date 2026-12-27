@@ -14,6 +14,8 @@ pub(super) struct Quirk {
     state: u8,
     in_state: u16,
     danger: u16,
+    /// A panda: the ticks it has been rolling over (0 when it is not).
+    roll: u8,
     /// A goat: ticks until it may ram again (0 before it has been given a wait), the ram
     /// it is at, and which horns it has lost (1 the left, 2 the right).
     ram_in: u32,
@@ -119,7 +121,7 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64)
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
-        Kind::Panda if m.baby != 0 && m.baby != ALWAYS_A_BABY => panda_sneeze(shared, m, rng),
+        Kind::Panda => panda(shared, m, rng),
         Kind::Villager => {
             gift(shared, m, ticks, rng);
             false
@@ -145,8 +147,10 @@ pub(super) fn softened(m: &Mob, damage: f32) -> f32 {
     if m.kind == Kind::Armadillo && m.view.quirk.state != IDLE { ((damage - 1.0) / 2.0).max(0.0) } else { damage }
 }
 
-/// It was hurt and lives: by a player (`by`) or another creature (`other`), or by the world.
-pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option<i32>, cause: &str, rng: &mut Rng) {
+/// It was hurt and lives: by a player (`by`) or another creature (`other`), or by the world;
+/// `bullet` if what struck it was a shulker's bullet. Gives where another of its kind is to
+/// be made, if being hurt so made one: a shulker that a bullet sent elsewhere leaves one behind.
+pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option<i32>, cause: &str, bullet: bool, rng: &mut Rng) -> Option<(f64, f64, f64)> {
     let foe = by.map(Foe::Player).or(other.filter(|id| *id != m.id).map(Foe::Creature));
     match m.kind {
         Kind::Armadillo => {
@@ -161,6 +165,14 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
             teleport(shared, m, rng);
+        }
+        // Struck by a bullet while open, it goes elsewhere and may leave another where it was
+        // (`Shulker.hitByShulkerBullet`): how shulkers multiply.
+        Kind::Shulker if bullet && m.burst != 0 => {
+            let was = m.pos;
+            if teleport(shared, m, rng) {
+                return Some(was);
+            }
         }
         Kind::Axolotl => {
             // It remembers what hurt it, so its helper is rewarded for avenging it.
@@ -180,6 +192,7 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         _ => {}
     }
+    None
 }
 
 /// Whether an axolotl remembers this creature hurting it recently.
@@ -187,7 +200,47 @@ pub(super) fn avenges(m: &Mob, victim: i32, now: i64) -> bool {
     m.kind == Kind::Axolotl && m.view.quirk.avenged.is_some_and(|(hurt_by, when)| hurt_by == victim && now.saturating_sub(when) <= 1200)
 }
 
-// ---- Pandas (`Panda.sneeze`) ----
+// ---- Pandas (`Panda.sneeze`, `PandaRollGoal`, `handleRoll`) ----
+
+const PANDA_ROLLS: u8 = 4;
+
+/// A baby sneezes; a playful panda (and now and then a baby) rolls over: a hop forward,
+/// three more hops as it goes round, and up again after thirty-two ticks.
+fn panda(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    let baby = m.baby != 0;
+    if baby && m.baby != ALWAYS_A_BABY && panda_sneeze(shared, m, rng) {
+        return true;
+    }
+    if m.view.quirk.roll > 0 {
+        m.view.quirk.roll += 1;
+        let step = m.view.quirk.roll;
+        if step > 33 {
+            m.view.quirk.roll = 0;
+            shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, 0)]);
+            return false;
+        }
+        let angle = f64::from(m.yaw).to_radians();
+        let reach = if baby { 0.1 } else { 0.2 };
+        let ahead = (-angle.sin() * reach, angle.cos() * reach);
+        m.vel = match step {
+            2 => (ahead.0, 0.27, ahead.1),
+            8 | 16 | 24 => (0.0, if m.on_ground { 0.27 } else { m.vel.1 }, 0.0),
+            _ => (ahead.0, m.vel.1, ahead.1),
+        };
+        m.target = None;
+        m.path.clear();
+        return true;
+    }
+    let playful = super::panda_is(m, "playful");
+    // (Not while it sits, eats, is angry or frightened, or is in love.)
+    let free = m.on_ground && m.view.pose.is_none() && m.angry == 0 && m.panic == 0 && m.love == 0 && m.dead == 0;
+    if free && (playful || baby) && ((playful && rng.next() % 60 == 1) || rng.next() % 500 == 1) {
+        m.view.quirk.roll = 1;
+        shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, PANDA_ROLLS)]);
+        return true;
+    }
+    false
+}
 
 /// A baby panda sneezes now and then (1 in 6000 a tick, 1 in 500 for a weak one),
 /// waking the adult pandas round it and rarely leaving a slimeball behind.
@@ -344,7 +397,9 @@ fn end_ram(shared: &Shared, m: &mut Mob, wait: u32) {
 
 fn goat(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, rng: &mut Rng) -> bool {
     // Between rams: half a minute to five minutes.
-    let between = |rng: &mut Rng| 600 + (rng.next() % 5401) as u32;
+    // (Half a minute to five minutes between rams; a screaming goat waits five to fifteen seconds: `GoatAi`.)
+    let screams = m.marks.has(SCREAMING);
+    let between = |rng: &mut Rng| if screams { 100 + (rng.next() % 201) as u32 } else { 600 + (rng.next() % 5401) as u32 };
     // A goat jumps high now and then, clearing a wall of three blocks.
     if m.on_ground && m.view.quirk.ram.is_none() {
         if m.view.quirk.jump_in == 0 {
@@ -627,6 +682,114 @@ mod tests {
         with(&shared, Kind::Armadillo, |m| m.hurt = 0);
         shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
         assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), IDLE);
+    }
+
+    #[test]
+    fn pandas_do_as_their_genes_have_them() {
+        let shared = world();
+        let gene = |name: &str| super::super::PANDA_GENES.iter().position(|g| *g == name).unwrap() as i32;
+        shared.mobs.summon(&shared, "panda", (30.5, -60.0, 30.5));
+        let id = with(&shared, Kind::Panda, |m| {
+            (m.look, m.baby, m.on_ground) = (gene("playful") | gene("playful") << 8, 0, true);
+            m.id
+        });
+        // A playful one rolls over before long: a hop forward, and up again after thirty-two ticks.
+        let mut state = shared.mobs.state();
+        let State { list, rng, .. } = &mut *state;
+        let m = list.iter_mut().find(|m| m.id == id).unwrap();
+        let began = (0..2000).find(|_| panda(&shared, m, rng)).expect("it rolls");
+        assert!(began < 1500);
+        assert_eq!(m.view.quirk.roll, 1);
+        assert!(panda(&shared, m, rng));
+        assert!((m.vel.1 - 0.27).abs() < 1e-9 && (m.vel.0.powi(2) + m.vel.2.powi(2)).sqrt() > 0.19, "{:?}", m.vel);
+        let mut rolling = 2;
+        while m.view.quirk.roll > 0 {
+            panda(&shared, m, rng);
+            rolling += 1;
+        }
+        assert_eq!(rolling, 34);
+        // One that is not playful (nor a baby) never does.
+        m.look = gene("normal");
+        assert!((0..3000).all(|_| !panda(&shared, m, rng)));
+        // A worried one keeps away from a player within eight blocks; another does not mind.
+        let near = [(Uuid::from_u128(9), (m.pos.0 + 5.0, m.pos.1, m.pos.2))];
+        let nobody = std::collections::HashSet::new();
+        assert!(super::super::dread_of(m, &[], &near, &nobody).is_none());
+        m.look = gene("worried");
+        assert!(super::super::dread_of(m, &[], &near, &nobody).is_some());
+        // Weak and brown show only when both genes carry them; the others when the main one does.
+        m.look = gene("aggressive") | gene("normal") << 8;
+        assert!(super::super::panda_is(m, "aggressive") && !super::super::panda_is(m, "worried"));
+        m.look = gene("weak") | gene("normal") << 8;
+        assert!(!super::super::panda_is(m, "weak"));
+        drop(state);
+        // Hurt by a player, a grown panda turns on them.
+        with(&shared, Kind::Panda, |m| (m.look, m.hurt, m.health) = (gene("aggressive"), 0, 20.0));
+        let who = Uuid::from_u128(9);
+        assert!(shared.mobs.attack_with(&shared, (30.5, -60.0, 29.5), (who, 99), id, 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        with(&shared, Kind::Panda, |m| assert!(m.angry > 0 && m.view.grudge == Some(who), "{} {:?}", m.angry, m.view.grudge));
+    }
+
+    #[test]
+    fn shulkers_struck_by_a_bullet_while_open_multiply() {
+        let shared = world();
+        shared.mobs.summon(&shared, "shulker", (30.5, -60.0, 30.5));
+        let count = || shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Shulker && m.dead == 0).count();
+        let bullet = |shared: &Shared| {
+            let (id, at) = {
+                let mut state = shared.mobs.state();
+                let m = state.list.iter_mut().find(|m| m.kind == Kind::Shulker && m.dead == 0).unwrap();
+                (m.health, m.hurt) = (30.0, 0);
+                (m.id, m.pos)
+            };
+            shared.mobs.shot(shared, id, at, None, 4.0, ("mob_projectile", "shulker_bullet"));
+        };
+        // Shut, a bullet only hurts it.
+        for _ in 0..20 {
+            bullet(&shared);
+        }
+        assert_eq!(count(), 1);
+        // Open, it goes elsewhere and leaves another behind.
+        for _ in 0..200 {
+            shared.mobs.state().list.iter_mut().filter(|m| m.kind == Kind::Shulker).for_each(|m| m.burst = 1);
+            bullet(&shared);
+        }
+        // (The one struck moves off each time, so they spread out as they multiply; with six
+        // within eight blocks of where it was, none is left.)
+        assert!((2..100).contains(&count()), "{} shulkers", count());
+        // An arrow makes none.
+        let before = count();
+        for _ in 0..40 {
+            let (id, at) = {
+                let mut state = shared.mobs.state();
+                let m = state.list.iter_mut().find(|m| m.kind == Kind::Shulker && m.dead == 0).unwrap();
+                (m.health, m.hurt, m.burst) = (30.0, 0, 1);
+                (m.id, m.pos)
+            };
+            shared.mobs.shot(&shared, id, at, None, 1.0, ("arrow", "arrow"));
+        }
+        assert_eq!(count(), before);
+    }
+
+    #[test]
+    fn a_hurt_zombie_on_hard_calls_another_from_the_dark() {
+        let shared = world();
+        shared.set_day_time(18_000);
+        let (mut found, mut tries) = (None, 0);
+        {
+            let mut state = shared.mobs.state();
+            while found.is_none() && tries < 40 {
+                found = reinforcement_spot(&shared, (30.5, -60.0, 30.5), &mut state.rng);
+                tries += 1;
+            }
+        }
+        let spot = found.expect("a dark spot on open ground at midnight");
+        let (dx, dy, dz) = ((spot.0 - 30.5).abs(), (spot.1 + 60.0).abs(), (spot.2 - 30.5).abs());
+        assert!(dx <= 40.0 && dz <= 40.0 && (dx >= 7.0 || dz >= 7.0 || dy >= 7.0), "{spot:?}");
+        assert!(standable(&shared, cell(spot.0), cell(spot.1), cell(spot.2)));
+        // No nearer than seven blocks to a player.
+        let near_player = shared.players.targets().iter().any(|(_, p)| (p.0 - spot.0).powi(2) + (p.1 - spot.1).powi(2) + (p.2 - spot.2).powi(2) < 49.0);
+        assert!(!near_player);
     }
 
     #[test]
