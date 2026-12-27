@@ -907,6 +907,13 @@ mod tests {
         assert!(!has(&adv, "adventure/very_very_frightening"));
         adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
         assert!(has(&adv, "adventure/very_very_frightening"));
+        // Falling seven blocks after a wind charge launched you.
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("breeze_wind_charge"), amount: Some(8.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(6.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(7.1), ..Default::default() });
+        assert!(has(&adv, "adventure/who_needs_rockets"));
         // Fifty blocks ridden on a strider in overworld lava.
         adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(49.9), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
         assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));

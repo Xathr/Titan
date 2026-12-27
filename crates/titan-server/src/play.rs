@@ -477,6 +477,8 @@ where
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
     // Where riding a vehicle in lava began (`ServerPlayer.trackEnteredOrExitedLavaOnVehicle`).
     let mut entered_lava_on_vehicle: Option<(f64, f64, f64)> = None;
+    // Where a fall began (`ServerPlayer.trackStartFallingPosition`), while falling.
+    let mut starting_fall: Option<(f64, f64, f64)> = None;
     // The latest step, in any game mode: where it ended, when, how far across, and whether on the ground.
     type Stride = ((f64, f64, f64), Instant, f64, bool);
     let mut stride: Option<Stride> = None;
@@ -761,6 +763,9 @@ where
                                     let name = blocks.name_of(s);
                                     blocks.fluid_of(s).is_some() || matches!(name, "ladder" | "vine" | "scaffolding" | "cobweb" | "powder_snow" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant" | "sweet_berry_bush" | "bubble_column")
                                 }) || vitals.effects.has(crate::effects::id::SLOW_FALLING) || vitals.effects.has(crate::effects::id::LEVITATION);
+                                if mv.on_ground || soft {
+                                    starting_fall = None;
+                                }
                                 if let Some(((px, py, pz), was_on_ground)) = last_move {
                                     let (dx, dy, dz) = (x - px, y - py, z - pz);
                                     if was_on_ground && !mv.on_ground && dy > 0.2 {
@@ -834,6 +839,15 @@ where
                                         }
                                         if !mv.on_ground && y < py && !soft {
                                             shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::FALL_ONE_CM, ((py - y) * 100.0).round() as i32);
+                                            // A fall from an explosion, if the player rose first (`fall_after_explosion`).
+                                            if starting_fall.is_none() {
+                                                starting_fall = Some((x, y, z));
+                                                if let Some((impact, cause)) = shared.players.take_explosion_impact(slot.uuid())
+                                                    && impact.1 <= y
+                                                {
+                                                    crate::advancements::award(&shared, slot.uuid(), "fall_after_explosion", &crate::advancements::Event { entity: cause, amount: Some(y - impact.1), ..Default::default() });
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1319,6 +1333,7 @@ where
                         vitals.forget_fall();
                         last_move = None;
                         entered_lava_on_vehicle = None;
+                        starting_fall = None;
                         awaiting_teleport = false;
                         slot.take_put();
                         moves.reset();
@@ -2467,6 +2482,7 @@ where
             hotbar.leave();
             last_move = None;
             entered_lava_on_vehicle = None;
+            starting_fall = None;
             vitals.forget_fall();
         }
     }

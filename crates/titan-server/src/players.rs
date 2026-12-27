@@ -327,6 +327,8 @@ struct Member {
     tired: f32,
     /// Where a gust of wind (or a mace) caught them: they fall from no higher than that.
     softened: Option<f64>,
+    /// Where an explosion caught them, and what caused it, for `fall_after_explosion`.
+    explosion_impact: Option<((f64, f64, f64), Option<&'static str>)>,
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -1322,6 +1324,19 @@ impl Players {
         }
     }
 
+    /// An explosion caught a player here; `cause` is the entity type that set it
+    /// off (a wind charge), if any, for `fall_after_explosion`.
+    pub fn note_explosion_impact(&self, uuid: Uuid, at: (f64, f64, f64), cause: Option<&'static str>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.explosion_impact = Some((at, cause));
+        }
+    }
+
+    /// Takes where an explosion last caught a player, as they start to fall.
+    pub fn take_explosion_impact(&self, uuid: Uuid) -> Option<((f64, f64, f64), Option<&'static str>)> {
+        self.members().get_mut(&uuid).and_then(|m| m.explosion_impact.take())
+    }
+
     /// Tires a player (`causeFoodExhaustion`).
     pub fn tire(&self, uuid: Uuid, by: f32) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1673,6 +1688,7 @@ impl Players {
                 fell: 0.0,
                 tired: 0.0,
                 softened: None,
+                explosion_impact: None,
                 travel: None,
                 xp,
                 xp_changed: false,

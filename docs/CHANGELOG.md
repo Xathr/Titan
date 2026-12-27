@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Wind charges boost the `fall_after_explosion` trigger for Who Needs Rockets?** An explosion now remembers where it caught each player and what caused it; when they later start falling from at least as high, the game reports the vertical drop to `fall_after_explosion`. Its criterion asks for a `wind_charge` cause and seven blocks, granting `adventure/who_needs_rockets`.
 - **Ride a strider fifty blocks on overworld lava for the advancement.** Riding a strider in lava now remembers where the lava ride began, and reports the horizontal distance to the `ride_entity_in_lava` trigger; its criterion now asks for 50 blocks in the overworld and grants `nether/ride_strider_in_overworld_lava`.
 - **Lightning strikes with a villager nearby reach the `lightning_strike` trigger.** A bolt that sets nothing on fire now checks the players and bystander villagers within range at the end of its flash, awarding `adventure/lightning_rod_with_villager_no_fire` (Surge Protector). Fire counts are tracked per bolt.
 - **Channeling tridents call lightning and grant Very Very Frightening.** A thrown trident enchanted with Channeling now summons a lightning bolt on the entity it hits during a thunderstorm under open sky, and strikes on villagers reach the `channeled_lightning` trigger.
