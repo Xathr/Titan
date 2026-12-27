@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Join and quit messages are the plugins' to change.** Where a Java plugin listens for players coming or going, what is said of it in chat is what the plugin leaves it as: its own words, the server's, or nothing. Plugins can also give a player's game words to offer while typing in chat (a chat plugin's emoji), and what a Java plugin says to everybody is logged without a label before it.
 - **Chat plugins shape chat.** A Java plugin that gives chat its own look, or keeps channels only some players are in, now has its way: each player it chooses is shown the line as the plugin drew it for them (the older pattern-and-recipients way too). Where no plugin changes anything, chat goes out as before, signed where it is. The Strings chat plugin runs this way.
 - **What Java plugins say arrives whole.** A plugin's message keeps what shows when the pointer rests on it, what a click does, any colour, and a player's head, where before it was flattened to coloured text.
 - **Java plugins can show menus.** An inventory a plugin makes (`createInventory`: rows of nine up to six, or a hopper's five) opens for a player as a window of its own, with the names, lore and shimmer the plugin gave its items. The plugin hears of every click and may have it come to nothing, as a menu of buttons does; a click it lets be moves items as in a chest, and the plugin's inventory follows. It hears of the window opening and closing too, and may close it or open another from a click.

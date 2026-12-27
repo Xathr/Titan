@@ -60,6 +60,9 @@ public interface Backend {
     /** Shows a player text whole, as the JSON the game's text is written in (colours, hover, clicks, heads). */
     void tellRich(String player, String json);
 
+    /** Words for a player's game to offer as they type in chat, one a line: 0 adds them, 1 takes them away, 2 puts them in place of all. */
+    void chatCompletions(String player, int action, String words);
+
     /** Has the server keep a copy of a menu of so many slots, by its number. */
     void menuMake(long menu, int slots);
 

@@ -210,6 +210,10 @@ public final class TitanPlayer {
     };
     public Player.Spigot spigot() { return spigot; }
     public void updateInventory() { }
+    public void addCustomChatCompletions(java.util.Collection<String> words) { Host.backend.chatCompletions(name, 0, String.join("\n", words)); }
+    public void removeCustomChatCompletions(java.util.Collection<String> words) { Host.backend.chatCompletions(name, 1, String.join("\n", words)); }
+    public void setCustomChatCompletions(java.util.Collection<String> words) { Host.backend.chatCompletions(name, 2, String.join("\n", words)); }
+
     /** The menu the player has open, and those being closed to make way for it (the server says when each is shut). */
     Menu.View view;
     final java.util.ArrayDeque<Menu.View> closing = new java.util.ArrayDeque<>();

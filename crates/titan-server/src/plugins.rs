@@ -956,7 +956,12 @@ pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
     match action {
         Action::Log(text) => info!("[{plugin}] {text}"),
         Action::Broadcast(text) => {
-            info!("[{plugin}] {text}");
+            // (What a Java plugin says to everybody is logged as said, as on Paper.)
+            if plugin == JAVA {
+                info!("{text}");
+            } else {
+                info!("[{plugin}] {text}");
+            }
             shared.players.broadcast_everywhere(crate::players::frame(&SystemChat::styled(text)));
         }
         Action::Message { player, text } => {

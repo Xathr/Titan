@@ -259,7 +259,15 @@ public final class Host {
                 holder = null;
                 return;
             }
-            plugins.callEvent(new PlayerJoinEvent(player.api, net.kyori.adventure.text.Component.empty()));
+            // What is said in chat of their coming is the plugins' to change or to leave unsaid.
+            PlayerJoinEvent came = new PlayerJoinEvent(player.api, net.kyori.adventure.text.Component.text(backend.setting("joined:" + name), net.kyori.adventure.text.format.NamedTextColor.YELLOW));
+            plugins.callEvent(came);
+            if (came.joinMessage() != null && heard(PlayerJoinEvent.class)) {
+                // (The server's log has its own line of it already.)
+                for (TitanPlayer one : players.values()) {
+                    one.sendMessage(came.joinMessage());
+                }
+            }
             // A plugin has taken permissions over: the commands the player was sent on coming in
             // went by operators alone, so they are sent again by what the plugin gives.
             if (Subclass.perm(player.api).getClass() != org.bukkit.permissions.PermissibleBase.class) {
@@ -274,7 +282,14 @@ public final class Host {
             holder = Thread.currentThread();
             TitanPlayer player = players.get(UUID.fromString(uuid));
             if (player != null) {
-                plugins.callEvent(new PlayerQuitEvent(player.api, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+                PlayerQuitEvent went = new PlayerQuitEvent(player.api, net.kyori.adventure.text.Component.text(backend.setting("left:" + player.name), net.kyori.adventure.text.format.NamedTextColor.YELLOW), PlayerQuitEvent.QuitReason.DISCONNECTED);
+                plugins.callEvent(went);
+                if (went.quitMessage() != null && heard(PlayerQuitEvent.class)) {
+                    players.remove(player.uuid);
+                    for (TitanPlayer one : players.values()) {
+                        one.sendMessage(went.quitMessage());
+                    }
+                }
                 // (Whatever menu they had open is let go of.)
                 for (Menu menu : new java.util.ArrayList<>(Menu.OPEN.values())) {
                     if (menu.viewers.remove(player)) {
@@ -398,7 +413,9 @@ public final class Host {
             | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 8 : 0)
             | (heard(AsyncPlayerChatEvent.class) || heard(io.papermc.paper.event.player.AsyncChatEvent.class) ? 16 : 0)
             | (heard(org.bukkit.event.entity.PlayerDeathEvent.class) ? 32 : 0)
-            | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0);
+            | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0)
+            | (heard(PlayerJoinEvent.class) ? 128 : 0)
+            | (heard(PlayerQuitEvent.class) ? 256 : 0);
         backend.listening(kinds);
     }
 
