@@ -2494,6 +2494,15 @@ fn look_for_advancements(shared: &Shared, slot: &PlayerSlot<'_>, carried: &mut V
     let structure = shared.world.structure_at(at);
     let dimension = shared.dimension_name().trim_start_matches("minecraft:");
     crate::advancements::award(shared, slot.uuid(), "location", &crate::advancements::Event { biome: Some(&biome), structure: structure.as_deref(), dimension: Some(dimension), ..Default::default() });
+    // Walking on powder snow in leather boots: the location trigger also checks
+    // what the player stands on (the block just below their feet) and wears.
+    let feet = shared.players.slot_of(slot.uuid(), 8).and_then(|raw| crate::container::item_of(&raw)).and_then(crate::drops::item_name);
+    if feet == Some("leather_boots")
+        && let Some(state) = shared.world.block_at_resident(at.0, (y - 0.500001).floor() as i32, at.2)
+        && shared.world.blocks().name_of(state) == "powder_snow"
+    {
+        crate::advancements::award(shared, slot.uuid(), "location", &crate::advancements::Event { block: Some((shared.world.blocks(), state)), item: Some("leather_boots"), ..Default::default() });
+    }
 }
 
 /// What a player arriving in `shared` at `to` is sent (after death, or through

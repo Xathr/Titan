@@ -902,6 +902,11 @@ mod tests {
         adv.trigger(p, "entity_hurt_player", &Event::default());
         adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
         assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
+        // Powder snow only counts when stepped on in leather boots.
+        adv.trigger(p, "location", &Event { item: Some("iron_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
+        adv.trigger(p, "location", &Event { item: Some("leather_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
         // What the server cannot tell is never granted by itself.
         adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
         assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));

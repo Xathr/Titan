@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Advancement: walk on powder snow in leather boots.** The location trigger now reports the block a player stands on and their boots, so stepping onto powder snow in leather boots earns `adventure/walk_on_powder_snow_with_leather_boots`.
 - **Damage statistics match the game.** Absorption hearts now count toward `damage_absorbed`, the Resistance effect toward `damage_resisted`, and `damage_taken` counts only health lost after absorption. Armour and protection enchantments no longer inflate either statistic.
 - **Creatures wear and show their armour, and pick things up as the game does.** Zombies, skeletons, piglins, villagers and the rest now keep the pickup and dispenser rules the game gives them: spawn odds by difficulty, saved creature defaults, the item's equippable slot, allowed creatures and equip sound. Armour no longer loses durability from ordinary blows, and a zombie's own armour still counts even with nothing on. Piglins and piglin brutes want only what the game says they do, and a creature with a full six-piece set clears every slot when undressed.
 - **More advancement triggers work.** Silk touch or shears taking a bee nest whole, sliding down a honey block, shearing wolf armour, picking up thrown items, starting to ride, arrow and spear kills, and sculk catalysts now reach their advancements, and the bee nest and honey slide triggers carry the block the game asks for.
