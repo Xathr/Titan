@@ -2683,18 +2683,34 @@ fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) {
         if blocks.name_of(state) != "pale_oak_log" {
             continue;
         }
-        // Beside it: the side of the log that faces the heart holds the resin.
-        let side = match face {
-            "down" => "up",
-            "up" => "down",
-            "north" => "south",
-            "south" => "north",
-            "west" => "east",
-            _ => "west",
+        // A resin clump grows on the log's face that is open to air (on the heart's side
+        // when it is free), facing out that way (`CreakingHeartBlockEntity.spawnResinClump`).
+        let away = match face {
+            "down" => "down",
+            "up" => "up",
+            "north" => "north",
+            "south" => "south",
+            "west" => "west",
+            _ => "east",
         };
-        let clump_at = (q.0 + d.0, q.1 + d.1, q.2 + d.2);
-        if shared.world.block_at_resident(clump_at.0, clump_at.1, clump_at.2).is_some_and(|s| blocks.is_air(s)) {
-            let _ = shared.edit_block(clump_at, blocks.changed(clump, &[(side, "true")]));
+        let mut order: Vec<&str> = vec![away];
+        order.extend(["down", "up", "north", "south", "west", "east"].into_iter().filter(|f| *f != away));
+        for side in order {
+            let off = match side {
+                "down" => (0, -1, 0),
+                "up" => (0, 1, 0),
+                "north" => (0, 0, -1),
+                "south" => (0, 0, 1),
+                "west" => (-1, 0, 0),
+                _ => (1, 0, 0),
+            };
+            let at = (q.0 + off.0, q.1 + off.1, q.2 + off.2);
+            if at != heart
+                && shared.world.block_at_resident(at.0, at.1, at.2).is_some_and(|s| blocks.is_air(s))
+            {
+                let _ = shared.edit_block(at, blocks.changed(clump, &[(side, "true")]));
+                return;
+            }
         }
         return;
     }
