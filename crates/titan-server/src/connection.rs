@@ -602,6 +602,7 @@ mod compression_tests {
 
     #[test]
     fn a_verified_name_cannot_bypass_a_ban_or_whitelist_by_claiming_another_name() {
+        use super::settled_refusal;
         let banned = crate::access::Access::parse(false, "", "Notch broke the spawn");
         let check = |n: &str| banned.refusal(n);
         assert_eq!(settled_refusal("Typed", "Notch", check).as_deref(), Some("broke the spawn"));

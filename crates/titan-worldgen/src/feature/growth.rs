@@ -311,10 +311,11 @@ pub(super) fn place_multiface(m: &Multiface, region: &mut Region, random: &mut W
         return true;
     }
     for &search in &directions {
+        let mut pos = origin;
         let mut placement: Vec<usize> = m.directions.iter().copied().filter(|&d| d != opposite(search)).collect();
         shuffle(&mut placement, random);
         for _ in 0..m.search_range {
-            let pos = step(origin, search);
+            pos = step(pos, search);
             let state = region.get(pos.0, pos.1, pos.2);
             if !air_or_water(state) && !m.by_state.contains_key(&state) {
                 break;
@@ -386,4 +387,44 @@ pub(super) fn place_underwater_magma(m: &UnderwaterMagma, region: &mut Region, r
         }
     }
     placed > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    /// Glow lichen searches outward from the origin along a wall, rather than
+    /// only looking at the one block next to it.
+    #[test]
+    fn multiface_growth_searches_along_the_wall() {
+        let data = crate::density::Data::load();
+        let world = crate::overworld::Overworld::new(&data, 1);
+        let palette = world.palette();
+        let id = |name: &str| (0..palette.len()).find(|&i| palette.name(i as u16) == name).unwrap() as u16;
+        let (air, stone) = (id("air"), id("stone"));
+        let flags = world.decorator().flags();
+        let tall = crate::reach::tall();
+        let mut chunks = Vec::new();
+        for slot in 0..9 {
+            let (cx, cz) = ((slot as i32 % 3) - 1, (slot as i32 / 3) - 1);
+            let mut blocks = vec![air; (16 * 16 * tall) as usize];
+            // A stone wall at x=0 from y=65 up, with only air beside it below.
+            for lz in 0..16 {
+                let z = cz * 16 + lz;
+                if !(-8..=8).contains(&z) {
+                    continue;
+                }
+                for y in 65..=80 {
+                    if cx == 0 {
+                        blocks[super::column_index(0, y, z.rem_euclid(16))] = stone;
+                    }
+                }
+            }
+            let heights = crate::feature::Region::heights_of(&blocks, &flags);
+            chunks.push(crate::feature::ChunkInput { blocks: Arc::new(blocks), biomes: Arc::new(vec![[0; 64]; crate::reach::section_count()]), heights });
+        }
+        let mut region = crate::feature::Region::new((0, 0), chunks, 0, flags);
+        assert_eq!(world.decorator().place_one("glow_lichen", &mut region, 1234, (1, 60, 0)), Some(true));
+        assert!(palette.name(region.get(1, 65, 0)).starts_with("glow_lichen"), "lichen on the wall above the origin");
+    }
 }
