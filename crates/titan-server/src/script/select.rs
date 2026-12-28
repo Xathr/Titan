@@ -215,11 +215,21 @@ impl Range {
         self.0.is_none_or(|a| n >= a) && self.1.is_none_or(|b| n <= b)
     }
 
-    /// The same for angles, which go round.
+    /// The same for angles, which go round. An open end reaches the clamp at ±180,
+    /// not 0: `y_rotation=..0` covers the whole lower half, not just 0 degrees.
     fn holds_angle(self, n: f64) -> bool {
         let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
-        let (a, b, n) = (wrap(self.0.unwrap_or(0.0)), wrap(self.1.unwrap_or(359.0)), wrap(n));
-        if a > b { n >= a || n <= b } else { n >= a && n <= b }
+        let clamp = |a: f64| a.clamp(-180.0, 180.0);
+        let n = wrap(n);
+        match (self.0, self.1) {
+            (None, None) => true,
+            (None, Some(b)) => n <= clamp(b),
+            (Some(a), None) => n >= clamp(a),
+            (Some(a), Some(b)) => {
+                let (a, b) = (wrap(a), wrap(b));
+                if a > b { n >= a || n <= b } else { n >= a && n <= b }
+            }
+        }
     }
 }
 
@@ -455,7 +465,7 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
-    use super::title;
+    use super::{Range, title};
 
     #[test]
     fn titles_survive_empty_words() {
@@ -465,5 +475,28 @@ mod tests {
         assert_eq!(title("oak_"), "Oak ");
         assert_eq!(title("a__b"), "A  B");
         assert_eq!(title(""), "");
+    }
+
+    #[test]
+    fn rotation_ranges_reach_the_open_end() {
+        let lower = Range::parse("..0").unwrap();
+        assert!(lower.holds_angle(-180.0));
+        assert!(lower.holds_angle(-45.0));
+        assert!(lower.holds_angle(0.0));
+        assert!(!lower.holds_angle(45.0));
+
+        let negative = Range::parse("..-45").unwrap();
+        assert!(negative.holds_angle(-90.0));
+        assert!(!negative.holds_angle(-10.0));
+        assert!(!negative.holds_angle(45.0));
+
+        let upper = Range::parse("90..").unwrap();
+        assert!(upper.holds_angle(120.0));
+        assert!(!upper.holds_angle(45.0));
+
+        let wrapped = Range::parse("90..-90").unwrap();
+        assert!(wrapped.holds_angle(120.0));
+        assert!(wrapped.holds_angle(-120.0));
+        assert!(!wrapped.holds_angle(0.0));
     }
 }
