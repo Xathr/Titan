@@ -653,7 +653,7 @@ impl Plugins {
     /// Whether any plugin has an event.
     pub fn wants(&self, export: &str) -> bool {
         // (Java plugins are told of moving too; whether any listens is theirs to know.)
-        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || (export == "on_move" && crate::java::listens(crate::java::MOVE))
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || crate::java::kind_of(export).is_some_and(crate::java::listens)
     }
 
     /// Starts the plugins (their `on_load`), carrying out what they ask for.
@@ -802,37 +802,40 @@ impl Plugins {
 
     /// True if a plugin stopped a player being hurt: `amount` is in points (half hearts), `cause` the game's damage type.
     pub fn on_damage(&self, shared: &Shared, player: &str, cause: &str, amount: f32) -> bool {
-        self.each(shared, "on_damage", &[player, cause], &[(amount * 10.0).round() as i32])
+        self.each(shared, "on_damage", &[player, cause], &[(amount * 10.0).round() as i32]) || crate::java::told_of(crate::java::DAMAGE, "damage", player, cause, "", f64::from(amount))
     }
 
     /// True if a plugin stopped one player hitting another.
     pub fn on_attack(&self, shared: &Shared, attacker: &str, victim: &str) -> bool {
-        self.each(shared, "on_attack", &[attacker, victim], &[])
+        self.each(shared, "on_attack", &[attacker, victim], &[]) || crate::java::told_of(crate::java::ATTACK, "attack", attacker, victim, "", 0.0)
     }
 
     /// A player killed a creature (by the game's name for it, for example `zombie`).
     pub fn on_kill(&self, shared: &Shared, player: &str, creature: &str) {
         self.each(shared, "on_kill", &[player, creature], &[]);
+        crate::java::told_of(crate::java::KILL, "kill", player, creature, "", 0.0);
     }
 
     /// True if a plugin stopped a player using the item in their hand (right-clicking with it in the air).
     pub fn on_item_use(&self, shared: &Shared, player: &str, item: &str) -> bool {
-        self.each(shared, "on_item_use", &[player, item], &[])
+        self.each(shared, "on_item_use", &[player, item], &[]) || crate::java::told_of(crate::java::USE, "use", player, item, "", 0.0)
     }
 
     /// True if a plugin stopped a player dropping items (Q).
     pub fn on_drop(&self, shared: &Shared, player: &str, item: &str, count: i32) -> bool {
-        self.each(shared, "on_drop", &[player, item], &[count])
+        self.each(shared, "on_drop", &[player, item], &[count]) || crate::java::told_of(crate::java::DROP, "drop", player, item, "", f64::from(count))
     }
 
     /// A player went to another dimension (`overworld`, `the_nether`, `the_end`).
     pub fn on_world_change(&self, shared: &Shared, player: &str, dimension: &str) {
         self.each(shared, "on_world_change", &[player, dimension], &[]);
+        crate::java::told_of(crate::java::WORLD, "world", player, dimension, "", 0.0);
     }
 
     /// A player completed an advancement (for example `story/mine_stone`).
     pub fn on_advancement(&self, shared: &Shared, player: &str, advancement: &str) {
         self.each(shared, "on_advancement", &[player, advancement], &[]);
+        crate::java::told_of(crate::java::ADVANCE, "advance", player, advancement, "", 0.0);
     }
 
     /// A plugin message from a client: the channel and its bytes, as the

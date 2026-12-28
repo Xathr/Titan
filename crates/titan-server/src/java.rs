@@ -77,6 +77,10 @@ const LEAN: &[&str] = &[
     "-Xms8m",
     "-XX:MinHeapFreeRatio=5",
     "-XX:MaxHeapFreeRatio=15",
+    // A small nursery: by default it is a third of the heap, held whether used or not. Measured
+    // with three plugins, this takes 8 MB off and costs nothing in starting.
+    "-XX:NewSize=2m",
+    "-XX:MaxNewSize=6m",
     "-Xss512k",
     "-XX:ReservedCodeCacheSize=48m",
     "-XX:-UsePerfData",
@@ -397,6 +401,45 @@ const RESPAWN: u32 = 64;
 /// A plugin listens for players coming in, or going: what is said of it in chat is then the plugin's to say.
 pub const JOIN: u32 = 128;
 pub const QUIT: u32 = 256;
+/// Being hurt, hitting another player, killing a creature, using what is in hand, dropping it,
+/// going to another dimension, and finishing an advancement.
+pub const DAMAGE: u32 = 512;
+pub const ATTACK: u32 = 1024;
+pub const KILL: u32 = 2048;
+pub const USE: u32 = 4096;
+pub const DROP: u32 = 8192;
+pub const WORLD: u32 = 16384;
+pub const ADVANCE: u32 = 32768;
+
+/// The kind of thing a plugin may listen for that goes with one of the server's own plugin events.
+pub fn kind_of(export: &str) -> Option<u32> {
+    Some(match export {
+        "on_move" => MOVE,
+        "on_damage" => DAMAGE,
+        "on_attack" => ATTACK,
+        "on_kill" => KILL,
+        "on_item_use" => USE,
+        "on_drop" => DROP,
+        "on_world_change" => WORLD,
+        "on_advancement" => ADVANCE,
+        _ => return None,
+    })
+}
+
+/// Tells the plugins of something a player did or had done to them: what (`damage`, `attack`,
+/// `kill`, `use`, `drop`, `world`, `advance`), two words about it and a number. True if a plugin
+/// would have it not happen.
+pub fn told_of(kind: u32, what: &str, name: &str, first: &str, second: &str, number: f64) -> bool {
+    if !listens(kind) {
+        return false;
+    }
+    let Some(id) = uuid_of(name) else { return false };
+    with(|env, host| {
+        let (what, id, first, second) = (text(env, what)?, text(env, &id.to_string())?, text(env, first)?, text(env, second)?);
+        env.call_static_method(host, "event", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;D)Z", &[JValue::Object(&what), JValue::Object(&id), JValue::Object(&first), JValue::Object(&second), JValue::Double(number)])?.z()
+    })
+    .unwrap_or(false)
+}
 
 /// Whether Java runs and a plugin there listens for a kind of thing.
 pub fn listens(kind: u32) -> bool {
@@ -584,6 +627,199 @@ extern "system" fn native_tell<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, play
     act(Action::Message { player, text });
 }
 
+/// The creatures within reach of a spot, each as `id kind x y z`.
+extern "system" fn native_entities<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, x: jni::sys::jdouble, y: jni::sys::jdouble, z: jni::sys::jdouble, reach: jni::sys::jdouble) -> jobjectArray {
+    let lines: Vec<String> = shared().map(|s| s.mobs.nearby((x, y, z), reach.clamp(0.0, 512.0)).iter().map(|(id, kind, p)| format!("{id} {kind} {:.3} {:.3} {:.3}", p.0, p.1, p.2)).collect()).unwrap_or_default();
+    strings(&mut env, &lines)
+}
+
+/// Makes a creature of a kind at a spot; its number, or -1 if there is no such kind.
+extern "system" fn native_spawn_entity<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, kind: JString<'l>, x: jni::sys::jdouble, y: jni::sys::jdouble, z: jni::sys::jdouble) -> jni::sys::jint {
+    let kind = said(&mut env, &kind);
+    let name = kind.trim_start_matches("minecraft:");
+    let Some(shared) = shared() else { return -1 };
+    if crate::mobs::entity_type_of(name).is_none() {
+        return -1;
+    }
+    let id = shared.next_entity_id();
+    if shared.mobs.summon_as(&shared, name, (x, y, z), id) { id } else { -1 }
+}
+
+extern "system" fn native_remove_entity<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, id: jni::sys::jint) {
+    if let Some(shared) = shared() {
+        shared.mobs.despawn(&shared, id);
+    }
+}
+
+/// Sends one player a packet, by their name.
+fn send(player: &str, packet: &(impl titan_protocol::Packet + titan_protocol::Encode)) {
+    if let Some((shared, (entity, _))) = shared().and_then(|s| s.players.entity_of(player).map(|found| (s, found))) {
+        shared.players.send_to(entity, crate::players::frame(packet));
+    }
+}
+
+// A scoreboard a plugin keeps is shown to the players the plugin chooses, each told of it
+// directly: the server's own scoreboard knows nothing of it.
+
+/// How the number beside a line shows: as it is (-1), not at all (0), or as fixed words in its place (2).
+fn write_format(out: &mut Vec<u8>, kind: i32, words: &str) {
+    use titan_protocol::WriteExt;
+    match kind {
+        0 => {
+            out.write_bool(true);
+            out.write_varint(0);
+        }
+        2 => {
+            out.write_bool(true);
+            out.write_varint(2);
+            titan_protocol::text::write_styled_nbt(out, words);
+        }
+        _ => out.write_bool(false),
+    }
+}
+
+/// An objective as a plugin keeps it, with how its numbers show.
+struct PluginObjective {
+    name: String,
+    method: u8,
+    title: String,
+    hearts: bool,
+    format: (i32, String),
+}
+
+impl titan_protocol::Packet for PluginObjective {
+    const ID: i32 = 0x6D;
+}
+
+impl titan_protocol::Encode for PluginObjective {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_string(&self.name);
+        out.write_u8(self.method);
+        if self.method != 1 {
+            titan_protocol::text::write_styled_nbt(out, &self.title);
+            out.write_varint(i32::from(self.hearts));
+            write_format(out, self.format.0, &self.format.1);
+        }
+    }
+}
+
+/// A score as a plugin keeps it: with words of its own for the line, if it has any, and how its number shows.
+struct PluginScore {
+    owner: String,
+    objective: String,
+    value: i32,
+    shown: Option<String>,
+    format: (i32, String),
+}
+
+impl titan_protocol::Packet for PluginScore {
+    const ID: i32 = 0x71;
+}
+
+impl titan_protocol::Encode for PluginScore {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_string(&self.owner);
+        out.write_string(&self.objective);
+        out.write_varint(self.value);
+        out.write_bool(self.shown.is_some());
+        if let Some(shown) = &self.shown {
+            titan_protocol::text::write_styled_nbt(out, shown);
+        }
+        write_format(out, self.format.0, &self.format.1);
+    }
+}
+
+/// An objective made (0), taken away (1) or changed (2) on a player's screen.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_objective<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, display: JString<'l>, hearts: jboolean, format: jni::sys::jint, words: JString<'l>) {
+    let (player, name, title, words) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &display), said(&mut env, &words));
+    send(&player, &PluginObjective { name, method: method.clamp(0, 2) as u8, title, hearts: hearts != 0, format: (format, words) });
+}
+
+/// Where an objective shows: the player list (0), the sidebar (1), under names (2), or a team colour's sidebar (3 and up). "" clears the place.
+extern "system" fn native_display<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, slot: jni::sys::jint, objective: JString<'l>) {
+    let (player, objective) = (said(&mut env, &player), said(&mut env, &objective));
+    send(&player, &titan_protocol::packets::play::SetDisplayObjective { slot: slot.clamp(0, 18), objective });
+}
+
+/// A score: its line's own words come after a mark (\u{1}) when it has any, as "\u{1}words".
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>, value: jni::sys::jint, shown: JString<'l>, format: jni::sys::jint, words: JString<'l>) {
+    let (player, owner, objective, shown, words) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective), said(&mut env, &shown), said(&mut env, &words));
+    send(&player, &PluginScore { owner, objective, value, shown: shown.strip_prefix('\u{1}').map(str::to_owned), format: (format, words) });
+}
+
+/// A score taken away: in one objective, or ("" for it) in all.
+extern "system" fn native_reset_score<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, entry: JString<'l>, objective: JString<'l>) {
+    let (player, owner, objective) = (said(&mut env, &player), said(&mut env, &entry), said(&mut env, &objective));
+    send(&player, &titan_protocol::packets::play::ResetScore { owner, objective: (!objective.is_empty()).then_some(objective) });
+}
+
+/// A team made (0), taken away (1), changed (2), or given (3) or losing (4) members. Its
+/// settings come as lines: display name, prefix, suffix, colour (0 to 15, or -1), how name tags
+/// show, how members push, and its options; its members one a line.
+extern "system" fn native_team<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, name: JString<'l>, method: jni::sys::jint, settings: JString<'l>, members: JString<'l>) {
+    let (player, name, settings, members) = (said(&mut env, &player), said(&mut env, &name), said(&mut env, &settings), said(&mut env, &members));
+    let mut lines = settings.split('\n');
+    let mut word = || lines.next().unwrap_or("").to_owned();
+    let (display, prefix, suffix) = (word(), word(), word());
+    let mut number = || word().parse::<i32>().unwrap_or(0);
+    let (color, nametag, collision, options) = (number(), number(), number(), number());
+    let settings = titan_protocol::packets::play::TeamSettings { display, prefix, suffix, nametag: nametag.clamp(0, 3), collision: collision.clamp(0, 3), color: (0..=15).contains(&color).then_some(color), options: options.clamp(0, 3) as u8 };
+    let players = members.split('\n').filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    send(&player, &titan_protocol::packets::play::SetPlayerTeam { name, method: method.clamp(0, 4) as u8, settings: Some(settings), players });
+}
+
+/// A bar across the top of a player's screen, as a plugin keeps it: shown (0, with everything
+/// about it), taken away (1), or its fullness (2), title (3), look (4) or flags (5) changed.
+struct Bar {
+    id: Uuid,
+    action: i32,
+    title: String,
+    progress: f32,
+    color: i32,
+    notches: i32,
+    flags: u8,
+}
+
+impl titan_protocol::Packet for Bar {
+    const ID: i32 = 0x0A;
+}
+
+impl titan_protocol::Encode for Bar {
+    fn encode(&self, out: &mut Vec<u8>) {
+        use titan_protocol::WriteExt;
+        out.write_uuid(self.id);
+        out.write_varint(self.action);
+        match self.action {
+            0 => {
+                titan_protocol::text::write_styled_nbt(out, &self.title);
+                out.write_f32(self.progress);
+                out.write_varint(self.color);
+                out.write_varint(self.notches);
+                out.write_u8(self.flags);
+            }
+            2 => out.write_f32(self.progress),
+            3 => titan_protocol::text::write_styled_nbt(out, &self.title),
+            4 => {
+                out.write_varint(self.color);
+                out.write_varint(self.notches);
+            }
+            5 => out.write_u8(self.flags),
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_boss_bar<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, id: JString<'l>, action: jni::sys::jint, title: JString<'l>, progress: jni::sys::jfloat, color: jni::sys::jint, notches: jni::sys::jint, flags: jni::sys::jint) {
+    let (player, id, title) = (said(&mut env, &player), said(&mut env, &id), said(&mut env, &title));
+    let Ok(id) = Uuid::parse_str(&id) else { return };
+    send(&player, &Bar { id, action: action.clamp(0, 5), title, progress: progress.clamp(0.0, 1.0), color: color.clamp(0, 6), notches: notches.clamp(0, 4), flags: flags.clamp(0, 7) as u8 });
+}
+
 /// Words a player's game is to offer while they type in chat (a plugin's emoji, say): added
 /// to those it has (0), taken from them (1), or in their place (2).
 struct ChatCompletions {
@@ -697,15 +933,36 @@ extern "system" fn native_state<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, pla
     array.into_raw()
 }
 
-extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+/// The server as one of its dimensions has it (0 the overworld, 1 the nether, 2 the end).
+fn world_of(dim: jint) -> Option<Arc<Shared>> {
+    shared().map(|s| s.dimension(dim.clamp(0, 2) as u8))
+}
+
+extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
     // (Only what is in memory: a plugin asking about far land must not have it made on the spot.)
-    let name = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
+    let name = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
     name.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-extern "system" fn native_set_block<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint, block: JString<'l>) {
+extern "system" fn native_set_block<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint, block: JString<'l>) {
     let state = said(&mut env, &block);
-    act(Action::SetBlock { pos: (x, y, z), state });
+    if let Some(there) = world_of(dim) {
+        crate::plugins::apply(&there, "java", Action::SetBlock { pos: (x, y, z), state });
+    }
+}
+
+/// A player sent to a spot in a dimension.
+extern "system" fn native_travel<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, dim: jint, x: jdouble, y: jdouble, z: jdouble) {
+    let player = said(&mut env, &player);
+    act(Action::Travel { player, dim: dim.clamp(0, 2) as u8, to: (x, y, z) });
+}
+
+/// A player let fly (or no longer), and put in the air or on their feet.
+extern "system" fn native_flight<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, may: jboolean, flying: jboolean) {
+    let name = said(&mut env, &player);
+    if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
+        shared.players.grant_flight(id, may != 0, flying != 0);
+    }
 }
 
 extern "system" fn native_set_game_mode<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, mode: jint) {
@@ -949,8 +1206,8 @@ extern "system" fn native_default_state<'l>(mut env: JNIEnv<'l>, _this: JObject<
     env.new_string(state).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, x: jint, y: jint, z: jint) -> jni::sys::jstring {
-    let state = shared().and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
+extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
+    let state = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
     state.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
@@ -1003,6 +1260,15 @@ fn natives() -> Vec<NativeMethod> {
         one("broadcast", &format!("({S})V"), native_broadcast as *mut _),
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("tellRich", &format!("({S}{S})V"), native_tell_rich as *mut _),
+        one("entities", &format!("(DDDD)[{S}"), native_entities as *mut _),
+        one("spawnEntity", &format!("({S}DDD)I"), native_spawn_entity as *mut _),
+        one("removeEntity", "(I)V", native_remove_entity as *mut _),
+        one("objective", &format!("({S}{S}I{S}ZI{S})V"), native_objective as *mut _),
+        one("display", &format!("({S}I{S})V"), native_display as *mut _),
+        one("score", &format!("({S}{S}{S}I{S}I{S})V"), native_score as *mut _),
+        one("resetScore", &format!("({S}{S}{S})V"), native_reset_score as *mut _),
+        one("team", &format!("({S}{S}I{S}{S})V"), native_team as *mut _),
+        one("bossBar", &format!("({S}{S}I{S}FIII)V"), native_boss_bar as *mut _),
         one("chatCompletions", &format!("({S}I{S})V"), native_chat_completions as *mut _),
         one("listening", "(I)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
@@ -1011,8 +1277,10 @@ fn natives() -> Vec<NativeMethod> {
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("isOp", &format!("({S})Z"), native_is_op as *mut _),
         one("state", &format!("({S})[D"), native_state as *mut _),
-        one("block", &format!("(III){S}"), native_block as *mut _),
-        one("setBlock", &format!("(III{S})V"), native_set_block as *mut _),
+        one("block", &format!("(IIII){S}"), native_block as *mut _),
+        one("setBlock", &format!("(IIII{S})V"), native_set_block as *mut _),
+        one("travel", &format!("({S}IDDD)V"), native_travel as *mut _),
+        one("flight", &format!("({S}ZZ)V"), native_flight as *mut _),
         one("setGameMode", &format!("({S}I)V"), native_set_game_mode as *mut _),
         one("give", &format!("({S}{S}I)V"), native_give as *mut _),
         one("actionBar", &format!("({S}{S})V"), native_action_bar as *mut _),
@@ -1034,7 +1302,7 @@ fn natives() -> Vec<NativeMethod> {
         one("ignite", &format!("({S}I)V"), native_ignite as *mut _),
         one("blockProperties", &format!("({S})[{S}"), native_block_properties as *mut _),
         one("defaultState", &format!("({S}){S}"), native_default_state as *mut _),
-        one("blockState", &format!("(III){S}"), native_block_state as *mut _),
+        one("blockState", &format!("(IIII){S}"), native_block_state as *mut _),
         one("time", "()J", native_time as *mut _),
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
         one("registerCommand", &format!("({S}{S}{S})V"), native_register as *mut _),

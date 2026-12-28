@@ -242,6 +242,25 @@ fn drop_at(shared: &Shared, m: &Mob, up: f64, stack: Stack) {
     }
 }
 
+/// Drops what one of the game's tables gives (a data pack may have changed it) at a creature;
+/// where the table is not to be had, what the game's own would give.
+fn drop_from(shared: &Shared, m: &Mob, up: f64, table: &str, otherwise: Stack) {
+    match crate::script::loot::named(table, &crate::script::loot::Case::at(shared, m.pos)) {
+        Some(stacks) => {
+            for stack in stacks {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + up, m.pos.2), stack);
+            }
+        }
+        None => drop_at(shared, m, up, otherwise),
+    }
+}
+
+/// What an armadillo sheds now and then, of itself (`gameplay/armadillo_shed`).
+pub(super) fn shed(shared: &Shared, m: &Mob) {
+    drop_from(shared, m, 0.0, "gameplay/armadillo_shed", some_of("armadillo_scute", 1));
+    heard(shared, m, "entity.armadillo.scute_drop");
+}
+
 fn some_of(name: &str, count: i32) -> Stack {
     crate::drops::item_named(name).map_or(Stack::EMPTY, |i| Stack::new(i, count))
 }
@@ -296,14 +315,16 @@ fn shorn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         Kind::SnowGolem if !m.sheared => {
             m.sheared = true;
             heard(shared, m, "entity.snow_golem.shear");
-            drop_at(shared, m, 1.7, some_of("carved_pumpkin", 1));
+            drop_from(shared, m, 1.7, "shearing/snow_golem", some_of("carved_pumpkin", 1));
             show(shared, m, vec![DataEntry::Byte(PUMPKIN, 0)]);
         }
         Kind::Bogged if !m.sheared => {
             m.sheared = true;
             heard(shared, m, "entity.bogged.shear");
-            for _ in 0..2 {
-                drop_at(shared, m, 1.7, some_of(if rng.next() % 2 == 0 { "brown_mushroom" } else { "red_mushroom" }, 1));
+            // (Two mushrooms, each brown or red, by the game's table for it.)
+            match crate::script::loot::named("shearing/bogged", &crate::script::loot::Case::at(shared, m.pos)) {
+                Some(stacks) => stacks.into_iter().for_each(|stack| shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 1.7, m.pos.2), stack)),
+                None => (0..2).for_each(|_| drop_at(shared, m, 1.7, some_of(if rng.next() % 2 == 0 { "brown_mushroom" } else { "red_mushroom" }, 1))),
             }
             show(shared, m, vec![DataEntry::Bool(SHORN, true)]);
         }
@@ -485,6 +506,10 @@ impl Mobs {
             list.push(other);
             return Some(Took::One);
         }
+        // A panda on its back gets up when it is touched, whatever with (`Panda.mobInteract`).
+        if m.kind == Kind::Panda && super::quirks::panda_gets_up(shared, m) {
+            return Some(Took::Nothing);
+        }
         match m.kind {
             Kind::Allay => allay::touched(shared, m, by),
             Kind::Dolphin if crate::script::packs::in_tag("item", "fishes", name) => {
@@ -499,7 +524,7 @@ impl Mobs {
             }
             Kind::Armadillo if name == "brush" && grown => {
                 shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush"), baby: false, passenger: None });
-                drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
+                drop_from(shared, m, 0.4, "brush/armadillo", some_of("armadillo_scute", 1));
                 heard(shared, m, "entity.armadillo.brush");
                 Some(Took::Wear(16))
             }
@@ -592,7 +617,7 @@ impl Mobs {
             let done = match name {
                 "shears" => cube::shorn(shared, m) || shorn(shared, m, rng),
                 "brush" if m.kind == Kind::Armadillo && m.baby == 0 => {
-                    drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
+                    drop_from(shared, m, 0.4, "brush/armadillo", some_of("armadillo_scute", 1));
                     heard(shared, m, "entity.armadillo.brush");
                     true
                 }

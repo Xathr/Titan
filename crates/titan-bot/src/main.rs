@@ -347,6 +347,18 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                             to_do.push_back(Err(id));
                         }
                     }
+                    if packet.id == 0x10 && std::env::var_os("TITAN_BOT_SUGGEST").is_some() {
+                        let mut r = Reader::new(&packet.body);
+                        let (asked, start, length, count) = (r.read_varint()?, r.read_varint()?, r.read_varint()?, r.read_varint()?);
+                        let mut words = Vec::new();
+                        for _ in 0..count {
+                            words.push(r.read_string(32767)?);
+                            if r.read_bool()? {
+                                break;
+                            }
+                        }
+                        println!("{} was offered (asked {asked}, from {start} for {length}): {}", o.name, words.join(", "));
+                    }
                     if packet.id == 61 {
                         open = Reader::new(&packet.body).read_varint().ok();
                         // `TITAN_BOT_CLICK` (slots with commas between) has each of them left-clicked in whatever window opens.
@@ -456,6 +468,15 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     }
                     if o.swing && steps % 20 == 0 {
                         send_raw(&mut w, serverbound::PUNCH, &[]).await?;
+                    }
+                    // `TITAN_BOT_SUGGEST` (a line as it stands while typing) asks once what may be typed next.
+                    if steps == 50 {
+                        if let Ok(typed) = std::env::var("TITAN_BOT_SUGGEST") {
+                            let mut body = Vec::new();
+                            body.write_varint(7);
+                            body.write_string(&typed);
+                            send_raw(&mut w, 0x0F, &body).await?;
+                        }
                     }
                     // Commands, one every two seconds (several may be given, split by `;`).
                     if let Some(line) = o.chat.as_deref().filter(|c| c.starts_with('/') && c.contains(';')) {

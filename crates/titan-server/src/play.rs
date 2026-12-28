@@ -381,6 +381,8 @@ where
     shared.mobs.join_packets(&mut out)?;
     crate::things::join_packets(&shared, &mut out);
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
+    // (The server's message of the day and icon, for the game's own screens.)
+    encode_typed(&mut out, &titan_protocol::packets::play::ServerData { motd: titan_protocol::text::ampersand(&shared.config.motd).replace("{online}", &shared.players.online().to_string()).replace("{max}", &shared.config.max_players.to_string()), icon: Some(crate::status::icon_png()) })?;
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;
     }
@@ -649,7 +651,7 @@ where
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
-                                game_mode: slot.game_mode(),
+                                game_mode: if slot.flies_by_leave() { 1 } else { slot.game_mode() },
                                 gliding: slot.is_gliding(),
                                 height: slot.height(),
                                 sleeping: slot.sleeping().is_some(),
@@ -676,6 +678,28 @@ where
                             && shared.plugins.wants("on_plugin_message")
                         {
                             shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                        }
+                    }
+                    // The debug screen's ping graph: the number it sent comes straight back.
+                    serverbound::PING_REQUEST => {
+                        let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
+                        write_typed(w, &titan_protocol::packets::play::PongResponse { time }).await?;
+                    }
+                    // The debug screen's graph of the server's ticks: an operator who asks is told how long each takes.
+                    serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let mut tick_times = false;
+                        for _ in 0..r.read_varint()?.clamp(0, 32) {
+                            tick_times |= r.read_varint()? == 0;
+                        }
+                        crate::stats::watch_ticks(slot.entity_id(), tick_times && crate::access::is_op(slot.name()));
+                    }
+                    // The advancements screen opened at a tab: it opens there again the next time.
+                    serverbound::SEEN_ADVANCEMENTS => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        if r.read_varint()? == 0 {
+                            let tab = r.read_string(32767)?;
+                            write_typed(w, &titan_protocol::packets::play::SelectAdvancementsTab { tab: Some(tab) }).await?;
                         }
                     }
                     serverbound::KEEP_ALIVE => {
@@ -3146,6 +3170,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, stat, (kept * 10.0).round() as i32);
         }
     }
+    // (And a player who struck them is told what their absorption hearts took of the blow.)
+    if let Some(striker) = hit_by.and_then(|by| shared.players.uuid_of_entity(by)).filter(|_| soaked > 0.0) {
+        shared.statistics.add(striker, crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_DEALT_ABSORBED, (soaked * 10.0).round() as i32);
+    }
     let mut died = vitals.hurt(amount);
     // A totem in either hand saves them.
     if died {
@@ -3239,7 +3267,18 @@ async fn hurt<W: AsyncWrite + Unpin>(
         vitals.foe = None;
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
-            shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
+            let told = frame(&titan_protocol::packets::play::SystemChatTranslated { key, args });
+            // A team may keep its deaths to itself, or from itself (`deathMessageVisibility`).
+            match shared.scoreboard.team_of(name).filter(|(_, team)| team.death != 0) {
+                None => shared.players.broadcast_everywhere(told),
+                Some((_, team)) => {
+                    for other in shared.players.names().into_iter().filter(|other| other != name && team.tells_of_death(other)) {
+                        if let Some((entity, _)) = shared.players.entity_of(&other) {
+                            shared.players.send_to(entity, told.clone());
+                        }
+                    }
+                }
+            }
         }
         if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
             // Everything carried falls where the player died.
@@ -3537,7 +3576,14 @@ mod tests {
         add("SectionBlocksUpdate", &|o| encode_typed(o, &SectionBlocksUpdate { section: (0, 4, -1), blocks: vec![(1, 2, 3, 9), (15, 0, 15, 100)] }).unwrap());
         add("SetCenterChunk", &|o| encode_typed(o, &SetCenterChunk { x: -3, z: 7 }).unwrap());
         add("SetDefaultSpawnPosition", &|o| encode_typed(o, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".into(), x: 1, y: 70, z: 2, yaw: 0.0, pitch: 0.0 }).unwrap());
-        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, rate: 1.0 }).unwrap());
+        add("PongResponse", &|o| encode_typed(o, &PongResponse { time: 123_456_789 }).unwrap());
+        add("DebugSample", &|o| encode_typed(o, &DebugSample { sample: [3_000_000, 3_000_000, 0, 47_000_000] }).unwrap());
+        add("SelectAdvancementsTab", &|o| encode_typed(o, &SelectAdvancementsTab { tab: Some("minecraft:story/root".into()) }).unwrap());
+        add("NoAdvancementsTab", &|o| encode_typed(o, &SelectAdvancementsTab { tab: None }).unwrap());
+        add("ServerData", &|o| encode_typed(o, &ServerData { motd: "§aA Titan §fserver".into(), icon: Some(crate::status::icon_png()) }).unwrap());
+        add("ServerDataPlain", &|o| encode_typed(o, &ServerData { motd: "Plain".into(), icon: None }).unwrap());
+        add("PostEffects", &|o| encode_typed(o, &PostEffects { effects: vec!["minecraft:creeper".into(), "t:blur".into()] }).unwrap());
+        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, partial: 0.0, second: Some((1, 40, 0.5, 2.0)), rate: 1.0 }).unwrap());
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
@@ -3552,8 +3598,8 @@ mod tests {
         add("BorderLerp", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderLerpSize { from: 100.0, target: 50.0, ticks: 200 }).unwrap());
         add("ClearTitles", &|o| encode_typed(o, &titan_protocol::packets::play::ClearTitles { reset: true }).unwrap());
         add("BossStyle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Style { color: 3, notches: 2 } }).unwrap());
-        add("Objective", &|o| encode_typed(o, &titan_protocol::packets::play::SetObjective { name: "kills".into(), method: 0, display: "§cKills".into(), hearts: false }).unwrap());
-        add("Score", &|o| encode_typed(o, &titan_protocol::packets::play::SetScore { owner: "Amy".into(), objective: "kills".into(), score: 7 }).unwrap());
+        add("Objective", &|o| encode_typed(o, &titan_protocol::packets::play::SetObjective { name: "kills".into(), method: 0, display: "§cKills".into(), hearts: false, format: Some(titan_protocol::packets::play::NumberFormat::Blank) }).unwrap());
+        add("Score", &|o| encode_typed(o, &titan_protocol::packets::play::SetScore { owner: "Amy".into(), objective: "kills".into(), score: 7, shown: Some("§aAmy the Bold".into()), format: Some(titan_protocol::packets::play::NumberFormat::Fixed("§6first".into())) }).unwrap());
         add("ScoreGone", &|o| encode_typed(o, &titan_protocol::packets::play::ResetScore { owner: "Amy".into(), objective: Some("kills".into()) }).unwrap());
         add("ShowObjective", &|o| encode_typed(o, &titan_protocol::packets::play::SetDisplayObjective { slot: 1, objective: "kills".into() }).unwrap());
         add("Team", &|o| encode_typed(o, &titan_protocol::packets::play::SetPlayerTeam { name: "red".into(), method: 0, settings: Some(titan_protocol::packets::play::TeamSettings { display: "Red".into(), prefix: "[R] ".into(), suffix: String::new(), nametag: 2, collision: 0, color: Some(12), options: 2 }), players: vec!["Amy".into(), "Bob".into()] }).unwrap());

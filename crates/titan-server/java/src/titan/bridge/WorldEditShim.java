@@ -166,14 +166,14 @@ public final class WorldEditShim {
 
         public Object getBlockState(Object chunk, Object position) {
             int[] at = (int[]) position;
-            String now = Host.backend.blockState(at[0], at[1], at[2]);
+            String now = Host.backend.blockState(0, at[0], at[1], at[2]);
             return (now == null ? "minecraft:air" : now).intern();
         }
 
         public Object setBlockState(Object chunk, Object position, Object state) {
             int[] at = (int[]) position;
             Object before = getBlockState(chunk, position);
-            Host.backend.setBlock(at[0], at[1], at[2], (String) state);
+            Host.backend.setBlock(0, at[0], at[1], at[2], (String) state);
             return before;
         }
 

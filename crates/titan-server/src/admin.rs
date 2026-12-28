@@ -308,8 +308,12 @@ fn poi_blocks(kind: &str) -> Option<&'static [&'static str]> {
 fn locate_poi(shared: &crate::state::Shared, wanted: &str, from: (f64, f64, f64)) -> Result<String, String> {
     const JOBS: [&str; 13] = ["armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "shepherd", "toolsmith", "weaponsmith"];
     let name = bare(wanted);
+    // (A data pack's tag of these, or one of the game's that a pack has changed, comes first.)
+    let packed = name.strip_prefix('#').and_then(|tag| shared.script.packs().tag("point_of_interest_type", tag));
+    let packed: Vec<String> = packed.unwrap_or_default().iter().map(|kind| bare(kind).to_owned()).collect();
     let kinds: Vec<&str> = match name {
         "" => return Err("! Usage: /locate poi <kind>, e.g. /locate poi meeting or /locate poi #village".to_owned()),
+        _ if !packed.is_empty() => packed.iter().map(String::as_str).collect(),
         "#acquirable_job_site" => JOBS.to_vec(),
         "#bee_home" => vec!["bee_nest", "beehive"],
         "#village" => JOBS.iter().copied().chain(["home", "meeting"]).collect(),

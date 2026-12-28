@@ -391,6 +391,44 @@ plugins. They can greet players, add commands that work across the network,
 send players between servers and keep track of who is where. See
 [Plugins for Titan Proxy](PLUGINS.md#plugins-for-titan-proxy).
 
+### Velocity plugins
+
+With `java_plugins = true` in `titan-proxy.toml`, `.jar` files made for Velocity in the
+same `plugins` folder are run too. This starts Java inside the proxy, so Java 25 or newer
+has to be installed (`java_home` says where, if it is not the one a terminal runs), and the
+Velocity API, about 8 MB, is fetched into a `libraries` folder the first time. This is new,
+and so far a first step. What works:
+
+- A plugin is made as Velocity makes it: its constructor is handed the proxy, a logger and
+  the folder for its files.
+- Events: the proxy starting and stopping, a player coming in (whom a plugin may turn
+  away) and going, a player landing on a server (and which they were on), every command
+  typed, which a plugin may stop, and the proxy being asked for its entry in the server
+  list, which a plugin may change.
+- Commands of all three kinds Velocity has, with other names for them and the words they
+  offer while typing (to players on the newest version of the game).
+- The scheduler: work done later, or again and again.
+- Players and servers: who is on and where, telling a player something, sending them to
+  another server, disconnecting them.
+- Permissions: nobody has any until a plugin that manages them says otherwise.
+
+What does not, yet: changing where a player first goes, a player's skin or name as they
+come in, plugin messages between servers and plugins, pinging a server, tab lists
+and resource packs. A plugin that asks for one of these is given nothing
+back, and the log says what it asked for, once. `plugins` in the console lists the
+Velocity plugins and the commands they added. The proxy's own console commands come
+first: a plugin's command of the same name (`maintenance`, say) is reached by players, not
+from the console.
+
+Plugins tried:
+
+| Plugin | How it does |
+| --- | --- |
+| LuckPerms | 5.5.95 runs: its `/lpv` commands work, and it decides players' permissions. |
+| MiniMOTD | 2.2.5 runs: the server list shows its MOTD and player count. |
+| Maintenance | 5.1.1 runs: it changes the server list entry and turns players away while it is on. |
+| SkinsRestorer | 15.12.7 loads and adds its commands; setting a skin needs what a player is known by to be changed as they come in, which is not there yet. |
+
 ## Other versions
 
 With `multiversion = true` in `titan-proxy.toml`, the proxy translates players
@@ -415,7 +453,7 @@ the player's version, and passes on the address the header gave.
 
 ## What it doesn't do
 
-- It can't run Velocity or BungeeCord plugins (it has [its own](#plugins)).
+- It can't run BungeeCord plugins. Velocity plugins run in part (see [Plugins](#plugins)).
 - Minecraft older than 1.8 and Bedrock players can't join through it.
 
 ## When something goes wrong

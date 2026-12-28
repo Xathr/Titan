@@ -216,6 +216,39 @@ fn parse_name(name: &str, extension: &str) -> Option<(i32, i32)> {
 }
 
 impl Storage {
+    /// Has the game look again at the points of interest (beds, workstations, portals, bee
+    /// nests) of chunks whose blocks changed here. Titan keeps none: it finds them by the
+    /// blocks. But a world that has been run by the game has them in `poi/` in the same folder,
+    /// and they would go stale. A chunk taken out of that file's list is one the game reads
+    /// again from its blocks the next time it loads it (`PoiManager.checkConsistencyWithBlocks`).
+    pub fn forget_poi(&self, region: (i32, i32), chunks: &[(i32, i32)]) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let path = self.dir.join("poi").join(file_name(region));
+        let mut file = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        // The file begins with where each of its 32 by 32 chunks is: four bytes each.
+        let mut places = [0u8; 4096];
+        if file.read_exact(&mut places).is_err() {
+            return Ok(());
+        }
+        let mut changed = false;
+        for &(cx, cz) in chunks {
+            let at = 4 * ((cx & 31) as usize + (cz & 31) as usize * 32);
+            if places[at..at + 4] != [0; 4] {
+                places[at..at + 4].fill(0);
+                changed = true;
+            }
+        }
+        if changed {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&places)?;
+        }
+        Ok(())
+    }
+
     /// Opens (creating if needed) a world directory. Chunks live in
     /// `region/r.X.Z.mca`, the game's own layout, so the world can be
     /// shared with other servers.
@@ -383,6 +416,31 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_chunks_are_taken_out_of_the_games_list_of_points_of_interest() {
+        let world = std::env::temp_dir().join(format!("titan-poi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&world);
+        std::fs::create_dir_all(world.join("poi")).unwrap();
+        std::fs::create_dir_all(world.join("region")).unwrap();
+        // A file as the game leaves it: every chunk with a place in it.
+        let mut bytes = vec![0u8; 8192 + 4096];
+        for i in 0..1024 {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&[0, 0, 2, 1]);
+        }
+        std::fs::write(world.join("poi/r.0.-1.mca"), &bytes).unwrap();
+        let storage = Storage { dir: world.clone() };
+        storage.forget_poi((0, -1), &[(3, -1), (31, -32)]).unwrap();
+        let after = std::fs::read(world.join("poi/r.0.-1.mca")).unwrap();
+        let place = |cx: i32, cz: i32| after[4 * ((cx & 31) as usize + (cz & 31) as usize * 32)..][..4].to_vec();
+        assert_eq!((place(3, -1), place(31, -32)), (vec![0; 4], vec![0; 4]), "these two are read again from their blocks");
+        assert_eq!((place(4, -1), place(0, -32)), (vec![0, 0, 2, 1], vec![0, 0, 2, 1]), "the rest are left as they were");
+        assert_eq!(after.len(), bytes.len());
+        // Where the game has kept none, there is nothing to do.
+        storage.forget_poi((5, 5), &[(160, 160)]).unwrap();
+        assert!(!world.join("poi/r.5.5.mca").exists());
+        let _ = std::fs::remove_dir_all(&world);
+    }
     use crate::world::section_count;
 
     fn temp_dir(tag: &str) -> PathBuf {

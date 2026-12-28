@@ -48,3 +48,4 @@ b3b5412ce17889103ea564bcdfcf9fb3dfa540344ffeac6b538a73c9d7182662 85348 org/codeh
 86e0255d4c879c61b4833ed7f13124e8bb679df47debb127326e7db7dd49a07b 269335 org/codehaus/plexus/plexus-utils/3.5.1/plexus-utils-3.5.1.jar
 7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439 70255 org/slf4j/slf4j-api/2.0.20/slf4j-api-2.0.20.jar
 1467931448a0817696ae2805b7b8b20bfb082652bf9c4efaed528930dc49389b 334352 org/yaml/snakeyaml/2.2/snakeyaml-2.2.jar
+4e69696892b88b41c55d49ab2fdcc21eead92bf54acc588c0050596c3b75199c 23931 com/googlecode/json-simple/json-simple/1.1.1/json-simple-1.1.1.jar

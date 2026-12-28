@@ -58,6 +58,12 @@ pub mod serverbound {
     /// Writing in a book, or signing it.
     pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
+    /// The debug screen's ping graph asks how long an answer takes: a number to send back.
+    pub const PING_REQUEST: i32 = 0x26;
+    /// What the debug screen wants to be told of (the server's tick times, for its graph).
+    pub const DEBUG_SUBSCRIPTION_REQUEST: i32 = 0x17;
+    /// The advancements screen was opened at a tab, or shut.
+    pub const SEEN_ADVANCEMENTS: i32 = 0x33;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
     pub const MOVE_PLAYER_ROT: i32 = 0x20;
@@ -621,8 +627,8 @@ impl Encode for SystemChat {
 
 /// Clientbound, Play state, ID 0x73 (Update Time).
 ///
-/// Since 26.1 time is driven by world clocks: a map from clock to its state.
-/// Titan runs a single clock, the overworld's.
+/// Since 26.1 time is driven by world clocks: a map from clock to its state
+/// (the overworld's, and the End's where there is one).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SetTime {
     /// Ticks the world has been running.
@@ -633,6 +639,10 @@ pub struct SetTime {
     pub clock_ticks: i64,
     /// Clock speed: 1.0 runs at normal speed, 0.0 stops it.
     pub rate: f32,
+    /// The part of a tick the clock has run on (when it runs at a rate that is not whole).
+    pub partial: f32,
+    /// Another clock (the End's): its index, ticks, part of a tick and rate.
+    pub second: Option<(i32, i64, f32, f32)>,
 }
 
 impl Packet for SetTime {
@@ -642,11 +652,17 @@ impl Packet for SetTime {
 impl Encode for SetTime {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_i64(self.game_time);
-        out.write_varint(1); // one clock
+        out.write_varint(1 + i32::from(self.second.is_some()));
         out.write_varint(self.clock);
         out.write_varlong(self.clock_ticks);
-        out.write_f32(0.0); // partial tick
+        out.write_f32(self.partial);
         out.write_f32(self.rate);
+        if let Some((clock, ticks, partial, rate)) = self.second {
+            out.write_varint(clock);
+            out.write_varlong(ticks);
+            out.write_f32(partial);
+            out.write_f32(rate);
+        }
     }
 }
 
@@ -2774,6 +2790,137 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state, ID 0x54 (Post Effects): the screen effects a player's game is to
+/// draw with (shaders, by name), all of them at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostEffects {
+    pub effects: Vec<String>,
+}
+
+impl Packet for PostEffects {
+    const ID: i32 = 0x54;
+}
+
+impl Encode for PostEffects {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.effects.len() as i32);
+        for effect in &self.effects {
+            out.write_string(effect);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x40 (Pong Response): the number a ping request carried, back again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PongResponse {
+    pub time: i64,
+}
+
+impl Packet for PongResponse {
+    const ID: i32 = 0x40;
+}
+
+impl Encode for PongResponse {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(self.time);
+    }
+}
+
+/// Clientbound, Play state, ID 0x1F (Debug Sample): how long the server's last tick took, in
+/// nanoseconds, for the debug screen's graph: all of it, the tick itself, tasks run between
+/// ticks, and what was left of the fifty milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugSample {
+    pub sample: [i64; 4],
+}
+
+impl Packet for DebugSample {
+    const ID: i32 = 0x1F;
+}
+
+impl Encode for DebugSample {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sample.len() as i32);
+        for nanos in self.sample {
+            out.write_i64(nanos);
+        }
+        out.write_varint(0); // the kind of sample: tick time
+    }
+}
+
+/// Clientbound, Play state, ID 0x58 (Select Advancements Tab): the tab the advancements
+/// screen opens at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectAdvancementsTab {
+    pub tab: Option<String>,
+}
+
+impl Packet for SelectAdvancementsTab {
+    const ID: i32 = 0x58;
+}
+
+impl Encode for SelectAdvancementsTab {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_bool(self.tab.is_some());
+        if let Some(tab) = &self.tab {
+            out.write_string(tab);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x59 (Server Data): the server's message of the day and its
+/// icon (a PNG), for a game that is on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerData {
+    pub motd: String,
+    pub icon: Option<Vec<u8>>,
+}
+
+impl Packet for ServerData {
+    const ID: i32 = 0x59;
+}
+
+impl Encode for ServerData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.motd);
+        out.write_bool(self.icon.is_some());
+        if let Some(icon) = &self.icon {
+            out.write_varint(icon.len() as i32);
+            out.extend_from_slice(icon);
+        }
+    }
+}
+
+/// How the number beside a scoreboard line shows, when not as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NumberFormat {
+    /// Not at all.
+    Blank,
+    /// In a style: the style as NBT, as it goes on the wire.
+    Styled(Vec<u8>),
+    /// As these words in its place.
+    Fixed(String),
+}
+
+impl NumberFormat {
+    /// Writes one that may be there.
+    pub fn write(format: Option<&Self>, out: &mut Vec<u8>) {
+        out.write_bool(format.is_some());
+        match format {
+            Some(Self::Blank) => out.write_varint(0),
+            Some(Self::Styled(style)) => {
+                out.write_varint(1);
+                out.extend_from_slice(style);
+            }
+            Some(Self::Fixed(words)) => {
+                out.write_varint(2);
+                text::write_styled_nbt(out, words);
+            }
+            None => {}
+        }
+    }
+}
+
 /// Clientbound, Play state (Set Objective): a scoreboard objective added (method 0), removed (1) or changed (2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetObjective {
@@ -2782,6 +2929,8 @@ pub struct SetObjective {
     pub display: String,
     /// Shown as hearts rather than a number.
     pub hearts: bool,
+    /// How its numbers show, unless a line says otherwise.
+    pub format: Option<NumberFormat>,
 }
 
 impl Packet for SetObjective {
@@ -2795,7 +2944,7 @@ impl Encode for SetObjective {
         if self.method != 1 {
             text::write_styled_nbt(out, &self.display);
             out.write_varint(i32::from(self.hearts));
-            out.write_bool(false); // no number format
+            NumberFormat::write(self.format.as_ref(), out);
         }
     }
 }
@@ -2806,6 +2955,10 @@ pub struct SetScore {
     pub owner: String,
     pub objective: String,
     pub score: i32,
+    /// Words shown for the line in place of the holder's name.
+    pub shown: Option<String>,
+    /// How this line's number shows.
+    pub format: Option<NumberFormat>,
 }
 
 impl Packet for SetScore {
@@ -2817,8 +2970,11 @@ impl Encode for SetScore {
         out.write_string(&self.owner);
         out.write_string(&self.objective);
         out.write_varint(self.score);
-        out.write_bool(false); // no display name of its own
-        out.write_bool(false); // no number format
+        out.write_bool(self.shown.is_some());
+        if let Some(shown) = &self.shown {
+            text::write_styled_nbt(out, shown);
+        }
+        NumberFormat::write(self.format.as_ref(), out);
     }
 }
 

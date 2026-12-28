@@ -99,19 +99,11 @@ pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
                 shared.schedule(60 + i64::from(chance(40)), p);
             }
         } else if matches!(here.name(p), "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem") {
-            // A huge mushroom block shows its pores on each side that is not another mushroom
-            // block of its own kind (`HugeMushroomBlock.updateShape`).
+            // A huge mushroom block loses its skin on a side where another of its own kind comes
+            // to be; it does not grow it back when that one goes, nor change for any other block
+            // (`HugeMushroomBlock.updateShape`).
             const FACES: [((i32, i32, i32), &str); 6] = [((0, -1, 0), "down"), ((0, 1, 0), "up"), ((0, 0, -1), "north"), ((0, 0, 1), "south"), ((-1, 0, 0), "west"), ((1, 0, 0), "east")];
-            let mushroom = |n: &str| matches!(n, "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem");
-            let mut changes: Vec<(&str, &str)> = Vec::new();
-            for (d, face) in FACES {
-                let n = here.name(add(p, d)).to_owned();
-                let solid = mushroom(&n) && n == here.name(p);
-                let now = blocks.property(s, face) == Some("true");
-                if now != !solid {
-                    changes.push((face, if solid { "false" } else { "true" }));
-                }
-            }
+            let changes: Vec<(&str, &str)> = FACES.iter().filter(|(d, face)| blocks.property(s, face) == Some("true") && here.name(add(p, *d)) == name).map(|(_, face)| (*face, "false")).collect();
             if !changes.is_empty() {
                 here.set(p, here.with(s, &changes));
             }

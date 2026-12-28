@@ -388,6 +388,10 @@ impl Plugins {
     pub fn start(&self, proxy: &std::sync::Arc<Proxy>) {
         let _ = self.proxy.set(std::sync::Arc::downgrade(proxy));
         self.start_loaded(proxy);
+        // Velocity plugins (.jar), where the settings turn them on.
+        if let Some(dir) = &self.dir {
+            crate::java::start(proxy, dir);
+        }
     }
 
     fn start_loaded(&self, proxy: &Proxy) {
@@ -417,7 +421,10 @@ impl Plugins {
 
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
+        let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
+        // (Those Velocity plugins added: who may use each is the plugin's own to say.)
+        all.extend(crate::java::commands().into_iter().map(|(name, plugin)| PluginCommand { name, help: String::new(), op_only: false, plugin }));
+        all
     }
 
     fn wants(&self, export: &str) -> bool {
@@ -503,6 +510,12 @@ impl Plugins {
 
     pub fn on_join(&self, proxy: &Proxy, player: &str) {
         self.each(proxy, None, "on_join", &[player], &[]);
+        // (A Velocity plugin may turn them away.)
+        if let Some(reason) = crate::java::joined(proxy, player) {
+            if let Some(found) = proxy.find(player) {
+                found.ask(Control::Kick(reason));
+            }
+        }
     }
 
     pub fn on_leave(&self, proxy: &Proxy, player: &str) {
@@ -512,10 +525,12 @@ impl Plugins {
     /// A player is now on `to`, having been on `from` ("" when they had just joined).
     pub fn on_switch(&self, proxy: &Proxy, player: &str, from: &str, to: &str) {
         self.each(proxy, None, "on_switch", &[player, from, to], &[]);
+        crate::java::switched(proxy, player, from, to);
     }
 
     pub fn on_stop(&self, proxy: &Proxy) {
         self.each(proxy, None, "on_server_stop", &[], &[]);
+        crate::java::stop();
     }
 
     /// A command a player typed, seen by every plugin with `on_command_any`;
@@ -526,7 +541,11 @@ impl Plugins {
             return true;
         }
         let Some(name) = line.split_whitespace().next().map(str::to_ascii_lowercase) else { return false };
-        let Some(command) = self.commands().into_iter().find(|c| c.name == name) else { return false };
+        // A Velocity plugin's command is run by the plugin (which hears of every command first, and may stop it).
+        if crate::java::command(proxy, player, line) {
+            return true;
+        }
+        let Some(command) = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).find(|c| c.name == name) else { return false };
         if command.op_only && !admin {
             tell(format!("§cYou may not use /{name}."));
             return true;

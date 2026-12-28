@@ -661,6 +661,126 @@ pub fn swing(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok(count(&who, format!("Swung the arm of {}", whom(&who))))
 }
 
+/// A number worked out as loot tables work theirs out (`/compute`, and `data modify … compute`):
+/// about nothing in particular (`default`), a block (`block <pos>`) or somebody (`entity <who>`),
+/// as a whole number or not (`integer`, `float`), from a number provider: one written out, or a
+/// data pack's by name. Gives the number and what it came from.
+pub fn computed(src: &Source, r: &mut Reader<'_>) -> Res<(f64, bool, String)> {
+    use super::loot::Case;
+    let about = word(r, "default, block or entity")?;
+    let case = match about {
+        "default" => Case::of(src),
+        "block" => {
+            let at = position(src, r)?;
+            let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+            Case { pos: at, state: src.shared.world.block_at(cell.0, cell.1, cell.2), ..Case::of(src) }
+        }
+        "entity" => {
+            let who = one(src, r)?;
+            Case { pos: who.pos, me: Some(who), ..Case::of(src) }
+        }
+        other => return Err(format!("! {other}? Use default, block or entity")),
+    };
+    let whole = match word(r, "integer or float")? {
+        "integer" => true,
+        "float" => false,
+        other => return Err(format!("! {other}? Use integer or float")),
+    };
+    r.space();
+    let (provider, label) = if r.peek() == Some('{') {
+        (super::packs::to_json(&r.tag()?), "It".to_owned())
+    } else {
+        let name = word(r, "The number")?;
+        match name.parse::<f64>() {
+            Ok(n) => (serde_json::json!(n), "It".to_owned()),
+            Err(_) => match src.shared.script.packs().number(whole, name) {
+                Some(theirs) => ((*theirs).clone(), full(name)),
+                None => return Err(format!("! There is no number provider called {name}")),
+            },
+        }
+    };
+    let value = super::loot::number(&provider, &case, whole);
+    if !value.is_finite() {
+        return Err(format!("! {label} came to {value}, which is no number to use"));
+    }
+    Ok((value, whole, label))
+}
+
+/// `/compute <default|block <pos>|entity <who>> <integer|float> <number> [scale]`: says what
+/// a number provider comes to, and gives it (a float times `scale`, rounded down) for
+/// `/execute store` to keep.
+pub fn compute(src: &Source, r: &mut Reader<'_>) -> Deed {
+    let (value, whole, label) = computed(src, r)?;
+    let scale = if whole || done(r) { 1.0 } else { number::<f64>(r, "The scale")? };
+    end(r)?;
+    let result = (value * scale).floor();
+    Ok((result as i32, if result == value { format!("{label} comes to §a{result}") } else { format!("{label} comes to §a{value}§r, taken as §a{result}") }))
+}
+
+/// The screen effects each player's game has been told to draw with.
+static POST_EFFECTS: std::sync::Mutex<Option<std::collections::HashMap<uuid::Uuid, Vec<String>>>> = std::sync::Mutex::new(None);
+
+/// `/posteffect <add|remove> <players> <effect>`, `/posteffect clear <players>`, `/posteffect
+/// list <player>`: the screen effects (the game's shaders, by name) a player's game draws with.
+pub fn post_effect(src: &Source, r: &mut Reader<'_>) -> Deed {
+    let what = word(r, "add, remove, clear or list")?;
+    if !matches!(what, "add" | "remove" | "clear" | "list") {
+        return Err(format!("! {what}? Use add, remove, clear or list"));
+    }
+    let who: Vec<Being> = players(src, r)?;
+    let effect = if matches!(what, "add" | "remove") {
+        let name = word(r, "The post effect")?;
+        Some(if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") })
+    } else {
+        None
+    };
+    end(r)?;
+    let mut all = POST_EFFECTS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(Default::default);
+    if what == "list" {
+        let Some(one) = who.first() else { return Err("! No player was found".to_owned()) };
+        let has = all.get(&one.uuid).cloned().unwrap_or_default();
+        return Ok((has.len() as i32, if has.is_empty() { format!("Player {} does not have any post effects", one.name) } else { format!("Player {} has {} post effect(s): {}", one.name, has.len(), has.join(", ")) }));
+    }
+    let mut changed = Vec::new();
+    for b in &who {
+        let has = all.entry(b.uuid).or_default();
+        let did = match (what, &effect) {
+            ("add", Some(effect)) if !has.contains(effect) => {
+                has.push(effect.clone());
+                true
+            }
+            ("remove", Some(effect)) if has.contains(effect) => {
+                has.retain(|e| e != effect);
+                true
+            }
+            ("clear", _) if !has.is_empty() => {
+                has.clear();
+                true
+            }
+            _ => false,
+        };
+        if did {
+            b.home(src).players.send_to(b.id, frame(&titan_protocol::packets::play::PostEffects { effects: has.clone() }));
+            changed.push(b.clone());
+        }
+    }
+    if changed.is_empty() {
+        return Err(match what {
+            "add" => "! Player already has the specified post effect",
+            "remove" => "! Player does not have the specified post effect",
+            _ => "! Player does not have any post effects to remove",
+        }.to_owned());
+    }
+    let whom = whom(&changed);
+    let effect = effect.unwrap_or_default();
+    Ok(count(&changed, match what {
+        "add" => format!("Added post effect {effect} to {whom}"),
+        "remove" => format!("Removed post effect {effect} from {whom}"),
+        _ => format!("Removed all post effects from {whom}"),
+    }))
+}
+
 /// `/spectate [target] [player]`: a spectator sees with another's eyes, or stops.
 pub fn spectate(src: &Source, r: &mut Reader<'_>) -> Deed {
     let to = if done(r) { None } else { Some(one(src, r)?) };
@@ -799,7 +919,7 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
         let name = word(r, "The objective")?;
         if board.has_objective(name) { Ok(name.to_owned()) } else { Err(format!("! There is no objective called {name}")) }
     };
-    match word(r, "list, get, set, add, remove, reset, enable or operation")? {
+    match word(r, "list, get, set, add, remove, reset, enable, display or operation")? {
         "list" if done(r) => {
             let all = board.holders();
             Ok((all.len() as i32, if all.is_empty() { "There are no tracked entities".to_owned() } else { format!("There are {} tracked entities: {}", all.len(), all.join(", ")) }))
@@ -834,6 +954,33 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
                 [one] => format!("Set [{what}] for {one} to {last}"),
                 _ => format!("Changed [{what}] for {} entities", who.len()),
             }))
+        }
+        // What a line shows of its own: words in place of the holder's name, or how its number
+        // shows. With nothing after the objective it is as it was.
+        "display" => {
+            let what = word(r, "name or numberformat")?;
+            if !matches!(what, "name" | "numberformat") {
+                return Err("! Usage: /scoreboard players display <name|numberformat> <targets> <objective> [what to show]".to_owned());
+            }
+            let who = holders(src, r)?;
+            let on = objective(r)?;
+            let rest = r.rest().trim().to_owned();
+            r.at = r.text.len();
+            let (name, format) = match (what, rest.is_empty()) {
+                ("name", true) => (Some(None), None),
+                ("name", false) => (Some(Some(crate::admin::text_of(&rest))), None),
+                (_, true) => (None, Some(None)),
+                (_, false) => (None, Some(Some(crate::scoreboard::Shown::read(&rest)?))),
+            };
+            for holder in &who {
+                board.style_line(players, holder, &on, name.clone(), format.clone())?;
+            }
+            let whom = match who.as_slice() {
+                [one] => one.clone(),
+                many => format!("{} entities", many.len()),
+            };
+            let thing = if what == "name" { "display name" } else { "number format" };
+            Ok((who.len() as i32, if rest.is_empty() { format!("Cleared the {thing} for {whom} in [{on}]") } else { format!("Changed the {thing} for {whom} in [{on}]") }))
         }
         "reset" => {
             let who = holders(src, r)?;
@@ -1201,13 +1348,30 @@ pub fn item_slots(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<(Stacks, 
     Ok((stacks, slot_named(word(r, "The slot")?)?))
 }
 
+/// `block <place> <slots>` or `entity <target> <slots>`: how many slots there are of those
+/// named, whether or not anything is in them (a chest has 27 of the 54 `container.*` names).
+pub fn slot_count(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<i32> {
+    let most = match kind {
+        "block" => block_stacks(src, super::loaded_pos(src, r)?)?.len(),
+        "entity" => {
+            one(src, r)?;
+            usize::MAX
+        }
+        other => return Err(format!("! {other}? Use block or entity")),
+    };
+    Ok(slot_named(word(r, "The slot")?)?.into_iter().filter(|slot| *slot < most).count() as i32)
+}
+
 /// `/item replace <block|entity> ... <slot> with <item> [count]` or `from ...`.
 pub fn item(src: &Source, r: &mut Reader<'_>) -> Deed {
-    let modify = match word(r, "replace or modify")? {
-        "replace" => false,
-        "modify" => true,
-        other => return Err(format!("! {other}? Use replace or modify")),
-    };
+    // How what is given goes into the slots: one after another until it runs out (`replace`),
+    // round and round until every slot has something (`fill`), or one after another with the
+    // slots left over emptied (`override`); `modify` changes what is there.
+    let how = word(r, "replace, fill, override or modify")?;
+    if !matches!(how, "replace" | "fill" | "override" | "modify") {
+        return Err(format!("! {how}? Use replace, fill, override or modify"));
+    }
+    let modify = how == "modify";
     enum To {
         Block(Cell),
         Beings(Vec<Being>),
@@ -1240,31 +1404,57 @@ pub fn item(src: &Source, r: &mut Reader<'_>) -> Deed {
             }
         };
     }
-    let stack = match word(r, "with or from")? {
+    let given: Vec<Vec<u8>> = match word(r, "with or from")? {
         "with" => {
             let from = r.at;
             item_stack(r, 1)?;
             let n: u32 = maybe(r, "The count", 1)?;
             end(r)?;
-            item_stack(&mut Reader { text: r.text, at: from }, n.clamp(1, 99))?
+            vec![item_stack(&mut Reader { text: r.text, at: from }, n.clamp(1, 99))?]
         }
         "from" => {
             let kind = word(r, "block or entity")?;
             let (stacks, from) = item_slots(src, kind, r)?;
-            end(r)?;
-            from.first().and_then(|s| stacks.get(s)).cloned().unwrap_or_else(|| vec![0])
+            // (What is in the slots named, the empty ones passed over; each changed by a modifier, if one follows.)
+            let mut found: Vec<Vec<u8>> = from.iter().filter_map(|s| stacks.get(s)).filter(|stack| crate::drops::count_of(stack) > 0).cloned().collect();
+            if !done(r) {
+                let f = super::loot::modifier(src, r.rest())?;
+                r.at = r.text.len();
+                let case = super::loot::Case::of(src);
+                found = found.iter().map(|stack| super::loot::change(stack, &f, &case)).collect();
+            }
+            if found.is_empty() && how != "override" {
+                return Err("! The source does not have the specified slots".to_owned());
+            }
+            found
         }
         other => return Err(format!("! {other}? Use with or from")),
+    };
+    // What each slot is to hold, by the way asked for; a slot with nothing said of it is left alone.
+    let wanted = |n: usize| -> Option<Vec<u8>> {
+        match how {
+            "fill" => given.get(n % given.len().max(1)).cloned(),
+            "override" => Some(given.get(n).cloned().unwrap_or_else(|| vec![0])),
+            _ => given.get(n).cloned(),
+        }
     };
     match to {
         To::Block(at) => {
             block_stacks(src, at)?;
-            let done = slots.iter().filter(|s| put_block_stack(src, at, **s, &stack)).count();
-            if done == 0 { Err(format!("! The block there has no slot {name}")) } else { Ok((done as i32, format!("Replaced a slot at {}, {}, {}", at.0, at.1, at.2))) }
+            let done = slots.iter().enumerate().filter(|(n, s)| wanted(*n).is_some_and(|stack| put_block_stack(src, at, **s, &stack))).count();
+            if done == 0 { Err(format!("! The block there has no slot {name}")) } else { Ok((done as i32, format!("Replaced {done} slot(s) at {}, {}, {}", at.0, at.1, at.2))) }
         }
         To::Beings(who) => {
-            let done: Vec<Being> = who.into_iter().filter(|b| slots.iter().filter(|s| put_stack(src, b, **s, &stack)).count() > 0).collect();
-            if done.is_empty() { Err(format!("! None of them has a slot {name}")) } else { Ok(count(&done, format!("Replaced a slot on {}", whom(&done)))) }
+            let mut most = 0;
+            let done: Vec<Being> = who
+                .into_iter()
+                .filter(|b| {
+                    let put = slots.iter().enumerate().filter(|(n, s)| wanted(*n).is_some_and(|stack| put_stack(src, b, **s, &stack))).count();
+                    most = most.max(put);
+                    put > 0
+                })
+                .collect();
+            if done.is_empty() { Err(format!("! None of them has a slot {name}")) } else { Ok(count(&done, format!("Replaced {most} slot(s) on {}", whom(&done)))) }
         }
     }
 }

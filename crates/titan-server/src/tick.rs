@@ -153,6 +153,7 @@ async fn run(shared: Arc<Shared>) {
         }
         let took = started.elapsed();
         shared.stats.record(started, took);
+        crate::stats::tell_tick(&shared.players, took, shared.timing.tick_interval);
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
             shared.stats.over_budget(slowest, part);
@@ -161,7 +162,7 @@ async fn run(shared: Arc<Shared>) {
                 let (within, within_took) = shared.mobs.slowest_part();
                 let turn = shared.mobs.slowest_turn();
                 // (Short, so the whole of it fits a narrow window.)
-                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}, read back {} in {:.0?}; waited {:.0?} (longest {:.0?} for {}); paths {:.0?}", turn.whose, turn.at, turn.took, turn.chunks_made, turn.read_back.0, turn.read_back.1, turn.waited, turn.longest_wait.0, if turn.longest_wait.1.is_empty() { "nothing" } else { turn.longest_wait.1 }, turn.searching);
+                warn!("slow tick {took:.0?}: creatures, {within} {within_took:.0?}; slowest {} at {:?} {:.0?}; chunks made {}, read back {} in {:.0?}; waited {:.0?} (longest {:.0?} for {}); paths {:.0?}; on the processor {:.0?}", turn.whose, turn.at, turn.took, turn.chunks_made, turn.read_back.0, turn.read_back.1, turn.waited, turn.longest_wait.0, if turn.longest_wait.1.is_empty() { "nothing" } else { turn.longest_wait.1 }, turn.searching, turn.on_processor);
             } else {
                 warn!(?took, slowest, ?part, "tick took longer than its budget");
             }

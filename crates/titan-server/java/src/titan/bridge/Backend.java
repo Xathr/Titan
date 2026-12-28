@@ -27,9 +27,15 @@ public interface Backend {
     double[] state(String player);
 
     /** The block at a place of the overworld, as "minecraft:oak_log"; null where there is none to tell of. */
-    String block(int x, int y, int z);
+    String block(int dim, int x, int y, int z);
 
-    void setBlock(int x, int y, int z, String block);
+    void setBlock(int dim, int x, int y, int z, String block);
+
+    /** Sends a player to a spot in a dimension (0 the overworld, 1 the nether, 2 the end). */
+    void travel(String player, int dim, double x, double y, double z);
+
+    /** Lets a player fly, or not; and has them flying, or not. */
+    void flight(String player, boolean may, boolean flying);
 
     void setGameMode(String player, int mode);
 
@@ -55,10 +61,38 @@ public interface Backend {
     String defaultState(String block);
 
     /** {@link #block} with the block's properties: "minecraft:oak_log[axis=x]". */
-    String blockState(int x, int y, int z);
+    String blockState(int dim, int x, int y, int z);
 
     /** Shows a player text whole, as the JSON the game's text is written in (colours, hover, clicks, heads). */
     void tellRich(String player, String json);
+
+    /** The creatures within reach of a spot, each as "id kind x y z". */
+    String[] entities(double x, double y, double z, double reach);
+
+    /** Makes a creature of a kind at a spot: its number, or -1 if there is no such kind. */
+    int spawnEntity(String kind, double x, double y, double z);
+
+    void removeEntity(int id);
+
+    // A scoreboard a plugin keeps, told to one player at a time (text carries section-sign colour codes).
+
+    /** An objective made (0), taken away (1) or changed (2). */
+    void objective(String player, String name, int method, String title, boolean hearts, int format, String words);
+
+    /** Where an objective shows: the player list (0), the sidebar (1), under names (2); "" clears the place. */
+    void display(String player, int slot, String objective);
+
+    /** A score: `shown` is "\u0001" and then the line's own words if it has any, else ""; `format` is how its number shows (-1 as it is, 0 not at all, 2 as `words`). */
+    void score(String player, String entry, String objective, int value, String shown, int format, String words);
+
+    /** A score taken away from an objective. */
+    void resetScore(String player, String entry, String objective);
+
+    /** A team made (0), taken away (1), changed (2), or gaining (3) or losing (4) members: its settings and its members a line each. */
+    void team(String player, String name, int method, String settings, String members);
+
+    /** A bar across the top of the screen: shown (0), taken away (1), or its fullness (2), title (3), look (4) or flags (5) changed. */
+    void bossBar(String player, String id, int action, String title, float progress, int color, int notches, int flags);
 
     /** Words for a player's game to offer as they type in chat, one a line: 0 adds them, 1 takes them away, 2 puts them in place of all. */
     void chatCompletions(String player, int action, String words);

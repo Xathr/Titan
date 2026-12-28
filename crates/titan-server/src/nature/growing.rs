@@ -346,7 +346,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             }
         }
         "open_eyeblossom" | "closed_eyeblossom" | "potted_open_eyeblossom" | "potted_closed_eyeblossom" => {
-            let night = (12_600..23_401).contains(&shared.day_time().rem_euclid(24_000));
+            let night = crate::environment::flag(shared, "gameplay/eyeblossom_open", false);
             // It opens at night, in the overworld (elsewhere it stays as it is).
             if shared.dim == 0 && night != name.contains("open_") {
                 let to = if night { name.replace("closed_", "open_") } else { name.replace("open_", "closed_") };
@@ -563,8 +563,9 @@ fn grow_chorus(here: &Here<'_>, pos: Pos, state: u16) {
 /// Turtle eggs crack, mostly late at night, and at the third time hatch.
 fn hatch(here: &Here<'_>, pos: Pos, state: u16) {
     let shared = here.shared;
-    let time = shared.day_time().rem_euclid(24_000);
-    if !(shared.dim == 0 && (21_062..21_905).contains(&time)) && chance(500) != 0 {
+    // (Almost surely in the small hours, one time in five hundred otherwise: the game's `day` timeline.)
+    let likely = if shared.dim == 0 { crate::environment::number(shared, "gameplay/turtle_egg_hatch_chance", 0.0) } else { 0.002 };
+    if f64::from(chance(1_000_000)) / 1_000_000.0 >= likely {
         return;
     }
     let cracks = here.number(state, "hatch");

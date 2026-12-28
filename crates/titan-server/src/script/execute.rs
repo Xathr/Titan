@@ -458,7 +458,19 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
             let fits = item_test(src, r)?;
             Ok(slots.iter().filter_map(|s| stacks.get(s)).filter(|s| fits(s)).map(|s| crate::drops::count_of(s) as i32).sum())
         }
+        // `if slots <block <pos>|entity <who>> <slots>`: how many slots there are of those named
+        // (`ExecuteCommand.countSlots`), whether or not anything is in them.
+        "slots" => {
+            let kind = word(r, "block or entity")?;
+            super::deeds::slot_count(src, kind, r)
+        }
         "predicate" => {
+            // A predicate written out there and then, or a data pack's by name.
+            r.space();
+            if r.peek() == Some('{') || r.peek() == Some('[') {
+                let test = super::packs::to_json(&r.tag()?);
+                return yes(super::packs::holds(&test, src));
+            }
             let id = super::full(word(r, "The predicate")?);
             let test = super::packs::predicate(&src.shared, &id).ok_or_else(|| format!("! There is no predicate {id}"))?;
             yes(super::packs::holds(&test, src))
@@ -474,7 +486,7 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
             let seconds = src.shared.script.stopwatch(&id).ok_or_else(|| format!("! There is no stopwatch {id}"))?;
             yes(range.holds(seconds))
         }
-        other => Err(format!("! {other}? Use block, blocks, biome, data, dimension, entity, function, items, loaded, predicate, score or stopwatch")),
+        other => Err(format!("! {other}? Use block, blocks, biome, data, dimension, entity, function, items, loaded, predicate, score, slots or stopwatch")),
     }
 }
 

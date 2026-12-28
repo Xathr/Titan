@@ -184,6 +184,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         acknowledge(shared, slot, action.sequence);
         return;
     }
+    // Redstone ore glows at the first blow, not only once it is broken or stepped on (`RedStoneOreBlock.attack`).
+    if action.action == BlockAction::StartDestroy && mode != 3 && slot.reaches(pos) {
+        crate::redstone::lit_ore(shared, pos);
+    }
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
@@ -1310,6 +1314,20 @@ fn set_by_hand(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
     }
     if slot.reaches(click.pos) {
         flip(shared, click.pos, state);
+        // What it sounds like. A lever's click and a button's are for everyone to hear; a door's
+        // the player's own game makes for them, so only the others are told (as the game's server does).
+        let on = def.get(state, "powered") != Some("true");
+        if def.name == "lever" {
+            crate::redstone::sound(shared, "block.lever.click", click.pos, 0.3, if on { 0.6 } else { 0.5 });
+        } else if def.name.ends_with("_button") {
+            if on {
+                let wood = !(def.name.contains("stone") || def.name.contains("blackstone"));
+                crate::redstone::sound(shared, if wood { "block.wooden_button.click_on" } else { "block.stone_button.click_on" }, click.pos, 0.3, 0.6);
+            }
+        } else if let Some(sound) = crate::sounds::id(&crate::redstone::door_sound_name(&def.name, def.get(state, "open") != Some("true"))) {
+            let pos = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
+            shared.players.broadcast_except(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos, volume: 1.0, pitch: 1.0 }), slot.entity_id());
+        }
     }
     true
 }

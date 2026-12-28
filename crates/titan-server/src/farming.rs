@@ -256,7 +256,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             if charges > 0 && shared.like() != 1 {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
-                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
                 return Some(true);
             }
             // In the nether it is where they come back to.
@@ -455,15 +455,14 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         if let Some(tilled) = tilled {
             if shared.edit_block(click.pos, tilled).is_ok() {
                 // Tilling rooted dirt leaves its hanging roots behind on the ground.
-                if name == "rooted_dirt"
-                    && let Some(roots) = crate::drops::item_named("hanging_roots")
-                {
-                    shared.drops.spawn(
-                        &shared.players,
-                        shared.next_entity_id(),
-                        (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.0, f64::from(click.pos.2) + 0.5),
-                        crate::drops::stack_of(roots, 1),
-                    );
+                // (By the game's table for it, `till/rooted_dirt`; a data pack may say otherwise.)
+                if name == "rooted_dirt" {
+                    let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.0, f64::from(click.pos.2) + 0.5);
+                    let left = crate::script::loot::named("till/rooted_dirt", &crate::script::loot::Case::at(shared, at))
+                        .unwrap_or_else(|| crate::drops::item_named("hanging_roots").map(|roots| crate::drops::stack_of(roots, 1)).into_iter().collect());
+                    for stack in left {
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+                    }
                 }
                 play(shared, "item.hoe.till", click.pos);
                 if slot.spends() {
@@ -558,7 +557,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
             let _ = shared.edit_block(part, 0);
         }
         let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5);
-        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
         return;
     }
     slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);

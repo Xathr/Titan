@@ -810,6 +810,13 @@ pub struct Fallen {
     pub by: Option<i32>,
 }
 
+/// What a table gives that asks about a creature (its `this`): shearing it, or a charged
+/// creeper's blast that killed it. `None` where the table is not to be had or gives nothing.
+pub fn about(shared: &Shared, name: &str, f: &Fallen) -> Option<Vec<Vec<u8>>> {
+    let case = Case { me: Some(super::select::creature(f.seen.clone(), shared.dim)), was: Some(f.nbt.clone()), cause: Some(f.cause), ..Case::at(shared, f.seen.pos) };
+    named(name, &case).filter(|given| !given.is_empty())
+}
+
 /// What a dead creature drops. (Nothing may be held of the creatures.)
 pub fn creature(shared: &Shared, f: &Fallen) -> Vec<Vec<u8>> {
     let src = shared.arc().map(|s| Source::server(&s, "Server"));

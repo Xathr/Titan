@@ -43,7 +43,8 @@ pub struct Packs {
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 17] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
+// (The last five are lists only the server goes by, or only the game's own screens: kept, so a pack's are not lost.)
+const TAGS: [&str; 22] = ["point_of_interest_type", "block_sound_set", "worldgen/feature", "worldgen/world_preset", "worldgen/flat_level_generator_preset", "function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
 
 /// Stands first in a tag that takes the place of the game's (`replace`).
 const INSTEAD: &str = "!";
@@ -215,7 +216,8 @@ impl Packs {
     /// Reads the packs in a world's folder.
     pub fn load(world: &Path) -> Self {
         let (mut this, recipes) = Self::read(world);
-        this.others = Vec::new();
+        // (What is read once at the start is let go of; the timelines are gone by while the server runs.)
+        this.others.retain(|(kind, ..)| kind == "timeline");
         crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
         this
     }
@@ -253,27 +255,28 @@ impl Packs {
         (this, recipes)
     }
 
-    /// The markers the packs' timelines put on `/time set` suggestions:
-    /// `(name, ticks)`, for those with `show_in_commands`.
-    pub fn time_markers(&self) -> Vec<(String, i64)> {
+    /// The packs' timelines: each one's name, the clock it goes by, how long before it comes
+    /// round again (if it does), and the markers on it that commands may name, with their ticks.
+    #[allow(clippy::type_complexity)]
+    pub fn timelines(&self) -> Vec<(String, String, Option<i64>, Vec<(String, i64)>)> {
         let mut out = Vec::new();
         for (kind, id, json) in &self.others {
             if kind != "timeline" {
                 continue;
             }
-            let Some(markers) = json["time_markers"].as_object() else { continue };
-            for (name, marker) in markers {
+            let mut marked = Vec::new();
+            for (name, marker) in json["time_markers"].as_object().into_iter().flatten() {
                 let (ticks, shown) = match marker {
-                    Value::Number(n) => (n.as_i64(), true),
+                    Value::Number(n) => (n.as_i64(), false),
                     Value::Object(_) => (marker["ticks"].as_i64(), marker["show_in_commands"].as_bool().unwrap_or(false)),
                     _ => (None, false),
                 };
                 if let Some(ticks) = ticks.filter(|_| shown) {
-                    out.push((format!("{id}:{name}"), ticks));
+                    marked.push((if name.contains(':') { name.clone() } else { format!("minecraft:{name}") }, ticks));
                 }
             }
+            out.push((id.clone(), json["clock"].as_str().unwrap_or("minecraft:overworld").to_owned(), json["period_ticks"].as_i64(), marked));
         }
-        out.sort();
         out
     }
 
@@ -518,16 +521,38 @@ pub fn item_tag(shared: &Shared, name: &str) -> Option<Vec<i32>> {
 pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let script = &src.shared.script;
     let packs = script.packs();
-    let what = word(r, "list, enable or disable")?;
+    let what = word(r, "list, enable, disable or create")?;
     if what == "list" {
         let on: Vec<&str> = packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str()).collect();
         let off: Vec<&str> = packs.list.iter().filter(|p| !p.1).map(|p| p.0.as_str()).collect();
         return Ok((on.len() as i32, if packs.list.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
     }
+    // `/datapack create <name> <description>`: a new, empty pack in the world's folder, in use at once.
+    if what == "create" {
+        r.space();
+        let name = r.quoted()?.map_or_else(|| word(r, "The pack's name").map(str::to_owned), Ok)?;
+        let description = crate::admin::text_of(r.rest());
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.')) {
+            return Err(format!("! Invalid characters in new pack name '{name}'"));
+        }
+        let Some(dir) = script.world() else { return Err("! This world is not saved, so it has no data packs".to_owned()) };
+        let pack = dir.join("datapacks").join(&name);
+        if pack.exists() || packs.list.iter().any(|p| p.0 == name) {
+            return Err(format!("! Pack with name '{name}' already exists"));
+        }
+        let meta = serde_json::json!({ "pack": { "description": description, "min_format": FORMAT, "max_format": FORMAT } });
+        let made = std::fs::create_dir_all(pack.join("data")).and_then(|()| std::fs::write(pack.join("pack.mcmeta"), serde_json::to_string_pretty(&meta).unwrap_or_default()));
+        if let Err(err) = made {
+            tracing::warn!(%err, "could not create the data pack {name}");
+            return Err(format!("! Can't create pack with name '{name}'. Check logs"));
+        }
+        super::function::reload(&src.shared);
+        return Ok((1, format!("Created new empty pack with name '{name}'")));
+    }
     let on = match what {
         "enable" => true,
         "disable" => false,
-        other => return Err(format!("! {other}? Use list, enable or disable")),
+        other => return Err(format!("! {other}? Use list, enable, disable or create")),
     };
     r.space();
     let name = r.quoted()?.unwrap_or_else(|| r.rest().trim().to_owned());

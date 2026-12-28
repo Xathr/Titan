@@ -1423,6 +1423,11 @@ impl World {
         for (region, changed) in regions {
             // Where the region's file is there already, only the chunks that changed are
             // written into it; a chunk edited back to how it started is taken out.
+            // (What the game has kept of these chunks' points of interest is out of date now.)
+            let all: Vec<(i32, i32)> = changed.iter().copied().collect();
+            if let Err(err) = storage.forget_poi(region, &all) {
+                tracing::warn!(%err, "could not clear the points of interest of changed chunks");
+            }
             let mut partial = Vec::with_capacity(changed.len());
             for &key in &changed {
                 // Making the land again only to see whether it is back as it was costs far more

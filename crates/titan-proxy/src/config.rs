@@ -62,6 +62,14 @@ pub struct Config {
     pub worker_threads: usize,
     pub connect_timeout_seconds: u64,
     pub debug: bool,
+    /// Whether Velocity plugins (`.jar` files in `plugins`) are run, which starts Java inside the proxy.
+    pub java_plugins: bool,
+    /// Where the Java to run is installed; "" finds it.
+    pub java_home: String,
+    /// The most memory Java may take for the plugins, in megabytes.
+    pub java_memory_mb: u32,
+    /// Further options for Java, as on its command line.
+    pub java_options: String,
     /// Servers a player is sent to when joining, first one that takes them.
     #[serde(rename = "try")]
     pub try_order: Vec<String>,
@@ -119,6 +127,10 @@ impl Default for Config {
             worker_threads: 0,
             connect_timeout_seconds: 5,
             debug: false,
+            java_plugins: false,
+            java_home: String::new(),
+            java_memory_mb: 256,
+            java_options: String::new(),
             try_order: vec!["lobby".to_owned()],
             servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
             forced_hosts: BTreeMap::new(),
@@ -328,6 +340,19 @@ log_to_file = true
 # Nothing about the proxy is sent.
 update_check = true
 debug = false
+
+# true = run Velocity plugins: .jar files in the plugins folder, beside the
+# proxy's own (.wasm). This starts Java inside the proxy, so Java 25 or newer
+# has to be installed; the Velocity API (about 8 MB) is fetched into a
+# libraries folder the first time. What works is in docs/PLUGINS.md.
+java_plugins = false
+# Where that Java is installed (the folder that holds its bin folder); "" = find
+# it. On Windows write it with forward slashes: "C:/Program Files/Java/jdk-25".
+java_home = ""
+# The most memory Java may take for the plugins, in megabytes.
+java_memory_mb = 256
+# More options for Java, with spaces between, as on its command line.
+java_options = ""
 
 # Where a player goes on joining: the first server in the list that lets them in.
 # A name here (and in /server, /send and [forced_hosts]) can also be a group from [groups].

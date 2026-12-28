@@ -9,6 +9,9 @@ use std::sync::Mutex;
 use titan_protocol::packets::play::{BossChange, BossEvent};
 use uuid::Uuid;
 
+/// Where the game keeps its boss bars in a world folder.
+const GAME_FILE: &str = "data/minecraft/custom_boss_events.dat";
+
 pub const COLORS: [&str; 7] = ["pink", "blue", "red", "green", "yellow", "purple", "white"];
 pub const STYLES: [&str; 5] = ["progress", "notched_6", "notched_10", "notched_12", "notched_20"];
 
@@ -58,6 +61,17 @@ impl BossBars {
                 bars.insert(id.to_owned(), bar);
             }
         }
+        // A world from the game's own server has its bars in the game's file only: taken from there.
+        if let Some(file) = file.as_ref().filter(|f| !f.exists()) {
+            if let Some(crate::nbt::Tag::Compound(kept)) = file.parent().and_then(|world| crate::nbt::read_data(&world.join(GAME_FILE))) {
+                for (id, b) in kept.iter() {
+                    let number = |key: &str, otherwise: i32| b.get(key).and_then(crate::nbt::Tag::as_number).map_or(otherwise, |n| n as i32);
+                    let place = |key: &str, list: &[&str], otherwise: i32| b.get(key).and_then(crate::nbt::Tag::as_str).and_then(|w| list.iter().position(|n| *n == w)).map_or(otherwise, |i| i as i32);
+                    let name = b.get("Name").map_or_else(|| id.clone(), crate::textdata::from_tag);
+                    bars.insert(id.trim_start_matches("minecraft:").to_owned(), Bar { uuid: Uuid::new_v4(), name, color: place("Color", &COLORS, 6), style: place("Overlay", &STYLES, 0), value: number("Value", 0), max: number("Max", 100), visible: number("Visible", 0) != 0, players: Vec::new() });
+                }
+            }
+        }
         Self { bars: Mutex::new(bars), file: Mutex::new(file) }
     }
 
@@ -65,6 +79,19 @@ impl BossBars {
         if let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let text: String = bars.iter().map(|(id, b)| format!("{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.uuid, b.color, b.style, b.value, b.max, u8::from(b.visible), b.players.join(","), b.name.replace(['\t', '\n'], " "))).collect();
             let _ = std::fs::write(file, text);
+            // And as the game keeps them (`data/minecraft/custom_boss_events.dat`), for a world
+            // taken to the game's own server: each bar by its name there, with how it looks and
+            // how full it is. (Who sees each is by name here and by id there, so that is left
+            // for `/bossbar set <id> players` to say again.)
+            use crate::nbt::{Tag, compound};
+            let events = bars.iter().map(|(id, b)| {
+                let id = if id.contains(':') { id.clone() } else { format!("minecraft:{id}") };
+                let word = |list: &[&str], i: i32| Tag::String(list.get(i.max(0) as usize).copied().unwrap_or(list[0]).to_owned());
+                (id, compound([("Name", crate::textdata::to_tag(&b.name)), ("Visible", Tag::Byte(i8::from(b.visible))), ("Value", Tag::Int(b.value)), ("Max", Tag::Int(b.max)), ("Color", word(&COLORS, b.color)), ("Overlay", word(&STYLES, b.style)), ("DarkenScreen", Tag::Byte(0)), ("PlayBossMusic", Tag::Byte(0)), ("CreateWorldFog", Tag::Byte(0)), ("Players", Tag::List(Vec::new()))]))
+            });
+            if let Some(dat) = file.parent().map(|world| world.join(GAME_FILE)) {
+                let _ = crate::nbt::save_data(&dat, Tag::Compound(events.collect()));
+            }
         }
     }
 
@@ -130,5 +157,35 @@ impl BossBars {
     /// The bars a player arriving sees.
     pub fn join_packets(&self, player: &str) -> Vec<BossEvent> {
         self.bars.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|b| b.shown_to(player)).map(Bar::add_packet).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_are_also_kept_as_the_game_keeps_them() {
+        let dir = std::env::temp_dir().join(format!("titan-bars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bars = BossBars::load(Some(dir.clone()));
+        bars.with(|all| {
+            all.insert("raid".to_owned(), Bar { uuid: Uuid::new_v4(), name: "§cThe Raid".to_owned(), color: 2, style: 3, value: 40, max: 80, visible: true, players: vec!["amy".to_owned()] });
+        });
+        let data = crate::nbt::read_data(&dir.join(GAME_FILE)).unwrap();
+        let raid = data.get("minecraft:raid").unwrap();
+        let word = |key: &str| raid.get(key).and_then(crate::nbt::Tag::as_str);
+        assert_eq!((word("Color"), word("Overlay")), (Some("red"), Some("notched_12")));
+        assert_eq!((raid.get("Value").and_then(crate::nbt::Tag::as_int), raid.get("Max").and_then(crate::nbt::Tag::as_int)), (Some(40), Some(80)));
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(dir.join(GAME_FILE), std::path::Path::new(&to).join("custom_boss_events.dat"));
+        }
+        // Titan's own file is what it reads; a world with only the game's has its bars from that.
+        assert_eq!(BossBars::load(Some(dir.clone())).get("raid").unwrap().players, ["amy"]);
+        std::fs::remove_file(dir.join("bossbars.txt")).unwrap();
+        let from_game = BossBars::load(Some(dir.clone())).get("raid").unwrap();
+        assert_eq!((from_game.name.as_str(), from_game.color, from_game.style, from_game.value, from_game.max, from_game.visible), ("§cThe Raid", 2, 3, 40, 80, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -199,6 +199,26 @@ pub struct Redstone {
     toggles: Mutex<HashMap<Pos, Vec<i64>>>,
     /// Torches that burned out: when they may light again.
     burned: Mutex<HashMap<Pos, i64>>,
+    /// Blocks a piston is moving, by where each is going.
+    moving: Mutex<HashMap<Pos, Piece>>,
+}
+
+/// A block on its way, a piston having moved it (the game's `PistonMovingBlockEntity`): the
+/// place holds `moving_piston` until it arrives, three ticks on.
+#[derive(Debug, Clone)]
+struct Piece {
+    /// What it becomes on arriving.
+    state: u16,
+    /// What it becomes if it is cut short (a piston's head still coming out goes to nothing).
+    cut_short: u16,
+    /// The way the piston that moved it faces, and whether that piston was pushing.
+    facing: Dir,
+    extending: bool,
+    /// The tick it set off, and the one it arrives.
+    since: i64,
+    due: i64,
+    /// Places the move touched, told to the players afresh once it is over.
+    touched: Vec<Pos>,
 }
 
 impl Redstone {
@@ -524,6 +544,7 @@ pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
 
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
+    arrivals(shared, ticks);
     let view = View::new(shared);
     // Changes no power can come of: only what watches or listens near them notices.
     let quiet = std::mem::take(&mut *shared.redstone.quiet.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1138,6 +1159,7 @@ fn immovable(v: &View<'_>, p: Pos, state: u16) -> bool {
         name,
         "obsidian" | "crying_obsidian" | "bedrock" | "end_portal_frame" | "end_portal" | "end_gateway" | "barrier" | "respawn_anchor" | "reinforced_deepslate" | "enchanting_table" | "ender_chest" | "spawner" | "trial_spawner" | "vault" | "beacon" | "conduit" | "lodestone" | "jukebox" | "piston_head" | "moving_piston" | "structure_block" | "jigsaw" | "command_block" | "chain_command_block" | "repeating_command_block" | "light"
     ) || (matches!(v.role(p), Role::Piston) && v.is(p, "extended", "true"))
+        || matches!(name, "moving_piston" | "piston_head")
         || v.shared.world.entities().chest(p).is_some()
         || v.shared.world.entities().furnace(p).is_some()
         || v.shared.world.entities().get(p).is_some()
@@ -1228,17 +1250,57 @@ fn resolve(v: &View<'_>, start: Pos, dir: Dir, piston: Pos) -> Option<Moves> {
     Some((moving, broken))
 }
 
-/// Moves what `resolve` worked out one step `dir`.
-fn shift(v: &View<'_>, (moving, broken): Moves, dir: Dir) {
+/// How long a moved block is on its way: two ticks moving, and it is put down on the third.
+const MOVE_TICKS: i64 = 3;
+
+/// Tells the players' games a piston moved (`level.blockEvent`): each works the move out for
+/// itself from that and draws the blocks sliding, as the game's own server has them do.
+fn piston_event(shared: &Shared, p: Pos, action: u8, face: Dir) {
+    let Some(block) = shared.world.block_at(p.0, p.1, p.2).and_then(crate::statistics::block_id) else { return };
+    let param = ALL.iter().position(|d| *d == face).unwrap_or(0) as u8;
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::BlockEvent { pos: p, action, param, block }), p.0, p.2);
+}
+
+/// Sets what `resolve` worked out moving one step `dir`, for a piston facing `facing`: each
+/// block leaves its place and is a moving block where it is going, until it arrives. `also` is
+/// one more moving block that comes from nowhere (the piston's head, or the piston itself
+/// drawing its head in): where, what it becomes, and what if it is cut short.
+fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also: Option<(Pos, u16, u16)>, piston: Pos) {
+    let shared = v.shared;
+    let blocks = shared.world.blocks();
     for (spot, state) in broken {
-        crate::building::break_by_world(v.shared, spot, state);
+        crate::building::break_by_world(shared, spot, state);
     }
-    let mut edits: Vec<(Pos, u16)> = moving.iter().map(|&(pos, _)| (pos, 0)).collect();
-    edits.extend(moving.iter().map(|&(pos, state)| (add(pos, dir), state)));
-    v.shared.edit_many(&edits);
+    let extending = dir == facing;
+    let now = shared.world_ticks();
+    let on_its_way = |sticky: bool| blocks.parse_state(&format!("moving_piston[facing={},type={}]", side_name(facing), if sticky { "sticky" } else { "normal" })).unwrap_or(0);
+    let going: Vec<Pos> = moving.iter().map(|&(pos, _)| add(pos, dir)).chain(also.map(|a| a.0)).collect();
+    let mut touched: Vec<Pos> = moving.iter().map(|&(pos, _)| pos).chain(going.iter().copied()).chain([piston, add(piston, facing)]).collect();
+    touched.sort_unstable();
+    touched.dedup();
+    // Left behind: nothing, where no other block is coming in.
+    let mut edits: Vec<(Pos, u16)> = moving.iter().filter(|(pos, _)| !going.contains(pos)).map(|&(pos, _)| (pos, 0)).collect();
+    edits.extend(moving.iter().map(|&(pos, _)| (add(pos, dir), on_its_way(false))));
+    {
+        let mut pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
+        for &(pos, state) in &moving {
+            pieces.insert(add(pos, dir), Piece { state, cut_short: state, facing, extending, since: now, due: now + MOVE_TICKS, touched: Vec::new() });
+        }
+        if let Some((pos, state, cut_short)) = also {
+            let sticky = blocks.property(state, "type") == Some("sticky") || blocks.name_of(state) == "sticky_piston";
+            edits.push((pos, on_its_way(sticky)));
+            pieces.insert(pos, Piece { state, cut_short, facing, extending, since: now, due: now + MOVE_TICKS, touched });
+        } else if let Some(first) = moving.first() {
+            if let Some(piece) = pieces.get_mut(&add(first.0, dir)) {
+                piece.touched = touched;
+            }
+        }
+    }
+    // (Unseen: the games draw the move themselves, and are told how things stand once it is over.)
+    shared.edit_unseen(&edits);
     // Whoever stood where a block has come is carried along before it.
     for &(pos, _) in &moving {
-        carry(v.shared, add(pos, dir), dir);
+        carry(shared, add(pos, dir), dir);
     }
 }
 
@@ -1250,18 +1312,58 @@ fn carry(shared: &Shared, cell: Pos, dir: Dir) {
     shared.drops.pushed_out(cell, dir);
 }
 
+/// A moved block arrives (or, `early`, is cut short where it is going): it is itself again.
+/// False if nothing was on its way there.
+fn arrive(shared: &Shared, at: Pos, early: bool) -> bool {
+    let Some(piece) = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner()).remove(&at) else { return false };
+    let blocks = shared.world.blocks();
+    if shared.world.block_at(at.0, at.1, at.2).is_some_and(|s| blocks.name_of(s) == "moving_piston") {
+        let state = if early { piece.cut_short } else { piece.state };
+        // (It does not bring water with it.)
+        let state = if blocks.property(state, "waterlogged") == Some("true") { blocks.changed(state, &[("waterlogged", "false")]) } else { state };
+        let _ = shared.edit_block(at, state);
+    }
+    // The games worked the move out for themselves: each place is told as it now stands, in
+    // case one came to something else.
+    let now: Vec<(Pos, u16)> = piece.touched.iter().filter_map(|&p| Some((p, shared.world.block_at(p.0, p.1, p.2)?))).collect();
+    shared.announce(&now);
+    true
+}
+
+/// Puts down the moved blocks whose time has come.
+fn arrivals(shared: &Shared, ticks: i64) {
+    let due: Vec<Pos> = {
+        let pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
+        if pieces.is_empty() {
+            return;
+        }
+        let mut due: Vec<Pos> = pieces.iter().filter(|(_, piece)| piece.due <= ticks).map(|(pos, _)| *pos).collect();
+        due.sort_unstable();
+        due
+    };
+    for at in due {
+        arrive(shared, at, false);
+    }
+}
+
+/// Puts down every block a piston is still moving, at once: before the world is saved, so no
+/// block is written as on its way to somewhere.
+pub fn settle_moves(shared: &Shared) {
+    arrivals(shared, i64::MAX);
+}
+
 /// Pushes the blocks in front of a piston one step and puts out its head.
 fn extend(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
     let blocks = shared.world.blocks();
     let Some(moves) = resolve(v, add(p, face), face, p) else { return };
-    shift(v, moves, face);
+    piston_event(shared, p, 0, face);
     let sticky = v.state(p).is_some_and(|s| blocks.name_of(s) == "sticky_piston");
     let head = blocks.parse_state(&format!("piston_head[facing={},short=false,type={}]", side_name(face), if sticky { "sticky" } else { "normal" })).unwrap_or(0);
+    start_move(v, moves, face, face, Some((add(p, face), head, 0)), p);
     let state = v.state(p).unwrap_or(0);
     let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "true")]));
-    let _ = shared.edit_block(add(p, face), head);
     carry(shared, add(p, face), face);
     push_creatures(shared, add(p, face), face);
     sound(shared, "block.piston.extend", p, 0.5, 0.7);
@@ -1289,8 +1391,8 @@ fn push_creatures(shared: &Shared, at: Pos, face: Dir) {
     }
 }
 
-/// Pulls a piston's head back in, and with it (if it is sticky) the block in
-/// front and whatever is stuck to it.
+/// Draws a piston's head back in, and with it (if it is sticky) the block in front and
+/// whatever is stuck to it (`PistonBaseBlock.triggerEvent`, events 1 and 2).
 fn retract(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
@@ -1298,18 +1400,38 @@ fn retract(v: &View<'_>, p: Pos) {
     let head = add(p, face);
     let state = v.state(p).unwrap_or(0);
     let sticky = blocks.name_of(state) == "sticky_piston";
-    let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "false")]));
-    if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
-        let _ = shared.edit_block(head, 0);
-    }
+    let now = shared.world_ticks();
+    // A block the piston has only just sent on its way is let go of where it is going, and
+    // not drawn back: how a sticky piston given a short pulse leaves its block behind.
+    let two = add(head, face);
+    let sent = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner()).get(&two).filter(|piece| piece.facing == face && piece.extending).map(|piece| piece.since);
+    piston_event(shared, p, if sent.is_some_and(|since| now - since <= 1) { 2 } else { 1 }, face);
+    // Its head, if still coming out, is gone.
+    arrive(shared, head, true);
+    let at_rest = blocks.changed(state, &[("extended", "false")]);
+    let mut drawn = false;
     if sticky {
-        let pulled = add(head, face);
-        let pullable = v.state(pulled).is_some_and(|s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, pulled, s));
-        if pullable {
-            if let Some((moving, _)) = resolve(v, pulled, neg(face), p) {
-                // Pulling breaks nothing: what would be crushed stops it.
-                shift(v, (moving, Vec::new()), neg(face));
+        if sent.is_some() {
+            arrive(shared, two, true);
+        } else {
+            let pullable = v.state(two).is_some_and(|s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, two, s));
+            if pullable {
+                // (The head is out of the way first, as the game takes it away before it looks.)
+                if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
+                    shared.edit_unseen(&[(head, 0)]);
+                }
+                if let Some((moving, _)) = resolve(v, two, neg(face), p) {
+                    // Pulling breaks nothing: what would be crushed stops it.
+                    start_move(v, (moving, Vec::new()), neg(face), face, Some((p, at_rest, at_rest)), p);
+                    drawn = true;
+                }
             }
+        }
+    }
+    if !drawn {
+        start_move(v, (Vec::new(), Vec::new()), neg(face), face, Some((p, at_rest, at_rest)), p);
+        if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
+            shared.edit_unseen(&[(head, 0)]);
         }
     }
     sound(shared, "block.piston.contract", p, 0.5, 0.65);
@@ -1363,6 +1485,11 @@ pub fn play_note(shared: &Shared, p: Pos) {
 fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     let Some(state) = v.state(p) else { return };
     let name = v.shared.world.blocks().name_of(state);
+    sound(v.shared, &door_sound_name(name, open), p, 1.0, 1.0);
+}
+
+/// The sound a door, trapdoor or gate makes opening or shutting.
+pub fn door_sound_name(name: &str, open: bool) -> String {
     let kind = if name.ends_with("_fence_gate") {
         "fence_gate"
     } else if name.starts_with("iron_") && name.ends_with("_trapdoor") {
@@ -1374,7 +1501,7 @@ fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     } else {
         "wooden_door"
     };
-    sound(v.shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), p, 1.0, 1.0);
+    format!("block.{kind}.{}", if open { "open" } else { "close" })
 }
 
 pub fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
@@ -1828,21 +1955,84 @@ mod tests {
         put(&shared, (1, Y, 0), "oak_planks");
         put(&shared, (2, Y, 0), "stone");
         put(&shared, (0, Y, 1), "redstone_block");
-        run(&shared, 2);
+        run(&shared, 8);
         assert!(name(&shared, (0, Y, 0)).contains("extended=true"));
         assert!(name(&shared, (1, Y, 0)).starts_with("piston_head"), "{}", name(&shared, (1, Y, 0)));
         assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
         assert_eq!(name(&shared, (3, Y, 0)), "stone");
         shared.edit_block((0, Y, 1), 0).unwrap();
-        run(&shared, 2);
+        run(&shared, 8);
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
         assert_eq!(name(&shared, (1, Y, 0)), "oak_planks", "pulled back");
         assert_eq!(name(&shared, (3, Y, 0)), "stone");
         // Obsidian will not move.
         put(&shared, (2, Y, 0), "obsidian");
         put(&shared, (0, Y, 1), "redstone_block");
-        run(&shared, 2);
+        run(&shared, 8);
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+    }
+
+    #[test]
+    fn a_pistons_blocks_are_three_ticks_on_their_way() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "sticky_piston[extended=false,facing=east]");
+        put(&shared, (1, Y, 0), "oak_planks");
+        put(&shared, (0, Y, 1), "redstone_block");
+        // The tick it goes: the piston is out, and its head and the block are on their way.
+        let mut gone = 0;
+        while !name(&shared, (0, Y, 0)).contains("extended=true") {
+            run(&shared, 1);
+            gone += 1;
+            assert!(gone < 6);
+        }
+        assert_eq!(name(&shared, (1, Y, 0)), "moving_piston[facing=east,type=sticky]");
+        assert_eq!(name(&shared, (2, Y, 0)), "moving_piston[facing=east,type=normal]");
+        run(&shared, 2);
+        assert_eq!(name(&shared, (2, Y, 0)), "moving_piston[facing=east,type=normal]", "still on its way after two ticks");
+        run(&shared, 1);
+        assert!(name(&shared, (1, Y, 0)).starts_with("piston_head"));
+        assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
+        // Drawn back: the piston itself is a moving block while its head comes in, and the block with it.
+        shared.edit_block((0, Y, 1), 0).unwrap();
+        let mut gone = 0;
+        while name(&shared, (0, Y, 0)).starts_with("sticky_piston") {
+            run(&shared, 1);
+            gone += 1;
+            assert!(gone < 6);
+        }
+        assert_eq!(name(&shared, (0, Y, 0)), "moving_piston[facing=east,type=sticky]");
+        assert_eq!(name(&shared, (1, Y, 0)), "moving_piston[facing=east,type=normal]");
+        assert_eq!(name(&shared, (2, Y, 0)), "air");
+        run(&shared, 3);
+        assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+        assert_eq!(name(&shared, (1, Y, 0)), "oak_planks");
+        // What is on its way cannot be pushed by another piston, and is put down at once when the world is saved.
+        put(&shared, (0, Y, 1), "redstone_block");
+        while !name(&shared, (0, Y, 0)).contains("extended=true") {
+            run(&shared, 1);
+        }
+        let v = View::new(&shared);
+        assert!(immovable(&v, (2, Y, 0), shared.world.block_at(2, Y, 0).unwrap()));
+        settle_moves(&shared);
+        assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
+        assert!(shared.redstone.moving.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_sticky_piston_given_a_short_pulse_leaves_its_block_behind() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "sticky_piston[extended=false,facing=east]");
+        put(&shared, (1, Y, 0), "oak_planks");
+        put(&shared, (0, Y, 1), "redstone_block");
+        while !name(&shared, (0, Y, 0)).contains("extended=true") {
+            run(&shared, 1);
+        }
+        // The power goes while the block is still on its way.
+        shared.edit_block((0, Y, 1), 0).unwrap();
+        run(&shared, 8);
+        assert!(name(&shared, (0, Y, 0)).contains("extended=false"), "{}", name(&shared, (0, Y, 0)));
+        assert_eq!(name(&shared, (1, Y, 0)), "air", "the head is gone");
+        assert_eq!(name(&shared, (2, Y, 0)), "oak_planks", "let go of where it was going");
     }
 
     #[test]
@@ -1881,12 +2071,12 @@ mod tests {
         put(&shared, (1, U + 1, 0), "stone");
         put(&shared, (1, U, 1), "oak_planks");
         put(&shared, (-1, U, 0), "redstone_block");
-        run(&shared, 3);
+        run(&shared, 8);
         assert_eq!(name(&shared, (2, U, 0)), "slime_block");
         assert_eq!(name(&shared, (2, U + 1, 0)), "stone", "carried on top");
         assert_eq!(name(&shared, (2, U, 1)), "oak_planks", "dragged at the side");
         shared.edit_block((-1, U, 0), 0).unwrap();
-        run(&shared, 3);
+        run(&shared, 8);
         assert_eq!(name(&shared, (1, U, 0)), "slime_block", "pulled back");
         assert_eq!(name(&shared, (1, U + 1, 0)), "stone");
         // Two hooks with string between them, each on a block.

@@ -71,3 +71,13 @@ jobs:
           done < crates/titan-server/data/java_libraries.txt
       - name: Compile the bridge
         run: javac --release 25 -Werror -Xlint:-removal -Xlint:-deprecation -d build -cp "libraries/*" $(find crates/titan-server/java/src -name "*.java")
+      # The proxy's own, for Velocity plugins.
+      - name: Fetch the proxy's libraries
+        run: |
+          mkdir -p proxy-libraries
+          while read -r hash size path; do
+            curl -fsSL -o "proxy-libraries/$(basename "$path")" "https://repo.papermc.io/repository/maven-public/$path"
+            echo "$hash  proxy-libraries/$(basename "$path")" | sha256sum -c -
+          done < crates/titan-proxy/data/java_libraries.txt
+      - name: Compile the proxy's bridge
+        run: javac --release 25 -Werror -Xlint:-removal -Xlint:-deprecation -d proxy-build -cp "proxy-libraries/*" $(find crates/titan-proxy/java/src -name "*.java")

@@ -383,6 +383,8 @@ struct Member {
     fed: (i32, f32),
     /// A window a Java plugin asked for: one of its menus to open (its number, slots and title), or whatever is open to close.
     menu: Option<Option<(i64, usize, String)>>,
+    /// A Java plugin lets this player fly, whatever their game mode.
+    granted_flight: bool,
     /// Their health, as their connection last told them.
     health: f32,
     /// The recipes they know.
@@ -733,6 +735,7 @@ impl Players {
             let members = self.members();
             let Some(member) = members.values().find(|m| m.entity_id == entity_id) else { return };
             let mut a = PlayerAbilities::for_game_mode(member.game_mode);
+            a.may_fly |= member.granted_flight;
             a.flying = a.may_fly && member.flying;
             a.walking_speed *= member.walk_speed;
             // The flying_speed attribute (base 0.4) is scaled by an eighth,
@@ -1388,6 +1391,18 @@ impl Players {
         }
     }
 
+    /// A Java plugin lets a player fly (or takes that back), and has them in the air or not.
+    pub fn grant_flight(&self, uuid: Uuid, may: bool, flying: bool) {
+        let entity = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            m.granted_flight = may;
+            m.flying = flying && (may || matches!(m.game_mode, 1 | 3));
+            m.entity_id
+        };
+        self.send_abilities(entity);
+    }
+
     /// Has a player's connection open one of a Java plugin's menus, or close what is open.
     pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, usize, String)>) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1736,6 +1751,7 @@ impl Players {
                 food: 20,
                 fed: (0, 0.0),
                 menu: None,
+                granted_flight: false,
                 health: 20.0,
                 book,
             },
@@ -1894,6 +1910,11 @@ impl PlayerSlot<'_> {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
         }
+    }
+
+    /// Whether a Java plugin lets them fly and they are flying: their moves are then judged as a creative player's are.
+    pub fn flies_by_leave(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.granted_flight && m.flying)
     }
 
     /// What a Java plugin asked this player's window to do since the last look.

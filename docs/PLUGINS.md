@@ -418,6 +418,18 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
 - Events: a player joining, leaving, speaking (which a plugin may change or stop),
   typing a command (likewise), hitting, breaking or placing a block or using one (which
   a plugin may stop), moving, dying and coming back.
+- The three dimensions as worlds (`world`, `world_nether`, `world_the_end`): which one a
+  player is in, blocks read and set in each, and teleporting between them.
+- Creatures: those about are listed, each as the kind it is; a plugin can make one and
+  take one away. Not yet: their health, what they wear, and moving them.
+- More events: a player being hurt (which a plugin may stop), hitting another player,
+  killing a creature, using what is in hand, dropping it, being teleported by a plugin,
+  changing dimension and finishing an advancement.
+- Flying by a plugin's leave, potion effects given and taken, hunger and fire.
+- Scoreboards of a plugin's own, shown to the players it chooses (sidebar, player list,
+  under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
+  A line may have words of its own, and its number hidden or replaced. Not yet: scores
+  the server counts itself (health, kills) on a plugin's board.
 - Menus: inventories a plugin makes and opens for a player, with named items, clicks the
   plugin may stop, and opening and closing told of. Not yet: anvils, workbenches and the
   other special windows, what the cursor holds, and enchantments on a plugin's items
@@ -437,14 +449,25 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
 
 ### What does not, yet
 
-A good deal: block states and their properties, the nether and the end as worlds, chests
-and other inventories, entities other than players, scoreboards and boss bars, offline
-players, most of the rarer events, permissions set by a permissions plugin, and anything
-that reaches into the game's own code (often called NMS), which Titan does not have at
-all. A plugin that asks for one of these is given nothing back, and the log says what it
-asked for, once:
+Anything that reaches into the game's own code (often called NMS), which Titan does not
+have at all: a plugin, or a library it brings, that looks for the server's internal
+classes stops there. Short of that, some of what plugins ask for is still missing: chests
+and furnaces in the world as inventories, the special windows (anvils, workbenches),
+creatures' health and gear, which potion effects somebody has, players who are away, and
+the rarer events. A plugin that asks for one of these is given nothing back, and the log
+says what it asked for, once:
 
     A Java plugin used Player.getInventory, which Titan does not have yet
+
+### How much memory they take
+
+Java itself takes about 35 MB once it is running, before any plugin. Each plugin then adds
+what it keeps: measured here, LuckPerms about 45 MB and WorldEdit about 25 MB, much the same
+as they take on Paper. Titan without Java plugins runs in about 80 MB with a player on.
+
+LuckPerms keeps its messages in every language it has fetched, 35 of them, which is about
+17 MB of that. If English is enough, set `auto-install-translations: false` in
+`plugins/LuckPerms/config.yml` and delete the folder `plugins/LuckPerms/translations/repository`.
 
 ### Plugins tried
 
@@ -458,5 +481,6 @@ asked for, once:
 | veinminer | 2.14.1 loads and starts: the libraries it asks the server for are fetched, as on Paper. Its own command reaches into the game's code, which Titan does not have, and is not added. |
 | CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
 | Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
+| Vault | 1.7.3 runs: it ties EssentialsX's economy and LuckPerms' permissions and chat to the plugins that ask for them. |
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

@@ -10,6 +10,7 @@ mod client;
 mod commands;
 mod config;
 mod ids;
+mod java;
 mod legacy;
 mod log;
 mod plugins;
@@ -340,6 +341,11 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             }
             _ => {
                 info!("Plugins ({}): {}", proxy.plugins.names().len(), list_or_none(&proxy.plugins.names()));
+                let velocity = java::list();
+                if !velocity.is_empty() {
+                    let names: Vec<String> = velocity.iter().map(|(name, version, on)| format!("{}{name} {version}§r", if *on { "§a" } else { "§c" })).collect();
+                    info!("Velocity plugins ({}): {}", names.len(), names.join(", "));
+                }
                 for command in proxy.plugins.commands() {
                     info!("  /{}§7 - {} ({}{})", command.name, command.help, command.plugin, if command.op_only { ", admins only" } else { "" });
                 }
@@ -356,6 +362,8 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             info!("alert <message>           say something to everyone");
             info!("stop                      stop the proxy");
         }
+        // (A Velocity plugin's command, perhaps.)
+        _ if java::command(proxy, "", line.trim_start_matches('/')) => {}
         other => info!("Unknown command \"{other}\". Type \"help\"."),
     }
     true

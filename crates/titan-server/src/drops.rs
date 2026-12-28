@@ -288,6 +288,7 @@ impl Drops {
     }
 
     /// Throws a stack from a creature (an allay): like [`Self::spawn_moving`], remembering the kind.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_thrown_by(
         &self,
         players: &Players,

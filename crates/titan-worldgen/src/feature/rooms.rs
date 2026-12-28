@@ -1,6 +1,6 @@
 //! Monster rooms: small cobblestone rooms with a spawner and chests.
-//! The chests are made empty and the spawner's mob is not set; the game's
-//! random numbers are drawn as it draws them.
+//! Each chest is given the game's loot table for them and the spawner what it
+//! makes; the game's random numbers are drawn as it draws them.
 
 use std::collections::HashSet;
 
