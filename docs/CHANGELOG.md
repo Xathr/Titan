@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Sculk shriekers send for the warden when the shriek ends.** Darkness, the warden's warning sound and the fourth-warning warden happened the instant a shrieker started shrieking, instead of after its ninety ticks of shrieking as in the game; the warning level still rises when it shrieks, and the reply is now kept until the shriek finishes, with a test that checks both.
 - **Java plugins: WorldGuard now protects its regions.** Tried with two players, a block could be placed and a fire lit inside a region that should have stopped both; those, water from buckets, hitting animals, and TNT are now stopped. Plugins are told of eleven more events: buckets emptied and filled, frames and paintings hung and broken, creatures and boats used or hit, explosions, and fire lit, spreading and burning. Pistons, flowing water, arrows and what creatures do to blocks are not told of yet, so a region does not guard against them.
 - **Java plugins: Multiverse-Core works for the three dimensions.** It finds safe ground, because asking about a block now reads or makes its chunk as on Paper, and setting the spawn of the nether or the end no longer moves the overworld's. It cannot make more worlds.
 - **`/setworldspawn` is kept on a flat world.** Titan's plain flat world had no `level.dat` to write it to, so it was forgotten at the next start.
