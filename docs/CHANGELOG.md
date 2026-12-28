@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Repairing a wolf's armour earns the advancement on the first scute.** Using an armadillo scute on a sitting, owned wolf with damaged armour now counts as interacting with a wolf with that scute even when several scutes are needed to finish the repair, as in the game; before, the `repair_wolf_armor` advancement was only earned by the scute that brought the damage all the way to zero.
 - **Light follows blocks that are changed.** Titan now sends `Light Update` (0x32) for the chunk and the neighbours within light's 14-block reach whenever an edit changes a block's light dampening, emission or shape (glowstone placed or broken, a torch or wall put up, a piston move, flowing lava), so clients no longer keep the old light until they reload the chunk. Older clients get the same update through the version translators.
 - **Chunks left behind are forgotten by the client.** When a player walks out of view of a chunk, Titan now sends `Forget Level Chunk` (0x27, `ChunkPos` as the game packs it) for each chunk that left the square, as well as `Set Center Chunk`; older clients get the equivalent unload through the version translators.
 - **Whoever stands in a piston's way slides along with its blocks.** Players, creatures and dropped items pushed by a piston now move in two half-block steps over its move ticks, as the game moves collided entities, instead of being put at the far side in one go; stopping the world still settles them at their final place. The piston carry test checks the halfway step.

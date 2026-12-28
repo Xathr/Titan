@@ -214,8 +214,10 @@ pub fn lectern_signal(shared: &Shared, at: Pos) -> u8 {
         return 0;
     }
     let pages = pages_of(&book);
-    let through = if pages > 1 { page_of(shared, at) as f32 / (pages as f32 - 1.0) } else { 1.0 };
-    (through * 14.0).floor() as u8 + 1
+    let page = page_of(shared, at);
+    let through = if pages > 1 { page as f32 / (pages as f32 - 1.0) } else { 1.0 };
+    // `getRedstoneSignal`: the first page gives nothing, so one page alone is not full power.
+    (through * 14.0).floor() as u8 + u8::from(page > 0)
 }
 
 // Shelves.
