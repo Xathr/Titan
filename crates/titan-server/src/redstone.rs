@@ -2264,14 +2264,15 @@ mod tests {
     #[test]
     fn a_comparator_takes_the_stronger_of_a_container_and_rear_power() {
         let shared = flat();
-        // An empty chest gives no fill, but a wall lever on it strongly powers it.
-        put(&shared, (3, Y, 0), "stone");
-        put(&shared, (4, Y, 0), "lever[face=wall,facing=west,powered=true]");
+        // An empty chest gives no fill, but a powered repeater pointing into it
+        // puts weak redstone power on it, which the comparator must also read.
+        put(&shared, (3, Y, 0), "redstone_block");
+        put(&shared, (4, Y, 0), "repeater[delay=1,facing=west,locked=false,powered=true]");
         put(&shared, (5, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
         shared.world.entities().create_chest((5, Y, 0));
         put(&shared, (6, Y, 0), "comparator[facing=west,mode=compare,powered=false]");
         put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
-        run(&shared, 4);
+        run(&shared, 8);
         assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
         assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
     }
