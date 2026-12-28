@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Explosions hurt as the game has it.** TNT, end crystals, beds and TNT minecarts now hurt more or less with the difficulty, as creepers did already. Death messages name the creeper, ghast, wither, guardian or warden behind it (and by its name tag, if it has one). A fireball or wither skull that nobody shot counts as nobody's, and creatures fighting each other no longer hit harder or softer with the difficulty.
 - **World folders are laid out as the game does now.** Since 26.1 the game keeps every dimension under `dimensions/minecraft/` and players' files under `players/`; Titan still used the older places, so it did not find the land of a new vanilla world, and a Titan world opened in the game came up as fresh land. An older world is moved over when Titan first opens it: folders are only renamed, nothing is deleted. Keep a copy if you may want to go back to an older Titan.
 - **More is saved the way the game saves it.** Functions waiting in `/schedule`, forced chunks, stopwatches, a raid under way, the wandering trader's timer and who sees each boss bar are kept in the game's own files, and read from them. Villagers from a vanilla world keep their bed and workplace.
 - **`/random` sequences.** `/random value` and `roll` take a sequence, which gives the same numbers as the game for the same seed and goes on after a restart; `/random reset` starts one or all of them again.

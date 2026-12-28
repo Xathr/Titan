@@ -327,13 +327,13 @@ impl Mobs {
                     }
                     m.vel = (m.vel.0 + go.0, m.vel.1 + go.1, m.vel.2 + go.2);
                     if sort.name == "hot" {
-                        burnt.push(*who);
+                        burnt.push((*who, m.id));
                     }
                 }
             }
         }
-        for who in burnt {
-            shared.players.harm_player(who, 1.0, "sulfur_cube_hot");
+        for (who, by) in burnt {
+            shared.players.harm_player_by(who, shared.rules.monster_damage(1.0), "sulfur_cube_hot", by);
         }
     }
 }

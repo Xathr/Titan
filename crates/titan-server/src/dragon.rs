@@ -491,7 +491,7 @@ impl Fight {
             let crystal = state.crystals.remove(i);
             mourn(shared, &mut state, &crystal, by);
             drop(state);
-            crate::explosion::explode(shared, crystal.pos, 6.0, crate::explosion::By::Block);
+            crate::explosion::explode_by(shared, crystal.pos, 6.0, crate::explosion::By::Block, by);
             return Some(true);
         }
         let d = state.dragon.as_mut()?;

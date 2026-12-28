@@ -229,13 +229,23 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         By::Tnt => "tnt",
         By::Cart => "tnt_minecart",
     };
-    explode_as(shared, center, power, by, who, kind);
+    explode_as(shared, center, power, by, who.map_or(Setter::Nobody, Setter::Player), kind);
+}
+
+/// Whose explosion one is: a player's (their TNT, or a fireball they turned back), or a
+/// creature's, by its id (its own blast, or what it shot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setter {
+    Nobody,
+    Player((uuid::Uuid, i32)),
+    Creature(i32),
 }
 
 /// One whose kind of entity is said (nothing for a block), for plugins that ask what went off.
-pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, who: Option<(uuid::Uuid, i32)>, kind: &str) {
+pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, setter: Setter, kind: &str) {
     use crate::gamerules::rule;
     let by_monster = by == By::Monster;
+    let who = if let Setter::Player(p) = setter { Some(p) } else { None };
     let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
     // With decay, only one item in `power` is left.
     let decays = shared.rules.on(match by {
@@ -255,8 +265,9 @@ pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
     }
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // Everyone near enough is hurt and pushed away, while the blocks still stand.
-    let harm = Harm { cause: if by == By::Bed { "bad_respawn_point" } else if who.is_some() { "player_explosion" } else { "explosion" }, monster: by_monster };
-    blow(shared, center, power, Some(&harm), 1.0, who, false, None);
+    // (`player_explosion` is what the game calls anyone's, a creeper's too: `DamageSources.explosion`.)
+    let harm = if by == By::Bed { "bad_respawn_point" } else if setter == Setter::Nobody { "explosion" } else { "player_explosion" };
+    blow(shared, center, power, Some(harm), 1.0, setter, false, None);
     if breaks_blocks {
         shared.props.blast(shared, center, power);
     }
@@ -309,13 +320,6 @@ pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
     }
 }
 
-/// What an explosion does to those it hurts.
-struct Harm {
-    cause: &'static str,
-    /// Whether it hurts more or less with the difficulty.
-    monster: bool,
-}
-
 /// How much of a body from `lo` to `hi` an explosion at `center` has a clear way to
 /// (`ServerExplosion.getSeenPercent`): spots all through it are tried.
 fn seen_part(shared: &Shared, center: (f64, f64, f64), lo: (f64, f64, f64), hi: (f64, f64, f64)) -> f64 {
@@ -354,7 +358,12 @@ fn open_way(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool
 
 /// Hurts and throws players and creatures as an explosion does (`ServerExplosion.hurtEntities`).
 #[allow(clippy::too_many_arguments)]
-fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool, cause: Option<&'static str>) {
+fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&'static str>, push: f64, setter: Setter, soft: bool, cause: Option<&'static str>) {
+    let (by, striker) = match setter {
+        Setter::Player(p) => (Some(p), p.1),
+        Setter::Creature(id) => (None, id),
+        Setter::Nobody => (None, 0),
+    };
     let reach = f64::from(power) * 2.0;
     if reach <= 0.0 {
         return;
@@ -377,8 +386,9 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
         let Some(me) = crate::script::select::player_of(shared, uuid).filter(|p| p.mode != 3) else { continue };
         shared.players.note_explosion_impact(uuid, at, cause);
         if let Some(harm) = harm {
-            let damage = if harm.monster { shared.rules.monster_damage(damage) } else { damage };
-            shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm.cause, by: by.map_or(0, |b| b.1), ..Default::default() });
+            // An explosion hurts more or less with the difficulty, whoever set it off.
+            let damage = if matches!(harm, "explosion" | "player_explosion" | "bad_respawn_point") { shared.rules.monster_damage(damage) } else { damage };
+            shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm, by: striker, ..Default::default() });
         }
         // (Whoever flies in creative is not thrown.)
         if !(me.mode == 1 && me.goes.flying) {
@@ -392,7 +402,7 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
     for m in shared.mobs.seen() {
         let Some((damage, thrown)) = caught(m.pos, m.eye, m.size.0, m.size.1) else { continue };
         if let Some(harm) = harm {
-            shared.mobs.harm(shared, m.id, damage, harm.cause, by, Some(center));
+            shared.mobs.harm(shared, m.id, damage, harm, by, Some(center));
         }
         shared.mobs.fling(m.id, thrown);
     }
@@ -448,7 +458,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
         let pitch = (1.0 + (shared.drops.roll() - shared.drops.roll()) as f32 * 0.2) * 0.7;
         crate::sounds::play(shared, sound, titan_protocol::packets::play::sound_source::BLOCKS, center, 4.0, pitch);
     }
-    blow(shared, center, power, how.harms.map(|cause| Harm { cause, monster: false }).as_ref(), how.push, how.by, how.soft, how.cause);
+    blow(shared, center, power, how.harms, how.push, how.by.map_or(Setter::Nobody, Setter::Player), how.soft, how.cause);
     let blocks = shared.world.blocks();
     for pos in &hit {
         let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| !blocks.is_air(*s)) else { continue };

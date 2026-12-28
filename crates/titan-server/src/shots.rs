@@ -398,10 +398,16 @@ impl Shots {
             if player.is_none() && creature.is_none() && !matches!(kind, Kind::Bullet | Kind::Spit) {
                 crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), at, returned.map(|r| r.0));
             }
-            let (cause, what) = kind.harm();
-            // (What a player threw or turned back is as hard whatever the difficulty.)
+            let (cause, what) = match kind.harm() {
+                // Nobody's: a dispenser's fireball, or a skull whose wither is not about.
+                ("fireball", what) if returned.is_none() && owner == 0 => ("unattributed_fireball", what),
+                ("wither_skull", what) if returned.is_none() && owner == 0 => ("magic", what),
+                known => known,
+            };
+            let setter = returned.map_or(if owner == 0 { crate::explosion::Setter::Nobody } else { crate::explosion::Setter::Creature(owner) }, crate::explosion::Setter::Player);
+            // (What a player threw or turned back is as hard whatever the difficulty, and so is nobody's.)
             let hit = |p: Uuid, amount: f32| {
-                let (amount, by) = returned.map_or((shared.rules.monster_damage(amount), owner), |r| (amount, r.1));
+                let (amount, by) = returned.map_or((if owner == 0 { amount } else { shared.rules.monster_damage(amount) }, owner), |r| (amount, r.1));
                 shared.players.strike(p, crate::players::Blow { amount, cause, by, direct: Some(what), push: Some((0.0, 0.0)), ..Default::default() });
             };
             match kind {
@@ -410,9 +416,9 @@ impl Shots {
                         hit(p, 6.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 6.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, returned, 6.0, (cause, what));
                     }
-                    crate::explosion::explode_as(shared, at, power, crate::explosion::By::Monster, None, "fireball");
+                    crate::explosion::explode_as(shared, at, power, crate::explosion::By::Monster, setter, "fireball");
                     // It leaves fires round where it went off.
                     if griefing {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -432,7 +438,7 @@ impl Shots {
                         hit(p, 5.0);
                         shared.players.ignite(p, 5);
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 5.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, returned, 5.0, (cause, what));
                     } else if griefing {
                         // Where it struck a block it lights fire, on the side it came from.
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -441,8 +447,9 @@ impl Shots {
                 }
                 Kind::Breath => shared.clouds.burst(shared, at, owner),
                 Kind::WitherSkull => {
+                    let hard = if cause == "magic" { 5.0 } else { 8.0 };
                     if let Some(p) = player {
-                        hit(p, 8.0);
+                        hit(p, hard);
                         // Withering: ten seconds on normal, forty on hard.
                         let ticks = match shared.rules.difficulty() {
                             2 => 200,
@@ -454,9 +461,9 @@ impl Shots {
                         }
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 8.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, returned, hard, (cause, what));
                     }
-                    crate::explosion::explode_as(shared, at, 1.0, crate::explosion::By::Monster, None, "wither_skull");
+                    crate::explosion::explode_as(shared, at, 1.0, crate::explosion::By::Monster, setter, "wither_skull");
                 }
                 Kind::WindCharge | Kind::PlayerWind => {
                     if let Some(p) = player {

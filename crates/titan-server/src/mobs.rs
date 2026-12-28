@@ -2684,6 +2684,8 @@ struct Wish {
 
 pub struct Mobs {
     state: Mutex<State>,
+    /// The last few that blew up: their ids, names and kinds.
+    burst: Mutex<std::collections::VecDeque<(i32, Option<String>, Kind)>>,
     /// What players did with creatures that may earn an advancement, kept apart from the
     /// creatures themselves so it can be noted while they are being worked on.
     deeds: Mutex<Vec<Deed>>,
@@ -2760,7 +2762,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -3702,6 +3704,24 @@ impl Mobs {
         self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind.entity_type())
     }
 
+    /// What a message calls a creature: the name it was given, or its kind. One that has just
+    /// blown up is still known.
+    pub fn called(&self, entity_id: i32) -> Option<titan_protocol::text::TextPart> {
+        use titan_protocol::text::TextPart;
+        let here = self.state().list.iter().find(|m| m.id == entity_id).map(|m| (m.name.clone(), m.kind));
+        let (name, kind) = here.or_else(|| self.burst.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|b| b.0 == entity_id).map(|b| (b.1.clone(), b.2)))?;
+        name.map(TextPart::Plain).or_else(|| Some(TextPart::Key(format!("entity.minecraft.{}", entity_name_of(kind.entity_type())?))))
+    }
+
+    /// Remembers one that is about to blow up, for who is killed by it.
+    fn remember_burst(&self, m: &Mob) {
+        let mut burst = self.burst.lock().unwrap_or_else(|e| e.into_inner());
+        burst.push_back((m.id, m.name.clone(), m.kind));
+        if burst.len() > 16 {
+            burst.pop_front();
+        }
+    }
+
     /// Whether the creature with this id is still alive.
     pub fn alive(&self, entity_id: i32) -> bool {
         self.state().list.iter().any(|m| m.id == entity_id && m.dead == 0)
@@ -4146,7 +4166,7 @@ impl Mobs {
             return hurt;
         }
         if spiked {
-            shared.players.harm_player(by.0, 2.0, "thorns");
+            shared.players.harm_player_by(by.0, shared.rules.monster_damage(2.0), "thorns", entity_id);
         }
         // Their wolves go for it too.
         self.state().foes.insert(by.0, entity_id);
@@ -4885,10 +4905,10 @@ impl Mobs {
         // Zombie villagers cured this tick: where, their job and trades, their look, who cured them.
         let mut cured: Vec<CuredVillager> = Vec::new();
         // Where creepers went off this tick; dealt with once the creatures are let go of.
-        let mut booms: Vec<(f64, f64, f64)> = Vec::new();
+        let mut booms: Vec<((f64, f64, f64), i32)> = Vec::new();
         let notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(|e| e.into_inner()));
         // Sulfur cubes that went off with TNT in them.
-        let mut cubes: Vec<(f64, f64, f64)> = Vec::new();
+        let mut cubes: Vec<((f64, f64, f64), i32)> = Vec::new();
         let mut charged: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
@@ -5092,7 +5112,8 @@ impl Mobs {
                 }
             }
             if m.kind == Kind::SulfurCube && m.dead == 0 && cube::tick(shared, m) {
-                cubes.push(m.pos);
+                cubes.push((m.pos, m.id));
+                self.remember_burst(m);
                 gone.push(m.id);
                 continue;
             }
@@ -5374,7 +5395,7 @@ impl Mobs {
                         shared.players.broadcast(frame(&titan_protocol::packets::play::BossEvent { id: m.uuid, change: titan_protocol::packets::play::BossChange::Progress(m.health / WITHER_HEALTH) }));
                     }
                     if m.charge == 0 {
-                        booms.push((m.pos.0, m.pos.1 - 0.5, m.pos.2));
+                        booms.push(((m.pos.0, m.pos.1 - 0.5, m.pos.2), m.id));
                         wither_born.push(m.pos);
                     }
                     continue;
@@ -5816,7 +5837,8 @@ impl Mobs {
                         Style::Explodes => {
                             if creeper_swell(shared, m, Some(p)) {
                                 leaves_cloud(shared, m);
-                                booms.push(m.pos);
+                                booms.push((m.pos, m.id));
+                                self.remember_burst(m);
                                 if m.look == CHARGED {
                                     charged.push(m.pos);
                                 }
@@ -5939,7 +5961,8 @@ impl Mobs {
                                 Style::Spell(d, ..) => d,
                                 _ => 4.0,
                             };
-                            blows.push((victim, shared.rules.monster_damage(damage), m.pos, ("mob_attack", Some(m.id))));
+                            // (The difficulty is for players alone.)
+                            blows.push((victim, damage, m.pos, ("mob_attack", Some(m.id))));
                             if m.kind == Kind::Ravager {
                                 ravager_bites(shared, m);
                             }
@@ -5954,7 +5977,8 @@ impl Mobs {
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHULKER_PEEK, 0)] }), cell(m.pos.0), cell(m.pos.2));
                 } else if m.kind == Kind::Creeper && creeper_swell(shared, m, None) {
                     leaves_cloud(shared, m);
-                    booms.push(m.pos);
+                    booms.push((m.pos, m.id));
+                    self.remember_burst(m);
                     if m.look == CHARGED {
                         charged.push(m.pos);
                     }
@@ -6034,7 +6058,7 @@ impl Mobs {
                     continue;
                 }
                 if !matches!(o.kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner) {
-                    blows.push((o.id, shared.rules.monster_damage(6.0), at, ("mob_attack", None)));
+                    blows.push((o.id, 6.0, at, ("mob_attack", None)));
                 }
                 let dd = (dx * dx + dz * dz).max(0.001);
                 o.vel = (o.vel.0 + dx / dd * 4.0, o.vel.1 + 0.2, o.vel.2 + dz / dd * 4.0);
@@ -6311,11 +6335,11 @@ impl Mobs {
                 count_kill(shared, by, f.seen.kind, f.seen.uuid);
             }
         }
-        for at in cubes {
+        for (at, id) in cubes {
             let by = if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) { crate::explosion::By::Tnt } else { crate::explosion::By::Monster };
-            crate::explosion::explode_as(shared, (at.0, at.1 + 0.06, at.2), 3.0, by, None, "sulfur_cube");
+            crate::explosion::explode_as(shared, (at.0, at.1 + 0.06, at.2), 3.0, by, crate::explosion::Setter::Creature(id), "sulfur_cube");
         }
-        for at in booms {
+        for (at, id) in booms {
             let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else if charged.contains(&at) { CREEPER_POWER * 2.0 } else { CREEPER_POWER };
             // What a charged creeper's blast may take the head off: those of these kinds near it now.
             let heads: Vec<(i32, &'static str, (f64, f64, f64))> = if charged.contains(&at) {
@@ -6326,12 +6350,12 @@ impl Mobs {
             };
             // With mob griefing off, a creeper hurts but leaves the blocks.
             let kind = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { "wither" } else { "creeper" };
-            crate::explosion::explode_as(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster, None, kind);
+            crate::explosion::explode_as(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster, crate::explosion::Setter::Creature(id), kind);
             // The first of them it killed leaves its head (one head a creeper, as in the game).
             let fell = heads.iter().find(|(id, ..)| self.state().list.iter().all(|m| m.id != *id || m.dead > 0));
             if let Some((id, head, pos)) = fell {
                 // (By the game's table for a charged creeper's kill of that kind; its head, if the table is not to be had.)
-                let killed = self.state().list.iter().find(|m| m.id == *id).map(|m| script::fallen(m, "explosion", None));
+                let killed = self.state().list.iter().find(|m| m.id == *id).map(|m| script::fallen(m, "player_explosion", None));
                 let kind = killed.as_ref().map_or("", |f| f.seen.kind);
                 // (The game's table chooses by what was killed; asked first, then that kind's own.)
                 let left = killed.as_ref().and_then(|f| crate::script::loot::about(shared, "charged_creeper/root", f))
@@ -7495,7 +7519,7 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
         }
     } else if t >= if elder { 60 } else { 80 } {
         let magic = 1.0 + if shared.rules.difficulty() == 3 { 2.0 } else { 0.0 } + if elder { 2.0 } else { 0.0 };
-        shared.players.harm_player(id, shared.rules.monster_damage(magic), "indirect_magic");
+        shared.players.harm_player_by(id, shared.rules.monster_damage(magic), "indirect_magic", m.id);
         shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (0.0, 0.0));
         guardian_beam_off(shared, m);
     }
@@ -7699,7 +7723,7 @@ fn warden_tick(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))]
                 if let Some(sound) = crate::sounds::id("entity.warden.sonic_boom") {
                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
-                shared.players.harm_player(id, shared.rules.monster_damage(10.0), "sonic_boom");
+                shared.players.harm_player_by(id, shared.rules.monster_damage(10.0), "sonic_boom", m.id);
             }
         }
         if m.view.sonic == 0 {

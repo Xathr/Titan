@@ -1014,6 +1014,38 @@ mod tests {
     }
 
     #[test]
+    fn a_blast_is_told_as_whose_it_was_and_hurts_with_the_difficulty() {
+        use crate::explosion::{By, Setter, explode, explode_as};
+        use titan_protocol::text::TextPart;
+        let shared = world();
+        let me = Uuid::from_u128(1);
+        shared.players.set_game_mode_for_tests(me, 0);
+        let at = shared.players.targets_all().iter().find(|t| t.0 == me).unwrap().1;
+        let beside = (at.0 + 1.5, at.1 + 0.5, at.2);
+        let hit = |level: &str| {
+            shared.rules.set_difficulty(level).unwrap();
+            explode(&shared, beside, 3.0, By::Tnt);
+            shared.players.take_blow(me).map_or(0.0, |b| b.amount)
+        };
+        let (easy, normal, hard) = (hit("easy"), hit("normal"), hit("hard"));
+        assert!(normal > 2.0 && (easy - (normal / 2.0 + 1.0)).abs() < 1e-3 && (hard - normal * 1.5).abs() < 1e-3, "TNT too: {easy} {normal} {hard}");
+        // A creeper's is a `player_explosion`, and it is named though it is gone.
+        shared.mobs.summon(&shared, "creeper", beside);
+        let id = with(&shared, Kind::Creeper, |m| m.id);
+        {
+            let mut state = shared.mobs.state();
+            let i = state.list.iter().position(|m| m.id == id).unwrap();
+            shared.mobs.remember_burst(&state.list[i]);
+            state.list.remove(i);
+        }
+        explode_as(&shared, beside, 3.0, By::Monster, Setter::Creature(id), "creeper");
+        let blow = shared.players.take_blow(me).unwrap();
+        assert_eq!((blow.cause, blow.by), ("player_explosion", id));
+        let (key, args) = crate::play::death_message_of(&shared, TextPart::Plain("Amy".to_owned()), blow.cause, Some(id));
+        assert_eq!((key.as_str(), &args[1]), ("death.attack.explosion.player", &TextPart::Key("entity.minecraft.creeper".to_owned())));
+    }
+
+    #[test]
     fn a_charged_creeper_takes_one_head() {
         let shared = world();
         for x in [30.5, 31.5, 32.5] {

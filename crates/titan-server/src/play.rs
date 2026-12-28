@@ -3110,7 +3110,7 @@ fn death_message_after(shared: &Shared, victim: &str, cause: &str, killer: Optio
     use titan_protocol::text::TextPart;
     let victim = TextPart::Plain(victim.to_owned());
     // Who a creature or player is, as a message names them.
-    let named = |id: i32| shared.players.name_of(id).map(TextPart::Plain).or_else(|| shared.mobs.type_of(id).and_then(crate::mobs::entity_name_of).map(|kind| TextPart::Key(format!("entity.minecraft.{kind}"))));
+    let named = |id: i32| shared.players.name_of(id).map(TextPart::Plain).or_else(|| shared.mobs.called(id));
     let foe = foe.filter(|_| killer.is_none()).and_then(named);
     if matches!(cause, "fall" | "ender_pearl") {
         return match (foe, climbed) {
@@ -3151,14 +3151,14 @@ pub(crate) fn death_message_of(shared: &Shared, victim: titan_protocol::text::Te
         return ("death.fell.accident.generic".to_owned(), args);
     }
     let player = killer.and_then(|id| shared.players.name_of(id));
-    let creature = killer.and_then(|id| shared.mobs.type_of(id)).and_then(crate::mobs::entity_name_of);
+    let creature = killer.and_then(|id| shared.mobs.called(id));
     let mut id = death_message_id(cause);
     if id == "mob" && player.is_some() {
         id = "player";
     }
     match (player, creature) {
         (Some(name), _) => args.push(TextPart::Plain(name)),
-        (None, Some(kind)) => args.push(TextPart::Key(format!("entity.minecraft.{kind}"))),
+        (None, Some(creature)) => args.push(creature),
         // Harm that needs someone to have dealt it, with nobody: the plain message.
         (None, None) if matches!(id, "mob" | "player" | "arrow" | "thorns" | "sonic_boom" | "indirectMagic" | "witherSkull" | "trident" | "thrown" | "sting" | "spear" | "mace_smash") => id = "generic",
         (None, None) => {}

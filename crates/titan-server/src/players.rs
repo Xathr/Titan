@@ -1271,6 +1271,12 @@ impl Players {
         }
     }
 
+    /// The last blow they were dealt, whole (and forgets it).
+    #[cfg(test)]
+    pub fn take_blow(&self, uuid: Uuid) -> Option<Blow> {
+        self.members().get_mut(&uuid).and_then(|m| m.blow.take())
+    }
+
     /// What the last blow they were dealt was (and forgets it).
     #[cfg(test)]
     pub fn last_blow(&self, uuid: Uuid) -> Option<&'static str> {
@@ -1477,6 +1483,11 @@ impl Players {
     /// Harm of a kind for a player, dealt by nobody (an ender pearl's landing, and the like).
     pub fn harm_player(&self, uuid: Uuid, amount: f32, cause: &'static str) {
         self.strike(uuid, Blow { amount, cause, ..Blow::default() });
+    }
+
+    /// The same, done by a creature (its id).
+    pub fn harm_player_by(&self, uuid: Uuid, amount: f32, cause: &'static str, by: i32) {
+        self.strike(uuid, Blow { amount, cause, by, ..Blow::default() });
     }
 
     /// The name of the player with an entity id.
