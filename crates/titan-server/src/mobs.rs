@@ -2529,7 +2529,7 @@ impl Kept {
         self.bed = spot(words.first());
         self.work = spot(words.get(1));
         self.gear = words.get(2).filter(|g| **g != "-").map(|g| g.split('/').filter_map(Piece::from_text).collect()).unwrap_or_default();
-        self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect());
+        self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(c.get(i..i + 2)?, 16).ok()).collect());
         self.baby = words.get(4).and_then(|b| b.parse().ok()).unwrap_or(0);
         let text = |n: &str| (n.len() % 2 == 0 && n.is_ascii()).then(|| (0..n.len()).step_by(2).map(|i| u8::from_str_radix(&n[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten().and_then(|b| String::from_utf8(b).ok());
         self.name = words.get(5).filter(|n| **n != "-").and_then(|n| text(n));

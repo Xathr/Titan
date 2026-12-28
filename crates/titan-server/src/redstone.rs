@@ -1376,7 +1376,11 @@ fn step_carries(shared: &Shared, ticks: i64) {
         }
     }
     if !still.is_empty() {
-        shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner()).extend(still);
+        let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+        // (A body another piston picked up while this was being worked out keeps its newer slide,
+        // which would otherwise be undone by the one it had before.)
+        still.retain(|c| !carries.iter().any(|newer| newer.who == c.who));
+        carries.extend(still);
     }
 }
 
