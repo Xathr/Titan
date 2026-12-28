@@ -218,6 +218,12 @@ fn connection(mut stream: tokio::net::TcpStream, mut peer: std::net::SocketAddr,
                 }
             }
         }
+        // A game older than 1.7 asks the server list in the protocol that came before the
+        // handshake. It is answered, as the game's own server answers it.
+        if client::serve_legacy_ping(&mut stream, &proxy).await {
+            proxy.note_connection(-1);
+            return;
+        }
         // A player on another version, if the proxy translates theirs.
         if proxy.config().multiversion {
             if let Some(protocol) = translated::peek_protocol(&stream).await {
