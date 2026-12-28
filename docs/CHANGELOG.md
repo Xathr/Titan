@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The recipe book no longer counts a named or enchanted item in the grid as plain ingredients.** Clicking a recipe only looked at plain stacks in the bag when filling the grid, but counted the grid's enchanted or named stacks too; when those were put back they could not be used, so the grid was left half-filled and made nothing instead of showing the recipe as a ghost. Both now use the same plain stacks.
 - **Critical arrows add the game's whole-number bonus.** A fully drawn bow added a biased, fractional bonus from two random rolls (averaging half a point too much), instead of the game's `random.nextInt(damage / 2 + 2)`; critical arrow and crossbow hits now use the same uniform whole-number bonus up to half the damage plus one.
 - **Bone meal always grows beetroots.** Its two-to-five stage growth was divided by three for beetroots, so three times in four a freshly planted beetroot stayed at age 0 while the bone meal was still eaten and its particles shown; it now uses the same growth as other crops, capped at beetroots' full age of 3.
 - **Powder snow and the freezing effect together freeze at the game's pace.** A creature standing in powder snow while also under the freezing effect gained two ticks of cold per tick instead of one, freezing through in three and a half seconds rather than seven; both now add one tick a tick as the game's `increaseFreezing` does.
