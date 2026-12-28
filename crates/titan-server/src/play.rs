@@ -7,7 +7,7 @@ use titan_protocol::packets::play::{
     ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
-    SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
+    ForgetLevelChunk, SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -143,6 +143,11 @@ fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
 
 fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
     (chunk.0 - center.0).abs() <= radius && (chunk.1 - center.1).abs() <= radius
+}
+
+/// The chunks that leave a player's view when its center moves: the game is told to forget them.
+fn out_of_view(old: (i32, i32), center: (i32, i32), radius: i32) -> Vec<ForgetLevelChunk> {
+    square(old, radius).into_iter().filter(|&c| !in_square(center, radius, c)).map(|(x, z)| ForgetLevelChunk { x, z }).collect()
 }
 
 /// Chunks made for a player and not sent yet. (With many players the world's own cache may let
@@ -969,6 +974,9 @@ where
                                     .collect();
                                 let mut out = Vec::new();
                                 encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+                                for away in out_of_view(old, center, radius) {
+                                    encode_typed(&mut out, &away)?;
+                                }
                                 let left = shared.props.left_behind(old, center, radius);
                                 if !left.is_empty() {
                                     encode_typed(&mut out, &titan_protocol::packets::play::RemoveEntities { entity_ids: left })?;
@@ -1934,6 +1942,9 @@ where
                     center = moved;
                     let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
                     write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
+                    for away in out_of_view(old, center, radius) {
+                        write_typed(w, &away).await?;
+                    }
                     let left = shared.props.left_behind(old, center, radius);
                     if !left.is_empty() {
                         write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
@@ -3518,6 +3529,17 @@ mod tests {
     }
 
     #[test]
+    fn moving_one_chunk_forgets_one_old_row() {
+        let gone = out_of_view((0, 0), (1, 0), 2);
+        assert_eq!(gone.len(), 5);
+        assert_eq!(gone.iter().map(|c| (c.x, c.z)).collect::<std::collections::HashSet<_>>(), [(-2, -2), (-2, -1), (-2, 0), (-2, 1), (-2, 2)].into_iter().collect());
+        let mut out = Vec::new();
+        encode_typed(&mut out, &ForgetLevelChunk { x: -2, z: 3 }).unwrap();
+        assert_eq!(out[0], ForgetLevelChunk::ID as u8);
+        assert_eq!(&out[1..], &((-2i64 & 0xFFFF_FFFF) | (3i64 << 32)).to_be_bytes());
+    }
+
+    #[test]
     fn moving_one_chunk_loads_one_new_row() {
         let (old, new) = ((0, 0), (1, 0));
         let fresh: Vec<_> =
@@ -3575,6 +3597,7 @@ mod tests {
         add("RotateHead", &|o| encode_typed(o, &RotateHead { entity_id: 5, yaw: 90.0 }).unwrap());
         add("SectionBlocksUpdate", &|o| encode_typed(o, &SectionBlocksUpdate { section: (0, 4, -1), blocks: vec![(1, 2, 3, 9), (15, 0, 15, 100)] }).unwrap());
         add("SetCenterChunk", &|o| encode_typed(o, &SetCenterChunk { x: -3, z: 7 }).unwrap());
+        add("ForgetLevelChunk", &|o| encode_typed(o, &ForgetLevelChunk { x: -3, z: 7 }).unwrap());
         add("SetDefaultSpawnPosition", &|o| encode_typed(o, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".into(), x: 1, y: 70, z: 2, yaw: 0.0, pitch: 0.0 }).unwrap());
         add("PongResponse", &|o| encode_typed(o, &PongResponse { time: 123_456_789 }).unwrap());
         add("DebugSample", &|o| encode_typed(o, &DebugSample { sample: [3_000_000, 3_000_000, 0, 47_000_000] }).unwrap());
