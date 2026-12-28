@@ -1593,7 +1593,7 @@ impl Players {
     }
 
     /// Who stands where a block has come, with where each started and where it ends up.
-    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> Vec<(String, (f64, f64, f64), (f64, f64, f64))> {
+    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> crate::physics::Carry<String> {
         self
             .members()
             .values()
@@ -1604,14 +1604,6 @@ impl Players {
                 crate::physics::carried_out(at, 0.6, height, cell, dir).map(|to| (m.name.clone(), at, to))
             })
             .collect()
-    }
-
-    /// A block has come into `cell`, moving `dir`: players in the way are carried out of it
-    /// that way.
-    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
-        for (name, _, to) in self.carried_by(cell, dir) {
-            self.teleport(&name, to);
-        }
     }
 
     /// Whether any player's body overlaps the block cell at `cell`.

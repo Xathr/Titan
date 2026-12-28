@@ -1333,7 +1333,7 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
 /// A block (or a piston's head) has come into `cell` moving `dir`: whoever is in its way slides
 /// along with it over [`CARRY_TICKS`], as the game moves collided entities half a block a tick.
 fn carry(shared: &Shared, cell: Pos, dir: Dir) {
-    let players: Vec<(String, (f64, f64, f64), (f64, f64, f64))> = shared.players.carried_by(cell, dir);
+    let players = shared.players.carried_by(cell, dir);
     let mobs = shared.mobs.carried_by(cell, dir);
     let drops = shared.drops.carried_by(cell, dir);
     if players.is_empty() && mobs.is_empty() && drops.is_empty() {

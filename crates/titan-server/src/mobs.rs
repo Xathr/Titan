@@ -3897,7 +3897,7 @@ impl Mobs {
     }
 
     /// What stands where a block has come, with where each started and where it ends up.
-    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> Vec<(i32, (f64, f64, f64), (f64, f64, f64))> {
+    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> crate::physics::Carry<i32> {
         self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none()).filter_map(|m| {
             let attr = m.kind.attr();
             let grown = if m.baby > 0 { 0.5 } else { 1.0 };
@@ -3910,14 +3910,6 @@ impl Mobs {
         if let Some(m) = self.state().list.iter_mut().find(|m| m.id == id && m.dead == 0) {
             m.pos = to;
             shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: to.0, y: to.1, z: to.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell(to.0), cell(to.2));
-        }
-    }
-
-    /// A block has come into `cell`, moving `dir`: creatures in the way are carried out of
-    /// it that way.
-    pub fn pushed_out(&self, shared: &Shared, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
-        for (id, _, to) in self.carried_by(cell, dir) {
-            self.move_to(shared, id, to);
         }
     }
 

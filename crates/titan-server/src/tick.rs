@@ -154,6 +154,9 @@ async fn run(shared: Arc<Shared>) {
         let took = started.elapsed();
         shared.stats.record(started, took);
         crate::stats::tell_tick(&shared.players, took, shared.timing.tick_interval);
+        if let Some(file) = crate::stats::profile_tick(took, shared.timing.tick_interval) {
+            tracing::info!("The performance profile is done: {file}");
+        }
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
             shared.stats.over_budget(slowest, part);
@@ -362,5 +365,7 @@ impl Lap {
         if took > self.worst.1 {
             self.worst = (part, took);
         }
+        // (For the tick profiler, while one runs.)
+        crate::stats::profile_part(part, took);
     }
 }

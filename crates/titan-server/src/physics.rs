@@ -778,6 +778,9 @@ pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
     }
 }
 
+/// What a moving block carries with it: which body, from where, and to where.
+pub type Carry<T> = Vec<(T, (f64, f64, f64), (f64, f64, f64))>;
+
 /// Where something `width` wide and `height` tall standing at `at` is carried to by a block
 /// that has come into `cell` moving `dir`: just clear of it, that way. `None` if it was not
 /// in the way.
