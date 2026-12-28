@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins see the right world in every dimension.** A chunk or world border a plugin got from the Nether or the End always pointed back at the overworld: chunk block lookups read and changed overworld blocks, and `getWorld()` / `getCenter()` returned the overworld. Chunks and borders now belong to the world they came from.
 - **Light updates spread over ticks and skip chunks nobody can see.** Instead of working out light for nine chunks on every block edit, light-changing edits now queue their chunks and send at most four `Light Update` packets a tick, only to players within view distance; large explosions and flowing fluids no longer hold up the tick.
 - **A hopper given an item by another hopper waits its turn even when it already holds items.** Before, the receiving hopper only got its cooldown when it had been completely empty, so a non-empty hopper in a chain could pass a newly received item straight on in the same tick, moving items through two hoppers at once.
 - **Rotation ranges in selectors reach their open end.** `@e[y_rotation=..0]` and `@e[x_rotation=..-45]` now match angles below zero as well as zero itself, where before an open lower bound started at 0 degrees and skipped the negative half; open ends reach ±180 and wraparound ranges still go round.
