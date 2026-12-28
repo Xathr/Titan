@@ -3536,8 +3536,9 @@ mod tests {
         assert_eq!(gone.iter().map(|c| (c.x, c.z)).collect::<std::collections::HashSet<_>>(), [(-2, -2), (-2, -1), (-2, 0), (-2, 1), (-2, 2)].into_iter().collect());
         let mut out = Vec::new();
         encode_typed(&mut out, &ForgetLevelChunk { x: -2, z: 3 }).unwrap();
-        assert_eq!(out[0], ForgetLevelChunk::ID as u8);
-        assert_eq!(&out[1..], &((-2i64 & 0xFFFF_FFFF) | (3i64 << 32)).to_be_bytes());
+        assert_eq!(out[0], 9, "one byte of packet id and eight of chunk position");
+        assert_eq!(out[1], ForgetLevelChunk::ID as u8);
+        assert_eq!(&out[2..], &((-2i64 & 0xFFFF_FFFF) | (3i64 << 32)).to_be_bytes());
     }
 
     #[test]
