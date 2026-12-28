@@ -384,6 +384,7 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            light_dirty: Default::default(),
             trials: Default::default(),
             conduits: Default::default(),
             writers: Default::default(),
