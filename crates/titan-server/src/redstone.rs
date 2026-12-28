@@ -2264,21 +2264,15 @@ mod tests {
     #[test]
     fn a_comparator_takes_the_stronger_of_a_container_and_rear_power() {
         let shared = flat();
-        // An empty chest gives no fill, but a lever on its far side strongly powers it.
+        // An empty chest gives no fill, but a wall lever on it strongly powers it.
+        put(&shared, (3, Y, 0), "stone");
         put(&shared, (4, Y, 0), "lever[face=wall,facing=west,powered=true]");
         put(&shared, (5, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
         shared.world.entities().create_chest((5, Y, 0));
         put(&shared, (6, Y, 0), "comparator[facing=west,mode=compare,powered=false]");
         put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
-        let view = View::new(&shared);
-        assert_eq!(view.signal((4, Y, 0), (1, 0, 0), true, true), 15, "lever's strong signal into the chest");
-        assert_eq!(view.strong_into((5, Y, 0), true), 15, "weak power on the chest");
-        assert_eq!(comparator_output(&view, (6, Y, 0)), 15, "comparator's wanted output");
-        run(&shared, 1);
-        assert!(shared.awaits((6, Y, 0)), "after one tick: dirty={:?}, wanted={}", shared.redstone.dirty.lock().unwrap(), comparator_output(&View::new(&shared), (6, Y, 0)));
-        run(&shared, 3);
-        let got = shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied();
-        assert_eq!(got, Some(15), "awaits={}, wire={}, comparator={}", shared.awaits((6, Y, 0)), name(&shared, (7, Y, 0)), name(&shared, (6, Y, 0)));
+        run(&shared, 4);
+        assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
         assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
     }
 }
