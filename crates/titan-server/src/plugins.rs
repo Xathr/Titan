@@ -787,9 +787,14 @@ impl Plugins {
         crate::java::told(player, "respawned");
     }
 
-    /// True if a plugin stopped the right-click on a block (a door, a chest, a lever...).
-    pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
-        self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2]) || crate::java::interacted(player, pos)
+    /// A right-click on a block (a door, a chest, a lever...): whether a plugin stopped it, and
+    /// whether one would have the block used but not what is in the hand. (Titan's own plugins
+    /// are told of the main hand only.)
+    pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str, off_hand: bool) -> (bool, bool) {
+        if !off_hand && self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2]) {
+            return (true, true);
+        }
+        crate::java::interacted(player, pos, off_hand)
     }
 
     /// True if a plugin stopped a command before it ran (any command, typed by anyone).

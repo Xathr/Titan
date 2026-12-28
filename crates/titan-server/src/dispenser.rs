@@ -168,7 +168,7 @@ impl Going<'_> {
     fn lit(&self) -> bool {
         let (shared, front, there) = (self.shared, self.front, self.there());
         let blocks = shared.world.blocks();
-        if shared.mobs.light_cube(shared, front) || crate::fire::light(shared, front) {
+        if shared.mobs.light_cube(shared, front) || crate::fire::light(shared, front, "FLINT_AND_STEEL", None) {
             return true;
         }
         let name = blocks.name_of(there);

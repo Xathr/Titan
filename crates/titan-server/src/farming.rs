@@ -386,7 +386,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
         return true;
     }
-    if crate::fire::ignite(shared, held, click.pos, click.face) {
+    if crate::fire::ignite(shared, held, click.pos, click.face, Some(slot.uuid())) {
         burn_up(shared, slot, held);
         return true;
     }

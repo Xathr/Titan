@@ -327,24 +327,30 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         let mut chatted = o.chat.is_none();
         let mut in_world = false;
         // For reading back what the server sends when things are opened: the blocks named in
-        // the file `TITAN_BOT_USE` (a line each, `x y z`) are used one after another, and with
+        // the file `TITAN_BOT_USE` (a line each, `x y z`; `dig x y z` to hit one instead, and
+        // `hold 0 0 n` to take hotbar slot n in hand, `item yaw pitch 0` to use what is in hand
+        // looking that way, `strike 0 0 0` to hit the entity that appeared last) are used one after another, and with
         // `TITAN_BOT_INTERACT` set every entity that appears is used once as well. Whatever
         // opens is closed before the next.
-        let mut to_do: std::collections::VecDeque<Result<(i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
+        let mut to_do: std::collections::VecDeque<Result<(char, i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|text| text.lines().filter_map(|l| { let mut n = l.split_whitespace().filter_map(|w| w.parse().ok()); Some(Ok((n.next()?, n.next()?, n.next()?))) }).collect())
+            .map(|text| text.lines().filter_map(|l| { let what = l.trim().chars().next().filter(|c| c.is_alphabetic()).unwrap_or('u'); let mut n = l.split_whitespace().filter_map(|w| w.parse().ok()); Some(Ok((what, n.next()?, n.next()?, n.next()?))) }).collect())
             .unwrap_or_default();
         let interacts = std::env::var_os("TITAN_BOT_INTERACT").is_some();
         let mut open: Option<i32> = None;
+        let mut last_seen = 0;
 
         loop {
             tokio::select! {
                 packet = r.next_packet() => {
                     let packet = packet?;
                     record('P', &packet);
-                    if packet.id == 1 && interacts {
+                    if packet.id == 1 {
                         if let Ok(id) = Reader::new(&packet.body).read_varint() {
-                            to_do.push_back(Err(id));
+                            last_seen = id;
+                            if interacts {
+                                to_do.push_back(Err(id));
+                            }
                         }
                     }
                     if packet.id == 0x10 && std::env::var_os("TITAN_BOT_SUGGEST").is_some() {
@@ -445,7 +451,29 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                         } else if let Some(next) = to_do.pop_front() {
                             let mut body = Vec::new();
                             match next {
-                                Ok((x, y, z)) => {
+                                Ok(('h', _, _, slot)) => {
+                                    body.extend_from_slice(&(slot as i16).to_be_bytes());
+                                    send_raw(&mut w, serverbound::SET_CARRIED_ITEM, &body).await?;
+                                }
+                                Ok(('i', yaw, pitch, _)) => {
+                                    body.write_varint(0);
+                                    body.write_varint(steps as i32);
+                                    body.write_f32(yaw as f32);
+                                    body.write_f32(pitch as f32);
+                                    send_raw(&mut w, serverbound::USE_ITEM, &body).await?;
+                                }
+                                Ok(('s', ..)) => {
+                                    body.write_varint(last_seen);
+                                    send_raw(&mut w, serverbound::ATTACK, &body).await?;
+                                }
+                                Ok(('d', x, y, z)) => {
+                                    body.write_varint(0); // starts to break it (in creative mode, breaks it)
+                                    body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+                                    body.write_u8(1); // from above
+                                    body.write_varint(steps as i32);
+                                    send_raw(&mut w, serverbound::PLAYER_ACTION, &body).await?;
+                                }
+                                Ok((_, x, y, z)) => {
                                     body.write_varint(0);
                                     body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
                                     body.write_varint(1);

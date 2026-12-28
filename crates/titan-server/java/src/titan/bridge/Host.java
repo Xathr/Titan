@@ -397,8 +397,10 @@ public final class Host {
 
     public static boolean blockPlaced(String uuid, int x, int y, int z, String block) {
         return tell(uuid, player -> {
-            org.bukkit.block.Block placed = new TitanBlock(player.world(), x, y, z).api;
-            org.bukkit.event.block.BlockPlaceEvent event = new org.bukkit.event.block.BlockPlaceEvent(placed, null, placed.getRelative(0, -1, 0), Items.stack(TitanBlock.material(block), 1), player.api, true, org.bukkit.inventory.EquipmentSlot.HAND);
+            org.bukkit.block.Block placed = TitanBlock.placed(player.world(), x, y, z, block).api;
+            // (What was there till now, which many plugins ask for.)
+            org.bukkit.block.BlockState before = new TitanBlock(player.world(), x, y, z).getState();
+            org.bukkit.event.block.BlockPlaceEvent event = new org.bukkit.event.block.BlockPlaceEvent(placed, before, placed.getRelative(0, -1, 0), Items.stack(TitanBlock.material(block), 1), player.api, true, org.bukkit.inventory.EquipmentSlot.HAND);
             plugins.callEvent(event);
             return event.isCancelled() || !event.canBuild();
         });
@@ -431,7 +433,14 @@ public final class Host {
             | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 4096 : 0)
             | (heard(org.bukkit.event.player.PlayerDropItemEvent.class) ? 8192 : 0)
             | (heard(org.bukkit.event.player.PlayerChangedWorldEvent.class) ? 16384 : 0)
-            | (heard(org.bukkit.event.player.PlayerAdvancementDoneEvent.class) ? 32768 : 0);
+            | (heard(org.bukkit.event.player.PlayerAdvancementDoneEvent.class) ? 32768 : 0)
+            | (heard(org.bukkit.event.player.PlayerInteractEntityEvent.class) || heard(org.bukkit.event.entity.EntityDamageByEntityEvent.class)
+                || heard(org.bukkit.event.hanging.HangingBreakEvent.class) || heard(org.bukkit.event.vehicle.VehicleDamageEvent.class) ? 65536 : 0)
+            | (heard(org.bukkit.event.player.PlayerBucketEmptyEvent.class) || heard(org.bukkit.event.player.PlayerBucketFillEvent.class)
+                || heard(org.bukkit.event.hanging.HangingPlaceEvent.class) ? 131072 : 0)
+            | (heard(org.bukkit.event.entity.EntityExplodeEvent.class) || heard(org.bukkit.event.block.BlockExplodeEvent.class) ? 262144 : 0)
+            | (heard(org.bukkit.event.block.BlockIgniteEvent.class) || heard(org.bukkit.event.block.BlockBurnEvent.class)
+                || heard(org.bukkit.event.block.BlockSpreadEvent.class) ? 524288 : 0);
         backend.listening(kinds);
     }
 
@@ -601,12 +610,142 @@ public final class Host {
         });
     }
 
-    public static boolean interacted(String uuid, int x, int y, int z) {
-        return tell(uuid, player -> {
-            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(player.world(), x, y, z).api, org.bukkit.block.BlockFace.UP);
+    /** A block was clicked with what is in a hand: 1 if a plugin would have the block not used, 2 if what is in the hand, 3 if neither. */
+    public static int interacted(String uuid, int x, int y, int z, boolean offHand) {
+        int[] denied = {0};
+        tell(uuid, player -> {
+            org.bukkit.inventory.EquipmentSlot hand = offHand ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND;
+            org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, player.inventory.getItem(hand), new TitanBlock(player.world(), x, y, z).api, org.bukkit.block.BlockFace.UP, hand);
             plugins.callEvent(event);
-            return event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
+            denied[0] = (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY ? 1 : 0) | (event.useItemInHand() == org.bukkit.event.Event.Result.DENY ? 2 : 0);
+            return false;
         });
+        return denied[0];
+    }
+
+    private static final org.bukkit.block.BlockFace[] FACES = {org.bukkit.block.BlockFace.DOWN, org.bukkit.block.BlockFace.UP, org.bukkit.block.BlockFace.NORTH, org.bukkit.block.BlockFace.SOUTH, org.bukkit.block.BlockFace.WEST, org.bukkit.block.BlockFace.EAST};
+
+    /**
+     * A bucket is about to be emptied into a block ("empty") or filled from it ("fill"), or a
+     * frame or painting hung in it ("hang"), by way of a face of the block it is against (that
+     * of the block itself for "fill"). True if a plugin would have it not happen.
+     */
+    public static boolean pouring(String what, String uuid, int x, int y, int z, int face, String item, boolean offHand) {
+        return tell(uuid, player -> {
+            TitanBlock at = new TitanBlock(player.world(), x, y, z);
+            org.bukkit.block.BlockFace way = FACES[Math.max(0, Math.min(5, face))];
+            org.bukkit.block.Block against = at.getRelative(way.getOppositeFace());
+            org.bukkit.inventory.EquipmentSlot hand = offHand ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND;
+            org.bukkit.Material kind = TitanBlock.material(item);
+            org.bukkit.inventory.ItemStack held = player.inventory.getItem(hand);
+            org.bukkit.event.Event event;
+            if (what.equals("empty")) {
+                event = new org.bukkit.event.player.PlayerBucketEmptyEvent(player.api, at.api, against, way, kind, held, hand);
+            } else if (what.equals("fill")) {
+                event = new org.bukkit.event.player.PlayerBucketFillEvent(player.api, at.api, at.api, way, kind, held, hand);
+            } else {
+                Creature hung = new Creature(-1, item, x + 0.5, y + 0.5, z + 0.5);
+                hung.in = player.world();
+                if (!(hung.api instanceof org.bukkit.entity.Hanging hanging)) {
+                    return false;
+                }
+                event = new org.bukkit.event.hanging.HangingPlaceEvent(hanging, player.api, against, way, hand, held);
+            }
+            plugins.callEvent(event);
+            return ((org.bukkit.event.Cancellable) event).isCancelled();
+        });
+    }
+
+    /** A player struck (or, not `struck`, used) something that is not a player: a creature, a frame, a boat. True if a plugin would have nothing come of it. */
+    public static boolean touched(String uuid, int id, String kind, double x, double y, double z, boolean struck, boolean offHand) {
+        return tell(uuid, player -> {
+            Creature it = new Creature(id, kind, x, y, z);
+            it.in = player.world();
+            org.bukkit.damage.DamageSource source = new TitanServer.Damage(null).build();
+            org.bukkit.event.Event event;
+            if (!struck) {
+                event = new org.bukkit.event.player.PlayerInteractEntityEvent(player.api, it.api, offHand ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND);
+            } else if (it.api instanceof org.bukkit.entity.Hanging hanging) {
+                event = new org.bukkit.event.hanging.HangingBreakByEntityEvent(hanging, player.api, source);
+            } else if (it.api instanceof org.bukkit.entity.Vehicle vehicle && !(it.api instanceof org.bukkit.entity.LivingEntity)) {
+                event = new org.bukkit.event.vehicle.VehicleDamageEvent(vehicle, source, player.api, 1.0);
+            } else {
+                event = new org.bukkit.event.entity.EntityDamageByEntityEvent(player.api, it.api, org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK, source, 1.0);
+            }
+            plugins.callEvent(event);
+            return ((org.bukkit.event.Cancellable) event).isCancelled();
+        });
+    }
+
+    /** Fire is about to be lit in a block, to spread to it, or to eat it ("BURN"). True if a plugin would have it not happen. */
+    public static boolean ignited(String cause, String uuid, int dim, int x, int y, int z, int fromX, int fromY, int fromZ) {
+        synchronized (TURN) {
+            holder = Thread.currentThread();
+            try {
+                TitanWorld in = worlds[Math.max(0, Math.min(2, dim))];
+                org.bukkit.block.Block block = new TitanBlock(in, x, y, z).api;
+                org.bukkit.block.Block from = x == fromX && y == fromY && z == fromZ ? null : new TitanBlock(in, fromX, fromY, fromZ).api;
+                if (cause.equals("BURN")) {
+                    org.bukkit.event.block.BlockBurnEvent event = new org.bukkit.event.block.BlockBurnEvent(block, from);
+                    plugins.callEvent(event);
+                    return event.isCancelled();
+                }
+                org.bukkit.entity.Player who = uuid.isEmpty() ? null : server.getPlayer(UUID.fromString(uuid));
+                org.bukkit.event.block.BlockIgniteEvent event = new org.bukkit.event.block.BlockIgniteEvent(block, org.bukkit.event.block.BlockIgniteEvent.IgniteCause.valueOf(cause), who, from);
+                plugins.callEvent(event);
+                if (event.isCancelled() || !cause.equals("SPREAD")) {
+                    return event.isCancelled();
+                }
+                org.bukkit.block.BlockState after = TitanBlock.placed(in, x, y, z, "fire").getState();
+                org.bukkit.event.block.BlockSpreadEvent spread = new org.bukkit.event.block.BlockSpreadEvent(block, from, after);
+                plugins.callEvent(spread);
+                return spread.isCancelled();
+            } catch (Throwable t) {
+                failed("a plugin", "being told of fire", t);
+                return false;
+            } finally {
+                holder = null;
+            }
+        }
+    }
+
+    /**
+     * Something is going off and would break these blocks (x, y and z of each in a row): those
+     * plugins let it break, as places in that row. `kind` is what goes off, or nothing for a block.
+     */
+    public static int[] exploding(String kind, int dim, double x, double y, double z, float yield, int[] cells) {
+        synchronized (TURN) {
+            holder = Thread.currentThread();
+            try {
+                TitanWorld in = worlds[Math.max(0, Math.min(2, dim))];
+                java.util.List<org.bukkit.block.Block> list = new java.util.ArrayList<>();
+                Map<TitanBlock, Integer> places = new java.util.HashMap<>();
+                for (int i = 0; i + 2 < cells.length; i += 3) {
+                    TitanBlock one = new TitanBlock(in, cells[i], cells[i + 1], cells[i + 2]);
+                    places.put(one, i / 3);
+                    list.add(one.api);
+                }
+                org.bukkit.event.Event event;
+                if (kind.isEmpty()) {
+                    TitanBlock middle = new TitanBlock(in, (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+                    event = new org.bukkit.event.block.BlockExplodeEvent(middle.api, middle.getState(), list, yield, org.bukkit.ExplosionResult.DESTROY);
+                } else {
+                    Creature it = new Creature(-1, kind, x, y, z);
+                    it.in = in;
+                    event = new org.bukkit.event.entity.EntityExplodeEvent(it.api, new org.bukkit.Location(in.api, x, y, z), list, yield, org.bukkit.ExplosionResult.DESTROY);
+                }
+                plugins.callEvent(event);
+                if (((org.bukkit.event.Cancellable) event).isCancelled()) {
+                    return new int[0];
+                }
+                return list.stream().map(one -> places.get(Stub.behind(one))).filter(java.util.Objects::nonNull).mapToInt(Integer::intValue).toArray();
+            } catch (Throwable t) {
+                failed("a plugin", "being told of an explosion", t);
+                return null;
+            } finally {
+                holder = null;
+            }
+        }
     }
 
     /** Bytes came from a player's game on a named channel: the plugins that listen on it are told. */

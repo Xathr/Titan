@@ -424,7 +424,9 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
   take one away. Not yet: their health, what they wear, and moving them.
 - More events: a player being hurt (which a plugin may stop), hitting another player,
   killing a creature, using what is in hand, dropping it, being teleported by a plugin,
-  changing dimension and finishing an advancement.
+  changing dimension and finishing an advancement; buckets emptied and filled; frames and
+  paintings hung and broken; using or hitting a creature or a boat; explosions (a plugin may
+  spare some of the blocks); and fire lit, spreading and burning what is beside it.
 - Flying by a plugin's leave, potion effects given and taken, hunger and fire.
 - Scoreboards of a plugin's own, shown to the players it chooses (sidebar, player list,
   under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
@@ -441,7 +443,8 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
   a command as them.
 - What a player carries: reading it, giving items, setting a slot, clearing it.
 - Items a plugin makes: what, how many, and a name and lore.
-- Blocks of the overworld: what one is, with its properties, and setting it.
+- Blocks of all three dimensions: what one is, with its properties, and setting it. Asking
+  about a block far from everyone reads or makes its chunk, as on Paper.
 - The game's lists of things (sounds, enchantments, effects, biomes and the rest), so
   that a plugin can name one.
 - The console as a sender, the server's settings, broadcasting, and services plugins
@@ -482,11 +485,11 @@ LuckPerms keeps its messages in every language it has fetched, 35 of them, which
 | CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
 | Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
 | Vault | 1.7.3 runs: it ties EssentialsX's economy and LuckPerms' permissions and chat to the plugins that ask for them. |
-| WorldGuard | 7.0.22 loads and starts beside WorldEdit. Its regions and flags are not tried yet. |
-| BlueMap | 5.31 loads and starts, and finds the world's folders. Its maps are not tried yet. |
-| Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. It finds no safe spawn of its own for the nether and the end, and says so. Making more worlds is not tried. |
+| WorldGuard | 7.0.22 runs beside WorldEdit, and `/rg define`, `/rg info` and `/rg list` work. In a region, a player who is not a member was tried and stopped from breaking and placing blocks, opening a chest, pouring water, lighting a fire and hitting a cow, and TNT set off beside the region left its blocks whole. Not guarded yet: pistons, water and lava flowing in, arrows, what creatures do to blocks, signs, and picking things up. Titan does not tell plugins of those. |
+| BlueMap | 5.31 loads and starts, and finds the world's folders. It draws nothing until you set `accept-download` in its `core.conf`, which says you accept Mojang's terms and lets it fetch the game's textures. Its maps are not tried. |
+| Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. `/mv list`, `/mv info`, `/mv who`, `/mv tp` between them, `/mv setspawn` and `/mv gamerule list` work. Making more worlds (`/mv create`) does not: Titan has the game's three dimensions and no others. A spawn it sets for the nether or the end lasts till the server stops, and Multiverse sets it again when it starts. |
 | AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |
 
-The 45 most downloaded Paper plugins were each started on Titan with a player joining. 24 load and start without error. About a dozen cannot: they reach into the game's own code or its network library (ViaVersion, packetevents, DiscordSRV, dynmap, FancyNpcs, voice chat plugins and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
+The 45 most downloaded Paper plugins were each started on Titan with a player joining. 24 load and start without error. Fifteen cannot: they reach into the game's own code or the libraries that come with it (ViaVersion, packetevents, DiscordSRV, dynmap, FancyNpcs, voice chat plugins and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

@@ -222,6 +222,18 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
 
 /// One that somebody set off: harm it does is theirs.
 pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, who: Option<(uuid::Uuid, i32)>) {
+    let kind = match by {
+        By::Block => "end_crystal",
+        By::Bed => "",
+        By::Monster => "creeper",
+        By::Tnt => "tnt",
+        By::Cart => "tnt_minecart",
+    };
+    explode_as(shared, center, power, by, who, kind);
+}
+
+/// One whose kind of entity is said (nothing for a block), for plugins that ask what went off.
+pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, who: Option<(uuid::Uuid, i32)>, kind: &str) {
     use crate::gamerules::rule;
     let by_monster = by == By::Monster;
     let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
@@ -237,6 +249,9 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         // A TNT minecart spares the rails, and what they lie on.
         let rail = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| crate::vehicles::is_rail(blocks.name_of(s)));
         hit.retain(|p| !rail(*p) && !rail((p.0, p.1 + 1, p.2)));
+    }
+    if let Some(kept) = crate::java::exploding(shared.dim, kind, center, power, &hit) {
+        hit = kept;
     }
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // Everyone near enough is hurt and pushed away, while the blocks still stand.
@@ -466,7 +481,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
     if how.fire {
         for pos in hit {
             if crate::enchant::chance(3) == 0 {
-                crate::fire::put(shared, pos);
+                crate::fire::put(shared, pos, "EXPLOSION");
             }
         }
     }

@@ -89,21 +89,21 @@ fn fire_for(shared: &Shared, pos: Pos) -> Option<u16> {
     (!sides.is_empty()).then(|| blocks.changed(fire, &sides))
 }
 
-/// Puts fire in an empty spot, if it can burn there.
-pub fn put(shared: &Shared, pos: Pos) -> bool {
-    at(shared, pos).is_some_and(|s| shared.world.blocks().is_air(s)) && fire_for(shared, pos).is_some_and(|f| shared.edit_block(pos, f).unwrap_or(false))
+/// Puts fire in an empty spot, if it can burn there. `cause` is what lit it, as plugins know it.
+pub fn put(shared: &Shared, pos: Pos, cause: &str) -> bool {
+    at(shared, pos).is_some_and(|s| shared.world.blocks().is_air(s)) && fire_for(shared, pos).is_some_and(|f| !crate::java::ignited(shared.dim, cause, pos, pos, None) && shared.edit_block(pos, f).unwrap_or(false))
 }
 
 /// Lights `pos`: in a frame of obsidian that opens a portal, elsewhere it puts fire there.
-pub fn light(shared: &Shared, pos: Pos) -> bool {
-    if !at(shared, pos).is_some_and(|s| shared.world.blocks().is_air(s)) {
+pub fn light(shared: &Shared, pos: Pos, cause: &str, who: Option<uuid::Uuid>) -> bool {
+    if !at(shared, pos).is_some_and(|s| shared.world.blocks().is_air(s)) || crate::java::ignited(shared.dim, cause, pos, pos, who) {
         return false;
     }
-    crate::portal::light(shared, pos) || put(shared, pos)
+    crate::portal::light(shared, pos) || fire_for(shared, pos).is_some_and(|f| shared.edit_block(pos, f).unwrap_or(false))
 }
 
 /// Flint and steel or a fire charge used on the `face` of the block at `clicked`.
-pub fn ignite(shared: &Shared, held: &str, clicked: Pos, face: u8) -> bool {
+pub fn ignite(shared: &Shared, held: &str, clicked: Pos, face: u8, who: Option<uuid::Uuid>) -> bool {
     if !matches!(held, "flint_and_steel" | "fire_charge") {
         return false;
     }
@@ -114,9 +114,12 @@ pub fn ignite(shared: &Shared, held: &str, clicked: Pos, face: u8) -> bool {
     // A campfire or candle that is out is lit itself.
     let relit = (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true");
     if relit {
+        if crate::java::ignited(shared.dim, "FLINT_AND_STEEL", clicked, clicked, who) {
+            return false;
+        }
         let _ = shared.edit_block(clicked, blocks.changed(state, &[("lit", "true")]));
     }
-    if relit || light(shared, (clicked.0 + d.0, clicked.1 + d.1, clicked.2 + d.2)) {
+    if relit || light(shared, (clicked.0 + d.0, clicked.1 + d.1, clicked.2 + d.2), "FLINT_AND_STEEL", who) {
         if let Some(sound) = crate::sounds::id("item.flintandsteel.use") {
             let at = (f64::from(clicked.0) + 0.5, f64::from(clicked.1) + 0.5, f64::from(clicked.2) + 0.5);
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), clicked.0, clicked.2);
@@ -201,7 +204,7 @@ pub fn tick(shared: &Shared, pos: Pos, state: u16) {
     let damp = crate::weather::climate(shared, pos).is_some_and(|c| c.damp);
     let sooner = if damp { 50 } else { 0 };
     for (d, side) in SIDES {
-        eat(shared, near(pos, d), if matches!(side, "up" | "down") { 250 } else { 300 } - sooner, age);
+        eat(shared, pos, near(pos, d), if matches!(side, "up" | "down") { 250 } else { 300 } - sooner, age);
     }
     let difficulty = u32::from(shared.rules.difficulty());
     for dx in -1..=1 {
@@ -220,7 +223,9 @@ pub fn tick(shared: &Shared, pos: Pos, state: u16) {
                 if odds == 0 || chance(rate) > odds || near_rain(shared, p) {
                     continue;
                 }
-                if let Some(fire) = aged(shared, p, (age + chance(5) / 4).min(15)) {
+                if let Some(fire) = aged(shared, p, (age + chance(5) / 4).min(15))
+                    && !crate::java::ignited(shared.dim, "SPREAD", p, pos, None)
+                {
                     let _ = shared.edit_block(p, fire);
                 }
             }
@@ -229,9 +234,9 @@ pub fn tick(shared: &Shared, pos: Pos, state: u16) {
 }
 
 /// A block beside a fire may be eaten: fire takes its place, or it is just gone.
-fn eat(shared: &Shared, pos: Pos, odds: u32, age: u32) {
+fn eat(shared: &Shared, from: Pos, pos: Pos, odds: u32, age: u32) {
     let Some(state) = at(shared, pos) else { return };
-    if chance(odds) >= u32::from(burning(state).eaten) {
+    if chance(odds) >= u32::from(burning(state).eaten) || crate::java::ignited(shared.dim, "BURN", pos, from, None) {
         return;
     }
     let fire = if chance(age + 10) < 5 && !rain_on(shared, pos) { aged(shared, pos, (age + chance(5) / 4).min(15)) } else { None };
@@ -256,7 +261,9 @@ pub fn lava_spits(shared: &Shared, pos: Pos) {
     let lights = |p: Pos| at(shared, p).is_some_and(|s| burning(s).by_lava);
     let empty = |p: Pos| at(shared, p).is_some_and(|s| shared.world.blocks().is_air(s));
     let fire = |p: Pos| {
-        if let Some(fire) = aged(shared, p, 0) {
+        if let Some(fire) = aged(shared, p, 0)
+            && !crate::java::ignited(shared.dim, "LAVA", p, pos, None)
+        {
             let _ = shared.edit_block(p, fire);
         }
     };
@@ -333,11 +340,11 @@ mod tests {
         }
         wall.push(((20, -61, 5), stone));
         shared.edit_many(&wall);
-        assert!(light(&shared, (2, -58, 4)), "it clings to the wall");
+        assert!(light(&shared, (2, -58, 4), "FLINT_AND_STEEL", None), "it clings to the wall");
         assert_eq!(blocks.property(shared.world.block_at(2, -58, 4).unwrap(), "south"), Some("true"));
         // (One flame alone now and then dies before anything catches; three never all do.)
-        assert!(light(&shared, (0, -58, 4)) && light(&shared, (4, -58, 4)));
-        assert!(light(&shared, (20, -60, 5)));
+        assert!(light(&shared, (0, -58, 4), "FLINT_AND_STEEL", None) && light(&shared, (4, -58, 4), "FLINT_AND_STEEL", None));
+        assert!(light(&shared, (20, -60, 5), "FLINT_AND_STEEL", None));
         for now in 1..20_000 {
             shared.advance_world();
             shared.run_scheduled(now);
@@ -353,12 +360,12 @@ mod tests {
         let _ = shared.rules.set("fire_spread_radius_around_player", "-1");
         let blocks = shared.world.blocks();
         shared.edit_block((0, -58, 0), blocks.state_of("stone").unwrap()).unwrap();
-        assert!(light(&shared, (0, -57, 0)));
+        assert!(light(&shared, (0, -57, 0), "FLINT_AND_STEEL", None));
         shared.edit_block((0, -58, 0), 0).unwrap();
         assert_eq!(shared.world.block_at(0, -57, 0), Some(0));
         shared.edit_block((8, -61, 0), blocks.state_of("netherrack").unwrap()).unwrap();
         shared.edit_block((9, -61, 0), blocks.state_of("soul_sand").unwrap()).unwrap();
-        assert!(light(&shared, (8, -60, 0)) && light(&shared, (9, -60, 0)));
+        assert!(light(&shared, (8, -60, 0), "FLINT_AND_STEEL", None) && light(&shared, (9, -60, 0), "FLINT_AND_STEEL", None));
         for now in 1..5_000 {
             shared.advance_world();
             shared.run_scheduled(now);

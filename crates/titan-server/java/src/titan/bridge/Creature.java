@@ -22,6 +22,8 @@ public final class Creature {
     /** Who killed it, for the moment its death is told of. */
     Player killer;
     final Entity api;
+    /** The dimension it is in. */
+    TitanWorld in = Host.world;
 
     @SuppressWarnings("unchecked")
     Creature(int id, String kind, double x, double y, double z) {
@@ -82,14 +84,34 @@ public final class Creature {
     public Component name() { return Component.text(getName()); }
     public Component customName() { return null; }
     public String getCustomName() { return null; }
-    public org.bukkit.World getWorld() { return Host.world.api; }
-    public Location getLocation() { find(); return new Location(Host.world.api, x, y, z); }
+    public org.bukkit.World getWorld() { return in.api; }
+    public Location getLocation() { find(); return new Location(in.api, x, y, z); }
     public Location getEyeLocation() { return getLocation().add(0, 1.5, 0); }
     public boolean isValid() { return find(); }
     public boolean isDead() { return !find(); }
     public boolean isEmpty() { return true; }
     public Player getKiller() { return killer; }
     public org.bukkit.Server getServer() { return Host.server; }
+
+    public Entity getSource() { return null; }
+
+    /** What plugins pinned on creatures, by their number. */
+    private static final java.util.Map<Integer, Kept> PINNED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) {
+        if (id < 0) {
+            return;
+        }
+        // (Those long gone are let go of, now and then.)
+        if (PINNED.size() >= 512 && !PINNED.containsKey(id)) {
+            PINNED.keySet().removeIf(other -> !"1".equals(Host.backend.ask("alive", String.valueOf(other), "")));
+        }
+        PINNED.computeIfAbsent(id, n -> new Kept()).set(key, value);
+    }
+
+    public List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { Kept kept = PINNED.get(id); return kept == null ? List.of() : kept.get(key); }
+    public boolean hasMetadata(String key) { Kept kept = PINNED.get(id); return kept != null && kept.has(key); }
+    public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { Kept kept = PINNED.get(id); if (kept != null) { kept.remove(key, plugin); } }
 
     public void remove() {
         if (!removed && id >= 0) {

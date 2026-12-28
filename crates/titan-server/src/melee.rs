@@ -83,6 +83,9 @@ fn may_strike(shared: &Shared, name: &str, victim: Uuid) -> bool {
 /// A blow at whatever has this entity id.
 pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
     let by = (me.uuid, me.id);
+    if crate::java::touched(shared, me.uuid, target, true, false) {
+        return Done::default();
+    }
     let victim = powers::being(shared, target);
     let cause = cause_of(s.weapon, me);
     let strike = victim.map(|victim| Strike { cause, victim, by: Some(me.clone()), direct: None, weapon: s.weapon });
@@ -219,7 +222,7 @@ pub fn sweep_round(shared: &Shared, slot: &PlayerSlot<'_>, struck: i32, base: f3
     let near = |p: V3| (p.0 - me.pos.0).powi(2) + (p.1 - me.pos.1).powi(2) + (p.2 - me.pos.2).powi(2) < 9.0;
     let enchanted = |victim: Being| Strike { cause: "player_attack", victim, by: Some(me.clone()), direct: None, weapon }.weigh(shared, "damage", f64::from(damage)) as f32 * recovered;
     for (id, pos) in shared.mobs.touching(lo, hi) {
-        if id != struck && near(pos) && !shared.mobs.owned_by(id, slot.uuid()) {
+        if id != struck && near(pos) && !shared.mobs.owned_by(id, slot.uuid()) && !crate::java::touched(shared, slot.uuid(), id, true, false) {
             if let Some(victim) = powers::being(shared, id) {
                 shared.mobs.attack_with(shared, me.pos, (slot.uuid(), slot.entity_id()), id, enchanted(victim), weapon, 0.0, 0.4);
             }

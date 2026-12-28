@@ -800,6 +800,9 @@ impl World {
             if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), if kind == Kind::Superflat { "flat" } else { kind.overworld_settings() }) {
                 tracing::warn!(%err, "could not write level.dat");
             }
+        } else {
+            // (A spawn someone moved is all these keep there.)
+            *world.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = crate::leveldat::read_spawn(dir).map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
         }
         let path = dir.join("blockentities.json");
         world.entities = crate::blockentity::BlockEntities::load(&path);
@@ -943,7 +946,9 @@ impl World {
     pub fn move_spawn(&self, at: (i32, i32, i32), dir: Option<&std::path::Path>) {
         *self.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = Some((f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5));
         if let Some(dir) = dir {
-            if let Err(err) = crate::leveldat::write_spawn(dir, at) {
+            // (A world of a plain kind has no level.dat till there is something to keep in it.)
+            let kept = crate::leveldat::write_missing(dir, self.seed(), at, "flat").and_then(|()| crate::leveldat::write_spawn(dir, at));
+            if let Err(err) = kept {
                 tracing::warn!("could not record the new spawn in level.dat: {err}");
             }
         }
@@ -3310,6 +3315,17 @@ mod tests {
 
     fn open(dir: &std::path::Path) -> World {
         World::open(5, WorldBlocks::load(), dir).unwrap()
+    }
+
+    #[test]
+    fn a_moved_spawn_is_kept_on_a_flat_world() {
+        let dir = temp_dir("spawn");
+        let world = open(&dir);
+        world.move_spawn((40, -60, -7), Some(&dir));
+        assert_eq!(world.spawn(), (40.5, -60.0, -6.5));
+        drop(world);
+        assert_eq!(open(&dir).spawn(), (40.5, -60.0, -6.5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// How far worlds reach is one thing for the whole process: this has one of its own.

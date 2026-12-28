@@ -126,8 +126,14 @@ public final class TitanWorld {
         }
         return made;
     }
-    /** Where players new to the world appear (the overworld's; the other two have none of their own). */
+    /** What a plugin made the nether's or the end's spawn, till the server stops: the game keeps one for the overworld only. */
+    private Location spawn;
+
+    /** Where players new to the world appear (the overworld's, where a plugin has not said otherwise for the other two). */
     public Location getSpawnLocation() {
+        if (spawn != null) {
+            return spawn.clone();
+        }
         String[] at = ask("spawn", "").split(" ");
         try {
             return at.length == 3 ? new Location(api, Double.parseDouble(at[0]), Double.parseDouble(at[1]), Double.parseDouble(at[2])) : new Location(api, 0, 64, 0);
@@ -206,11 +212,31 @@ public final class TitanWorld {
     /** The folder this dimension's files are kept in. */
     public java.io.File getWorldFolder() { return new java.io.File(Host.backend.setting(dim == 0 ? "world_dir" : "world_dir_" + dim)).getAbsoluteFile(); }
     public java.nio.file.Path getWorldPath() { return getWorldFolder().toPath(); }
-    public boolean setSpawnLocation(int x, int y, int z) { Host.backend.command("setworldspawn " + x + " " + y + " " + z); return true; }
+    public boolean setSpawnLocation(int x, int y, int z) {
+        if (dim == 0) {
+            Host.backend.command("setworldspawn " + x + " " + y + " " + z);
+        } else {
+            spawn = new Location(api, x + 0.5, y, z + 0.5);
+        }
+        return true;
+    }
     public boolean setSpawnLocation(Location at) { return setSpawnLocation(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public boolean setSpawnLocation(int x, int y, int z, float angle) { return setSpawnLocation(x, y, z); }
     public void save() { Host.backend.command("save-all"); }
     public void save(boolean flush) { Host.backend.command(flush ? "save-all flush" : "save-all"); }
+
+    public void playEffect(Location at, org.bukkit.Effect effect, int data) { shown(at, effect, String.valueOf(data), 64); }
+    public void playEffect(Location at, org.bukkit.Effect effect, int data, int reach) { shown(at, effect, String.valueOf(data), reach); }
+    public <T> void playEffect(Location at, org.bukkit.Effect effect, T data) { shown(at, effect, TitanPlayer.said(data), 64); }
+    public <T> void playEffect(Location at, org.bukkit.Effect effect, T data, int reach) { shown(at, effect, TitanPlayer.said(data), reach); }
+
+    private void shown(Location at, org.bukkit.Effect effect, String data, int reach) {
+        for (org.bukkit.entity.Player one : api.getPlayers()) {
+            if (Stub.behind(one) instanceof TitanPlayer player && one.getLocation().distanceSquared(at) <= (double) reach * reach) {
+                player.shown(at, effect, data);
+            }
+        }
+    }
 
     private static String ask(String what, String about) { String got = Host.backend.ask(what, about, ""); return got == null ? "" : got; }
     public long getSeed() { try { return Long.parseLong(ask("seed", "")); } catch (NumberFormatException e) { return 0; } }
@@ -270,6 +296,16 @@ public final class TitanWorld {
     }
 
     public String getGameRuleValue(String name) { String[] found = rule(name); return found == null ? null : found[1]; }
+    public String[] getGameRules() {
+        List<String> out = new ArrayList<>();
+        for (org.bukkit.GameRule<?> one : org.bukkit.GameRule.values()) {
+            if (rule(one) != null) {
+                out.add(one.getName());
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+    public boolean canGenerateStructures() { return true; }
     public boolean isGameRule(String name) { return rule(name) != null; }
 
     public boolean setGameRuleValue(String name, String value) {
