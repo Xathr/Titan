@@ -560,9 +560,7 @@ impl Mobs {
                         m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, left), gear::KEPT));
                         script::show_gear(shared, m, &[]);
                         heard(shared, m, "item.wolf_armor.repair");
-                        if left == 0 {
-                            shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("wolf"), variety: None, item: Some("armadillo_scute"), baby: m.baby != 0, passenger: None });
-                        }
+                        shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("wolf"), variety: None, item: Some("armadillo_scute"), baby: m.baby != 0, passenger: None });
                         Some(Took::One)
                     }
                     _ => None,
@@ -1040,6 +1038,32 @@ mod tests {
         with(&shared, id, |m| m.hurt = 0);
         shared.mobs.hurt(&shared, (5.5, -60.0, 4.5), (None, "mob_attack"), id, 100.0, f64::MAX);
         assert!(with(&shared, id, |m| m.health == before && m.gear.is_empty()));
+    }
+
+    #[test]
+    fn a_scute_repairs_wolf_armour_and_is_noted_before_it_is_whole() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let id = placed(&shared, "wolf");
+        with(&shared, id, |m| (m.tamed, m.owner, m.sitting) = (true, Some(ME), true));
+        assert_eq!(touch(&shared, id, "wolf_armor", false), Some(Took::One));
+        shared.mobs.take_deeds();
+        // Undamaged armour takes no scute and tells of no repair.
+        assert_eq!(touch(&shared, id, "armadillo_scute", false), None);
+        assert!(shared.mobs.take_deeds().is_empty());
+        // Half-worn armour takes four scutes; each repair earns the advancement, not just the last.
+        with(&shared, id, |m| {
+            let previous = m.gear[0].stack();
+            m.gear[0] = Piece::of(BODY_SLOT, crate::enchant::with_damage(&previous, 32), gear::KEPT).unwrap();
+        });
+        for want in [24, 16, 8, 0] {
+            assert_eq!(touch(&shared, id, "armadillo_scute", false), Some(Took::One));
+            assert_eq!(with(&shared, id, |m| crate::enchant::damage(&m.gear[0].stack())), want);
+            assert!(shared.mobs.take_deeds().iter().any(|d| d.who == ME
+                && d.trigger == "player_interacted_with_entity"
+                && d.creature == Some("wolf")
+                && d.item == Some("armadillo_scute")
+                && !d.baby), "{want}");
+        }
     }
 
     #[test]
