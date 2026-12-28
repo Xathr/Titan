@@ -126,7 +126,15 @@ public final class TitanWorld {
         }
         return made;
     }
-    public Location getSpawnLocation() { return new Location(api, 0, 64, 0); }
+    /** Where players new to the world appear (the overworld's; the other two have none of their own). */
+    public Location getSpawnLocation() {
+        String[] at = ask("spawn", "").split(" ");
+        try {
+            return at.length == 3 ? new Location(api, Double.parseDouble(at[0]), Double.parseDouble(at[1]), Double.parseDouble(at[2])) : new Location(api, 0, 64, 0);
+        } catch (NumberFormatException e) {
+            return new Location(api, 0, 64, 0);
+        }
+    }
     public org.bukkit.block.Block getBlockAt(int x, int y, int z) { return new TitanBlock(this, x, y, z).api; }
     public org.bukkit.block.Block getBlockAt(Location at) { return getBlockAt(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public org.bukkit.Material getType(int x, int y, int z) { return new TitanBlock(this, x, y, z).getType(); }
@@ -195,6 +203,14 @@ public final class TitanWorld {
     public long getFullTime() { return Host.backend.time(); }
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }
     public int getSeaLevel() { return 63; }
+    /** The folder this dimension's files are kept in. */
+    public java.io.File getWorldFolder() { return new java.io.File(Host.backend.setting(dim == 0 ? "world_dir" : "world_dir_" + dim)).getAbsoluteFile(); }
+    public java.nio.file.Path getWorldPath() { return getWorldFolder().toPath(); }
+    public boolean setSpawnLocation(int x, int y, int z) { Host.backend.command("setworldspawn " + x + " " + y + " " + z); return true; }
+    public boolean setSpawnLocation(Location at) { return setSpawnLocation(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
+    public boolean setSpawnLocation(int x, int y, int z, float angle) { return setSpawnLocation(x, y, z); }
+    public void save() { Host.backend.command("save-all"); }
+    public void save(boolean flush) { Host.backend.command(flush ? "save-all flush" : "save-all"); }
 
     private static String ask(String what, String about) { String got = Host.backend.ask(what, about, ""); return got == null ? "" : got; }
     public long getSeed() { try { return Long.parseLong(ask("seed", "")); } catch (NumberFormatException e) { return 0; } }

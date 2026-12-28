@@ -1083,6 +1083,13 @@ impl Players {
         ))
     }
 
+    /// A plugin says how far a player has fallen (nothing, to spare them the landing).
+    pub fn plugin_fell(&self, name: &str, fell: f64) {
+        if let Some(m) = self.members().values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name)) {
+            m.fell = fell.max(0.0);
+        }
+    }
+
     /// Where players with nowhere saved appear.
     pub fn spawn(&self) -> (f64, f64, f64) {
         *self.inner.spawn.lock().unwrap_or_else(|e| e.into_inner())

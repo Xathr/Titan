@@ -275,6 +275,7 @@ public final class TitanServer {
     public double[] getTPS() { double tps = Math.min(20, asked("tps", 20)); return new double[] {tps, tps, tps}; }
     public double getAverageTickTime() { return asked("mspt", 0); }
     public int getIdleTimeout() { return 0; }
+    public java.nio.file.Path getLevelDirectory() { return new File(Host.backend.setting("world_dir")).getAbsoluteFile().toPath(); }
     public int getMaxWorldSize() { return 29999984; }
     public boolean getGenerateStructures() { return true; }
     public int getSpawnRadius() { return number("spawn_protection"); }
@@ -384,6 +385,7 @@ public final class TitanServer {
         return null;
     }
 
+    public World getWorld(net.kyori.adventure.key.Key key) { return getWorld(new org.bukkit.NamespacedKey(key.namespace(), key.value())); }
     public World getWorld(org.bukkit.NamespacedKey key) {
         for (TitanWorld one : Host.worlds) {
             if (one.getKey().equals(key)) {

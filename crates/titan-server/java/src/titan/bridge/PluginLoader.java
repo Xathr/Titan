@@ -29,6 +29,7 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
     /** What a plugin is made in: who it is, where it keeps its files, and how it asks to be told of things. */
     public final class Context {
         public io.papermc.paper.plugin.configuration.PluginMeta getConfiguration() { return description; }
+        public io.papermc.paper.plugin.configuration.PluginMeta getPluginMeta() { return description; }
         public java.nio.file.Path getDataDirectory() { return dataFolder.toPath(); }
         public java.nio.file.Path getPluginSource() { return file.toPath(); }
         public net.kyori.adventure.text.logger.slf4j.ComponentLogger getLogger() { return net.kyori.adventure.text.logger.slf4j.ComponentLogger.logger(description.getName()); }

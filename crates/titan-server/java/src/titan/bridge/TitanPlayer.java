@@ -218,6 +218,56 @@ public final class TitanPlayer {
     public int getFireTicks() { return more(8, 0) == 1 ? 20 : 0; }
     public int getPing() { return (int) more(9, 0); }
     public float getFallDistance() { return (float) more(12, 0); }
+    public void setFallDistance(float fallen) { ask("fell", String.valueOf(fallen)); }
+    public boolean isInWater() { return getLocation().getBlock().getType() == org.bukkit.Material.WATER; }
+    // (Whether the night may pass without them. Titan counts every sleeper, so this is only remembered.)
+    private boolean sleepingIgnored;
+    public void setSleepingIgnored(boolean ignored) { sleepingIgnored = ignored; }
+    public boolean isSleepingIgnored() { return sleepingIgnored; }
+    public boolean getAffectsSpawning() { return true; }
+    // (Every player has the world's own time and weather: Titan shows nobody another.)
+    public long getPlayerTimeOffset() { return 0; }
+    public boolean isPlayerTimeRelative() { return true; }
+    public long getPlayerTime() { return world().getTime(); }
+    public org.bukkit.WeatherType getPlayerWeather() { return null; }
+
+    /** One of the player's numbers (their most health, their speed), as plugins hold it. */
+    public final class Trait {
+        final org.bukkit.attribute.Attribute of;
+        final double usual;
+        double base;
+        final org.bukkit.attribute.AttributeInstance api = Stub.of(org.bukkit.attribute.AttributeInstance.class, this);
+        Trait(org.bukkit.attribute.Attribute of, double usual) { this.of = of; this.usual = usual; this.base = usual; }
+        public org.bukkit.attribute.Attribute getAttribute() { return of; }
+        public double getBaseValue() { return base; }
+        public double getValue() { return base; }
+        public double getDefaultValue() { return usual; }
+        public void setBaseValue(double to) { base = to; Host.backend.command("attribute " + name + " " + of.getKey() + " base set " + to); }
+        public java.util.Collection<org.bukkit.attribute.AttributeModifier> getModifiers() { return new java.util.ArrayList<>(); }
+        public org.bukkit.attribute.AttributeModifier getModifier(net.kyori.adventure.key.Key key) { return null; }
+        public org.bukkit.attribute.AttributeModifier getModifier(java.util.UUID id) { return null; }
+    }
+
+    /** What the game gives a player of each, before anything changes it. */
+    private static final java.util.Map<String, Double> USUAL = java.util.Map.ofEntries(
+        java.util.Map.entry("max_health", 20.0), java.util.Map.entry("movement_speed", 0.1), java.util.Map.entry("attack_damage", 1.0),
+        java.util.Map.entry("attack_speed", 4.0), java.util.Map.entry("armor", 0.0), java.util.Map.entry("armor_toughness", 0.0),
+        java.util.Map.entry("luck", 0.0), java.util.Map.entry("knockback_resistance", 0.0), java.util.Map.entry("scale", 1.0),
+        java.util.Map.entry("step_height", 0.6), java.util.Map.entry("gravity", 0.08), java.util.Map.entry("safe_fall_distance", 3.0),
+        java.util.Map.entry("fall_damage_multiplier", 1.0), java.util.Map.entry("jump_strength", 0.42), java.util.Map.entry("block_interaction_range", 4.5),
+        java.util.Map.entry("entity_interaction_range", 3.0), java.util.Map.entry("block_break_speed", 1.0), java.util.Map.entry("max_absorption", 0.0),
+        java.util.Map.entry("mining_efficiency", 0.0), java.util.Map.entry("sneaking_speed", 0.3), java.util.Map.entry("oxygen_bonus", 0.0),
+        java.util.Map.entry("water_movement_efficiency", 0.0), java.util.Map.entry("submerged_mining_speed", 0.2), java.util.Map.entry("sweeping_damage_ratio", 0.0),
+        java.util.Map.entry("burning_time", 1.0), java.util.Map.entry("explosion_knockback_resistance", 0.0), java.util.Map.entry("movement_efficiency", 0.0),
+        java.util.Map.entry("attack_knockback", 0.0));
+    private final java.util.Map<String, Trait> traits = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Nothing for a number players do not have. What a plugin sets is kept; what else changes it (a potion, armour) is not seen from here. */
+    public org.bukkit.attribute.AttributeInstance getAttribute(org.bukkit.attribute.Attribute wanted) {
+        String key = wanted.getKey().getKey();
+        Double usual = USUAL.get(key);
+        return usual == null ? null : traits.computeIfAbsent(key, k -> new Trait(wanted, usual)).api;
+    }
     public double getX() { return state(0, 0); }
     public double getY() { return state(1, 0); }
     public double getZ() { return state(2, 0); }

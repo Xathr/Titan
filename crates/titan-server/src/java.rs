@@ -1247,6 +1247,10 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
         "hardcore" => s.config.hardcore.to_string(),
         "allow_flight" => s.config.allow_flight.to_string(),
         "default_gamemode" => s.config.default_gamemode.clone(),
+        // Where each dimension's files are kept.
+        "world_dir" => s.config.world_dir.display().to_string(),
+        "world_dir_1" => crate::state::dimension_dir(&s.config.world_dir, "DIM-1").display().to_string(),
+        "world_dir_2" => crate::state::dimension_dir(&s.config.world_dir, "DIM1").display().to_string(),
         "spawn_protection" => s.config.spawn_protection.to_string(),
         _ => String::new(),
     });
@@ -1271,6 +1275,17 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         // A player's number among the entities.
         "entity_id" => s.players.entity_of(a)?.0.to_string(),
         "more" => s.players.plugin_more(a)?,
+        // How far a player has fallen is set (to nothing, so that a landing does not hurt).
+        "fell" => {
+            s.players.plugin_fell(a, b.parse().unwrap_or(0.0));
+            String::new()
+        }
+        // What a kind of block is like: whether it stands in the way, is air, and gives way to what is placed on it (1 or 0 each).
+        "block_is" => {
+            let bare = a.trim_start_matches("minecraft:");
+            let state = s.world.blocks().state_of(bare)?;
+            format!("{} {} {}", u8::from(!crate::physics::boxes_of(state).is_empty()), u8::from(s.world.blocks().is_air(state)), u8::from(crate::building::replaceable(bare)))
+        }
         // A sound stopped for a player: its name ("" for every sound).
         "stop_sound" => {
             send(a, &titan_protocol::packets::play::StopSound { source: None, name: (!b.is_empty()).then(|| b.to_owned()) });
@@ -1279,6 +1294,10 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         "tps" => s.stats.tps(std::time::Duration::from_secs(60)).to_string(),
         "mspt" => s.stats.tick_times(std::time::Duration::from_secs(10)).map_or(0.0, |t| t.average).to_string(),
         "seed" => (s.world.seed() as i64).to_string(),
+        "spawn" => {
+            let at = s.players.spawn();
+            format!("{} {} {}", at.0, at.1, at.2)
+        }
         "difficulty" => s.rules.difficulty_name().to_owned(),
         "rule" => s.rules.get(a.trim_start_matches("minecraft:"))?,
         // 0 clear, 1 rain, 2 thunder.
