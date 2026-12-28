@@ -2275,7 +2275,8 @@ mod tests {
         assert_eq!(view.strong_into((5, Y, 0), true), 15, "weak power on the chest");
         assert_eq!(comparator_output(&view, (6, Y, 0)), 15, "comparator's wanted output");
         run(&shared, 4);
-        assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
+        let got = shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied();
+        assert_eq!(got, Some(15), "awaits={}, wire={}, comparator={}", shared.awaits((6, Y, 0)), name(&shared, (7, Y, 0)), name(&shared, (6, Y, 0)));
         assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
     }
 }
