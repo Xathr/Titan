@@ -194,8 +194,84 @@ public final class TitanPlayer {
     }
 
     public void setOp(boolean op) { Host.backend.command((op ? "op " : "deop ") + name); }
-    public boolean isSneaking() { return false; }
-    public int getPing() { return 0; }
+    private String ask(String what, String more) { String got = Host.backend.ask(what, name, more); return got == null ? "" : got; }
+
+    /** More of the player from the server, a number of a row: see `plugin_more` on the other side. */
+    private double more(int which, double otherwise) {
+        String[] all = ask("more", "").split(" ");
+        try { return all.length > which ? Double.parseDouble(all[which]) : otherwise; } catch (NumberFormatException e) { return otherwise; }
+    }
+
+    public int getEntityId() { try { return Integer.parseInt(ask("entity_id", "")); } catch (NumberFormatException e) { return 0; } }
+    public int getLevel() { return (int) more(0, 0); }
+    public float getExp() { return (float) more(1, 0); }
+    public int getTotalExperience() { return (int) more(2, 0); }
+    public int calculateTotalExperiencePoints() { return getTotalExperience(); }
+    public void setLevel(int level) { Host.backend.command("xp set " + name + " " + Math.max(0, level) + " levels"); }
+    public void giveExpLevels(int levels) { Host.backend.command("xp add " + name + " " + levels + " levels"); }
+    public void giveExp(int points) { Host.backend.command("xp add " + name + " " + points + " points"); }
+    public void setTotalExperience(int points) { Host.backend.command("xp set " + name + " 0 levels"); Host.backend.command("xp set " + name + " 0 points"); giveExp(Math.max(0, points)); }
+    public boolean isSneaking() { return more(3, 0) == 1; }
+    public boolean isSprinting() { return more(4, 0) == 1; }
+    public boolean isGliding() { return more(5, 0) == 1; }
+    public boolean isSwimming() { return more(6, 0) == 1; }
+    public int getFireTicks() { return more(8, 0) == 1 ? 20 : 0; }
+    public int getPing() { return (int) more(9, 0); }
+    public float getFallDistance() { return (float) more(12, 0); }
+    public double getX() { return state(0, 0); }
+    public double getY() { return state(1, 0); }
+    public double getZ() { return state(2, 0); }
+    public float getYaw() { return (float) state(3, 0); }
+    public float getPitch() { return (float) state(4, 0); }
+    // (Nobody is hidden from anybody: Titan has no way to yet.)
+    public boolean canSee(Player other) { return true; }
+    public boolean canSee(org.bukkit.entity.Entity other) { return true; }
+
+    // The words over and under the list of players.
+    private String header = "", footer = "";
+    private void tab() { Host.backend.ask("tab", name, header + "\u0000" + footer); }
+    public void setPlayerListHeaderFooter(String over, String under) { header = over == null ? "" : over; footer = under == null ? "" : under; tab(); }
+    public void setPlayerListHeader(String over) { header = over == null ? "" : over; tab(); }
+    public void setPlayerListFooter(String under) { footer = under == null ? "" : under; tab(); }
+    public String getPlayerListHeader() { return header.isEmpty() ? null : header; }
+    public String getPlayerListFooter() { return footer.isEmpty() ? null : footer; }
+    public void sendPlayerListHeaderAndFooter(Component over, Component under) { setPlayerListHeaderFooter(plain(over), plain(under)); }
+    public void sendPlayerListHeader(Component over) { setPlayerListHeader(plain(over)); }
+    public void sendPlayerListFooter(Component under) { setPlayerListFooter(plain(under)); }
+    public Component playerListHeader() { return header.isEmpty() ? null : WORDS.deserialize(header); }
+    public Component playerListFooter() { return footer.isEmpty() ? null : WORDS.deserialize(footer); }
+
+    public void resetTitle() { Host.backend.command("title " + name + " reset"); }
+    public void clearTitle() { Host.backend.command("title " + name + " clear"); }
+    public void hideTitle() { clearTitle(); }
+
+    public void sendTitle(com.destroystokyo.paper.Title title) {
+        String under = title.getSubtitle() == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(title.getSubtitle());
+        sendTitle(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(title.getTitle()), under, title.getFadeIn(), title.getStay(), title.getFadeOut());
+    }
+
+    public void stopSound(String sound) { ask("stop_sound", sound); }
+    public void stopSound(String sound, org.bukkit.SoundCategory category) { stopSound(sound); }
+    public void stopSound(org.bukkit.Sound sound) { stopSound(sound.getKey().toString()); }
+    public void stopSound(org.bukkit.Sound sound, org.bukkit.SoundCategory category) { stopSound(sound); }
+    public void stopAllSounds() { ask("stop_sound", ""); }
+
+    // Plugin messages: bytes on a named channel, to and from the player's game (or the proxy before it).
+    final java.util.Set<String> channels = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    public java.util.Set<String> getListeningPluginChannels() { return java.util.Set.copyOf(channels); }
+
+    public void sendPluginMessage(org.bukkit.plugin.Plugin source, String channel, byte[] message) {
+        org.bukkit.plugin.messaging.StandardMessenger.validatePluginMessage(Host.server.getMessenger(), source, channel, message);
+        String named = org.bukkit.plugin.messaging.StandardMessenger.validateAndCorrectChannel(channel);
+        ask("payload", named + "\u0000" + java.util.HexFormat.of().formatHex(message));
+    }
+
+    private final Kept pinned = new Kept();
+    public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) { pinned.set(key, value); }
+    public java.util.List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { return pinned.get(key); }
+    public boolean hasMetadata(String key) { return pinned.has(key); }
+    public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { pinned.remove(key, plugin); }
+    public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return TitanServer.profile(uuid, name); }
     public java.util.Locale locale() { return java.util.Locale.ENGLISH; }
     public String getLocale() { return "en_us"; }
 

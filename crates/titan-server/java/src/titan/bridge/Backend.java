@@ -146,4 +146,7 @@ public interface Backend {
 
     /** A setting of the server by name ("motd", "max_players", "port", "version", "minecraft"). */
     String setting(String name);
+
+    /** Something asked of the server by name, about `a` and `b`: the door for what has no call of its own ("" where there is no answer). */
+    String ask(String what, String a, String b);
 }

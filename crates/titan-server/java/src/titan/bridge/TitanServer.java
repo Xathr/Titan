@@ -267,7 +267,46 @@ public final class TitanServer {
     public boolean isPrimaryThread() { return Host.onMain(); }
     public boolean isStopping() { return Host.stopping; }
     public int getCurrentTick() { return Host.ticks; }
-    public double[] getTPS() { return new double[] {20, 20, 20}; }
+    private static double asked(String what, double otherwise) {
+        try { return Double.parseDouble(Host.backend.ask(what, "", "")); } catch (NumberFormatException | NullPointerException e) { return otherwise; }
+    }
+
+    /** Ticks a second over the last minute (the server keeps the one figure, given for each of the three spans). */
+    public double[] getTPS() { double tps = Math.min(20, asked("tps", 20)); return new double[] {tps, tps, tps}; }
+    public double getAverageTickTime() { return asked("mspt", 0); }
+    public int getIdleTimeout() { return 0; }
+    public int getMaxWorldSize() { return 29999984; }
+    public boolean getGenerateStructures() { return true; }
+    public int getSpawnRadius() { return number("spawn_protection"); }
+
+    public org.bukkit.GameMode getDefaultGameMode() {
+        return switch (Host.backend.setting("default_gamemode")) {
+            case "creative" -> org.bukkit.GameMode.CREATIVE;
+            case "adventure" -> org.bukkit.GameMode.ADVENTURE;
+            case "spectator" -> org.bukkit.GameMode.SPECTATOR;
+            default -> org.bukkit.GameMode.SURVIVAL;
+        };
+    }
+
+    /** A player, or a creature near one, by its id. */
+    public org.bukkit.entity.Entity getEntity(java.util.UUID id) {
+        TitanPlayer player = Host.players.get(id);
+        if (player != null) {
+            return player.api;
+        }
+        for (TitanWorld world : Host.worlds) {
+            for (org.bukkit.entity.Entity one : world.getEntities()) {
+                if (one.getUniqueId().equals(id)) {
+                    return one;
+                }
+            }
+        }
+        return null;
+    }
+
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id) { return profile(id, null); }
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(String name) { return profile(null, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id, String name) { return profile(id, name); }
 
     public String getMotd() { return Host.backend.setting("motd"); }
     public Component motd() { return Component.text(getMotd()); }

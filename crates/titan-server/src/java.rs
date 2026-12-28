@@ -1246,9 +1246,93 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
         "simulation_distance" => s.config.simulation_distance.to_string(),
         "hardcore" => s.config.hardcore.to_string(),
         "allow_flight" => s.config.allow_flight.to_string(),
+        "default_gamemode" => s.config.default_gamemode.clone(),
+        "spawn_protection" => s.config.spawn_protection.to_string(),
         _ => String::new(),
     });
     env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// A plugin asks something of the server, or has it do something small, by name: the one door
+/// for what has no native of its own. `a` and `b` are what the asking is about.
+extern "system" fn native_ask<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, what: JString<'l>, a: JString<'l>, b: JString<'l>) -> jni::sys::jstring {
+    let (what, a, b) = (said(&mut env, &what), said(&mut env, &a), said(&mut env, &b));
+    let answer = shared().and_then(|s| asked(&s, &what, &a, &b)).unwrap_or_default();
+    env.new_string(answer).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
+    // A place: "dim x y z".
+    let place = |text: &str| -> Option<(Arc<Shared>, i32, i32, i32)> {
+        let n: Vec<i32> = text.split(' ').filter_map(|w| w.parse().ok()).collect();
+        Some((s.dimension((*n.first()?).clamp(0, 2) as u8), *n.get(1)?, *n.get(2)?, *n.get(3)?))
+    };
+    Some(match what {
+        // A player's number among the entities.
+        "entity_id" => s.players.entity_of(a)?.0.to_string(),
+        "more" => s.players.plugin_more(a)?,
+        // A sound stopped for a player: its name ("" for every sound).
+        "stop_sound" => {
+            send(a, &titan_protocol::packets::play::StopSound { source: None, name: (!b.is_empty()).then(|| b.to_owned()) });
+            String::new()
+        }
+        "tps" => s.stats.tps(std::time::Duration::from_secs(60)).to_string(),
+        "mspt" => s.stats.tick_times(std::time::Duration::from_secs(10)).map_or(0.0, |t| t.average).to_string(),
+        "seed" => (s.world.seed() as i64).to_string(),
+        "difficulty" => s.rules.difficulty_name().to_owned(),
+        "rule" => s.rules.get(a.trim_start_matches("minecraft:"))?,
+        // 0 clear, 1 rain, 2 thunder.
+        "weather" => s.skies.meant().to_string(),
+        "day_time" => s.day_time().to_string(),
+        "full_time" => s.clock_total(crate::clock::OVERWORLD).to_string(),
+        // The sky's light and the blocks' at a place, as "sky block" (only for land in memory).
+        "light" => {
+            let (world, x, y, z) = place(a)?;
+            let (sky, block) = world.world.light_resident(x, y, z)?;
+            format!("{sky} {block}")
+        }
+        "biome" => {
+            let (world, x, y, z) = place(a)?;
+            if !world.world.is_resident(x >> 4, z >> 4) {
+                return None;
+            }
+            world.world.biome_at(x, y, z)
+        }
+        // The chunks in memory of a dimension, as "x z" a line.
+        "chunks" => {
+            let world = s.dimension(a.parse::<u8>().unwrap_or(0).min(2));
+            let players: Vec<(f64, f64, f64)> = world.players.targets().into_iter().map(|t| t.1).collect();
+            world.world.chunks_near(&players, world.config.simulation_distance as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
+        }
+        // The words over and under the list of players, for one player: header, a line break, footer.
+        "tab" => {
+            let (header, footer) = b.split_once('\u{0}').unwrap_or((b, ""));
+            send(a, &titan_protocol::packets::play::TabList { header: header.to_owned(), footer: footer.to_owned() });
+            String::new()
+        }
+        // A plugin message to a player's game: the channel, a line break, and the bytes in hex.
+        "payload" => {
+            let (channel, hex) = b.split_once('\u{0}')?;
+            let data: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+            send(a, &titan_protocol::packets::play::PluginMessage { channel: channel.to_owned(), data });
+            String::new()
+        }
+        _ => return None,
+    })
+}
+
+/// A plugin message came from a player's game: the Java plugins that listen on its channel are told.
+pub fn plugin_message(name: &str, channel: &str, data: &[u8]) {
+    if !running() {
+        return;
+    }
+    let Some(id) = uuid_of(name) else { return };
+    with(|env, host| {
+        let (name, channel) = (text(env, &id.to_string())?, text(env, channel)?);
+        let bytes = env.byte_array_from_slice(data)?;
+        env.call_static_method(host, "pluginMessage", "(Ljava/lang/String;Ljava/lang/String;[B)V", &[JValue::Object(&name), JValue::Object(&channel), JValue::Object(&bytes)])?;
+        Ok(())
+    });
 }
 
 fn natives() -> Vec<NativeMethod> {
@@ -1307,6 +1391,7 @@ fn natives() -> Vec<NativeMethod> {
         one("teleport", &format!("({S}DDDFF)V"), native_teleport as *mut _),
         one("registerCommand", &format!("({S}{S}{S})V"), native_register as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
+        one("ask", &format!("({S}{S}{S}){S}"), native_ask as *mut _),
     ]
 }
 

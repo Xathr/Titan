@@ -89,7 +89,43 @@ public final class TitanInventory {
 
     public ItemStack getItemInMainHand() { ItemStack held = getItem(getHeldItemSlot()); return held == null ? Items.stack(Material.AIR, 0) : held; }
     public ItemStack getItemInHand() { return getItemInMainHand(); }
-    public ItemStack getItem(org.bukkit.inventory.EquipmentSlot slot) { return slot == org.bukkit.inventory.EquipmentSlot.OFF_HAND ? getItemInOffHand() : getItemInMainHand(); }
+    public void setItemInMainHand(ItemStack stack) { setItem(getHeldItemSlot(), stack); }
+    public void setItemInHand(ItemStack stack) { setItemInMainHand(stack); }
+    public void setItemInOffHand(ItemStack stack) { setItem(40, stack); }
+    public void setHelmet(ItemStack stack) { setItem(39, stack); }
+    public void setChestplate(ItemStack stack) { setItem(38, stack); }
+    public void setLeggings(ItemStack stack) { setItem(37, stack); }
+    public void setBoots(ItemStack stack) { setItem(36, stack); }
+    /** Boots, leggings, chestplate, helmet. */
+    public ItemStack[] getArmorContents() { return new ItemStack[] {getItem(36), getItem(37), getItem(38), getItem(39)}; }
+    public void setArmorContents(ItemStack[] stacks) { for (int i = 0; i < 4; i++) setItem(36 + i, stacks != null && i < stacks.length ? stacks[i] : null); }
+    public ItemStack[] getExtraContents() { return new ItemStack[] {getItem(40)}; }
+    public void setContents(ItemStack[] stacks) { for (int i = 0; i < getSize(); i++) setItem(i, stacks != null && i < stacks.length ? stacks[i] : null); }
+    public void setStorageContents(ItemStack[] stacks) { for (int i = 0; i < 36; i++) setItem(i, stacks != null && i < stacks.length ? stacks[i] : null); }
+    public org.bukkit.inventory.InventoryHolder getHolder(boolean snapshot) { return getHolder(); }
+    public int getMaxStackSize() { return 99; }
+
+    public void setItem(org.bukkit.inventory.EquipmentSlot slot, ItemStack stack) {
+        switch (slot) {
+            case OFF_HAND -> setItem(40, stack);
+            case HEAD -> setItem(39, stack);
+            case CHEST -> setItem(38, stack);
+            case LEGS -> setItem(37, stack);
+            case FEET -> setItem(36, stack);
+            case HAND -> setItemInMainHand(stack);
+            default -> { }
+        }
+    }
+    public ItemStack getItem(org.bukkit.inventory.EquipmentSlot slot) {
+        return switch (slot) {
+            case OFF_HAND -> getItemInOffHand();
+            case HEAD -> getItem(39);
+            case CHEST -> getItem(38);
+            case LEGS -> getItem(37);
+            case FEET -> getItem(36);
+            default -> getItemInMainHand();
+        };
+    }
     public ItemStack getItemInOffHand() { ItemStack held = getItem(40); return held == null ? Items.stack(Material.AIR, 0) : held; }
     public ItemStack getHelmet() { return getItem(39); }
     public ItemStack getChestplate() { return getItem(38); }

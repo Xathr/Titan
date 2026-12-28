@@ -1058,6 +1058,31 @@ impl Players {
         Some(m.view(*uuid))
     }
 
+    /// More of a player for a plugin, as numbers in a row: experience level, the way to the
+    /// next (0 to 1), experience in all, then sneaking, sprinting, gliding, swimming, flying
+    /// and burning (1 or 0 each), ping in ms, walking and flying speed, and how far fallen.
+    pub fn plugin_more(&self, name: &str) -> Option<String> {
+        let members = self.members();
+        let m = members.values().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
+        let yes = |b: bool| u8::from(b);
+        Some(format!(
+            "{} {} {} {} {} {} {} {} {} {} {} {} {}",
+            crate::xp::level_of(m.xp),
+            crate::xp::progress_of(m.xp),
+            m.xp,
+            yes(m.look.sneaking),
+            yes(m.look.sprinting),
+            yes(m.look.gliding),
+            yes(m.look.swimming),
+            yes(m.flying),
+            yes(m.look.burning),
+            m.latency.unwrap_or(0),
+            m.walk_speed,
+            m.fly_speed,
+            m.fell
+        ))
+    }
+
     /// Where players with nowhere saved appear.
     pub fn spawn(&self) -> (f64, f64, f64) {
         *self.inner.spawn.lock().unwrap_or_else(|e| e.into_inner())

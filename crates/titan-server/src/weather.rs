@@ -159,6 +159,19 @@ impl Skies {
         locked(&self.times).shown()
     }
 
+    /// The weather it is set to (0 clear, 1 rain, 2 thunder), which the sky takes a few
+    /// seconds to follow: what the game calls raining and thundering.
+    pub fn meant(&self) -> u8 {
+        let t = locked(&self.times);
+        if !t.raining {
+            0
+        } else if t.thundering {
+            2
+        } else {
+            1
+        }
+    }
+
     /// How dark the rain and the thunder make it, 0 to 1.
     pub fn levels(&self) -> (f32, f32) {
         let t = locked(&self.times);
