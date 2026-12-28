@@ -412,14 +412,14 @@ impl Shots {
                     if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 6.0, kind.harm());
                     }
-                    crate::explosion::explode(shared, at, power, crate::explosion::By::Monster);
+                    crate::explosion::explode_as(shared, at, power, crate::explosion::By::Monster, None, "fireball");
                     // It leaves fires round where it went off.
                     if griefing {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
                         for (i, d) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
                             if i == 0 || shared.drops.roll() < 0.3 {
                                 for y in (c.1 - 2..=c.1 + 1).rev() {
-                                    if crate::fire::light(shared, (c.0 + d.0, y, c.2 + d.1)) {
+                                    if crate::fire::light(shared, (c.0 + d.0, y, c.2 + d.1), "FIREBALL", None) {
                                         break;
                                     }
                                 }
@@ -436,7 +436,7 @@ impl Shots {
                     } else if griefing {
                         // Where it struck a block it lights fire, on the side it came from.
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-                        let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2)));
+                        let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2), "FIREBALL", None));
                     }
                 }
                 Kind::Breath => shared.clouds.burst(shared, at, owner),
@@ -456,7 +456,7 @@ impl Shots {
                     if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 8.0, kind.harm());
                     }
-                    crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
+                    crate::explosion::explode_as(shared, at, 1.0, crate::explosion::By::Monster, None, "wither_skull");
                 }
                 Kind::WindCharge | Kind::PlayerWind => {
                     if let Some(p) = player {

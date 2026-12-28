@@ -1414,6 +1414,11 @@ where
                         // Getting into a vehicle, holding food out to an animal, or trading with a villager.
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
+                        if slot.game_mode() != 3 && crate::java::touched(&shared, slot.uuid(), entity, false, hand != 0) {
+                            // (Their game may have taken one from the stack: it is shown again as it is.)
+                            crate::books::show_hand(&shared, slot);
+                            continue;
+                        }
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
                         let _hand = slot.using(hand != 0);
                         let held = slot.held_stack().to_raw();

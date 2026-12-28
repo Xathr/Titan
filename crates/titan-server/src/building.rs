@@ -687,6 +687,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 let hit = found.and_then(|ray| state_at(ray.hit).map(|s| (ray, s)));
                 if let Some((ray, state)) = hit
                     && let Some((left, full)) = scoop(blocks, state)
+                    && !stopped_pouring(shared, slot, "fill", ray.hit, ray.before, full, packet.off_hand)
                     && shared.edit_block(ray.hit, left).is_ok()
                 {
                     others_hear(shared, slot, fill_sound(full), ray.hit);
@@ -705,7 +706,10 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 });
                 // (A block that can stand in water is filled with it, unless the player sneaks.)
                 let holds = |r: &fluid::Ray| kind == crate::fluid::Fluid::Water && !slot.is_sneaking() && state_at(r.hit).is_some_and(|s| crate::fluid::fills(blocks, s));
+                let solid = found.as_ref().map(|r| r.hit);
                 let before = found.and_then(|r| if holds(&r) { Some(r.hit) } else { r.before });
+                let name = slot.held_item().and_then(crate::drops::item_name).unwrap_or("water_bucket");
+                let before = before.filter(|to| !stopped_pouring(shared, slot, "empty", *to, solid, name, packet.off_hand));
                 if let Some(target) = before
                     && shared.like() == 1
                     && kind == crate::fluid::Fluid::Water
@@ -739,6 +743,29 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         }
     }
     acknowledge(shared, slot, packet.sequence);
+}
+
+/// Whether a plugin stops a bucket being emptied into `at` or filled from it, with `other` the
+/// block on the other side of the face it goes by. The player's game, which has shown it done
+/// already, is then told how things stand.
+fn stopped_pouring(shared: &Shared, slot: &PlayerSlot<'_>, what: &str, at: (i32, i32, i32), other: Option<(i32, i32, i32)>, item: &str, off_hand: bool) -> bool {
+    let other = other.unwrap_or(at);
+    // (Out of the block that is clicked.)
+    let (from, to) = if what == "fill" { (at, other) } else { (other, at) };
+    let face = match (to.0 - from.0, to.1 - from.1, to.2 - from.2) {
+        (_, -1, _) => 0,
+        (_, _, -1) => 2,
+        (_, _, 1) => 3,
+        (-1, ..) => 4,
+        (1, ..) => 5,
+        _ => 1,
+    };
+    if !crate::java::pouring(what, slot, at, face, item, off_hand) {
+        return false;
+    }
+    resync(shared, slot, at);
+    crate::books::show_hand(shared, slot);
+    true
 }
 
 /// A sound the player's own client makes by itself, for everyone else.
@@ -842,7 +869,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    if (!click.off_hand && shared.plugins.on_interact(shared, slot.name(), click.pos, clicked)) || guarded(shared, slot, click.pos) {
+    let (stopped, empty_handed) = shared.plugins.on_interact(shared, slot.name(), click.pos, clicked, click.off_hand);
+    if stopped || guarded(shared, slot, click.pos) {
         resync(shared, slot, click.pos);
         if let Some((dx, dy, dz)) = face_offset(click.face) {
             resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
@@ -874,9 +902,10 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     // (A jukebox takes the record from the hand, so whether it was playable is asked before.)
     let playable = crate::blockuse::song_of(&slot.held_stack()).is_some();
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
-    let served = opened || block_first && reaches && crate::farming::use_block(shared, slot, click);
+    // (Where a plugin lets the block be used but not the item, a bed is still slept in; what else is done here takes something in hand.)
+    let served = opened || block_first && reaches && (!empty_handed || clicked.ends_with("_bed")) && crate::farming::use_block(shared, slot, click);
     // Players in adventure mode use blocks, but what they hold on them only if it says it may be.
-    if slot.game_mode() == 2 && !served && !crate::uses::allows(shared, &slot.held_stack(), "can_place_on", click.pos) {
+    if !served && (empty_handed || slot.game_mode() == 2 && !crate::uses::allows(shared, &slot.held_stack(), "can_place_on", click.pos)) {
         resync(shared, slot, click.pos);
         if let Some((dx, dy, dz)) = face_offset(click.face) {
             resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
@@ -1062,6 +1091,9 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     // (An armor stand takes the place of grass, as a block does.)
     let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
     let beside = if soft { click.pos } else { (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz) };
+    if slot.reaches(click.pos) && crate::java::pouring("hang", slot, beside, i32::from(click.face), held, click.off_hand) {
+        return false;
+    }
     if !slot.reaches(click.pos) || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
         return false;
     }

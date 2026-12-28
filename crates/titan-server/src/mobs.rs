@@ -3740,6 +3740,11 @@ impl Mobs {
         }
     }
 
+    /// What kind of creature one is, and where.
+    pub fn what(&self, entity_id: i32) -> Option<(&'static str, (f64, f64, f64))> {
+        self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| (m.kind.name(), m.pos))
+    }
+
     /// Where a creature is, if it is alive.
     pub fn position_of(&self, entity_id: i32) -> Option<(f64, f64, f64)> {
         self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| m.pos)
@@ -6232,7 +6237,7 @@ impl Mobs {
         }
         for at in cubes {
             let by = if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) { crate::explosion::By::Tnt } else { crate::explosion::By::Monster };
-            crate::explosion::explode(shared, (at.0, at.1 + 0.06, at.2), 3.0, by);
+            crate::explosion::explode_as(shared, (at.0, at.1 + 0.06, at.2), 3.0, by, None, "sulfur_cube");
         }
         for at in booms {
             let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else if charged.contains(&at) { CREEPER_POWER * 2.0 } else { CREEPER_POWER };
@@ -6244,7 +6249,8 @@ impl Mobs {
                 Vec::new()
             };
             // With mob griefing off, a creeper hurts but leaves the blocks.
-            crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster);
+            let kind = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { "wither" } else { "creeper" };
+            crate::explosion::explode_as(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster, None, kind);
             // The first of them it killed leaves its head (one head a creeper, as in the game).
             let fell = heads.iter().find(|(id, ..)| self.state().list.iter().all(|m| m.id != *id || m.dead > 0));
             if let Some((id, head, pos)) = fell {

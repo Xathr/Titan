@@ -73,6 +73,12 @@ impl Stats {
         }
     }
 
+    /// How long each of the last so many ticks took, in nanoseconds, the oldest first.
+    pub fn last_ticks(&self, most: usize) -> Vec<u64> {
+        let ticks = self.ticks.lock().unwrap_or_else(|e| e.into_inner());
+        ticks.iter().skip(ticks.len().saturating_sub(most)).map(|(_, took)| took.as_nanos() as u64).collect()
+    }
+
     /// How long ticks took over the last `window`, if there were any.
     pub fn tick_times(&self, window: Duration) -> Option<TickTimes> {
         let ticks = self.ticks.lock().unwrap_or_else(|e| e.into_inner());

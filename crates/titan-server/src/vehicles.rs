@@ -602,6 +602,11 @@ impl Vehicles {
 
     // ---- harm ----
 
+    /// What kind of vehicle one is, and where.
+    pub fn what(&self, id: i32) -> Option<(&'static str, V3)> {
+        self.list().iter().find(|v| v.core.id == id).map(|v| (v.kind, v.core.pos))
+    }
+
     /// A player hit `entity_id`. Returns whether it was a vehicle.
     pub fn attack(&self, shared: &Shared, from: V3, creative: bool, by: (Uuid, i32), amount: f32, entity_id: i32) -> bool {
         let Some(at) = self.list().iter().find(|v| v.id == entity_id).map(|v| v.pos) else { return false };

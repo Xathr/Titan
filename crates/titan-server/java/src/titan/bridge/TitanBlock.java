@@ -12,6 +12,16 @@ public final class TitanBlock {
     final int x, y, z;
     final Block api = Stub.of(Block.class, this);
 
+    /** What the block is about to be, while plugins are asked whether it may: told of instead of what is there. */
+    private String soon;
+
+    /** A block as it will be once placed. */
+    static TitanBlock placed(TitanWorld world, int x, int y, int z, String block) {
+        TitanBlock out = new TitanBlock(world, x, y, z);
+        out.soon = Host.backend.defaultState(block.contains(":") ? block : "minecraft:" + block);
+        return out;
+    }
+
     TitanBlock(int x, int y, int z) {
         this(Host.world, x, y, z);
     }
@@ -33,10 +43,10 @@ public final class TitanBlock {
     public int getZ() { return z; }
     public World getWorld() { return world.api; }
     public Location getLocation() { return new Location(world.api, x, y, z); }
-    public Material getType() { return material(Host.backend.block(world.dim, x, y, z)); }
+    public Material getType() { return soon != null ? getBlockData().getMaterial() : material(Host.backend.block(world.dim, x, y, z)); }
     public void setType(Material to) { Host.backend.setBlock(world.dim, x, y, z, to.getKey().toString()); }
     public void setType(Material to, boolean physics) { setType(to); }
-    public org.bukkit.block.data.BlockData getBlockData() { String now = Host.backend.blockState(world.dim, x, y, z); return new TitanBlockData(now == null ? "minecraft:air" : now).api; }
+    public org.bukkit.block.data.BlockData getBlockData() { String now = soon != null ? soon : Host.backend.blockState(world.dim, x, y, z); return new TitanBlockData(now == null ? "minecraft:air" : now).api; }
     public void setBlockData(org.bukkit.block.data.BlockData to) { Host.backend.setBlock(world.dim, x, y, z, to.getAsString()); }
     public void setBlockData(org.bukkit.block.data.BlockData to, boolean physics) { setBlockData(to); }
     public boolean isEmpty() { return getType() == Material.AIR; }

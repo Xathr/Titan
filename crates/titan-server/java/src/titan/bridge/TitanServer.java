@@ -273,6 +273,17 @@ public final class TitanServer {
 
     /** Ticks a second over the last minute (the server keeps the one figure, given for each of the three spans). */
     public double[] getTPS() { double tps = Math.min(20, asked("tps", 20)); return new double[] {tps, tps, tps}; }
+    /** How long each of the last hundred ticks took, in nanoseconds (nothing for those there have not been yet). */
+    public long[] getTickTimes() {
+        long[] out = new long[100];
+        int at = 0;
+        for (String one : Host.backend.ask("ticks", "", "").split(" ")) {
+            if (!one.isEmpty() && at < out.length) {
+                out[at++] = Long.parseLong(one);
+            }
+        }
+        return out;
+    }
     public double getAverageTickTime() { return asked("mspt", 0); }
     public int getIdleTimeout() { return 0; }
     public java.nio.file.Path getLevelDirectory() { return new File(Host.backend.setting("world_dir")).getAbsoluteFile().toPath(); }

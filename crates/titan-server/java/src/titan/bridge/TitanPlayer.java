@@ -336,6 +336,29 @@ public final class TitanPlayer {
         Host.backend.title(name, plain(title.title()), plain(title.subtitle()), in, stay, out);
     }
 
+    public java.util.List<org.bukkit.entity.Entity> getPassengers() { return java.util.List.of(); }
+    public void playEffect(Location at, org.bukkit.Effect effect, int data) { shown(at, effect, String.valueOf(data)); }
+    public <T> void playEffect(Location at, org.bukkit.Effect effect, T data) { shown(at, effect, said(data)); }
+
+    /** What goes with an effect, as the game counts it: a side, a colour, or the block it is of (by name). */
+    static String said(Object data) {
+        if (data instanceof org.bukkit.block.BlockFace face) {
+            return switch (face) { case DOWN -> "0"; case NORTH -> "2"; case SOUTH -> "3"; case WEST -> "4"; case EAST -> "5"; default -> "1"; };
+        }
+        if (data instanceof org.bukkit.Color color) {
+            return String.valueOf(color.asRGB());
+        }
+        if (data instanceof org.bukkit.Material material) {
+            return material.getKey().getKey();
+        }
+        if (data instanceof org.bukkit.block.data.BlockData block) {
+            return block.getMaterial().getKey().getKey();
+        }
+        return data instanceof Number n ? String.valueOf(n.intValue()) : "0";
+    }
+
+    void shown(Location at, org.bukkit.Effect effect, String data) { ask("effect", effect.getId() + " " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " " + data); }
+
     public void playSound(Location at, org.bukkit.Sound sound, float volume, float pitch) { Host.backend.sound(name, sound.getKey().toString(), volume, pitch); }
     public void playSound(Location at, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound, volume, pitch); }
     public void playSound(Location at, String sound, float volume, float pitch) { Host.backend.sound(name, sound, volume, pitch); }

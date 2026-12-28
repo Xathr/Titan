@@ -410,6 +410,13 @@ pub const USE: u32 = 4096;
 pub const DROP: u32 = 8192;
 pub const WORLD: u32 = 16384;
 pub const ADVANCE: u32 = 32768;
+/// Striking or using what is no player: a creature, a frame, a boat.
+const TOUCH: u32 = 65536;
+/// Buckets emptied and filled, and frames and paintings hung.
+const POUR: u32 = 131072;
+const EXPLODE: u32 = 262144;
+/// Fire lit, spreading and eating blocks.
+const FIRE: u32 = 524288;
 
 /// The kind of thing a plugin may listen for that goes with one of the server's own plugin events.
 pub fn kind_of(export: &str) -> Option<u32> {
@@ -542,8 +549,116 @@ pub fn hit(name: &str, pos: (i32, i32, i32)) -> bool {
     listens(INTERACT) && at_block(name, "hit", pos, None)
 }
 
-pub fn interacted(name: &str, pos: (i32, i32, i32)) -> bool {
-    listens(INTERACT) && at_block(name, "interacted", pos, None)
+/// A block was clicked. Whether a plugin would have the block not used, and what is in the hand not.
+pub fn interacted(name: &str, pos: (i32, i32, i32), off_hand: bool) -> (bool, bool) {
+    if !listens(INTERACT) {
+        return (false, false);
+    }
+    let Some(id) = uuid_of(name) else { return (false, false) };
+    let denied = with(|env, host| {
+        let id = text(env, &id.to_string())?;
+        let about = [JValue::Object(&id), JValue::Int(pos.0), JValue::Int(pos.1), JValue::Int(pos.2), JValue::Bool(u8::from(off_hand))];
+        env.call_static_method(host, "interacted", "(Ljava/lang/String;IIIZ)I", &about)?.i()
+    })
+    .unwrap_or(0);
+    (denied & 1 != 0, denied & 2 != 0)
+}
+
+/// A bucket is about to be emptied into a block (`empty`) or filled from it (`fill`), or a frame
+/// or painting hung there (`hang`). True if a plugin stopped it.
+pub fn pouring(what: &str, slot: &crate::players::PlayerSlot<'_>, pos: (i32, i32, i32), face: i32, item: &str, off_hand: bool) -> bool {
+    if !listens(POUR) {
+        return false;
+    }
+    let id = slot.uuid().to_string();
+    with(|env, host| {
+        let (what, id, item) = (text(env, what)?, text(env, &id)?, text(env, item)?);
+        let about = [
+            JValue::Object(&what),
+            JValue::Object(&id),
+            JValue::Int(pos.0),
+            JValue::Int(pos.1),
+            JValue::Int(pos.2),
+            JValue::Int(face),
+            JValue::Object(&item),
+            JValue::Bool(u8::from(off_hand)),
+        ];
+        env.call_static_method(host, "pouring", "(Ljava/lang/String;Ljava/lang/String;IIIILjava/lang/String;Z)Z", &about)?.z()
+    })
+    .unwrap_or(false)
+}
+
+/// A player struck, or used, something that is not a player. True if a plugin stopped it.
+pub fn touched(shared: &Shared, who: Uuid, entity: i32, struck: bool, off_hand: bool) -> bool {
+    if !listens(TOUCH) {
+        return false;
+    }
+    let found = shared.mobs.what(entity).or_else(|| shared.props.seen_one(entity).map(|p| (p.kind, p.pos))).or_else(|| shared.vehicles.what(entity));
+    let Some((kind, at)) = found else { return false };
+    with(|env, host| {
+        let (id, kind) = (text(env, &who.to_string())?, text(env, kind)?);
+        let about = [
+            JValue::Object(&id),
+            JValue::Int(entity),
+            JValue::Object(&kind),
+            JValue::Double(at.0),
+            JValue::Double(at.1),
+            JValue::Double(at.2),
+            JValue::Bool(u8::from(struck)),
+            JValue::Bool(u8::from(off_hand)),
+        ];
+        env.call_static_method(host, "touched", "(Ljava/lang/String;ILjava/lang/String;DDDZZ)Z", &about)?.z()
+    })
+    .unwrap_or(false)
+}
+
+/// Fire is about to be lit at `pos` (`cause` as Bukkit names it), or a block there eaten by it
+/// (`BURN`), by way of the fire or lava at `from`. True if a plugin stopped it.
+pub fn ignited(dim: u8, cause: &str, pos: (i32, i32, i32), from: (i32, i32, i32), who: Option<Uuid>) -> bool {
+    if !listens(FIRE) {
+        return false;
+    }
+    with(|env, host| {
+        let (cause, who) = (text(env, cause)?, text(env, &who.map(|w| w.to_string()).unwrap_or_default())?);
+        let about = [
+            JValue::Object(&cause),
+            JValue::Object(&who),
+            JValue::Int(i32::from(dim)),
+            JValue::Int(pos.0),
+            JValue::Int(pos.1),
+            JValue::Int(pos.2),
+            JValue::Int(from.0),
+            JValue::Int(from.1),
+            JValue::Int(from.2),
+        ];
+        env.call_static_method(host, "ignited", "(Ljava/lang/String;Ljava/lang/String;IIIIIII)Z", &about)?.z()
+    })
+    .unwrap_or(false)
+}
+
+/// Something goes off and would break these blocks: which of them plugins let it (`None` for
+/// all). `kind` is the entity that goes off, or nothing for a block (a bed, say).
+pub fn exploding(dim: u8, kind: &str, at: (f64, f64, f64), power: f32, hit: &std::collections::BTreeSet<(i32, i32, i32)>) -> Option<std::collections::BTreeSet<(i32, i32, i32)>> {
+    if hit.is_empty() || !listens(EXPLODE) {
+        return None;
+    }
+    let cells: Vec<(i32, i32, i32)> = hit.iter().copied().collect();
+    let row: Vec<jint> = cells.iter().flat_map(|c| [c.0, c.1, c.2]).collect();
+    let kept = with(|env, host| {
+        let kind = text(env, kind)?;
+        let list = env.new_int_array(row.len() as i32)?;
+        env.set_int_array_region(&list, 0, &row)?;
+        let about = [JValue::Object(&kind), JValue::Int(i32::from(dim)), JValue::Double(at.0), JValue::Double(at.1), JValue::Double(at.2), JValue::Float(1.0 / power.max(1.0)), JValue::Object(&list)];
+        let out = env.call_static_method(host, "exploding", "(Ljava/lang/String;IDDDF[I)[I", &about)?.l()?;
+        if out.is_null() {
+            return Ok(None);
+        }
+        let out = jni::objects::JIntArray::from(out);
+        let mut kept = vec![0; env.get_array_length(&out)? as usize];
+        env.get_int_array_region(&out, 0, &mut kept)?;
+        Ok(Some(kept))
+    })??;
+    Some(kept.into_iter().filter_map(|i| cells.get(i as usize).copied()).collect())
 }
 
 /// A player stepped into another block.
@@ -938,9 +1053,14 @@ fn world_of(dim: jint) -> Option<Arc<Shared>> {
     shared().map(|s| s.dimension(dim.clamp(0, 2) as u8))
 }
 
+/// The block at a place, its chunk read or made if it must be: plugins count on it, as when they
+/// look for a safe place to stand far from everyone.
+fn looked_at(shared: &Shared, x: i32, y: i32, z: i32) -> Option<u16> {
+    shared.world.block_at_resident(x, y, z).or_else(|| shared.world.block_at(x, y, z))
+}
+
 extern "system" fn native_block<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
-    // (Only what is in memory: a plugin asking about far land must not have it made on the spot.)
-    let name = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
+    let name = world_of(dim).and_then(|s| looked_at(&s, x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().name_of(state))));
     name.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
@@ -1207,7 +1327,7 @@ extern "system" fn native_default_state<'l>(mut env: JNIEnv<'l>, _this: JObject<
 }
 
 extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jni::sys::jstring {
-    let state = world_of(dim).and_then(|s| s.world.block_at_resident(x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
+    let state = world_of(dim).and_then(|s| looked_at(&s, x, y, z).map(|state| format!("minecraft:{}", s.world.blocks().describe(state))));
     state.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
@@ -1291,7 +1411,22 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
             send(a, &titan_protocol::packets::play::StopSound { source: None, name: (!b.is_empty()).then(|| b.to_owned()) });
             String::new()
         }
+        // An effect the game shows and sounds by itself: its number, where, and what goes with it.
+        "effect" => {
+            let w: Vec<&str> = b.split(' ').collect();
+            let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
+            if let (Some(event), Some(x), Some(y), Some(z)) = (n(0), n(1), n(2), n(3)) {
+                let data = n(4).or_else(|| s.world.blocks().state_of(w.get(4)?).map(i32::from)).unwrap_or(0);
+                send(a, &titan_protocol::packets::play::LevelEvent { event, pos: (x, y, z), data });
+            }
+            String::new()
+        }
+        "alive" => {
+            let id = a.parse().unwrap_or(-1);
+            u8::from((0..3).any(|dim| world_of(dim).is_some_and(|w| w.mobs.position_of(id).is_some()))).to_string()
+        }
         "tps" => s.stats.tps(std::time::Duration::from_secs(60)).to_string(),
+        "ticks" => s.stats.last_ticks(100).iter().map(|took| format!("{took} ")).collect(),
         "mspt" => s.stats.tick_times(std::time::Duration::from_secs(10)).map_or(0.0, |t| t.average).to_string(),
         "seed" => (s.world.seed() as i64).to_string(),
         "spawn" => {

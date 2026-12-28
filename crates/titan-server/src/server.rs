@@ -1581,7 +1581,7 @@ mod tests {
             }
         }
         shared.edit_many(&frame);
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (11, -61, 20), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (11, -61, 20), 1, None));
         let inside = [(11, -60, 20), (12, -60, 20), (11, -58, 20), (12, -58, 20)];
         for p in inside {
             assert_eq!(name(p), "nether_portal", "{p:?}");
@@ -1593,7 +1593,7 @@ mod tests {
             assert_eq!(name(p), "air", "{p:?}");
         }
         shared.edit_block((10, -59, 20), obsidian).unwrap();
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (12, -61, 20), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (12, -61, 20), 1, None));
         assert_eq!(name((12, -59, 20)), "nether_portal");
         // Through it: a portal is made in the nether near x/8, z/8.
         let (a, b) = (shared.clone(), nether.clone());
@@ -1709,7 +1709,7 @@ mod tests {
                 }
             }
             dim.edit_many(&frame);
-            assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1));
+            assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1, None));
         };
         build(&shared, 11, -60, 20);
         let s = login_and_join(addr, "Traveller").await;
@@ -1828,7 +1828,7 @@ mod tests {
         let blocks = shared.world.blocks();
         let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
         // On the top face of the grass at (50, -61, 50).
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1, None));
         assert_eq!(name((50, -60, 50)), "fire");
         assert_eq!(crate::fire::heat(&shared, (50, -60, 50)), 1.0);
         // On grass it goes out once it is old enough, which its turns decide by chance: far
@@ -1841,7 +1841,7 @@ mod tests {
             crate::fire::tick(&shared, (50, -60, 50), fire);
         }
         assert_eq!(name((50, -60, 50)), "air", "it went out");
-        assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1), "a stick lights nothing");
+        assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1, None), "a stick lights nothing");
     }
 
     /// Sand put in mid-air falls to the ground, and sand above it follows.

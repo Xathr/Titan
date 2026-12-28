@@ -553,12 +553,12 @@ fn scorch(shared: &Shared, b: &mut Bolt, more: u32) {
     if b.harmless || !crate::fire::may_spread(shared, at) {
         return;
     }
-    if crate::fire::put(shared, at) {
+    if crate::fire::put(shared, at, "LIGHTNING") {
         b.blocks_set_on_fire += 1;
     }
     for _ in 0..more {
         let off = || chance(3) as i32 - 1;
-        if crate::fire::put(shared, (at.0 + off(), at.1 + off(), at.2 + off())) {
+        if crate::fire::put(shared, (at.0 + off(), at.1 + off(), at.2 + off()), "LIGHTNING") {
             b.blocks_set_on_fire += 1;
         }
     }
