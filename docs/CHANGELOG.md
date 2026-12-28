@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Bans and the whitelist check the name the player was verified as, not just the name they typed.** A proxy or the session server can settle on a different name from the one in `LoginStart`, so a banned or unwhitelisted player could join by claiming someone else's name at login; the settled identity is now checked against `banned.txt` and `whitelist.txt` before a slot is reserved.
 - **Scoreboard operations take one source score, not every source at once.** `/scoreboard players operation a n += @a n` added the score of every player `@a` picked to each target's score, so two players with 2 added 4 instead of 2; as in the game, only the first holder the source argument means is used once per target.
 - **The recipe book no longer counts a named or enchanted item in the grid as plain ingredients.** Clicking a recipe only looked at plain stacks in the bag when filling the grid, but counted the grid's enchanted or named stacks too; when those were put back they could not be used, so the grid was left half-filled and made nothing instead of showing the recipe as a ghost. Both now use the same plain stacks.
 - **Critical arrows add the game's whole-number bonus.** A fully drawn bow added a biased, fractional bonus from two random rolls (averaging half a point too much), instead of the game's `random.nextInt(damage / 2 + 2)`; critical arrow and crossbow hits now use the same uniform whole-number bonus up to half the damage plus one.

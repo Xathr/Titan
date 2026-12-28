@@ -113,6 +113,12 @@ fn connection_id_allowed(allowed: &[String], host: &str) -> bool {
     id.is_some_and(|id| allowed.iter().any(|a| a == id))
 }
 
+/// Checks both the name a client claimed in `LoginStart` and the name it was
+/// finally verified as (which a proxy or the session server can supply itself).
+fn settled_refusal(claimed: &str, settled: &str, refused: impl Fn(&str) -> Option<String>) -> Option<String> {
+    refused(claimed).or_else(|| refused(settled))
+}
+
 async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr, trusted: Option<Trusted>) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -264,6 +270,14 @@ where
             }
         }
     };
+    // A proxy or the session server can settle on a name different from the one
+    // typed in LoginStart, so check the final identity against the access lists
+    // too: otherwise a banned or unwhitelisted player could join by claiming
+    // somebody else's name at login.
+    if let Some(reason) = settled_refusal(&start.name, &name, crate::access::refusal) {
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
     let slot = match shared.players.reserve(uuid, &name, shared.next_entity_id()) {
         Ok(slot) => slot,
         Err(err) => {
@@ -584,5 +598,18 @@ mod compression_tests {
         assert_eq!(threshold_for(&config, "8.8.8.8".parse().unwrap()), 256);
         let always = Config { compress_local: true, ..Config::default() };
         assert_eq!(threshold_for(&always, "127.0.0.1".parse().unwrap()), 256);
+    }
+
+    #[test]
+    fn a_verified_name_cannot_bypass_a_ban_or_whitelist_by_claiming_another_name() {
+        let banned = crate::access::Access::parse(false, "", "Notch broke the spawn");
+        let check = |n: &str| banned.refusal(n);
+        assert_eq!(settled_refusal("Typed", "Notch", check).as_deref(), Some("broke the spawn"));
+        assert!(settled_refusal("Notch", "Notch", check).is_some());
+        assert!(settled_refusal("Typed", "Typed", check).is_none());
+        let whitelist = crate::access::Access::parse(true, "Typed", "");
+        let check = |n: &str| whitelist.refusal(n);
+        assert!(settled_refusal("Typed", "Notch", check).is_some());
+        assert!(settled_refusal("Typed", "Typed", check).is_none());
     }
 }
