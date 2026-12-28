@@ -211,8 +211,6 @@ pub struct Climate {
     falls: bool,
     /// Ice in patches, as in the frozen oceans.
     frozen: bool,
-    /// Whether fire burns out sooner there.
-    pub damp: bool,
 }
 
 /// What comes down at a place while it rains.
@@ -225,16 +223,18 @@ pub enum Falls {
 impl Climate {
     /// A biome's climate, by its name.
     pub fn of(biome: &str) -> Option<&'static Climate> {
+        // (Data packs' biomes, and those of the game's they write over, after the game's.)
         static ALL: OnceLock<std::collections::HashMap<&'static str, Climate>> = OnceLock::new();
+        let theirs = || crate::extras::of("worldgen/biome").map(|(name, v)| (name, Climate { temperature: v["temperature"].as_f64().unwrap_or(0.5) as f32, falls: v["has_precipitation"] == true, frozen: v["temperature_modifier"] == "frozen" }));
         ALL.get_or_init(|| {
             let line = |l: &'static str| {
                 let mut w = l.split(' ');
                 let name = w.next()?;
                 let temperature = w.next()?.parse().ok()?;
                 let mut yes = || w.next() == Some("1");
-                Some((name, Climate { temperature, falls: yes(), frozen: yes(), damp: yes() }))
+                Some((name, Climate { temperature, falls: yes(), frozen: yes() }))
             };
-            include_str!("../data/climate.txt").lines().filter_map(line).collect()
+            include_str!("../data/climate.txt").lines().filter_map(line).chain(theirs()).collect()
         })
         .get(biome)
     }
@@ -290,7 +290,7 @@ pub fn open_from(shared: &Shared, x: i32, z: i32) -> Option<i32> {
 
 /// What is falling on a place just now: nothing under a roof, in fair weather or in a desert.
 pub fn falling_on(shared: &Shared, at: Pos) -> Option<Falls> {
-    if shared.like() != 0 || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
+    if !crate::environment::weathers(shared) || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
         return None;
     }
     climate(shared, at)?.falls(at)
@@ -719,7 +719,6 @@ mod tests {
         assert_eq!(at("desert", 70), None);
         assert_eq!(at("taiga", 70), Some(Falls::Rain));
         assert_eq!(at("taiga", 250), Some(Falls::Snow), "high up it is colder");
-        assert!(Climate::of("swamp").unwrap().damp && !Climate::of("plains").unwrap().damp);
     }
 
     #[test]

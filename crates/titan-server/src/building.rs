@@ -352,7 +352,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 resync(shared, slot, pos);
             } else {
                 // Ice broken without silk touch melts to water where something is under it to hold it (not in the nether).
-                if mode == 0 && old.is_some_and(|s| shared.world.blocks().name_of(s) == "ice") && crate::enchant::level(&slot.held_stack(), "silk_touch") == 0 && shared.like() != 1 {
+                if mode == 0 && old.is_some_and(|s| shared.world.blocks().name_of(s) == "ice") && crate::enchant::level(&slot.held_stack(), "silk_touch") == 0 && !crate::environment::flag_at(shared, "gameplay/water_evaporates", pos) {
                     let blocks = shared.world.blocks();
                     let under = shared.world.block_at(pos.0, pos.1 - 1, pos.2).unwrap_or(0);
                     if blocks.liquid_of(under).is_some() || solid(blocks, under) {
@@ -740,10 +740,10 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 let name = slot.held_item().and_then(crate::drops::item_name).unwrap_or("water_bucket");
                 let before = before.filter(|to| !stopped_pouring(shared, slot, "empty", *to, solid, name, packet.off_hand));
                 if let Some(target) = before
-                    && shared.like() == 1
                     && kind == crate::fluid::Fluid::Water
+                    && crate::environment::flag_at(shared, "gameplay/water_evaporates", target)
                 {
-                    // Water boils away in the nether.
+                    // Water boils away in the nether, and wherever else a pack has it.
                     if let Some(sound) = crate::sounds::id("block.fire.extinguish") {
                         let at = (f64::from(target.0) + 0.5, f64::from(target.1) + 0.5, f64::from(target.2) + 0.5);
                         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 0.5, pitch: 2.6 }), target.0, target.2);
@@ -1538,6 +1538,11 @@ fn try_place(
                     let _ = shared.edit_block(other, 0);
                 }
             }
+        }
+        // (Their own game plays them the sound of it.)
+        if let Some((set, place)) = crate::sounds::of(blocks.name_of(placement.state)).and_then(|s| Some((s, s.place?))) {
+            let middle = (f64::from(placement.pos.0) + 0.5, f64::from(placement.pos.1) + 0.5, f64::from(placement.pos.2) + 0.5);
+            crate::sounds::near(shared, place, titan_protocol::packets::play::sound_source::BLOCKS, middle, ((set.volume + 1.0) / 2.0, set.pitch * 0.8), Some(slot.entity_id()));
         }
         crate::nature::joined(shared, placement.pos, placement.state);
         connect::refresh(shared, placement.pos);

@@ -21,20 +21,20 @@ pub enum Fluid {
 impl Fluid {
     /// Ticks between a change and the fluid next to it reacting: 5 for water
     /// and 30 for lava, or 10 for lava in the nether, as in the game.
-    pub fn delay(self, nether: bool) -> i64 {
+    pub fn delay(self, fast: bool) -> i64 {
         match self {
             Self::Water => 5,
-            Self::Lava if nether => 10,
+            Self::Lava if fast => 10,
             Self::Lava => 30,
         }
     }
 
     /// How much weaker a flow gets with each block it travels: water reaches 7
     /// blocks from a source, lava 3 (7 in the nether).
-    fn drop(self, nether: bool) -> i32 {
+    fn drop(self, fast: bool) -> i32 {
         match self {
             Self::Water => 1,
-            Self::Lava if nether => 1,
+            Self::Lava if fast => 1,
             Self::Lava => 2,
         }
     }
@@ -194,6 +194,8 @@ const NOT_THERE: u32 = u32::MAX - 1;
 struct Land<'a> {
     shared: &'a Shared,
     kind: Fluid,
+    /// Whether lava runs fast here, as in the nether.
+    fast: bool,
     flows: &'static Flows,
     origin: Pos,
     /// The level the fluid is on, and the one under it.
@@ -204,7 +206,7 @@ struct Land<'a> {
 
 impl Land<'_> {
     fn new<'a>(shared: &'a Shared, kind: Fluid, origin: Pos) -> Land<'a> {
-        Land { shared, kind, flows: flows(shared.world.blocks()), origin, seen: [[UNREAD; ACROSS * ACROSS]; 2], holes: [0; ACROSS * ACROSS] }
+        Land { shared, kind, fast: crate::environment::flag(shared, "gameplay/fast_lava"), flows: flows(shared.world.blocks()), origin, seen: [[UNREAD; ACROSS * ACROSS]; 2], holes: [0; ACROSS * ACROSS] }
     }
 
     fn spot(&self, p: Pos) -> Option<usize> {
@@ -247,7 +249,7 @@ impl Land<'_> {
     }
 
     fn drop(&self) -> i32 {
-        self.kind.drop(self.shared.like() == 1)
+        self.kind.drop(self.fast)
     }
 
     /// What this fluid would be at a place, going by what is round it (`getNewLiquid`): its level.
@@ -311,7 +313,7 @@ impl Land<'_> {
             if self.hole(q, other) {
                 return steps;
             }
-            let far = if self.kind == Fluid::Water || self.shared.like() == 1 { 4 } else { 2 };
+            let far = if self.kind == Fluid::Water || self.fast { 4 } else { 2 };
             if steps < far {
                 least = least.min(self.slope(q, other, steps + 1, (-d.0, -d.1, -d.2)));
             }
@@ -401,7 +403,7 @@ fn disturbed(shared: &Shared, pos: Pos) {
         turn("brittle_ice");
         return;
     }
-    shared.schedule(fluid.delay(shared.like() == 1), pos);
+    shared.schedule(fluid.delay(crate::environment::flag(shared, "gameplay/fast_lava")), pos);
 }
 
 /// A sponge takes up the water within six steps of it, 64 blocks of it at most, and is wet
@@ -479,7 +481,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
     let blocks = world.blocks();
     let Some(mut state) = world.block_at_resident(pos.0, pos.1, pos.2) else { return };
     let Some((kind, mut level)) = inside(blocks, state) else { return };
-    let nether = shared.like() == 1;
+    let fast = crate::environment::flag(shared, "gameplay/fast_lava");
     // (Fluid going where there was air or fluid is told to everyone at the end of the tick.)
     let mut set = |p: Pos, new: u16| {
         if matches!(world.set_block(p, new, |_| {}), Ok(true)) {
@@ -497,7 +499,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
             Some(new) if new != level => {
                 // Lava that rises mostly takes four times as long. (Asked for first, as only one look at a place waits at a time.)
                 if kind == Fluid::Lava && level != 8 && new != 8 && strength(new) > strength(level) && crate::enchant::chance(4) != 0 {
-                    shared.schedule(kind.delay(nether) * 4, pos);
+                    shared.schedule(kind.delay(fast) * 4, pos);
                 }
                 set(pos, blocks.fluid_state(kind, new));
                 (state, level) = match world.block_at_resident(pos.0, pos.1, pos.2) {
@@ -561,7 +563,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
     } else if below.is_none() || (level != 0 && land.hole(pos, state)) {
         return;
     }
-    if level != 8 && strength(level) - kind.drop(nether) <= 0 {
+    if level != 8 && strength(level) - kind.drop(fast) <= 0 {
         return;
     }
     for (p, there, new) in land.spreads(pos, state) {

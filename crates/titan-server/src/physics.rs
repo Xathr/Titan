@@ -431,7 +431,7 @@ impl World<'_> {
         for (i, (sum, _)) in carried.iter().enumerate() {
             let l2 = sum.iter().map(|n| n * n).sum::<f64>();
             if l2 >= 1.0e-5 {
-                let scale = if i == 0 { 0.014 } else if self.shared.dim == 1 { 0.007 } else { 0.007 / 3.0 };
+                let scale = if i == 0 { 0.014 } else if crate::environment::flag(self.shared, "gameplay/fast_lava") { 0.007 } else { 0.007 / 3.0 };
                 (0..3).for_each(|a| push[a] += sum[a] / l2.sqrt() * scale);
             }
         }

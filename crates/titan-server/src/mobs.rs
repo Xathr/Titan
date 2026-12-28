@@ -6,7 +6,7 @@
 //! knocks them back, and they step up one block as they walk. Nothing is saved:
 //! they appear again as players explore.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use titan_protocol::packets::play::{DamageEvent, DataEntry, SetEntityData, EntityEvent, EntityPositionSync, EntitySound, HurtAnimation, MoveEntityPosRot, RemoveEntities, RotateHead, SpawnMob, sound_source};
 use uuid::Uuid;
@@ -31,15 +31,13 @@ mod parrot;
 mod quirks;
 mod rabbit;
 pub(crate) mod trial;
+mod voice;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
 
 /// Animals farther than this from every player are removed.
 /// Beyond this a creature nobody is near goes at once (as in the game).
 const DESPAWN_DISTANCE: f64 = 128.0;
-/// The chance a new chunk comes with a group of animals (the game's usual
-/// `creature_spawn_probability`).
-const CHUNK_ANIMALS: f64 = 0.1;
 /// A monster that is a baby stays one (animals grow up; a baby zombie never does).
 const ALWAYS_A_BABY: u32 = u32::MAX;
 /// The harm of a blow from a creature with no figure of its own, and the ticks between blows.
@@ -1657,6 +1655,9 @@ struct View {
     grudge: Option<Uuid>,
     /// The blow that last hurt it, before armour: while it still flinches only a harder one lands.
     last_blow: f32,
+    /// The voice it was given, and how far it has walked.
+    voice: Option<u8>,
+    stride: crate::steps::Stride,
     /// A sulfur cube's fuse and the like.
     cube: cube::Cube,
     allay: allay::Allay,
@@ -2178,15 +2179,18 @@ struct Mind {
     hive: Option<(i32, i32, i32)>,
     out: u16,
     stung: u16,
+    /// The voice it was given (see `voice`).
+    voice: Option<u8>,
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 } }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice }
     }
 
     fn put(self, m: &mut Mob) {
         m.view.under = self.under;
+        m.view.voice = self.voice;
         m.view.allay.set_note(self.note);
         m.view.dolphin.fed = self.fed;
         m.view.dry = self.dry;
@@ -2202,7 +2206,8 @@ impl Mind {
         let under: Vec<String> = self.under.iter().map(|e| format!("{},{},{}", e.id, e.amplifier, e.ticks)).collect();
         let note = self.note.map_or_else(|| "-".to_owned(), |((x, y, z), left)| format!("{x},{y},{z},{left}"));
         let hive = self.hive.map_or_else(|| "-".to_owned(), |(x, y, z)| format!("{x},{y},{z}"));
-        format!("{}/{note}/{}/{}/{hive}/{}/{}", under.join("+"), u8::from(self.fed), self.dry, self.out, self.stung)
+        let voice = self.voice.map_or_else(|| "-".to_owned(), |v| v.to_string());
+        format!("{}/{note}/{}/{}/{hive}/{}/{}/{voice}", under.join("+"), u8::from(self.fed), self.dry, self.out, self.stung)
     }
 
     fn from_text(text: &str) -> Self {
@@ -2219,7 +2224,7 @@ impl Mind {
         Self { under, note, fed: parts.next() == Some("1"), dry: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), hive: parts.next().and_then(|h| match numbers(h)[..] {
             [x, y, z] => Some((x, y, z)),
             _ => None,
-        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0) }
+        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), voice: parts.next().and_then(|v| v.parse().ok()) }
     }
 
     /// As the game writes it; the memories of an allay's brain go in with whom it likes.
@@ -2260,6 +2265,7 @@ impl Mind {
             out: number("CannotEnterHiveTicks").map_or(0, |n| n.clamp(0.0, 60_000.0) as u16),
             // (How long it has left is not kept; a minute at most.)
             stung: if number("HasStung").is_some_and(|n| n != 0.0) { 600 } else { 0 },
+            voice: voice::from_game(tag),
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
         }
     }
@@ -2355,6 +2361,7 @@ impl Kept {
         }
         tag.extend(self.variety_to_game());
         tag.extend(self.mind.to_game(self.kind));
+        tag.extend(voice::voice(self.kind, uuid, self.mind.voice).map(|v| ("sound_variant".to_owned(), Tag::String(crate::script::full(v)))));
         // What it holds and wears, and its saddle.
         tag.extend(gear::to_game(&self.gear, self.saddled));
         if self.kind == Kind::Allay {
@@ -3292,7 +3299,7 @@ impl Mobs {
     pub fn morning_gifts(&self, shared: &Shared, beds: &[(i32, i32, i32)]) {
         let close = |a: (f64, f64, f64), b: (i32, i32, i32), reach: f64| (a.0 - f64::from(b.0)).abs() < reach && (a.1 - f64::from(b.1)).abs() < reach && (a.2 - f64::from(b.2)).abs() < reach;
         // (Seven times in ten, as the morning has it in the game's `day` timeline.)
-        let gift_chance = crate::environment::number(shared, "gameplay/cat_waking_up_gift_chance", 0.0);
+        let gift_chance = crate::environment::number(shared, "gameplay/cat_waking_up_gift_chance", beds.first().copied());
         let cats: Vec<(f64, f64, f64)> = {
             let mut state = self.state();
             let State { list, rng, .. } = &mut *state;
@@ -4226,6 +4233,30 @@ impl Mobs {
     }
 
     /// The living creatures whose bodies reach into the box from `lo` to `hi`, and where they stand.
+    /// Whether a monster is too near a bed for somebody to lie down in it.
+    pub fn monsters_by_bed(&self, bed: (i32, i32, i32), who: Uuid) -> bool {
+        let at = (f64::from(bed.0) + 0.5, f64::from(bed.1), f64::from(bed.2) + 0.5);
+        // (What the game counts as monsters: not slimes, ghasts, phantoms, shulkers and hoglins.)
+        let counts = |m: &Mob| match m.kind {
+            Kind::ZombifiedPiglin => m.angry > 0 && m.view.grudge.is_none_or(|g| g == who),
+            Kind::Enderman => true,
+            Kind::Slime | Kind::MagmaCube | Kind::Ghast | Kind::Phantom | Kind::Shulker | Kind::Hoglin | Kind::ZombieNautilus => false,
+            kind => kind.hostile(),
+        };
+        self.state().list.iter().any(|m| {
+            let (half, tall) = (m.kind.attr().width / 2.0, m.kind.attr().height);
+            m.dead == 0 && (m.pos.0 - at.0).abs() < 8.0 + half && (m.pos.2 - at.2).abs() < 8.0 + half && m.pos.1 + tall > at.1 - 5.0 && m.pos.1 < at.1 + 5.0 && counts(m)
+        })
+    }
+
+    /// Turns the villager out of the bed whose head is at `head`. False if there is none in it.
+    pub fn out_of_bed(&self, shared: &Shared, head: (i32, i32, i32)) -> bool {
+        let mut state = self.state();
+        let Some(m) = state.list.iter_mut().find(|m| m.asleep && m.bed == Some(head) && m.dead == 0) else { return false };
+        set_asleep(shared, m, false);
+        true
+    }
+
     pub fn touching(&self, lo: (f64, f64, f64), hi: (f64, f64, f64)) -> Vec<(i32, (f64, f64, f64))> {
         self.state()
             .list
@@ -4464,9 +4495,7 @@ impl Mobs {
             shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
         }
         // The cry of pain, or the last one: clients do not make these on their own.
-        let base = if m.kind == Kind::SulfurCube && m.baby > 0 { "entity.small_sulfur_cube" } else { m.kind.ambient().split(".ambient").next().unwrap_or_default() };
-        let cry = format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" });
-        if let Some(sound) = crate::sounds::id(&cry).filter(|_| full || m.health <= 0.0) {
+        if let Some(sound) = voice::says(m, if m.health <= 0.0 { "death" } else { "hurt" }).filter(|_| full || m.health <= 0.0) {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
         }
@@ -4748,14 +4777,7 @@ impl Mobs {
         let players = shared.players.positions();
         let targets = shared.players.targets();
         let sneaking = shared.players.sneaking();
-        let dark_sky = {
-            let t = shared.day_time();
-            (13_000..23_000).contains(&t)
-        };
-        // What the hour makes of the world, by the game's timelines (and a data pack's, if it
-        // has its own): whether monsters burn under the sky, and whether the creaking is about.
-        let burning_hours = crate::environment::flag(shared, "gameplay/monsters_burn", false);
-        let creaking_hours = crate::environment::flag(shared, "gameplay/creaking_active", false);
+        let (dark_sky, bright_sky) = (crate::environment::dark_outside(shared), crate::environment::bright_outside(shared));
         let mut state = self.state();
         if players.is_empty() {
             if !state.list.is_empty() {
@@ -4765,7 +4787,7 @@ impl Mobs {
                 for m in list {
                     // A villager put away asleep leaves its bed free.
                     if let (true, Some(bed)) = (m.asleep, m.bed) {
-                        crate::farming::leave_bed(shared, bed);
+                        crate::farming::free_bed(shared, bed);
                     }
                     state.put_away(&m);
                 }
@@ -4792,7 +4814,7 @@ impl Mobs {
             soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) {
-            let light = Light::now(shared, ticks);
+            let light = Light::now(shared);
             spawner::run_blocks(shared, &players, &light, list, rng, spawners);
             spawner::run_carts(shared, &players, &light, list, rng);
             spawner::run_cages(shared, &players, &light, list, rng);
@@ -4803,7 +4825,7 @@ impl Mobs {
                 trials.entry(p).or_insert_with(|| trial::Trial::generated(trial::where_from(kind)));
             }
         }
-        trial::run(shared, &Light::now(shared, ticks), list, rng, trials, shared.world_ticks());
+        trial::run(shared, &Light::now(shared), list, rng, trials, shared.world_ticks());
         part("spawners and breeding");
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
@@ -4927,7 +4949,9 @@ impl Mobs {
         let mut booms: Vec<((f64, f64, f64), i32)> = Vec::new();
         let notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(|e| e.into_inner()));
         // Sulfur cubes that went off with TNT in them.
-        let mut cubes: Vec<((f64, f64, f64), i32)> = Vec::new();
+        let mut cubes = Vec::new();
+        // And those come to another block with something in them that does something about it.
+        let mut chill: Vec<(i32, &'static str)> = Vec::new();
         let mut charged: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
@@ -5031,7 +5055,7 @@ impl Mobs {
             let near = m.kind.boss() || nearest < DESPAWN_DISTANCE || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
             if !near {
                 if let (true, Some(bed)) = (m.asleep, m.bed) {
-                    crate::farming::leave_bed(shared, bed);
+                    crate::farming::free_bed(shared, bed);
                 }
                 if let (Some(home), true) = (m.kept_home(), m.dead == 0) {
                     away.entry(home).or_default().push(Kept::of(m));
@@ -5109,6 +5133,7 @@ impl Mobs {
                         blows.push((m.id, 1.0, m.pos, ("on_fire", None)));
                     }
                 }
+                voice::tread(shared, m);
                 // What falls out of the world does not last there.
                 if m.pos.1 < shared.void_y() && ticks % 10 == 0 {
                     blows.push((m.id, 4.0, m.pos, ("out_of_world", None)));
@@ -5130,8 +5155,11 @@ impl Mobs {
                     allay::hears(m, *note);
                 }
             }
+            if m.kind == Kind::SulfurCube && m.dead == 0 {
+                chill.extend(cube::moved(m).map(|block| (m.id, block)));
+            }
             if m.kind == Kind::SulfurCube && m.dead == 0 && cube::tick(shared, m) {
-                cubes.push((m.pos, m.id));
+                cubes.push((m.pos, m.id, cube::blast(m).unwrap_or((3.0, false))));
                 self.remember_burst(m);
                 gone.push(m.id);
                 continue;
@@ -5149,9 +5177,9 @@ impl Mobs {
             // Lives with an end or a change coming.
             if m.dead == 0 {
                 match m.kind {
-                    // Piglins and hoglins cannot bear the world outside the nether: in a
+                    // Piglins and hoglins cannot bear the world outside the nether (or where a pack says so): in a
                     // quarter of a minute there they turn into their zombified kinds.
-                    Kind::Hoglin | Kind::Piglin | Kind::PiglinBrute if shared.like() != 1 => {
+                    Kind::Hoglin | Kind::Piglin | Kind::PiglinBrute if crate::environment::flag_at(shared, "gameplay/piglins_zombify", (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))) => {
                         m.timer += 1;
                         if m.timer > 300 {
                             let hoglin = m.kind == Kind::Hoglin;
@@ -5269,7 +5297,7 @@ impl Mobs {
                         // Water and rain hurt it, and it is off somewhere dry; by day it will not stay in the sun.
                         let wet = water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && mine == 0 && open_sky(shared, x, y, z));
                         // (By day, half a minute after its target last changed, the brighter the more likely.)
-                        let sunlit = shared.like() == 0 && burning_hours && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
+                        let sunlit = bright_sky && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
                             let bright = brightness(shared, x, y, z);
                             bright > 0.5 && rng.unit() * 30.0 < (bright - 0.4) * 2.0
                         };
@@ -5352,8 +5380,7 @@ impl Mobs {
                     Kind::SnowGolem => {
                         let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.1), cell(m.pos.2));
                         if ticks % 20 == i64::from(m.id.rem_euclid(20)) {
-                            let biome = shared.world.biome_at(x, y, z);
-                            if shared.like() == 1 || biome == "desert" || biome_is(&biome, "badlands") || biome_is(&biome, "savanna") || biome_is(&biome, "nether") {
+                            if crate::environment::flag_at(shared, "gameplay/snow_golem_melts", (x, y, z)) {
                                 m.health -= 1.0;
                                 if m.health <= 0.0 {
                                     m.dead = 1;
@@ -5617,7 +5644,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight sets the undead alight, unless something on their head shades them.
-                if m.kind.undead_burns() && burning_hours && ticks % 20 == i64::from(m.id.rem_euclid(20)) && shared.weather() == 0 && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) && !gear::shaded(shared, m, rng) {
+                if m.kind.undead_burns() && ticks % 20 == i64::from(m.id.rem_euclid(20)) && crate::environment::flag_at(shared, "gameplay/monsters_burn", (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))) && shared.weather() == 0 && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) && !gear::shaded(shared, m, rng) {
                     set_alight(shared, m, 160);
                 }
                 if m.marks.has(PICKS_UP) && (ticks + i64::from(m.id)) % 4 == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
@@ -5636,7 +5663,7 @@ impl Mobs {
                 }
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
-                let prey = if dread.is_some() && m.kind != Kind::Evoker { None } else { prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
+                let prey = if dread.is_some() && m.kind != Kind::Evoker { None } else { prey_of(shared, m, &targets, &sneaking, ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
                 m.hunting = prey.is_some();
                 if prey.is_none() && m.view.beam.is_some() {
                     guardian_beam_off(shared, m);
@@ -6028,18 +6055,7 @@ impl Mobs {
             }
             if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
-                let ambient = if m.kind == Kind::Allay && m.held().is_some() {
-                    "entity.allay.ambient_with_item"
-                } else if m.kind == Kind::Goat && m.marks.has(SCREAMING) {
-                    "entity.goat.screaming.ambient"
-                } else if panda_is(m, "aggressive") {
-                    "entity.panda.aggressive_ambient"
-                } else if panda_is(m, "worried") {
-                    "entity.panda.worried_ambient"
-                } else {
-                    m.kind.ambient()
-                };
-                if let Some(sound) = crate::sounds::id(ambient) {
+                if let Some(sound) = voice::idle(m, rng) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
@@ -6182,8 +6198,7 @@ impl Mobs {
                 }
             }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
-            let base = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { "entity.goat.screaming" } else { m.kind.ambient().split(".ambient").next().unwrap_or_default() };
-            if let Some(sound) = crate::sounds::id(&format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" })) {
+            if let Some(sound) = voice::says(m, if m.health <= 0.0 { "death" } else { "hurt" }) {
                 let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                 shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
@@ -6251,6 +6266,7 @@ impl Mobs {
                 let state_now = shared.world.block_at_resident(heart.0, heart.1, heart.2);
                 let alive_heart = state_now.is_some_and(|s| blocks.name_of(s) == "creaking_heart");
                 let near = players.iter().any(|p| (p.0 - f64::from(heart.0)).powi(2) + (p.2 - f64::from(heart.2)).powi(2) < 32.0 * 32.0);
+                let creaking_hours = crate::environment::flag_at(shared, "gameplay/creaking_active", heart);
                 let creature = creaking.and_then(|id| list.iter_mut().find(|m| m.id == id && m.dead == 0));
                 match creature {
                     Some(c) if !alive_heart || !creaking_hours || (c.pos.0 - f64::from(heart.0)).hypot(c.pos.2 - f64::from(heart.2)) > 34.0 => {
@@ -6308,8 +6324,7 @@ impl Mobs {
             *patrol = patrol.saturating_sub(1);
             if *patrol == 0 {
                 *patrol = 12_000 + (rng.next() % 1200) as u32;
-                // (None for the first five days of a world: the game's `early_game` timeline.)
-                if !dark_sky && shared.weather() < 2 && rng.next() % 5 == 0 && crate::environment::flag(shared, "gameplay/can_pillager_patrol_spawn", true) {
+                if bright_sky && rng.next() % 5 == 0 {
                     send_patrol(shared, &players, list, rng);
                 }
             }
@@ -6354,9 +6369,12 @@ impl Mobs {
                 count_kill(shared, by, f.seen.kind, f.seen.uuid);
             }
         }
-        for (at, id) in cubes {
+        for (id, block) in chill {
+            cube::come_to(shared, id, block);
+        }
+        for (at, id, (power, fire)) in cubes {
             let by = if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) { crate::explosion::By::Tnt } else { crate::explosion::By::Monster };
-            crate::explosion::explode_as(shared, (at.0, at.1 + 0.06, at.2), 3.0, by, crate::explosion::Setter::Creature(id), "sulfur_cube");
+            crate::explosion::explode_lit(shared, (at.0, at.1 + 0.06, at.2), power, fire, by, crate::explosion::Setter::Creature(id), "sulfur_cube");
         }
         for (at, id) in booms {
             let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else if charged.contains(&at) { CREEPER_POWER * 2.0 } else { CREEPER_POWER };
@@ -6690,6 +6708,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
         if fall > 3.0 && !m.kind.falls_softly() && !cube::full(m) && !matches!(block_here(shared, cx, cell(m.pos.1 - 0.5), cz), "slime_block" | "hay_block" | "honey_block") {
             m.harm = (fall - 3.0).ceil() as f32;
+            voice::thud(shared, m, m.harm);
         }
     }
     // Walking into something.
@@ -7208,8 +7227,8 @@ fn head_to(m: &mut Mob, to: (i32, i32, i32), near: f64, ticks: i64, rng: &mut Rn
 
 fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks: i64, rng: &mut Rng) -> bool {
     // Whether it is its hour to rest, by the game's schedule for villagers (one for the grown, one for the small).
-    let activity = crate::environment::word(shared, if m.baby != 0 { "gameplay/baby_villager_activity" } else { "gameplay/villager_activity" }, "idle");
-    let night = activity == "rest" || shared.like() != 0;
+    let activity = crate::environment::word(shared, if m.baby != 0 { "gameplay/baby_villager_activity" } else { "gameplay/villager_activity" }, Some((cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))));
+    let night = activity == "rest";
     let time = shared.day_time();
     m.searched = m.searched.saturating_sub(1);
     m.gossip = m.gossip.saturating_sub(1);
@@ -7934,12 +7953,8 @@ fn see_through(shared: &Shared, at: (i32, i32, i32)) -> bool {
 }
 
 /// Whether it is dark where a creature stands (for spiders, which leave players be in the light).
-fn dark_here(shared: &Shared, m: &Mob, dark_sky: bool) -> bool {
-    let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.5), cell(m.pos.2));
-    match shared.world.light_kept(x, y, z) {
-        Some((sky, block)) => block.max(if dark_sky { sky.saturating_sub(11) } else { sky }) < 12,
-        None => dark_sky || shared.like() != 0 || !open_sky(shared, x, y, z),
-    }
+fn dark_here(shared: &Shared, m: &Mob) -> bool {
+    brightness(shared, cell(m.pos.0), cell(m.pos.1 + 0.5), cell(m.pos.2)) < 0.5
 }
 
 /// The player a monster is after, as the game chooses: it keeps the one it
@@ -7947,7 +7962,7 @@ fn dark_here(shared: &Shared, m: &Mob, dark_sky: bool) -> bool {
 /// three seconds; without one it looks about every half second for the
 /// nearest player in range and in plain sight. Sneaking players are noticed
 /// from four fifths as far. Returns who, where, and how far across the ground.
-fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, dark_sky: bool, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
+fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
     let range = m.kind.attr().follow.max(8.0);
     let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
     let d3 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
@@ -7967,14 +7982,14 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
                     m.unseen = if seen(p) { 0 } else { m.unseen + 5 };
                 }
                 // In the light a spider loses interest sooner or later.
-                let bored = spider && rng.next() % 100 == 0 && !dark_here(shared, m, dark_sky);
+                let bored = spider && rng.next() % 100 == 0 && !dark_here(shared, m);
                 if m.unseen > 60 || bored {
                     m.prey = None;
                 }
             }
             None => m.prey = None,
         }
-    } else if rng.next() % 10 == 0 && !(spider && !dark_here(shared, m, dark_sky)) {
+    } else if rng.next() % 10 == 0 && !(spider && !dark_here(shared, m)) {
         let reach = |id: &Uuid| if sneaking.contains(id) { range * 0.8 } else { range };
         m.prey = targets.iter().filter(|(id, p)| grudge.is_none_or(|g| g == *id) && d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
         m.unseen = 0;
@@ -8198,10 +8213,10 @@ fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64,
     m.dirty = m.pos != before;
 }
 
-/// Whether bees keep to their hives here and now: at night, and in rain, in the
-/// overworld (the game's `BEES_STAY_IN_HIVE`).
-fn bees_stay_in(shared: &Shared) -> bool {
-    shared.like() == 0 && (crate::environment::flag(shared, "gameplay/bees_stay_in_hive", false) || shared.weather() > 0)
+/// Whether bees keep to their hives here and now (the game's `BEES_STAY_IN_HIVE`): at night,
+/// and in rain.
+fn bees_stay_in(shared: &Shared, at: (i32, i32, i32)) -> bool {
+    crate::environment::flag_at(shared, "gameplay/bees_stay_in_hive", at)
 }
 
 /// The crops a bee carrying pollen helps grow (the game's `bee_growables`), and their
@@ -8224,7 +8239,7 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.view.stay_out = m.view.stay_out.saturating_sub(1);
     let led = m.view.tempted || m.love > 0;
     hive::mind(shared, m);
-    let wants_home = m.angry == 0 && !m.hunting && !led && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared)) && m.hive.is_some();
+    let wants_home = m.angry == 0 && !m.hunting && !led && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)))) && m.hive.is_some();
     // Pollen grows crops below it.
     if m.sheared && m.view.crops_grown < 10 && rng.next() % 30 == 0 {
         let blocks = shared.world.blocks();
@@ -8624,6 +8639,10 @@ fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>
     }
     let mut far = || (24 + (rng.next() % 24) as i32) * if rng.next() % 2 == 0 { -1 } else { 1 };
     let (mut x, mut z) = (cell(player.0) + far(), cell(player.2) + far());
+    // (None for the first five days of a world, nor on the mushroom fields.)
+    if !crate::environment::flag_at(shared, "gameplay/can_pillager_patrol_spawn", (x, 64, z)) {
+        return;
+    }
     // More of them the harder the game is.
     let many = crate::dwell::hard_at(shared, f64::from(x), f64::from(z)).ceil() as u32 + 1;
     for i in 0..many {
@@ -8718,7 +8737,7 @@ fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &s
 /// forty blocks off along each way it is off at all, with no player within seven blocks.
 fn reinforcement_spot(shared: &Shared, at: (f64, f64, f64), rng: &mut Rng) -> Option<(f64, f64, f64)> {
     let players = shared.players.targets();
-    let night = !(0..12_542).contains(&shared.day_time());
+    let darken = crate::environment::sky_darken(shared);
     for _ in 0..50 {
         let mut off = || (7 + (rng.next() % 34) as i32) * ((rng.next() % 3) as i32 - 1);
         let (x, y, z) = (cell(at.0) + off(), cell(at.1) + off(), cell(at.2) + off());
@@ -8727,7 +8746,7 @@ fn reinforcement_spot(shared: &Shared, at: (f64, f64, f64), rng: &mut Rng) -> Op
         }
         // As dark as a monster needs to come out of nowhere.
         let Some((sky, block)) = shared.world.light_kept(x, y, z).or_else(|| shared.world.light_resident(x, y, z)) else { continue };
-        let sky_now = if night { sky.saturating_sub(11) } else { sky };
+        let sky_now = sky.saturating_sub(darken);
         if block > 0 || u64::from(sky) > rng.next() % 32 || u64::from(sky_now) > rng.next() % 8 {
             continue;
         }
@@ -8752,9 +8771,9 @@ fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
     // background, and its spots count as half lit until then.
     let kept = shared.world.light_kept(x, y, z).or_else(|| shared.mobs.may_work_out((x >> 4, z >> 4)).then(|| shared.world.light_resident(x, y, z)).flatten());
     let Some((sky, block)) = kept else { return 0.5 };
-    let darken = sky_darken(shared.day_time(), shared.weather());
+    let darken = crate::environment::sky_darken(shared);
     let level = f64::from(sky.saturating_sub(darken).max(block)) / 15.0;
-    let ambient = if shared.like() == 1 { 0.1 } else { 0.0 };
+    let ambient = crate::environment::place(shared).ambient;
     level / (4.0 - 3.0 * level) * (1.0 - ambient) + ambient
 }
 
@@ -9175,42 +9194,24 @@ const SPAWN_NEAREST: f64 = 24.0;
 const ANIMALS_EVERY: i64 = 400;
 const SEA_LEVEL: i32 = 63;
 
-/// How much the sky's light is dimmed just now, 0 at noon to 11 at midnight,
-/// and more in rain and thunder (the game's `getSkyDarken`).
-pub fn sky_darken(day_time: i64, weather: u8) -> u8 {
-    let f = (day_time.rem_euclid(24_000) as f64 / 24_000.0 - 0.25).rem_euclid(1.0);
-    let g = 0.5 - (f * std::f64::consts::PI).cos() / 2.0;
-    let angle = (f * 2.0 + g) / 3.0;
-    let mut h = 1.0 - (1.0 - ((angle * std::f64::consts::TAU).cos() * 2.0 + 0.5)).clamp(0.0, 1.0);
-    if weather >= 1 {
-        h *= 1.0 - 5.0 / 16.0;
-    }
-    if weather >= 2 {
-        h *= 1.0 - 5.0 / 16.0;
-    }
-    ((1.0 - h) * 11.0) as u8
-}
-
 /// What the light is like where a creature might come: the sky's dimming, and the weather.
 struct Light {
+    place: Arc<crate::environment::Place>,
     darken: u8,
     thunder: bool,
     /// How bright the moon is, 0 to 1 (slimes of the swamp come by it).
     moon: f64,
 }
 
-/// How bright the moon is, 0 to 1, by its phase.
-pub(crate) fn moon_light(ticks: i64) -> f64 {
-    const MOON: [f64; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
-    MOON[ticks.div_euclid(24_000).rem_euclid(8) as usize]
-}
-
 impl Light {
-    fn now(shared: &Shared, ticks: i64) -> Self {
-        let weather = if shared.like() == 0 { shared.weather() } else { 0 };
+    #[cfg(test)]
+    fn dimmed(shared: &Shared, darken: u8) -> Self {
+        Self { place: crate::environment::place(shared), darken, thunder: false, moon: 0.0 }
+    }
+
+    fn now(shared: &Shared) -> Self {
         // (How the moon favours slimes: the game's `moon` timeline has it from a half at the full moon to nothing at the new.)
-        let _ = ticks;
-        Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: crate::environment::number(shared, "gameplay/surface_slime_spawn_chance", 0.0) * 2.0 }
+        Self { place: crate::environment::place(shared), darken: crate::environment::sky_darken(shared), thunder: crate::environment::weathers(shared) && shared.weather() >= 2, moon: crate::environment::number(shared, "gameplay/surface_slime_spawn_chance", None) * 2.0 }
     }
 
     /// The sky's light and the blocks' light at a place; `None` while the chunk's
@@ -9245,17 +9246,12 @@ impl Light {
         if u64::from(sky) > rng.next() % 32 {
             return false;
         }
-        // The nether allows any light from blocks; the others none.
-        if shared.like() != 1 && block > 0 {
+        // The nether allows any light from blocks; the others none (unless a pack's type says).
+        if self.place.monster_block_light < 15 && block > self.place.monster_block_light {
             return false;
         }
         let seen = block.max(sky.saturating_sub(if self.thunder { 10 } else { self.darken }));
-        let most = match shared.like() {
-            0 => (rng.next() % 8) as u8,
-            1 => 7,
-            _ => 15,
-        };
-        seen <= most
+        i64::from(seen) <= crate::environment::sampled(&self.place.monster_light, &mut || rng.unit())
     }
 }
 
@@ -9328,7 +9324,7 @@ fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, 
     if open.is_empty() {
         return;
     }
-    let light = Light::now(shared, ticks);
+    let light = Light::now(shared);
     shared.world.tick_looked();
     // A few milliseconds a tick at most: past that the chunks left (it starts anywhere
     // among them) wait for the next tick, so a slow machine spawns a little slower
@@ -9933,16 +9929,19 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
 }
 
 /// The animals a chunk comes with, the first time players are near it
-/// (`NaturalSpawner.spawnMobsForChunkGeneration`): one time in ten, a group of
+/// (`NaturalSpawner.spawnMobsForChunkGeneration`): one time in ten in most biomes, a group of
 /// one creature of its biome, on grass and the like in daylight. The roll
 /// follows from the world's seed and the chunk, so it comes out the same
 /// whenever it is made. Returns whether any came.
 fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> bool {
+    const CHANCE: &str = "gameplay/creature_world_gen_spawn_probability";
     let mut rng = Rng((shared.world.seed() ^ (cx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) | 1);
     for _ in 0..3 {
         rng.next();
     }
-    if rng.unit() >= CHUNK_ANIMALS {
+    // (The biome is only looked up for the few chunks where it could matter.)
+    let mut roll = rng.unit();
+    if roll >= crate::environment::most(shared, CHANCE) {
         return false;
     }
     // On the surface, as the game finds it (`getTopNonCollidingPos`): the highest block
@@ -9960,21 +9959,39 @@ fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> 
     let (mx, mz) = (cx * 16 + 8, cz * 16 + 8);
     let Some((y, _)) = surface(mx, mz) else { return false };
     let biome = shared.world.biome_at(mx, y, mz);
-    let Some((name, count)) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next()) else { return false };
-    let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Creature) else { return false };
-    let mut made = 0;
-    for _ in 0..count * 4 {
-        if made >= count {
-            break;
+    let chance = crate::environment::number(shared, CHANCE, Some((mx, y, mz)));
+    let mut any = false;
+    // One group, and with the same luck again another.
+    while roll < chance {
+        let Some((name, count)) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next()) else { break };
+        if let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Creature) {
+            let first = (rng.next() % 16, rng.next() % 16);
+            let first = (cx * 16 + first.0 as i32, cz * 16 + first.1 as i32);
+            let (mut x, mut z) = first;
+            for _ in 0..count {
+                for _ in 0..4 {
+                    let good = surface(x, z).filter(|&(y, below)| animal_ground(kind, below, y));
+                    if let Some((y, _)) = good {
+                        let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), Some((cx, cz)), &mut rng);
+                        m.on_ground = true;
+                        list.push(m);
+                        any = true;
+                    }
+                    // The next a few steps off, within the chunk.
+                    let mut step = || (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
+                    (x, z) = (x + step(), z + step());
+                    while (x >> 4, z >> 4) != (cx, cz) {
+                        (x, z) = (first.0 + step(), first.1 + step());
+                    }
+                    if good.is_some() {
+                        break;
+                    }
+                }
+            }
         }
-        let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
-        let Some((y, _)) = surface(x, z).filter(|&(y, below)| animal_ground(kind, below, y)) else { continue };
-        let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), Some((cx, cz)), &mut rng);
-        m.on_ground = true;
-        list.push(m);
-        made += 1;
+        roll = rng.unit();
     }
-    made > 0
+    any
 }
 
 /// How far round a villager it looks for a workstation.
@@ -10713,7 +10730,7 @@ pub(crate) mod tests {
         assert!(!shared.mobs.use_egg(&shared, "stone", (0, -61, 0), (0, -60, 0)));
         // With a player near, it makes skeletons round it in time.
         let players = [(3.5, -60.0, 6.5)];
-        let (day, night) = (Light { darken: 0, thunder: false, moon: 0.0 }, Light { darken: 11, thunder: false, moon: 0.0 });
+        let (day, night) = (Light::dimmed(&shared, 0), Light::dimmed(&shared, 11));
         for c in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
             shared.world.work_out_light(c.0, c.1);
         }
@@ -11294,7 +11311,7 @@ pub(crate) mod tests {
             people_structures(&shared, &players, &mut state);
         }
         eprintln!("spawners known: {:?}", state.spawners);
-        let night = Light { darken: 11, thunder: false, moon: 0.0 };
+        let night = Light::dimmed(&shared, 11);
         let State { list, rng, spawners, .. } = &mut *state;
         for _ in 0..900 {
             spawner::run_blocks(&shared, &players, &night, list, rng, spawners);
@@ -11409,7 +11426,7 @@ pub(crate) mod tests {
         time("top_block", &|x, _, z| { std::hint::black_box(shared.world.top_block(x, z)); });
         time("cell_flags", &|x, y, z| { std::hint::black_box(cell_flags(&shared, x, y, z)); });
         time("block_here", &|x, y, z| { std::hint::black_box(block_here(&shared, x, y, z)); });
-        let light = Light::now(&shared, 1);
+        let light = Light::now(&shared);
         time("light, first", &|x, y, z| { std::hint::black_box(shared.world.light_resident(x, y, z)); });
         time("light, kept", &|x, y, z| { std::hint::black_box(light.at(&shared, x, y, z)); });
         eprintln!("kept: {:?} (chunks, bytes)", shared.world.looked_size());
@@ -11417,14 +11434,6 @@ pub(crate) mod tests {
         time("biome_at, kept", &|x, y, z| { std::hint::black_box(shared.world.biome_at(x, y, z)); });
         time("is_resident", &|x, _, z| { std::hint::black_box(shared.world.is_resident(x >> 4, z >> 4)); });
         time("standable", &|x, y, z| { std::hint::black_box(standable(&shared, x, y, z)); });
-    }
-
-    #[test]
-    fn the_sky_dims_from_noon_to_midnight_and_in_storms() {
-        assert_eq!(sky_darken(6_000, 0), 0, "noon");
-        assert_eq!(sky_darken(18_000, 0), 11, "midnight");
-        assert!((1..11).contains(&sky_darken(12_500, 0)), "dusk is in between");
-        assert!(sky_darken(6_000, 1) > 0 && sky_darken(6_000, 2) > sky_darken(6_000, 1), "rain dims the day, thunder more");
     }
 
     /// A player on open flat ground with every chunk round them in memory.
@@ -11893,7 +11902,7 @@ pub(crate) mod tests {
             let mut state = shared.mobs.state();
             let State { list, rng, .. } = &mut *state;
             list[0].prey = None;
-            (0..400).find_map(|t| prey_of(shared, &mut list[0], targets, &Default::default(), t, false, rng).map(|p| p.0))
+            (0..400).find_map(|t| prey_of(shared, &mut list[0], targets, &Default::default(), t, rng).map(|p| p.0))
         };
         let near = (43.5, -60.0, 40.5);
         wolf(&shared);
@@ -12114,6 +12123,7 @@ pub(crate) mod tests {
         shared.mobs.state().list.append(&mut list);
         assert!(matches!(shared.mobs.trader(trader), Some(Some(_))));
         // The patrol: a few pillagers a little way off, the first with a banner on its head.
+        shared.set_clock_total(crate::clock::OVERWORLD, 6 * 24_000);
         let mut patrol = Vec::new();
         send_patrol(&shared, &players, &mut patrol, &mut rng);
         assert!((2..=5).contains(&patrol.len()) && patrol.iter().all(|m| m.kind == Kind::Pillager), "{}", patrol.len());
@@ -12610,7 +12620,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_creature_has_in_mind_is_kept() {
-        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0 };
+        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None };
         assert_eq!(Mind::from_text(&mind.to_text()), mind);
         assert_eq!(Mind::default().to_text(), "-");
         let shared = flat_with_a_player();

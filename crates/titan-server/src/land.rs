@@ -412,6 +412,16 @@ pub fn type_id(dim: u8) -> Option<i32> {
     })
 }
 
+/// The full name of a world's type.
+pub fn type_named(dim: u8) -> String {
+    type_name(dim).unwrap_or_else(|| format!("minecraft:{}", match dim { 1 => "the_nether", 2 => "the_end", _ => "overworld" }))
+}
+
+/// A world's type as a pack writes it, if one does.
+pub fn type_written(dim: u8) -> Option<&'static Value> {
+    extras::get().land.get("dimension_type")?.get(&type_named(dim))
+}
+
 /// Which of the game's worlds a world is like, by its type: the nether (1) under a roof, the
 /// end (2) with no sky, or else the overworld (0).
 pub fn like(dim: u8) -> u8 {

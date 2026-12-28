@@ -825,13 +825,23 @@ impl Players {
         self.members().get(&uuid).map(|m| m.effects_in.clone()).unwrap_or_default()
     }
 
-    /// Gets everyone in this dimension out of bed. Returns each sleeper's
-    /// entity id and the bed (its head) they were in.
-    pub fn wake_all(&self) -> Vec<(i32, (i32, i32, i32))> {
+    /// How many are in bed here, of how many who count.
+    pub fn in_bed(&self) -> (usize, usize) {
+        let members = self.members();
+        let here = || members.values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3);
+        (here().filter(|m| m.look.sleeping.is_some()).count(), here().count())
+    }
+
+    /// Gets those in this dimension out of bed whose bed (its head) is one `of` these. Returns
+    /// each sleeper's entity id and the bed they were in.
+    pub fn wake_where(&self, of: impl Fn(&(i32, i32, i32)) -> bool) -> Vec<(i32, (i32, i32, i32))> {
+        // (Which beds is asked with nobody's list held on to.)
+        let beds: Vec<(i32, i32, i32)> = self.members().values().filter(|m| self.sees(m)).filter_map(|m| m.look.sleeping).collect();
+        let beds: Vec<(i32, i32, i32)> = beds.into_iter().filter(|b| of(b)).collect();
         let mut woken = Vec::new();
-        {
+        if !beds.is_empty() {
             let mut members = self.members();
-            for m in members.values_mut().filter(|m| m.look.sleeping.is_some() && self.sees(m)) {
+            for m in members.values_mut().filter(|m| m.look.sleeping.is_some_and(|b| beds.contains(&b)) && self.sees(m)) {
                 woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
                 m.asleep_since = None;
             }
@@ -970,6 +980,11 @@ impl Players {
     /// Everyone here that can be pushed: who, where, and whether they are crouching.
     pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// The entity ids of everyone within so many blocks of a spot.
+    pub fn within(&self, at: crate::things::V3, far: f64) -> Vec<i32> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && (m.motion.x - at.0).powi(2) + (m.motion.y - at.1).powi(2) + (m.motion.z - at.2).powi(2) < far * far).map(|m| m.entity_id).collect()
     }
 
     /// Everyone about, with where they are and how far their last step took them.

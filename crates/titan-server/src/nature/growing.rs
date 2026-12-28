@@ -156,7 +156,7 @@ impl Here<'_> {
 
     /// `getMaxLocalRawBrightness`: the sky as dark as it is now.
     fn bright_now(&self, p: Pos) -> Option<u8> {
-        let darker = crate::mobs::sky_darken(self.shared.day_time(), self.shared.weather());
+        let darker = crate::environment::sky_darken(self.shared);
         self.light(p).map(|(sky, block)| sky.saturating_sub(darker).max(block))
     }
 
@@ -230,7 +230,6 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
     let name = blocks.name_of(state);
     let here = Here { shared };
     let above = up(pos);
-    let evaporates = shared.dim == 1;
     match name {
         "grass_block" | "mycelium" => {
             if !here.grass_stays(pos) {
@@ -332,7 +331,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             here.set(pos, 0);
             crate::building::let_fall(shared, pos, state);
         }
-        "ice" if here.lit_by_blocks(pos, 11 - blocks.dampening(state).min(11)) => here.set(pos, if evaporates { 0 } else { here.plain("water") }),
+        "ice" if here.lit_by_blocks(pos, 11 - blocks.dampening(state).min(11)) => here.set(pos, if crate::environment::flag_at(shared, "gameplay/water_evaporates", pos) { 0 } else { here.plain("water") }),
         "redstone_ore" | "deepslate_redstone_ore" => here.set(pos, here.with(state, &[("lit", "false")])),
         "mangrove_propagule" if blocks.property(state, "hanging") == Some("true") => {
             let age = here.number(state, "age");
@@ -346,9 +345,8 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             }
         }
         "open_eyeblossom" | "closed_eyeblossom" | "potted_open_eyeblossom" | "potted_closed_eyeblossom" => {
-            let night = crate::environment::flag(shared, "gameplay/eyeblossom_open", false);
-            // It opens at night, in the overworld (elsewhere it stays as it is).
-            if shared.dim == 0 && night != name.contains("open_") {
+            // It opens at night, in the overworld (elsewhere nothing says, and it stays as it is).
+            if let Some(night) = crate::environment::whether_at(shared, "gameplay/eyeblossom_open", pos).filter(|night| *night != name.contains("open_")) {
                 let to = if night { name.replace("closed_", "open_") } else { name.replace("open_", "closed_") };
                 here.set(pos, here.plain(&to));
                 let sound = if night { "block.eyeblossom.open_long" } else { "block.eyeblossom.close_long" };
@@ -358,7 +356,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
         "turtle_egg" if here.tagged(down(pos, 1), "sand") => hatch(&here, pos, state),
         "nether_portal" => {
             let level = u32::from(shared.rules.difficulty());
-            if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && chance(2000) < level {
+            if shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && chance(2000) < level && crate::environment::flag_at(shared, "gameplay/nether_portal_spawns_piglin", pos) {
                 let floor = (0..32).map(|n| down(pos, n)).find(|p| here.name(*p) != name);
                 if let Some(p) = floor.filter(|p| here.state(*p).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0)))) {
                     // (It does not go back in at once.)
@@ -564,7 +562,7 @@ fn grow_chorus(here: &Here<'_>, pos: Pos, state: u16) {
 fn hatch(here: &Here<'_>, pos: Pos, state: u16) {
     let shared = here.shared;
     // (Almost surely in the small hours, one time in five hundred otherwise: the game's `day` timeline.)
-    let likely = if shared.dim == 0 { crate::environment::number(shared, "gameplay/turtle_egg_hatch_chance", 0.0) } else { 0.002 };
+    let likely = crate::environment::number(shared, "gameplay/turtle_egg_hatch_chance", Some(pos));
     if f64::from(chance(1_000_000)) / 1_000_000.0 >= likely {
         return;
     }
@@ -641,7 +639,7 @@ fn dripstone(here: &Here<'_>, pos: Pos, state: u16) {
     }
     let source = up(root);
     let fluid = here.state(source).map_or("", |s| match blocks.name_of(s) {
-        "mud" if here.shared.dim != 1 => "water",
+        "mud" if !crate::environment::flag_at(here.shared, "gameplay/water_evaporates", source) => "water",
         _ => match blocks.fluid_of(s) {
             Some((crate::fluid::Fluid::Water, ..)) => "water",
             Some((crate::fluid::Fluid::Lava, ..)) => "lava",

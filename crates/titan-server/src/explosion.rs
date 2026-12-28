@@ -243,6 +243,12 @@ pub enum Setter {
 
 /// One whose kind of entity is said (nothing for a block), for plugins that ask what went off.
 pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, setter: Setter, kind: &str) {
+    // (A bed's, or a respawn anchor's, leaves fires behind.)
+    explode_lit(shared, center, power, by == By::Bed, by, setter, kind);
+}
+
+/// The same, leaving fires where it has been if `fire`.
+pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: bool, by: By, setter: Setter, kind: &str) {
     use crate::gamerules::rule;
     let by_monster = by == By::Monster;
     let who = if let Setter::Player(p) = setter { Some(p) } else { None };
@@ -308,6 +314,9 @@ pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         for stack in contents.filter(|_| !name.ends_with("shulker_box")).into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)) {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
         }
+    }
+    for pos in hit.iter().filter(|_| fire && crate::enchant::chance(3) == 0) {
+        crate::fire::put(shared, *pos, "EXPLOSION");
     }
     for (item, mut count) in loot {
         let most = crate::iteminfo::max_stack(item);

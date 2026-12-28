@@ -135,8 +135,8 @@ pub struct Shared {
     pub advancements: Arc<crate::advancements::Advancements>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
-    /// And the End's, if the registry has one.
-    end_clock: Option<i32>,
+    /// And the others' (the End's, and data packs'), with their numbers among [`Self::clocks`].
+    other_clocks: Arc<Vec<(usize, i32)>>,
     /// The world's clocks, which `/time` moves.
     pub clocks: Arc<crate::clock::Clocks>,
     pub players: Players,
@@ -326,7 +326,7 @@ impl Shared {
             nether_type,
             end_type,
             overworld_clock,
-            end_clock: registry_entry_id("world_clock", "the_end"),
+            other_clocks: Arc::new(crate::clock::names().iter().enumerate().skip(1).filter_map(|(i, name)| Some((i, registry_entry_id("world_clock", crate::script::bare(name))?))).collect()),
             clocks: Arc::new(crate::clock::Clocks::load(world_folder.clone())),
             world_ticks: Arc::default(),
             skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
@@ -462,7 +462,7 @@ impl Shared {
             nether_type: self.nether_type,
             end_type: self.end_type,
             overworld_clock: self.overworld_clock,
-            end_clock: self.end_clock,
+            other_clocks: self.other_clocks.clone(),
             clocks: self.clocks.clone(),
             world_ticks: self.world_ticks.clone(),
             skies: self.skies.clone(),
@@ -916,15 +916,15 @@ impl Shared {
     /// The current clock state, ready to broadcast or send to a new player.
     pub fn time_frame(&self) -> Frame {
         let ticks = self.world_ticks();
-        use crate::clock::{END, OVERWORLD};
+        use crate::clock::OVERWORLD;
         // The client runs its own clocks on between updates, at the rate it is told.
         let advance = self.rules.on(crate::gamerules::rule::ADVANCE_TIME);
         let (partial, rate) = self.clocks.shown(OVERWORLD, advance);
-        let second = self.end_clock.map(|clock| {
-            let (partial, rate) = self.clocks.shown(END, advance);
-            (clock, self.clocks.total(END, ticks), partial, rate)
-        });
-        frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, second })
+        let others = self.other_clocks.iter().map(|&(clock, id)| {
+            let (partial, rate) = self.clocks.shown(clock, advance);
+            (id, self.clocks.total(clock, ticks), partial, rate)
+        }).collect();
+        frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, others })
     }
 
     /// The ticks on a clock (`crate::clock::OVERWORLD` or `END`).

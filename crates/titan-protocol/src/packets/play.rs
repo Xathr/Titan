@@ -864,8 +864,8 @@ impl Encode for SystemChat {
 /// Clientbound, Play state, ID 0x73 (Update Time).
 ///
 /// Since 26.1 time is driven by world clocks: a map from clock to its state
-/// (the overworld's, and the End's where there is one).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// (the overworld's, the End's, and those of data packs).
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetTime {
     /// Ticks the world has been running.
     pub game_time: i64,
@@ -877,8 +877,8 @@ pub struct SetTime {
     pub rate: f32,
     /// The part of a tick the clock has run on (when it runs at a rate that is not whole).
     pub partial: f32,
-    /// Another clock (the End's): its index, ticks, part of a tick and rate.
-    pub second: Option<(i32, i64, f32, f32)>,
+    /// The other clocks: the index, ticks, part of a tick and rate of each.
+    pub others: Vec<(i32, i64, f32, f32)>,
 }
 
 impl Packet for SetTime {
@@ -888,12 +888,12 @@ impl Packet for SetTime {
 impl Encode for SetTime {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_i64(self.game_time);
-        out.write_varint(1 + i32::from(self.second.is_some()));
+        out.write_varint(1 + self.others.len() as i32);
         out.write_varint(self.clock);
         out.write_varlong(self.clock_ticks);
         out.write_f32(self.partial);
         out.write_f32(self.rate);
-        if let Some((clock, ticks, partial, rate)) = self.second {
+        for &(clock, ticks, partial, rate) in &self.others {
             out.write_varint(clock);
             out.write_varlong(ticks);
             out.write_f32(partial);

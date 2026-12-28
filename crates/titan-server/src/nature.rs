@@ -309,12 +309,12 @@ pub fn frosted_ice(shared: &Shared, pos: (i32, i32, i32), state: u16) {
             shared.schedule(wait(), p);
             return false;
         }
-        let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { blocks.state_of("water").unwrap_or(0) });
+        let _ = shared.edit_block(p, if crate::environment::flag_at(shared, "gameplay/water_evaporates", p) { 0 } else { blocks.state_of("water").unwrap_or(0) });
         true
     };
     let ripe = crate::enchant::chance(3) == 0 || round.iter().filter(|p| icy(**p).is_some()).count() < 4;
     let bright = shared.world.light_at(pos.0, pos.1, pos.2).is_some_and(|(sky, block)| {
-        let sky = if shared.dim == 2 { 0 } else { i32::from(sky) - i32::from(crate::mobs::sky_darken(shared.day_time(), shared.weather())) };
+        let sky = if shared.dim == 2 { 0 } else { i32::from(sky) - i32::from(crate::environment::sky_darken(shared)) };
         sky.max(i32::from(block)) > 11 - age(state) - 1
     });
     if !(ripe && bright) {
@@ -336,7 +336,7 @@ pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
     let icy = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "frosted_ice");
     for p in round(pos).into_iter().filter(|p| icy(*p)) {
         if round(p).into_iter().filter(|n| icy(*n)).count() < 2 {
-            let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { shared.world.blocks().state_of("water").unwrap_or(0) });
+            let _ = shared.edit_block(p, if crate::environment::flag_at(shared, "gameplay/water_evaporates", p) { 0 } else { shared.world.blocks().state_of("water").unwrap_or(0) });
         }
     }
 }

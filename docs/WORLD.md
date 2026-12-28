@@ -152,7 +152,8 @@ game. Something in a pack Titan can't read is passed over and named in the log.
 
 Some things are read only when the server starts, as in the game, so they need a
 restart rather than `/reload`: enchantments, damage types, paintings and the
-like, and everything about the land.
+like, timelines and world clocks, what dispensers and tools do with a block,
+sulfur cube types, block and animal sounds, and everything about the land.
 
 * **The land.** Biomes, features, structures (with their templates and pools),
   noise, density functions and noise settings, and packs that write over the

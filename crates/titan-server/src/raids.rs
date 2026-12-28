@@ -145,6 +145,9 @@ impl Raids {
         if raid.is_some() || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::RAIDS) {
             return false;
         }
+        if !crate::environment::flag_at(shared, "gameplay/can_start_raid", (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32)) {
+            return false;
+        }
         let groups = match shared.rules.difficulty() {
             1 => 3,
             2 => 5,

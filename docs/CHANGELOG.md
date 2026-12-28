@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Data packs are finished.** Titan now follows what a pack writes for environment attributes, timelines, world clocks and dimension types (when monsters burn and spawn, how fast lava runs, where water dries up, whether beds and respawn anchors work, what the weather does), what dispensers do with an item, what axes, shovels and hoes turn blocks into, sulfur cube types, block sounds and the voices of animals.
+- **Footsteps.** You hear creatures and other players walk and swim, and the thud when a creature falls. Horses clop, amethyst rings underfoot, and carpets and snow sound of themselves. Titan never sent any of these.
+- **Hearing others build.** Blocks other players put down make their sound.
+- **Voices.** Pigs, cows, chickens, wolves and cats each have one of the game's voices and keep it, and their young sound young. Wolves growl, pant and whine; stray cats sound like strays.
+- **Beds rewritten.** Sleeping, waking, being told why you can't sleep and what a bed does in another dimension go as in the game, straw beds included.
 - **More of the game's own messages.** Falling blocks no longer blink out as they land. A boat, horse or other mount whose rider moves it too fast or into a wall is put back where it was, instead of the two drifting apart. `/rotate` turns a player where they stand (no jolt, and they stay in their seat), and facing starts from the feet unless `anchored eyes` says otherwise. Players cannot be hurt until their game has shown them the world, for three seconds at most. Chunks go out as fast as each player's game says it can take them in. Data pack tags changed with `/reload` reach players already in. Operators are warned when the disk is nearly full, `/test pos` marks the block, a fireball hit back speeds up right on screen, and developers' games can show the paths creatures walk, structures, hives, raids, sculk sensors and block updates.
 - **A code of conduct.** With `code_of_conduct = true`, players have to accept a text before they come in, as on the game's own server. Put it in the folder `codeofconduct`, one file for each language (`en_us.txt`, `de_de.txt`).
 - **Java plugins: how to use less memory with LuckPerms.** Its usual H2 database costs about 25 MB. The plugin guide says how to change it to files.

@@ -210,7 +210,7 @@ fn fits(kind: &str, json: &Value) -> bool {
     if !missing.is_empty() {
         tracing::warn!("A data pack's {kind} is left out: it does not say its {}", missing.iter().map(|k| **k).collect::<Vec<_>>().join(", "));
     }
-    json.is_object() && missing.is_empty()
+    (json.is_object() || matches!(kind, "dispense_behavior" | "block_transformer") && json.is_array()) && missing.is_empty()
 }
 
 /// JSON with no `minecraft:` in front of any name in it, as this server keeps the game's.

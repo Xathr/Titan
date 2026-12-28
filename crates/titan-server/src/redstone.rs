@@ -1888,25 +1888,26 @@ fn plates(v: &View<'_>) {
 fn daylight(v: &View<'_>) {
     let shared = v.shared;
     let list: Vec<Pos> = shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    if list.is_empty() || shared.dim != 0 {
+    if list.is_empty() || !crate::environment::place(shared).skylight {
         return;
     }
-    let time = shared.day_time() as f64;
-    // How high the sun is, as the game works out the angle of the sky.
-    let fraction = (time / 24_000.0 - 0.25).rem_euclid(1.0);
-    let angle = fraction + ((1.0 - ((fraction * std::f64::consts::PI).cos() + 1.0) / 2.0) - fraction) / 3.0;
-    let sun = (angle * std::f64::consts::TAU).cos();
-    let dimmed = if shared.raining() { 3 } else { 0 };
+    let darken = i32::from(crate::environment::sky_darken(shared));
     for p in list {
         if v.role(p) != Role::Daylight {
             shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
             continue;
         }
-        let sky = v.shared.world.light_resident(p.0, p.1, p.2).map_or(15, |l| l.0) as i32;
-        let inverted = v.is(p, "inverted", "true");
-        let raw = sky - 11 + (sun * 15.0).round() as i32 - dimmed;
-        let level = if inverted { 15 - raw.clamp(0, 15) } else { raw.clamp(0, 15) };
-        let level = if sky == 0 && !inverted { 0 } else { level };
+        // (`DaylightDetectorBlock.updateSignalStrength`: the sky's light, less the lower the sun is.)
+        let sky = v.shared.world.light_resident(p.0, p.1, p.2).map_or(15, |l| i32::from(l.0)) - darken;
+        let level = if v.is(p, "inverted", "true") {
+            15 - sky
+        } else if sky > 0 {
+            let sun = crate::environment::number(shared, "visual/sun_angle", Some(p)).to_radians();
+            let over = if sun < std::f64::consts::PI { 0.0 } else { std::f64::consts::TAU };
+            (f64::from(sky) * (sun + (over - sun) * 0.2).cos()).round() as i32
+        } else {
+            sky
+        };
         v.set(p, &[("power", &level.clamp(0, 15).to_string())]);
     }
 }

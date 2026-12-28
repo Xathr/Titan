@@ -539,6 +539,7 @@ where
     // The latest step, in any game mode: where it ended, when, how far across, and whether on the ground.
     type Stride = ((f64, f64, f64), Instant, f64, bool);
     let mut stride: Option<Stride> = None;
+    let mut steps = crate::steps::Stride::default();
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
     // After being hit a player cannot be hit again for half a second.
@@ -828,6 +829,12 @@ where
                         if let Some((x, y, z)) = mv.position {
                             let across = stride.map_or(0.0, |((px, _, pz), _, _, _)| ((x - px).powi(2) + (z - pz).powi(2)).sqrt());
                             stride = Some(((x, y, z), Instant::now(), across, mv.on_ground));
+                            // The others hear them walk (but not fly, nor go carefully over the ground).
+                            if slot.game_mode() == 3 || slot.is_flying() || mv.on_ground && slot.is_sneaking() || shared.mobs.ridden_kind(slot.uuid()).is_some() {
+                                steps.rest((x, y, z));
+                            } else {
+                                crate::steps::walked(&shared, &mut steps, slot.entity_id(), (x, y, z), crate::steps::Gait { on_ground: mv.on_ground, crouching: slot.is_sneaking(), swimming: slot.is_swimming(), half: 0.3 });
+                            }
                             if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                                 let blocks = shared.world.blocks();
@@ -1008,8 +1015,9 @@ where
                                 }
                                 if damage > 0.0 && multiplier > 0.0 {
                                     let thud = if damage > 4.0 { "entity.player.big_fall" } else { "entity.player.small_fall" };
-                                    for (sound, volume, pitch) in [(thud, 1.0, 1.0), (crate::sounds::fall_of(under), 0.5, 0.75)] {
-                                        if let Some(sound) = crate::sounds::id(sound) {
+                                    let ground = crate::sounds::of(under).and_then(|s| Some((s.fall?, s.volume * 0.5, s.pitch * 0.75)));
+                                    for (sound, volume, pitch) in crate::sounds::id(thud).map(|s| (s, 1.0, 1.0)).into_iter().chain(ground) {
+                                        {
                                             shared.players.broadcast_except(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume, pitch }), slot.entity_id());
                                         }
                                     }
@@ -1766,8 +1774,7 @@ where
                                 // Getting out of bed.
                                 CommandAction::Other(0) => {
                                     if let Some(head) = slot.sleeping() {
-                                        slot.set_sleeping(None);
-                                        crate::farming::leave_bed(&shared, head);
+                                        crate::farming::got_up(&shared, slot, head);
                                     }
                                 }
                                 CommandAction::Other(_) => {}
@@ -3728,7 +3735,7 @@ mod tests {
         add("ServerData", &|o| encode_typed(o, &ServerData { motd: "§aA Titan §fserver".into(), icon: Some(crate::status::icon_png()) }).unwrap());
         add("ServerDataPlain", &|o| encode_typed(o, &ServerData { motd: "Plain".into(), icon: None }).unwrap());
         add("PostEffects", &|o| encode_typed(o, &PostEffects { effects: vec!["minecraft:creeper".into(), "t:blur".into()] }).unwrap());
-        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, partial: 0.0, second: Some((1, 40, 0.5, 2.0)), rate: 1.0 }).unwrap());
+        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, partial: 0.0, others: vec![(1, 40, 0.5, 2.0)], rate: 1.0 }).unwrap());
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());

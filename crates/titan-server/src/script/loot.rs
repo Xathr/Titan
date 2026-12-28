@@ -248,6 +248,7 @@ fn number_of(v: &Value, case: &Case<'_>, whole: bool) -> f64 {
             let (times, chance) = (number(&v["n"], case, true).clamp(0.0, 1.0e6) as u32, number(&v["p"], case, false));
             f64::from((0..times).filter(|_| case.unit() < chance).count() as u32)
         }
+        Some("environment_attribute") => v["attribute"].as_str().map_or(0.0, |a| crate::environment::counted(case.shared(), a, case.cell())),
         Some("abs") => one().abs(),
         Some("negate") => -one(),
         Some("floor") => one().floor(),
@@ -362,6 +363,7 @@ fn condition(c: &Value, case: &Case<'_>) -> bool {
         Some("enchantment_active_check") => c["active"].as_bool() == Some(case.active),
         Some("killed_by_player") => case.killer.as_ref().is_some_and(|b| b.who == Who::Player),
         Some("survives_explosion") => case.blast.is_none_or(|r| case.unit() <= 1.0 / f64::from(r)),
+        Some("environment_attribute_check") => c["attribute"].as_str().is_some_and(|a| crate::environment::is(shared, a, &c["value"], case.cell())),
         Some("weather_check") => {
             let w = shared.weather();
             c["raining"].as_bool().is_none_or(|r| r == (w > 0)) && c["thundering"].as_bool().is_none_or(|t| t == (w > 1))

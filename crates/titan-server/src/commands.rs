@@ -100,7 +100,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                         ]
                     };
                     let mut all = of_clock(true);
-                    all.push(Spec::word_then("of", crate::clock::NAMES.iter().map(|clock| Spec::word_then(clock, of_clock(false))).collect()));
+                    all.push(Spec::word_then("of", crate::clock::names().iter().map(|clock| Spec::word_then(clock, of_clock(false))).collect()));
                     all
                 },
             ),
@@ -1232,7 +1232,7 @@ fn time_said(server: &crate::state::Shared, command: &str) -> (Vec<String>, Opti
     let named = words.first().is_some_and(|w| w.eq_ignore_ascii_case("of"));
     let clock = if named {
         let Some(name) = words.get(1).copied() else { return (vec![USAGE.to_owned()], None) };
-        let Some(clock) = clock::named(name) else { return (vec![format!("! There is no clock called {name} (there are {})", clock::NAMES.join(" and "))], None) };
+        let Some(clock) = clock::named(name) else { return (vec![format!("! There is no clock called {name} (there are {})", clock::names().join(" and "))], None) };
         words.drain(..2);
         clock
     } else if matches!(words.as_slice(), ["query", "gametime"]) {
@@ -1243,7 +1243,7 @@ fn time_said(server: &crate::state::Shared, command: &str) -> (Vec<String>, Opti
             None => return (vec![format!("! There is no default clock in dimension {}", server.dimension_name())], None),
         }
     };
-    let name = clock::NAMES[clock];
+    let name = clock::names()[clock];
     // The timelines and markers: the game's own, and those of data packs.
     let (mut timelines, mut markers) = clock::builtin();
     for (id, of, period, marked) in server.script.packs().timelines() {

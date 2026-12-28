@@ -123,7 +123,7 @@ pub fn hard_at(shared: &Shared, x: f64, z: f64) -> f64 {
     let ticks = shared.clock_total(crate::clock::OVERWORLD);
     let age = ((ticks as f64 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
     let here = shared.world.dwell().ticks(((x.floor() as i32) >> 4, (z.floor() as i32) >> 4));
-    let local = (here as f64 / 3_600_000.0).min(1.0) * if difficulty == 3 { 1.0 } else { 0.75 } + (crate::mobs::moon_light(ticks) * 0.25).clamp(0.0, age);
+    let local = (here as f64 / 3_600_000.0).min(1.0) * if difficulty == 3 { 1.0 } else { 0.75 } + (crate::environment::moon_light(shared, None) * 0.25).clamp(0.0, age);
     f64::from(difficulty) * (0.75 + age + local * if difficulty == 1 { 0.5 } else { 1.0 })
 }
 
