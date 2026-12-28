@@ -688,7 +688,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "tps" => tps(ctx),
         "mspt" => mspt(ctx),
         "lag" => lag(ctx),
-        "perf" => perf(ctx),
+        "perf" => perf(command, ctx),
         "publish" => publish(command, ctx),
         // (A server is not a game opened to the network by one of its players: there is nothing to close.)
         "unpublish" => vec!["! No multiplayer game published".to_owned()],
@@ -1622,7 +1622,15 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
 
 /// `/perf` (vanilla's performance probe): the same health figures as `/lag`,
 /// with the slowest phase the tick timing names.
-fn perf(ctx: &Context<'_>) -> Vec<String> {
+fn perf(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    // `/perf start` profiles the ticks for ten seconds and writes what it found; `/perf stop` ends it early.
+    match command.split_whitespace().nth(1) {
+        Some("start") => {
+            return vec![if crate::stats::profile_start(Some(std::time::Duration::from_secs(10))) { "Started a 10-second performance profiling run (use '/perf stop' to stop early)" } else { "! The performance profiler is already started" }.to_owned()];
+        }
+        Some("stop") => return profile_stopped("performance"),
+        _ => {}
+    }
     let mut lines = lag(ctx);
     if let Some(stats) = ctx.stats {
         let (name, took) = stats.slowest_phase();
@@ -1633,6 +1641,19 @@ fn perf(ctx: &Context<'_>) -> Vec<String> {
         });
     }
     lines
+}
+
+/// What `/debug stop` and `/perf stop` say: how long the profiler ran, and where its report is.
+fn profile_stopped(kind: &str) -> Vec<String> {
+    match crate::stats::profile_stop() {
+        None => vec![format!("! The {kind} profiler hasn't started")],
+        Some((ran, ticks, file)) => {
+            let seconds = ran.as_secs_f64();
+            let mut lines = vec![format!("Stopped {} profiling after {seconds:.2} second(s) and {ticks} tick(s) ({:.2} tick(s) per second)", if kind == "tick" { "tick" } else { "performance" }, ticks as f64 / seconds.max(0.001))];
+            lines.push(if file.is_empty() { "! Failed to create debug report".to_owned() } else { format!("Created debug report in {file}") });
+            lines
+        }
+    }
 }
 
 /// `/publish` (vanilla's LAN announcement): records the address the server is
@@ -1673,8 +1694,9 @@ fn debug(command: &str, ctx: &Context<'_>) -> Vec<String> {
             }
             vec![format!("Traced {} command(s) from function '{name}' to output file {}", lines.len(), file.display())]
         }
-        "start" => vec!["§aDebug sampling started (read it with /perf).".to_owned()],
-        "stop" => vec!["Debug sampling stopped.".to_owned()],
+        // `/debug start` profiles the ticks until `/debug stop`, which writes what it found to a file.
+        "start" => vec![if crate::stats::profile_start(None) { "Started tick profiling" } else { "! The tick profiler is already started" }.to_owned()],
+        "stop" => profile_stopped("tick"),
         "report" => {
             let mut lines = version(ctx);
             lines.push("# Debug report".to_owned());

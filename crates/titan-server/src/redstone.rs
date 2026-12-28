@@ -219,6 +219,9 @@ struct Piece {
     due: i64,
     /// Places the move touched, told to the players afresh once it is over.
     touched: Vec<Pos>,
+    /// Whether it moves into its place (so carries what is there), or only stands for a
+    /// piston drawing its head in.
+    carries: bool,
 }
 
 impl Redstone {
@@ -1284,12 +1287,12 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
     {
         let mut pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
         for &(pos, state) in &moving {
-            pieces.insert(add(pos, dir), Piece { state, cut_short: state, facing, extending, since: now, due: now + MOVE_TICKS, touched: Vec::new() });
+            pieces.insert(add(pos, dir), Piece { state, cut_short: state, facing, extending, since: now, due: now + MOVE_TICKS, touched: Vec::new(), carries: true });
         }
         if let Some((pos, state, cut_short)) = also {
             let sticky = blocks.property(state, "type") == Some("sticky") || blocks.name_of(state) == "sticky_piston";
             edits.push((pos, on_its_way(sticky)));
-            pieces.insert(pos, Piece { state, cut_short, facing, extending, since: now, due: now + MOVE_TICKS, touched });
+            pieces.insert(pos, Piece { state, cut_short, facing, extending, since: now, due: now + MOVE_TICKS, touched, carries: extending });
         } else if let Some(first) = moving.first() {
             if let Some(piece) = pieces.get_mut(&add(first.0, dir)) {
                 piece.touched = touched;
@@ -1304,10 +1307,18 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
     }
 }
 
-/// A block (or a piston's head) has come into `cell` moving `dir`: players, creatures and
-/// things lying there go with it.
+/// A block (or a piston's head) is coming into `cell` moving `dir`: players, creatures and
+/// things lying there go with it. A player is moved the whole way at once, as their own game
+/// moves them with the block it draws sliding; creatures and things lying about go half the
+/// way now and the rest a tick later (`carry_on`), as the block does.
 fn carry(shared: &Shared, cell: Pos, dir: Dir) {
     shared.players.pushed_out(cell, dir);
+    shared.mobs.pushed_part(shared, cell, dir, 0.5);
+    shared.drops.pushed_part(cell, dir, 0.5);
+}
+
+/// The second half of the way, a tick after `carry`.
+fn carry_on(shared: &Shared, cell: Pos, dir: Dir) {
     shared.mobs.pushed_out(shared, cell, dir);
     shared.drops.pushed_out(cell, dir);
 }
@@ -1337,6 +1348,14 @@ fn arrivals(shared: &Shared, ticks: i64) {
         if pieces.is_empty() {
             return;
         }
+        // Blocks a tick on their way are there now: what they carry goes the rest of the way.
+        // (Not the piston itself as it draws its head in: it does not move.)
+        let there: Vec<(Pos, Dir)> = pieces.iter().filter(|(_, piece)| piece.since + 1 == ticks && piece.carries).map(|(pos, piece)| (*pos, if piece.extending { piece.facing } else { neg(piece.facing) })).collect();
+        drop(pieces);
+        for (pos, dir) in there {
+            carry_on(shared, pos, dir);
+        }
+        let pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
         let mut due: Vec<Pos> = pieces.iter().filter(|(_, piece)| piece.due <= ticks).map(|(pos, _)| *pos).collect();
         due.sort_unstable();
         due
@@ -2016,6 +2035,30 @@ mod tests {
         settle_moves(&shared);
         assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
         assert!(shared.redstone.moving.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_creature_before_a_pushed_block_goes_half_the_way_then_the_rest() {
+        let shared = flat();
+        put(&shared, (0, Y, 20), "piston[extended=false,facing=east]");
+        put(&shared, (1, Y, 20), "stone");
+        shared.mobs.summon(&shared, "pig", (2.5, f64::from(Y), 20.5));
+        let pig = || shared.mobs.seen().into_iter().find(|m| m.kind == "pig").unwrap().pos.0;
+        put(&shared, (0, Y, 21), "redstone_block");
+        while !name(&shared, (0, Y, 20)).contains("extended=true") {
+            run(&shared, 1);
+        }
+        // The block is half way into the pig's place: the pig's near side is at the block's far face.
+        assert!((pig() - 2.96).abs() < 0.001, "{}", pig());
+        run(&shared, 1);
+        assert!((pig() - 3.46).abs() < 0.001, "{}", pig());
+        run(&shared, 3);
+        assert_eq!(name(&shared, (2, Y, 20)), "stone");
+        assert!((pig() - 3.46).abs() < 0.001, "it is not moved again when the block is put down: {}", pig());
+        // Part of the way: a thing in the half the block has reached is carried, one beyond it is not yet.
+        assert_eq!(crate::physics::carried_part((5.2, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (1, 0, 0), 0.5), Some((5.5 + 0.125 + 0.01, 5.0, 0.5)));
+        assert_eq!(crate::physics::carried_part((5.8, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (1, 0, 0), 0.5), None);
+        assert_eq!(crate::physics::carried_part((5.8, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (-1, 0, 0), 0.5), Some((5.5 - 0.125 - 0.01, 5.0, 0.5)));
     }
 
     #[test]

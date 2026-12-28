@@ -782,16 +782,25 @@ pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
 /// that has come into `cell` moving `dir`: just clear of it, that way. `None` if it was not
 /// in the way.
 pub fn carried_out(at: (f64, f64, f64), width: f64, height: f64, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> Option<(f64, f64, f64)> {
+    carried_part(at, width, height, cell, dir, 1.0)
+}
+
+/// The same for a block that is only `part` of the way into `cell` (a piston's block is half
+/// way after one tick, and there after two): it fills from that far short of the cell.
+pub fn carried_part(at: (f64, f64, f64), width: f64, height: f64, cell: (i32, i32, i32), dir: (i32, i32, i32), part: f64) -> Option<(f64, f64, f64)> {
     let half = width / 2.0;
-    let overlap = |lo: f64, hi: f64, cell: i32| lo < f64::from(cell) + 1.0 && hi > f64::from(cell);
-    if !(overlap(at.0 - half, at.0 + half, cell.0) && overlap(at.1, at.1 + height, cell.1) && overlap(at.2 - half, at.2 + half, cell.2)) {
+    let short = 1.0 - part.clamp(0.0, 1.0);
+    // Where the block is along each way: back by what it has still to go.
+    let low = |cell: i32, dir: i32| f64::from(cell) - f64::from(dir) * short;
+    let overlap = |lo: f64, hi: f64, cell: i32, dir: i32| lo < low(cell, dir) + 1.0 && hi > low(cell, dir);
+    if !(overlap(at.0 - half, at.0 + half, cell.0, dir.0) && overlap(at.1, at.1 + height, cell.1, dir.1) && overlap(at.2 - half, at.2 + half, cell.2, dir.2)) {
         return None;
     }
     const CLEAR: f64 = 0.01;
     // Its near edge is put at the block's far face.
     let along = |at: f64, before: f64, after: f64, cell: i32, dir: i32| match dir {
-        1 => f64::from(cell) + 1.0 + before + CLEAR,
-        -1 => f64::from(cell) - after - CLEAR,
+        1 => low(cell, dir) + 1.0 + before + CLEAR,
+        -1 => low(cell, dir) - after - CLEAR,
         _ => at,
     };
     Some((along(at.0, half, half, cell.0, dir.0), along(at.1, 0.0, height, cell.1, dir.1), along(at.2, half, half, cell.2, dir.2)))

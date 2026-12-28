@@ -199,8 +199,13 @@ impl Drops {
 
     /// A block has come into `cell`, moving `dir`: what lies in the way goes with it.
     pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        self.pushed_part(cell, dir, 1.0);
+    }
+
+    /// The same by a block only `part` of the way there.
+    pub fn pushed_part(&self, cell: (i32, i32, i32), dir: (i32, i32, i32), part: f64) {
         for d in self.list().iter_mut() {
-            if let Some(to) = crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir) {
+            if let Some(to) = crate::physics::carried_part(d.pos, 0.25, 0.25, cell, dir, part) {
                 d.pos = to;
                 d.on_ground = false;
             }

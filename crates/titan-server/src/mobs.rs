@@ -3899,10 +3899,15 @@ impl Mobs {
     /// A block has come into `cell`, moving `dir`: creatures in the way are carried out of
     /// it that way.
     pub fn pushed_out(&self, shared: &Shared, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
+        self.pushed_part(shared, cell, dir, 1.0);
+    }
+
+    /// The same by a block only `part` of the way there.
+    pub fn pushed_part(&self, shared: &Shared, cell: (i32, i32, i32), dir: (i32, i32, i32), part: f64) {
         for m in self.state().list.iter_mut().filter(|m| m.dead == 0 && m.mount.is_none()) {
             let attr = m.kind.attr();
             let grown = if m.baby > 0 { 0.5 } else { 1.0 };
-            if let Some(to) = crate::physics::carried_out(m.pos, attr.width * grown, attr.height * grown, cell, dir) {
+            if let Some(to) = crate::physics::carried_part(m.pos, attr.width * grown, attr.height * grown, cell, dir, part) {
                 m.pos = to;
                 shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: to.0, y: to.1, z: to.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell.0, cell.2);
             }
