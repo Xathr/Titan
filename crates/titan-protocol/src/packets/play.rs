@@ -457,6 +457,10 @@ impl Encode for ChunkBatchFinished {
 /// Clientbound, Play state, ID 0x2E (Chunk Data and Update Light).
 pub const LEVEL_CHUNK_WITH_LIGHT_ID: i32 = 0x2F;
 
+/// Clientbound, Play state, ID 0x32 (Update Light): `chunk_x: VarInt`,
+/// `chunk_z: VarInt`, `light_data: ClientboundLightUpdatePacketData`.
+pub const LIGHT_UPDATE_ID: i32 = 0x32;
+
 /// Clientbound, Play state, ID 0x41 (Player Abilities).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerAbilities {

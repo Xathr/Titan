@@ -11,7 +11,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
+use titan_protocol::packets::play::{LEVEL_CHUNK_WITH_LIGHT_ID, LIGHT_UPDATE_ID};
 use titan_protocol::{WriteExt, varint};
 
 use crate::blockdef::BlockDef;
@@ -1612,7 +1612,7 @@ impl World {
         // Its light has changed, and its neighbours' may have along the border; unless the
         // two blocks let light through and give it off alike (water rising or falling, a crop
         // growing, grass spreading onto dirt), when no light can have changed.
-        let light_changed = self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) || light::shape_of(old) != light::shape_of(state);
+        let light_changed = self.light_changed(old, state);
         if light_changed {
             chunk.light_version += 1;
             let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
@@ -1973,6 +1973,30 @@ impl World {
         let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
         let now = looked.now;
         looked.light.insert(key, (now, slices));
+    }
+
+    /// Whether changing a block from `old` to `state` can change the light around it.
+    pub fn light_changed(&self, old: u16, state: u16) -> bool {
+        self.blocks.dampening(old) != self.blocks.dampening(state)
+            || self.blocks.emission(old) != self.blocks.emission(state)
+            || light::shape_of(old) != light::shape_of(state)
+    }
+
+    /// A clientbound `Light Update` frame for the chunk at `(x, z)`, telling
+    /// nearby clients about light after an edit without resending the chunk.
+    pub fn light_update_frame(&self, x: i32, z: i32) -> crate::players::Frame {
+        self.touch_around((x, z));
+        let sections = self.read().get(&(x, z)).map(|c| Arc::new(c.sections.clone())).unwrap_or_else(|| self.generated((x, z)));
+        let edges = self.around_rest(x, z, self.around_kept(&self.read(), x, z));
+        let heights = column_heights(&sections, &self.blocks);
+        let light = light::compute(&light_region(&sections, &edges, &self.blocks));
+        let mut body = Vec::new();
+        body.write_varint(x);
+        body.write_varint(z);
+        write_light_data(&mut body, &light, &heights);
+        let mut out = Vec::new();
+        titan_protocol::encode_frame(&mut out, LIGHT_UPDATE_ID, &body).expect("light update fits in a frame");
+        out.into()
     }
 
     /// Counts a tick, and now and then forgets the light and biomes of chunks
@@ -2639,7 +2663,11 @@ fn write_light(
     around: &[Near; 8],
 ) {
     let light = light::compute(&light_region(sections, around, blocks));
+    write_light_data(out, &light, heights);
+}
 
+/// The `ClientboundLightUpdatePacketData` part of a chunk or light-update packet.
+fn write_light_data(out: &mut Vec<u8>, light: &light::Light, heights: &[u64; HEIGHTMAP_ENTRIES]) {
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
     let last = (top_section + 1).min(section_count() - 1); // plus one of open air above it
@@ -3209,6 +3237,48 @@ mod tests {
         assert_eq!(w.light_at(7, -57, 8), Some((9, 0)));
         w.set_block((7, -57, 8), GLOWSTONE, |_| {}).unwrap();
         assert_eq!(w.light_at(7, -58, 8), Some((9, 14)), "under a glowstone block");
+    }
+
+    #[test]
+    fn light_update_packet_matches_chunk_light_after_an_edit() {
+        let w = world();
+        assert!(w.light_changed(block::AIR, GLOWSTONE));
+        assert!(!w.light_changed(block::AIR, block::AIR));
+        let update = |w: &World| {
+            let frame = w.light_update_frame(0, 0);
+            let mut r = Reader::new(&frame);
+            let _len = r.read_varint().unwrap();
+            assert_eq!(r.read_varint().unwrap(), LIGHT_UPDATE_ID);
+            assert_eq!(r.read_varint().unwrap(), 0, "chunk x");
+            assert_eq!(r.read_varint().unwrap(), 0, "chunk z");
+            let sky_present = read_bitset(&mut r);
+            let block_present = read_bitset(&mut r);
+            let sky_dark = read_bitset(&mut r);
+            let block_dark = read_bitset(&mut r);
+            let arrays = |r: &mut Reader<'_>| -> Vec<Vec<u8>> {
+                (0..r.read_varint().unwrap())
+                    .map(|_| {
+                        let n = r.read_varint().unwrap() as usize;
+                        r.read_bytes(n).unwrap().to_vec()
+                    })
+                    .collect()
+            };
+            let sky_arrays = arrays(&mut r);
+            let block_arrays = arrays(&mut r);
+            r.finish().unwrap();
+            assert_eq!(sky_present.count_ones() as usize, sky_arrays.len());
+            assert_eq!(block_present.count_ones() as usize, block_arrays.len());
+            assert_eq!(sky_present & sky_dark, 0);
+            assert_eq!(block_present | block_dark, (1 << light_sections()) - 1);
+            (sky_present, block_present, sky_dark, block_dark, sky_arrays, block_arrays)
+        };
+        let before = update(&w);
+        assert_eq!(before.1, 0, "nothing glows in a fresh flat world");
+        w.set_block((4, -60, 4), GLOWSTONE, |_| {}).unwrap();
+        let after = update(&w);
+        assert_ne!(after.1, 0, "the glowstone's section now carries block light");
+        let d = chunk(&w, 0, 0);
+        assert_eq!(after, (d.sky_present, d.block_present, d.sky_dark, d.block_dark, d.sky_arrays, d.block_arrays));
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

@@ -583,9 +583,11 @@ impl Shared {
                 matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)).then_some((pos, state, old))
             })
             .collect();
+        let triples: Vec<_> = changed.iter().map(|&(pos, state, old)| (pos, old, state)).collect();
         let olds: Vec<u16> = changed.iter().map(|c| c.2).collect();
         let changed: Vec<_> = changed.into_iter().map(|(pos, state, _)| (pos, state)).collect();
         self.announce(&changed);
+        self.announce_light(&triples);
         for (&(pos, state), &old) in changed.iter().zip(&olds) {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
@@ -606,6 +608,7 @@ impl Shared {
                 self.redstone.changed_from(self, pos, old, state);
                 crate::support::changed(self, pos, state);
                 self.redstone.vibration_at(self, pos, old, state);
+                self.announce_light(&[(pos, old, state)]);
             }
         }
     }
@@ -621,6 +624,29 @@ impl Shared {
         }
         for (section, blocks) in sections {
             self.players.broadcast_near(frame(&titan_protocol::packets::play::SectionBlocksUpdate { section, blocks }), section.0 * 16, section.2 * 16);
+        }
+    }
+
+    /// Tells nearby players about light changes from blocks whose dampening,
+    /// emission or light shape changed, using the game's `Light Update` packet.
+    pub fn announce_light(&self, changed: &[((i32, i32, i32), u16, u16)]) {
+        let positions: Vec<_> = changed
+            .iter()
+            .filter(|&&(_, old, state)| self.world.light_changed(old, state))
+            .map(|&(pos, _, _)| pos)
+            .collect();
+        self.announce_light_at(&positions);
+    }
+
+    /// Tells nearby players about light at `positions` when the old block states
+    /// were not kept (as with flowing fluids).
+    pub fn announce_light_at(&self, positions: &[(i32, i32, i32)]) {
+        let mut chunks = std::collections::HashSet::new();
+        for &pos in positions {
+            chunks.extend(light_update_chunks(pos));
+        }
+        for (cx, cz) in chunks {
+            self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
         }
     }
 
@@ -715,6 +741,9 @@ impl Shared {
             }
         }
         self.announce(&changed);
+        // Fluids flow by writing to the world directly (with no old state kept), and
+        // rising lava or spreading water can change the light around them.
+        self.announce_light_at(&changed.iter().map(|&(pos, _)| pos).collect::<Vec<_>>());
         crate::support::settle(self);
     }
 
@@ -808,6 +837,7 @@ impl Shared {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }
+            self.announce_light(&[(pos, old, state)]);
         }
         Ok(changed)
     }
@@ -917,6 +947,19 @@ pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBu
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }
 }
 
+/// The chunks whose light a light-changing edit at `pos` can reach: light
+/// travels 14 blocks, so only edits near a border reach the next chunk.
+fn light_update_chunks(pos: (i32, i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    let (cx, cz, lx, lz) = (pos.0 >> 4, pos.2 >> 4, pos.0 & 15, pos.2 & 15);
+    (-1..=1).flat_map(move |dx| {
+        let x_ok = (dx != -1 || lx < 14) && (dx != 1 || lx >= 2);
+        (-1..=1).filter_map(move |dz| {
+            let z_ok = (dz != -1 || lz < 14) && (dz != 1 || lz >= 2);
+            (x_ok && z_ok).then_some((cx + dx, cz + dz))
+        })
+    })
+}
+
 #[cfg(test)]
 mod dimension_tests {
     use super::*;
@@ -935,5 +978,21 @@ mod dimension_tests {
         std::fs::create_dir_all(world.join("DIM-1").join("region")).unwrap();
         assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn light_updates_reach_nearby_chunks_within_fourteen_blocks() {
+        use std::collections::HashSet;
+        let set = |pos| light_update_chunks(pos).collect::<HashSet<_>>();
+        // Deep inside a chunk: only that chunk's light can change.
+        assert_eq!(set((8, -60, 8)), HashSet::from([(0, 0)]));
+        // 13 from the west border, 13 from the north border: those two neighbours.
+        assert_eq!(set((13, -60, 13)), HashSet::from([(-1, -1), (-1, 0), (0, -1), (0, 0)]));
+        // 14 from the west border: too far to change the western neighbour.
+        assert_eq!(set((14, -60, 8)), HashSet::from([(0, 0), (1, 0)]));
+        // 2 from the west border: 14 blocks to the eastern neighbour, so it is reached.
+        assert_eq!(set((2, -60, 8)), HashSet::from([(-1, 0), (0, 0), (1, 0)]));
+        // 1 from the west border: 15 blocks to it, too far.
+        assert_eq!(set((1, -60, 8)), HashSet::from([(-1, 0), (0, 0)]));
     }
 }
