@@ -216,7 +216,8 @@ impl Packs {
     /// Reads the packs in a world's folder.
     pub fn load(world: &Path) -> Self {
         let (mut this, recipes) = Self::read(world);
-        this.others = Vec::new();
+        // (What is read once at the start is let go of; the timelines are gone by while the server runs.)
+        this.others.retain(|(kind, ..)| kind == "timeline");
         crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
         this
     }

@@ -119,7 +119,8 @@ pub fn hard_at(shared: &Shared, x: f64, z: f64) -> f64 {
     if difficulty == 0 {
         return 0.0;
     }
-    let ticks = shared.world_ticks();
+    // (By the overworld's clock, which is kept: the world's own count of ticks starts again with the server.)
+    let ticks = shared.clock_total(crate::clock::OVERWORLD);
     let age = ((ticks as f64 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
     let here = shared.world.dwell().ticks(((x.floor() as i32) >> 4, (z.floor() as i32) >> 4));
     let local = (here as f64 / 3_600_000.0).min(1.0) * if difficulty == 3 { 1.0 } else { 0.75 } + (crate::mobs::moon_light(ticks) * 0.25).clamp(0.0, age);

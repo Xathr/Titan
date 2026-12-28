@@ -58,6 +58,12 @@ pub mod serverbound {
     /// Writing in a book, or signing it.
     pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
+    /// The debug screen's ping graph asks how long an answer takes: a number to send back.
+    pub const PING_REQUEST: i32 = 0x26;
+    /// What the debug screen wants to be told of (the server's tick times, for its graph).
+    pub const DEBUG_SUBSCRIPTION_REQUEST: i32 = 0x17;
+    /// The advancements screen was opened at a tab, or shut.
+    pub const SEEN_ADVANCEMENTS: i32 = 0x33;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
     pub const MOVE_PLAYER_ROT: i32 = 0x20;
@@ -2800,6 +2806,87 @@ impl Encode for PostEffects {
         out.write_varint(self.effects.len() as i32);
         for effect in &self.effects {
             out.write_string(effect);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x40 (Pong Response): the number a ping request carried, back again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PongResponse {
+    pub time: i64,
+}
+
+impl Packet for PongResponse {
+    const ID: i32 = 0x40;
+}
+
+impl Encode for PongResponse {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(self.time);
+    }
+}
+
+/// Clientbound, Play state, ID 0x1F (Debug Sample): how long the server's last tick took, in
+/// nanoseconds, for the debug screen's graph: all of it, the tick itself, tasks run between
+/// ticks, and what was left of the fifty milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugSample {
+    pub sample: [i64; 4],
+}
+
+impl Packet for DebugSample {
+    const ID: i32 = 0x1F;
+}
+
+impl Encode for DebugSample {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sample.len() as i32);
+        for nanos in self.sample {
+            out.write_i64(nanos);
+        }
+        out.write_varint(0); // the kind of sample: tick time
+    }
+}
+
+/// Clientbound, Play state, ID 0x58 (Select Advancements Tab): the tab the advancements
+/// screen opens at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectAdvancementsTab {
+    pub tab: Option<String>,
+}
+
+impl Packet for SelectAdvancementsTab {
+    const ID: i32 = 0x58;
+}
+
+impl Encode for SelectAdvancementsTab {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_bool(self.tab.is_some());
+        if let Some(tab) = &self.tab {
+            out.write_string(tab);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x59 (Server Data): the server's message of the day and its
+/// icon (a PNG), for a game that is on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerData {
+    pub motd: String,
+    pub icon: Option<Vec<u8>>,
+}
+
+impl Packet for ServerData {
+    const ID: i32 = 0x59;
+}
+
+impl Encode for ServerData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.motd);
+        out.write_bool(self.icon.is_some());
+        if let Some(icon) = &self.icon {
+            out.write_varint(icon.len() as i32);
+            out.extend_from_slice(icon);
         }
     }
 }

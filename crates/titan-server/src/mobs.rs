@@ -430,7 +430,7 @@ const EVOKER_FANGS: i32 = 48;
 const ILLAGER_SPELL: u8 = 17;
 
 /// An illusioner's spells (`Illusioner`'s two goals): it makes itself unseen for a minute,
-/// which the game shows as four false images of it, and on Hard it blinds whoever it is after
+/// which the game shows as four false images of it, and where the place is hard enough it blinds whoever it is after
 /// for twenty seconds, once for each new one it goes after. True while it is casting (it holds its fire).
 fn illusioner_casts(shared: &Shared, m: &mut Mob, prey: Uuid, ticks: i64) -> bool {
     const DISAPPEAR: u8 = 4;
@@ -468,7 +468,8 @@ fn illusioner_casts(shared: &Shared, m: &mut Mob, prey: Uuid, ticks: i64) -> boo
     let (which, name) = if ticks >= m.view.next_vexes && !unseen {
         m.view.next_vexes = ticks + 340;
         (DISAPPEAR, "entity.illusioner.prepare_mirror")
-    } else if ticks >= m.view.next_fangs && m.view.blinded != Some(prey) && shared.rules.difficulty() == 3 {
+    // (Where the place is harder than Normal at its plainest: on Hard, or on Normal where players have long lived.)
+    } else if ticks >= m.view.next_fangs && m.view.blinded != Some(prey) && crate::dwell::hard_at(shared, m.pos.0, m.pos.2) > 2.0 {
         m.view.next_fangs = ticks + 180;
         m.view.blinded = Some(prey);
         (BLINDNESS, "entity.illusioner.prepare_blindness")
@@ -3244,10 +3245,12 @@ impl Mobs {
     /// (seven times in ten), from the game's table of cats' gifts. `beds` are the beds just left.
     pub fn morning_gifts(&self, shared: &Shared, beds: &[(i32, i32, i32)]) {
         let close = |a: (f64, f64, f64), b: (i32, i32, i32), reach: f64| (a.0 - f64::from(b.0)).abs() < reach && (a.1 - f64::from(b.1)).abs() < reach && (a.2 - f64::from(b.2)).abs() < reach;
+        // (Seven times in ten, as the morning has it in the game's `day` timeline.)
+        let gift_chance = crate::environment::number(shared, "gameplay/cat_waking_up_gift_chance", 0.0);
         let cats: Vec<(f64, f64, f64)> = {
             let mut state = self.state();
             let State { list, rng, .. } = &mut *state;
-            list.iter().filter(|m| m.kind == Kind::Cat && m.tamed && m.dead == 0 && m.baby == 0).filter(|m| m.owner.and_then(|o| shared.players.friend(o)).is_some_and(|owner| beds.iter().any(|bed| close(owner, *bed, 3.0) && close(m.pos, *bed, 10.0)))).filter(|_| rng.next() % 10 < 7).map(|m| m.pos).collect()
+            list.iter().filter(|m| m.kind == Kind::Cat && m.tamed && m.dead == 0 && m.baby == 0).filter(|m| m.owner.and_then(|o| shared.players.friend(o)).is_some_and(|owner| beds.iter().any(|bed| close(owner, *bed, 3.0) && close(m.pos, *bed, 10.0)))).filter(|_| rng.unit() < gift_chance).map(|m| m.pos).collect()
         };
         for at in cats {
             for stack in crate::script::loot::gift(shared, "gameplay/cat_morning_gift", at) {
@@ -4637,6 +4640,10 @@ impl Mobs {
             let t = shared.day_time();
             (13_000..23_000).contains(&t)
         };
+        // What the hour makes of the world, by the game's timelines (and a data pack's, if it
+        // has its own): whether monsters burn under the sky, and whether the creaking is about.
+        let burning_hours = crate::environment::flag(shared, "gameplay/monsters_burn", false);
+        let creaking_hours = crate::environment::flag(shared, "gameplay/creaking_active", false);
         let mut state = self.state();
         if players.is_empty() {
             if !state.list.is_empty() {
@@ -5149,7 +5156,7 @@ impl Mobs {
                         // Water and rain hurt it, and it is off somewhere dry; by day it will not stay in the sun.
                         let wet = water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && mine == 0 && open_sky(shared, x, y, z));
                         // (By day, half a minute after its target last changed, the brighter the more likely.)
-                        let sunlit = shared.like() == 0 && !dark_sky && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
+                        let sunlit = shared.like() == 0 && burning_hours && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
                             let bright = brightness(shared, x, y, z);
                             bright > 0.5 && rng.unit() * 30.0 < (bright - 0.4) * 2.0
                         };
@@ -5486,7 +5493,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight sets the undead alight, unless something on their head shades them.
-                if m.kind.undead_burns() && !dark_sky && ticks % 20 == i64::from(m.id.rem_euclid(20)) && shared.weather() == 0 && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) && !gear::shaded(shared, m, rng) {
+                if m.kind.undead_burns() && burning_hours && ticks % 20 == i64::from(m.id.rem_euclid(20)) && shared.weather() == 0 && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) && !gear::shaded(shared, m, rng) {
                     set_alight(shared, m, 160);
                 }
                 if m.marks.has(PICKS_UP) && (ticks + i64::from(m.id)) % 4 == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
@@ -6119,7 +6126,7 @@ impl Mobs {
                 let near = players.iter().any(|p| (p.0 - f64::from(heart.0)).powi(2) + (p.2 - f64::from(heart.2)).powi(2) < 32.0 * 32.0);
                 let creature = creaking.and_then(|id| list.iter_mut().find(|m| m.id == id && m.dead == 0));
                 match creature {
-                    Some(c) if !alive_heart || !dark_sky || (c.pos.0 - f64::from(heart.0)).hypot(c.pos.2 - f64::from(heart.2)) > 34.0 => {
+                    Some(c) if !alive_heart || !creaking_hours || (c.pos.0 - f64::from(heart.0)).hypot(c.pos.2 - f64::from(heart.2)) > 34.0 => {
                         // It falls apart.
                         c.dead = DEATH_TICKS;
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
@@ -6127,7 +6134,7 @@ impl Mobs {
                     }
                     // (Resin comes when a player strikes the creaking, not with time: see `wound`.)
                     Some(_) => {}
-                    None if alive_heart && dark_sky && near && monsters => {
+                    None if alive_heart && creaking_hours && near && monsters => {
                         let spot = (0..12).find_map(|_| {
                             let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);
                             (heart.1 - 8..=heart.1 + 4).rev().find(|&y| dry_floor(shared, x, y, z) && passable(shared, x, y + 2, z)).map(|y| (x, y, z))
@@ -6145,7 +6152,7 @@ impl Mobs {
                         if creaking.is_some() {
                             hearts.insert(heart, None);
                         }
-                        if let Some(s) = state_now.filter(|_| alive_heart && !dark_sky) {
+                        if let Some(s) = state_now.filter(|_| alive_heart && !creaking_hours) {
                             if blocks.property(s, "creaking_heart_state") == Some("awake") {
                                 let _ = shared.edit_block(heart, blocks.changed(s, &[("creaking_heart_state", "dormant")]));
                             }
@@ -6174,7 +6181,8 @@ impl Mobs {
             *patrol = patrol.saturating_sub(1);
             if *patrol == 0 {
                 *patrol = 12_000 + (rng.next() % 1200) as u32;
-                if !dark_sky && shared.weather() < 2 && rng.next() % 5 == 0 {
+                // (None for the first five days of a world: the game's `early_game` timeline.)
+                if !dark_sky && shared.weather() < 2 && rng.next() % 5 == 0 && crate::environment::flag(shared, "gameplay/can_pillager_patrol_spawn", true) {
                     send_patrol(shared, &players, list, rng);
                 }
             }
@@ -7068,8 +7076,10 @@ fn head_to(m: &mut Mob, to: (i32, i32, i32), near: f64, ticks: i64, rng: &mut Rn
 }
 
 fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks: i64, rng: &mut Rng) -> bool {
+    // Whether it is its hour to rest, by the game's schedule for villagers (one for the grown, one for the small).
+    let activity = crate::environment::word(shared, if m.baby != 0 { "gameplay/baby_villager_activity" } else { "gameplay/villager_activity" }, "idle");
+    let night = activity == "rest" || shared.like() != 0;
     let time = shared.day_time();
-    let night = time >= 12_000 || shared.like() != 0;
     m.searched = m.searched.saturating_sub(1);
     m.gossip = m.gossip.saturating_sub(1);
     let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
@@ -7129,8 +7139,8 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     // What it is short of: a bed by nightfall, its workstation, the meeting bell. A look round
     // costs a little, so each villager looks at most every twenty seconds.
     let want_bed = m.bed.is_none() && time >= 11_000;
-    let want_work = m.work.is_none() && m.trader.as_ref().is_some_and(|t| t.trades()) && (2_000..9_000).contains(&time);
-    let want_meet = m.meet.is_none() && (9_000..11_000).contains(&time);
+    let want_work = m.work.is_none() && m.trader.as_ref().is_some_and(|t| t.trades()) && activity == "work";
+    let want_meet = m.meet.is_none() && activity == "meet";
     if (want_bed || want_work || want_meet) && m.searched == 0 {
         m.searched = 400;
         if want_bed {
@@ -8048,8 +8058,7 @@ fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64,
 /// Whether bees keep to their hives here and now: at night, and in rain, in the
 /// overworld (the game's `BEES_STAY_IN_HIVE`).
 fn bees_stay_in(shared: &Shared) -> bool {
-    let time = shared.day_time().rem_euclid(24_000);
-    shared.like() == 0 && ((12_542..23_460).contains(&time) || shared.weather() > 0)
+    shared.like() == 0 && (crate::environment::flag(shared, "gameplay/bees_stay_in_hive", false) || shared.weather() > 0)
 }
 
 /// The crops a bee carrying pollen helps grow (the game's `bee_growables`), and their
@@ -9056,7 +9065,9 @@ pub(crate) fn moon_light(ticks: i64) -> f64 {
 impl Light {
     fn now(shared: &Shared, ticks: i64) -> Self {
         let weather = if shared.like() == 0 { shared.weather() } else { 0 };
-        Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: moon_light(ticks) }
+        // (How the moon favours slimes: the game's `moon` timeline has it from a half at the full moon to nothing at the new.)
+        let _ = ticks;
+        Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: crate::environment::number(shared, "gameplay/surface_slime_spawn_chance", 0.0) * 2.0 }
     }
 
     /// The sky's light and the blocks' light at a place; `None` while the chunk's

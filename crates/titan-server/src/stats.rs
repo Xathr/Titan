@@ -230,6 +230,34 @@ pub fn take_searched() -> Duration {
     Duration::from_nanos(SEARCHED.with(|s| s.replace(0)))
 }
 
+/// The players whose debug screens graph the server's ticks, by entity id.
+static TICK_WATCHERS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+/// A player's debug screen asks to be told how long each tick takes, or no longer.
+pub fn watch_ticks(entity: i32, wanted: bool) {
+    let mut watchers = TICK_WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
+    watchers.retain(|id| *id != entity);
+    if wanted {
+        watchers.push(entity);
+    }
+}
+
+/// Tells those watching how long a tick took (`ClientboundDebugSamplePacket`): all of it, the
+/// tick itself, nothing for tasks between ticks, and what was left of its time. Those who
+/// have left are forgotten.
+pub fn tell_tick(players: &crate::players::Players, took: Duration, budget: Duration) {
+    let mut watchers = TICK_WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
+    if watchers.is_empty() {
+        return;
+    }
+    watchers.retain(|id| players.name_of(*id).is_some());
+    let nanos = |d: Duration| d.as_nanos().min(i64::MAX as u128) as i64;
+    let sample = titan_protocol::packets::play::DebugSample { sample: [nanos(took), nanos(took), 0, nanos(budget.saturating_sub(took))] };
+    for id in watchers.iter() {
+        players.send_to(*id, crate::players::frame(&sample));
+    }
+}
+
 /// Lowers the priority of the calling thread, for background work (making
 /// chunks, saving, working out light): on a machine with few cores it then
 /// gives way to the tick, which would otherwise wait its turn and run late.

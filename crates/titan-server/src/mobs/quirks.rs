@@ -939,6 +939,8 @@ mod tests {
             m.tamed = true;
             m.owner = Some(Uuid::from_u128(1));
         });
+        // (A cat brings its gift as its owner wakes: at dawn, when the game's timeline has the chance at seven in ten.)
+        shared.set_clock_total(crate::clock::OVERWORLD, 24_000);
         let mut mornings = 0;
         for _ in 0..100 {
             shared.mobs.morning_gifts(&shared, &[(12, -60, 12)]);

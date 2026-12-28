@@ -36,6 +36,11 @@ pub fn load_icon() {
     let _ = ICON.set(format!("data:image/png;base64,{}", base64(bytes)));
 }
 
+/// The icon as a PNG: `server-icon.png` next to the server if it fits, otherwise Titan's logo.
+pub fn icon_png() -> Vec<u8> {
+    std::fs::read("server-icon.png").ok().filter(|b| is_64_square_png(b)).unwrap_or_else(|| DEFAULT_ICON.to_vec())
+}
+
 /// `sample` is a few of those online, by name and id, for the list shown on hovering over the count.
 pub fn status_json(config: &Config, online: u32, sample: &[(String, uuid::Uuid)]) -> String {
     let icon = ICON.get_or_init(|| format!("data:image/png;base64,{}", base64(DEFAULT_ICON)));

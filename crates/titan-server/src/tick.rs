@@ -153,6 +153,7 @@ async fn run(shared: Arc<Shared>) {
         }
         let took = started.elapsed();
         shared.stats.record(started, took);
+        crate::stats::tell_tick(&shared.players, took, shared.timing.tick_interval);
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
             shared.stats.over_budget(slowest, part);
