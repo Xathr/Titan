@@ -347,6 +347,40 @@ pub fn tell_tick(players: &crate::players::Players, took: Duration, budget: Dura
     }
 }
 
+/// How many bytes are left for this server on the disk a folder is on, where that can be asked.
+pub fn disk_free(folder: &std::path::Path) -> Option<u64> {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn statvfs(path: *const std::ffi::c_char, out: *mut u64) -> i32;
+        }
+        let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+        // Five of its first numbers are wanted: the block's size, the unit the counts are in,
+        // and the blocks there are, free, and free for us. The whole is 112 bytes.
+        let mut out = [0u64; 32];
+        // SAFETY: the path ends in a zero, and `out` is larger than what is written to it.
+        (unsafe { statvfs(path.as_ptr(), out.as_mut_ptr()) } == 0).then(|| out[1].saturating_mul(out[4]))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDiskFreeSpaceExW(folder: *const u16, ours: *mut u64, all: *mut u64, free: *mut u64) -> i32;
+        }
+        let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut ours = 0;
+        // SAFETY: the path ends in a zero, and those not asked for may be null.
+        (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut ours, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(ours)
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
 /// Lowers the priority of the calling thread, for background work (making
 /// chunks, saving, working out light): on a machine with few cores it then
 /// gives way to the tick, which would otherwise wait its turn and run late.

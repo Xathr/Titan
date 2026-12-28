@@ -166,7 +166,7 @@ pub fn teleport(src: &Source, r: &mut Reader<'_>) -> Deed {
         end(r)?;
     }
     for b in &who {
-        let rot = face.map(|f| super::facing((to.0, to.1 + b.eye, to.2), f)).or(rot);
+        let rot = face.map(|f| super::facing((to.0, to.1 + if src.eyes { b.eye } else { 0.0 }, to.2), f)).or(rot);
         send(src, b, to, rot);
     }
     Ok(count(&who, format!("Teleported {} to §a{:.1} {:.1} {:.1}", whom(&who), to.0, to.1, to.2)))
@@ -511,21 +511,28 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
 /// `/rotate <target> <rotation>` or `facing ...`.
 pub fn rotate(src: &Source, r: &mut Reader<'_>) -> Deed {
     let b = one(src, r)?;
+    let mut look = None;
     let rot = if take(r, "facing") {
-        let to = if take(r, "entity") {
+        let (at, entity) = if take(r, "entity") {
             let to = one(src, r)?;
             let eyes = !done(r) && word(r, "eyes or feet")? == "eyes";
-            (to.pos.0, to.pos.1 + if eyes { to.eye } else { 0.0 }, to.pos.2)
+            ((to.pos.0, to.pos.1 + if eyes { to.eye } else { 0.0 }, to.pos.2), Some((to.id, eyes)))
         } else {
-            position(src, r)?
+            (position(src, r)?, None)
         };
-        super::facing((b.pos.0, b.pos.1 + b.eye, b.pos.2), to)
+        look = Some(titan_protocol::packets::play::LookAt { eyes: src.eyes, at, entity });
+        // (From the feet, unless `/execute anchored eyes` says otherwise.)
+        super::facing((b.pos.0, b.pos.1 + if src.eyes { b.eye } else { 0.0 }, b.pos.2), at)
     } else {
         rotation(&Source { rot: b.rot, ..src.clone() }, r)?
     };
     end(r)?;
     let there = Source { shared: b.home(src), ..src.clone() };
-    send(&there, &b, b.pos, Some(rot));
+    if b.who == Who::Player {
+        there.shared.players.turn(b.uuid, rot, look);
+    } else {
+        send(&there, &b, b.pos, Some(rot));
+    }
     Ok((1, format!("Rotated {}", b.name)))
 }
 

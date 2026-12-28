@@ -327,9 +327,11 @@ impl Shots {
         let dir = norm((s.pos.0 - eye.0, s.pos.1 - eye.1, s.pos.2 - eye.2));
         s.vel = (dir.0 * speed, dir.1 * speed, dir.2 * speed);
         s.returned = Some(by);
-        let (id, pos, vel) = (s.id, s.pos, s.vel);
+        let (id, pos, vel, power) = (s.id, s.pos, s.vel, s.push);
         drop(list);
-        shared.players.broadcast_near(frame(&SetEntityMotion { entity_id: id, velocity: vel }), pos.0.floor() as i32, pos.2.floor() as i32);
+        let (x, z) = (pos.0.floor() as i32, pos.2.floor() as i32);
+        shared.players.broadcast_near(frame(&SetEntityMotion { entity_id: id, velocity: vel }), x, z);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::ProjectilePower { entity_id: id, power }), x, z);
         true
     }
 

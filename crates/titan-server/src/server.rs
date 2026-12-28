@@ -257,6 +257,14 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
             error!(%err, "could not save the creatures of structures");
         }
     }
+    if !shared.config.world_dir.as_os_str().is_empty() && crate::stats::disk_free(&shared.config.world_dir).is_some_and(|left| left < 64 << 20) {
+        tracing::warn!("Low disk space! Might not be able to save the world.");
+        for name in shared.players.names().into_iter().filter(|n| crate::access::op_level(n) >= 3) {
+            if let Some((id, _)) = shared.players.entity_of(&name) {
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::LowDiskSpace));
+            }
+        }
+    }
     let world = shared.clone();
     let mut wrote = false;
     match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
@@ -2144,6 +2152,7 @@ mod tests {
         let mut bob = login_and_join(addr, "Bob").await;
         let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
         let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        write_packet(&mut bob, titan_protocol::packets::play::serverbound::PLAYER_LOADED, &[]).await.unwrap();
         for s in [&mut alice, &mut bob] {
             command(s, "gamemode survival").await;
             wait_for_chat(s, "Survival").await;
@@ -2221,6 +2230,7 @@ mod tests {
         let mut bob = login_and_join(addr, "Bob").await;
         let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
         let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        write_packet(&mut bob, titan_protocol::packets::play::serverbound::PLAYER_LOADED, &[]).await.unwrap();
         pick_item(&mut alice, 36, crate::drops::item_named("iron_sword").unwrap()).await;
         select_slot(&mut alice, 0).await;
         // Bob heals nothing back meanwhile.

@@ -110,11 +110,224 @@ pub mod serverbound {
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
+    /// A batch of chunks was taken in, and how many a tick the game would like from now on.
+    pub const CHUNK_BATCH_RECEIVED: i32 = 0x0B;
+    /// The world has come up on the player's screen.
+    pub const PLAYER_LOADED: i32 = 0x2C;
     pub const SELECT_TRADE: i32 = 0x34;
     pub const PLACE_RECIPE: i32 = 0x27;
     pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
     pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
 }
+
+/// Clientbound, Play state, ID 0x26 (Add Transient Block): a falling block came down as this
+/// block, which the game draws at once, before it has made the ground there anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddTransientBlock {
+    pub pos: (i32, i32, i32),
+    pub state: i32,
+}
+
+impl Packet for AddTransientBlock {
+    const ID: i32 = 0x26;
+}
+
+impl Encode for AddTransientBlock {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_varint(self.state);
+    }
+}
+
+/// Clientbound, Play state, ID 0x3B (Move Vehicle): puts what the player rides back where the
+/// server has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveVehicle {
+    pub pos: (f64, f64, f64),
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for MoveVehicle {
+    const ID: i32 = 0x3B;
+}
+
+impl Encode for MoveVehicle {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.pos.0);
+        out.write_f64(self.pos.1);
+        out.write_f64(self.pos.2);
+        out.write_f32(self.yaw);
+        out.write_f32(self.pitch);
+    }
+}
+
+/// Clientbound, Play state, ID 0x45 (Enter Combat): a creature or player has hurt them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnterCombat;
+
+impl Packet for EnterCombat {
+    const ID: i32 = 0x45;
+}
+
+impl Encode for EnterCombat {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Play state, ID 0x44 (End Combat), with how long it went on, in ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndCombat {
+    pub ticks: i32,
+}
+
+impl Packet for EndCombat {
+    const ID: i32 = 0x44;
+}
+
+impl Encode for EndCombat {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.ticks);
+    }
+}
+
+/// Clientbound, Play state, ID 0x49 (Look At): turns the player to face a spot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookAt {
+    /// Whether from their eyes; from their feet otherwise.
+    pub eyes: bool,
+    pub at: (f64, f64, f64),
+    /// The entity faced, if it is one, and whether its eyes are.
+    pub entity: Option<(i32, bool)>,
+}
+
+impl Packet for LookAt {
+    const ID: i32 = 0x49;
+}
+
+impl Encode for LookAt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(i32::from(self.eyes));
+        out.write_f64(self.at.0);
+        out.write_f64(self.at.1);
+        out.write_f64(self.at.2);
+        out.write_bool(self.entity.is_some());
+        if let Some((id, eyes)) = self.entity {
+            out.write_varint(id);
+            out.write_varint(i32::from(eyes));
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x4B (Player Rotation): turns the player where they stand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnPlayer {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for TurnPlayer {
+    const ID: i32 = 0x4B;
+}
+
+impl Encode for TurnPlayer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.yaw);
+        out.write_bool(false);
+        out.write_f32(self.pitch);
+        out.write_bool(false);
+    }
+}
+
+/// Clientbound, Play state, ID 0x8B (Projectile Power): how much a fireball speeds up by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectilePower {
+    pub entity_id: i32,
+    pub power: f64,
+}
+
+impl Packet for ProjectilePower {
+    const ID: i32 = 0x8B;
+}
+
+impl Encode for ProjectilePower {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_f64(self.power);
+    }
+}
+
+/// Clientbound, Play state, ID 0x34 (Low Disk Space Warning), for operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowDiskSpace;
+
+impl Packet for LowDiskSpace {
+    const ID: i32 = 0x34;
+}
+
+impl Encode for LowDiskSpace {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Play state, ID 0x2A (Game Test Highlight Position): marks a block with where it
+/// is within its test (`/test pos`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighlightTestPos {
+    pub at: (i32, i32, i32),
+    pub within: (i32, i32, i32),
+}
+
+impl Packet for HighlightTestPos {
+    const ID: i32 = 0x2A;
+}
+
+impl Encode for HighlightTestPos {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.at.0, self.at.1, self.at.2));
+        out.write_i64(pack_position(self.within.0, self.within.1, self.within.2));
+    }
+}
+
+/// What one of the game's debug overlays shows: a value belonging to a block, chunk or entity,
+/// or something that just happened (Debug Block Value 0x1B, Debug Chunk Value 0x1C, Debug
+/// Entity Value 0x1D and Debug Event 0x1E, all Clientbound in the Play state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverlayAt {
+    Block((i32, i32, i32)),
+    Chunk((i32, i32)),
+    Entity(i32),
+    Event,
+}
+
+/// A whole packet for a debug overlay, id and all: `overlay` is its number in the game's list,
+/// and `value` what it shows as that overlay has it, or `None` where there is nothing now.
+pub fn overlay_packet(at: OverlayAt, overlay: i32, value: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + value.map_or(0, <[u8]>::len));
+    match at {
+        OverlayAt::Block((x, y, z)) => {
+            out.write_varint(0x1B);
+            out.write_i64(pack_position(x, y, z));
+        }
+        OverlayAt::Chunk((x, z)) => {
+            out.write_varint(0x1C);
+            // (One long: x in the low half, z in the high one.)
+            out.write_i64((i64::from(x) & 0xFFFF_FFFF) | (i64::from(z) << 32));
+        }
+        OverlayAt::Entity(id) => {
+            out.write_varint(0x1D);
+            out.write_varint(id);
+        }
+        OverlayAt::Event => out.write_varint(0x1E),
+    }
+    out.write_varint(overlay);
+    if at != OverlayAt::Event {
+        out.write_bool(value.is_some());
+    }
+    out.write_bytes(value.unwrap_or_default());
+    out
+}
+
+/// The Play state's Update Tags, ID 0x8A, whose body is that of the Configuration state's.
+pub const UPDATE_TAGS_ID: i32 = 0x8A;
 
 /// A plugin message the server sends: a channel and its bytes, as a plugin of
 /// the game's server would send. Clientbound ID 0x19; the serverbound one is

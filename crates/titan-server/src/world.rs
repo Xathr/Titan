@@ -2084,6 +2084,11 @@ impl World {
         }
     }
 
+    /// The boxes of the pieces of each structure that starts in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> Vec<Vec<[i32; 6]>> {
+        self.generator.structures_starting_in(cx, cz)
+    }
+
     /// Something to look for structures with (worlds made by the game's generator only).
     pub fn structure_finder(&self) -> Option<crate::terrain::Finder> {
         self.generator.finder()

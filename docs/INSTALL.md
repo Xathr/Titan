@@ -142,6 +142,7 @@ they're added to your file without touching what you've set.
 | `java_home` | `""` | Where that Java is, if not the one a terminal runs. |
 | `java_memory_mb` | `512` | The most memory Java may take for the plugins. |
 | `java_options` | `""` | More options for Java, as on its command line. Titan sets Java for little memory and a quick start; `"-XX:TieredStopAtLevel=4"` trades memory for speed in plugins that do heavy work. |
+| `code_of_conduct` | `false` | Players accept a text before they come in. It is read from the folder `codeofconduct`, one file for each language (`en_us.txt`). |
 | `bonus_chest` | `false` | A new world starts with a chest of tools and food by the spawn. |
 | `bungeecord` | `false` | Behind BungeeCord or Waterfall (old-style forwarding). Close the port to everything but the proxy. |
 | `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |

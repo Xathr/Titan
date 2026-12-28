@@ -208,6 +208,10 @@ pub fn reload(shared: &Arc<Shared>) {
         tracing::info!("Loaded {n} data pack(s) with {functions} function(s)");
     }
     shared.script.set_packs(packs);
+    // What is in which tag, where that has changed.
+    if let Some(tags) = crate::config_data::tags_again(&shared.config_data, &dir) {
+        shared.players.broadcast_everywhere(tags.into());
+    }
     // Everyone's advancement screen and commands go by the new ones.
     for name in shared.players.names() {
         if let Some((uuid, _)) = shared.players.uuid_of(&name) {

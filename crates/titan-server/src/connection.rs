@@ -518,11 +518,29 @@ where
     // The server's resource pack is offered once the registries are across, and the player
     // goes on when their game has it, or has said no.
     let pack = &shared.config.resource_pack;
-    let last: &[u8] = if pack.is_empty() { &finish_frame } else { &[] };
+    let conduct = shared.conduct.for_language(info.as_ref().map_or("en_us", |i| i.language.as_str()));
+    let last: &[u8] = if pack.is_empty() && conduct.is_none() { &finish_frame } else { &[] };
     if response.packs.contains(&core) {
-        write_all_vectored(w, &[&data.frames, last]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.registries(), &crate::config_data::tags_now(data), last]).await.map_err(ProtocolError::from)?;
     } else {
-        write_all_vectored(w, &[data.full_registries(), data.tags(), last]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.full_registries(), &crate::config_data::tags_now(data), last]).await.map_err(ProtocolError::from)?;
+    }
+    // The code of conduct, which they accept (or leave) before anything else.
+    if let Some(text) = conduct {
+        use titan_protocol::packets::configuration::{CodeOfConduct, ConfigKeepAlive};
+        write_typed(w, &CodeOfConduct { text: text.to_owned() }).await?;
+        let began = std::time::Instant::now();
+        // (Reading takes a while: the game is kept from thinking the server gone.)
+        loop {
+            match timeout(std::time::Duration::from_secs(10), expect(r, CodeOfConduct::ACCEPTED, &mut info)).await {
+                Ok(packet) => break drop(packet?),
+                Err(_) if began.elapsed() > std::time::Duration::from_secs(1800) => return Err(ConnectionError::TimedOut),
+                Err(_) => write_typed(w, &ConfigKeepAlive { id: began.elapsed().as_millis() as i64 }).await?,
+            }
+        }
+        if pack.is_empty() {
+            w.write_all(&finish_frame).await.map_err(ProtocolError::from)?;
+        }
     }
     if !pack.is_empty() {
         use titan_protocol::packets::configuration::{ConfigDisconnect, ConfigKeepAlive, ResourcePackPush, ResourcePackResponse};

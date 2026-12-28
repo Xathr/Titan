@@ -182,6 +182,17 @@ impl Vehicle {
     }
 }
 
+/// Whether what a player rides may go where their game says: not ten blocks at once, nor into a
+/// block (`ServerGamePacketListenerImpl.handleMoveVehicle`). If not they are told where it is.
+pub fn may_ride_to(shared: &Shared, from: V3, look: f32, to: V3, size: (f64, f64)) -> Option<titan_protocol::packets::play::MoveVehicle> {
+    let world = crate::physics::World { shared, on_lava: false };
+    let body = |at: V3| crate::physics::Aabb::of(at, size.0, size.1);
+    let far = (to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2) > 100.0;
+    // (Lily pads come off as a boat goes through them.)
+    let into = || world.meets_something_new(&body(from), &body(to)) == Some(true) && !world.holds_any(&body(to), &["lily_pad"]);
+    (far || into()).then_some(titan_protocol::packets::play::MoveVehicle { pos: from, yaw: look, pitch: 0.0 })
+}
+
 /// A body a vehicle may bump into or take in.
 pub struct Near {
     pub id: i32,
@@ -572,9 +583,11 @@ impl Vehicles {
     pub fn steer(&self, shared: &Shared, rider: Uuid, pos: V3, yaw: f32) -> bool {
         let mut list = self.list();
         let Some(v) = list.iter_mut().find(|v| v.steered() && v.driver() == Some(rider)) else { return false };
-        let jump = (pos.0 - v.pos.0).powi(2) + (pos.1 - v.pos.1).powi(2) + (pos.2 - v.pos.2).powi(2);
-        // A boat does not jump about; a wild claim is ignored.
-        if jump > 100.0 || !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
+        if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
+            return false;
+        }
+        if let Some(back) = may_ride_to(shared, v.pos, v.rot.0, pos, (1.375, 0.5625)) {
+            shared.players.send_to(v.riders[0].0, frame(&back));
             return false;
         }
         v.pos = pos;

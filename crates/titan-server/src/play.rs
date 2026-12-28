@@ -32,6 +32,53 @@ const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
 const CHUNKS_PER_BATCH: usize = 8;
+
+/// How fast chunks go out: as many a tick as the player's game says it can take in, and no
+/// more than a few batches it has not answered for (`PlayerChunkSender`). A game that never
+/// says (an old one, or a program) gets them as fast as the line takes them.
+struct Pace {
+    /// Chunks a tick, once it has said.
+    wanted: Option<f32>,
+    unanswered: u32,
+    last: Instant,
+    next: Instant,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self { wanted: None, unanswered: 0, last: Instant::now(), next: Instant::now() }
+    }
+}
+
+impl Pace {
+    const MOST_UNANSWERED: u32 = 10;
+
+    fn may_send(&self) -> bool {
+        self.wanted.is_none() || self.unanswered < Self::MOST_UNANSWERED
+    }
+
+    fn batch(&self) -> usize {
+        self.wanted.map_or(CHUNKS_PER_BATCH, |n| (n as usize).max(1))
+    }
+
+    fn sent(&mut self, chunks: usize) {
+        self.unanswered += 1;
+        self.last = Instant::now();
+        if let Some(wanted) = self.wanted {
+            self.next = Instant::now() + std::time::Duration::from_secs_f32(chunks as f32 / wanted * 0.05);
+        }
+    }
+
+    fn taken(&mut self, wanted: f32) {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        self.wanted = Some(if wanted.is_nan() { 0.01 } else { wanted.clamp(0.01, 64.0) });
+        // (Nothing left to answer for: the next may go a tick after the last one did.)
+        if self.unanswered == 0 {
+            self.next = self.next.min(self.last + std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 /// The most chunks the background task makes at a time (side by side on all cores).
 const GENERATE_AHEAD: usize = 16;
 
@@ -403,6 +450,9 @@ where
     creature_attributes(&shared, &mut out);
     // Their health, hunger and effects are as they left them.
     let mut vitals = slot.body().map(crate::vitals::Vitals::of).unwrap_or_default();
+    vitals.begin_loading();
+    let mut pace = Pace::default();
+    let mut overlays = crate::overlays::Shown::default();
     vitals.hungry = shared.config.hunger;
     for e in vitals.effects.list() {
         out.extend(crate::effects::show(slot.entity_id(), e));
@@ -569,8 +619,9 @@ where
                     ready = reorder(&mut to_send, &made, center, heading);
                 }
             }
-            () = std::future::ready(()), if ready > 0 => {
-                let take = ready.min(CHUNKS_PER_BATCH);
+            () = tokio::time::sleep_until(pace.next.into()), if ready > 0 && pace.may_send() => {
+                let take = ready.min(pace.batch());
+                pace.sent(take);
                 let group: Vec<(i32, i32)> = to_send.drain(..take).collect();
                 ready -= take;
                 send_batch(w, &shared.world, &group, &mut made).await?;
@@ -627,7 +678,7 @@ where
             packet = r.next_packet() => {
                 let mut packet = packet?;
                 // (Moves are judged by where they lead, below; the rest of these the game sends by itself.)
-                if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | 0x0B | 0x0D | 0x26 | 0x2C | 0x2D) {
+                if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | serverbound::CHUNK_BATCH_RECEIVED | 0x0D | 0x26 | serverbound::PLAYER_LOADED | 0x2D) {
                     last_active = Instant::now();
                 }
                 let mut steered: Option<&str> = None;
@@ -689,6 +740,9 @@ where
                             }
                         }
                     }
+                    // It has taken a batch of chunks in, and says how many it can do with.
+                    serverbound::CHUNK_BATCH_RECEIVED => pace.taken(titan_protocol::Reader::new(&packet.body).read_f32()?),
+                    serverbound::PLAYER_LOADED => vitals.loading = None,
                     // The debug screen's ping graph: the number it sent comes straight back.
                     serverbound::PING_REQUEST => {
                         let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
@@ -697,11 +751,16 @@ where
                     // The debug screen's graph of the server's ticks: an operator who asks is told how long each takes.
                     serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
-                        let mut tick_times = false;
+                        let mut asked = 0u32;
                         for _ in 0..r.read_varint()?.clamp(0, 32) {
-                            tick_times |= r.read_varint()? == 0;
+                            asked |= 1 << r.read_varint()?.clamp(0, 31);
                         }
-                        crate::stats::watch_ticks(slot.entity_id(), tick_times && crate::access::is_op(slot.name()));
+                        if !crate::access::is_op(slot.name()) {
+                            asked = 0;
+                        }
+                        crate::stats::watch_ticks(slot.entity_id(), asked & 1 != 0);
+                        crate::overlays::watch(slot.entity_id(), asked & !1);
+                        overlays.ask(asked & !1);
                     }
                     // The advancements screen opened at a tab: it opens there again the next time.
                     serverbound::SEEN_ADVANCEMENTS => {
@@ -1405,6 +1464,7 @@ where
                             crate::attributes::refresh(&shared, slot.uuid());
                             vitals.set_most(slot.attribute("max_health") as f32);
                             vitals.fill();
+                            vitals.begin_loading();
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed or respawn anchor if it is still there, or to the world's spawn.
                             let (dim, to) = come_back(home, slot, true).await;
@@ -1905,6 +1965,14 @@ where
             }
             _ = heal_ticker.tick() => {
                 slot.show_dig();
+                if overlays.mask != 0 {
+                    for packet in overlays.update(&shared, center, radius) {
+                        shared.players.send_to(slot.entity_id(), packet.into());
+                    }
+                }
+                if let Some(ticks) = vitals.fight_over(false) {
+                    write_typed(w, &titan_protocol::packets::play::EndCombat { ticks }).await?;
+                }
                 // (The villages' prices go by whether they are a hero just now.)
                 let hero = crate::effects::effect_id("hero_of_the_village").and_then(|id| vitals.effects.list().iter().find(|e| e.id == id).map(|e| e.amplifier));
                 if hero != slot.hero() {
@@ -3177,9 +3245,16 @@ async fn hurt<W: AsyncWrite + Unpin>(
     shoved: bool,
 ) -> Result<(), ConnectionError> {
     let cause = blow.cause;
+    // Their game has not shown them the world yet: nothing can hurt them.
+    if cause != "generic_kill" && vitals.is_loading() {
+        return Ok(());
+    }
     let hit_by = (blow.by != 0).then_some(blow.by);
     if let Some(by) = hit_by.filter(|_| amount > 0.0) {
         vitals.foe = Some((by, Instant::now()));
+    }
+    if amount > 0.0 && vitals.fights(hit_by.is_some()) {
+        write_typed(w, &titan_protocol::packets::play::EnterCombat).await?;
     }
     // A plugin may spare them.
     if amount > 0.0 && shared.plugins.wants("on_damage") && shared.plugins.on_damage(shared, slot.name(), cause, amount) {
@@ -3292,6 +3367,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
         let foe = vitals.foe.filter(|(_, when)| when.elapsed() < std::time::Duration::from_secs(5)).map(|(id, _)| id);
         let (key, args) = death_message_after(shared, name, cause, hit_by, foe, vitals.climbed.take());
         vitals.foe = None;
+        if let Some(ticks) = vitals.fight_over(true) {
+            write_typed(w, &titan_protocol::packets::play::EndCombat { ticks }).await?;
+        }
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
             let told = frame(&titan_protocol::packets::play::SystemChatTranslated { key, args });
@@ -3359,6 +3437,32 @@ mod tests {
 
     use super::*;
     use titan_protocol::Packet;
+
+    #[test]
+    fn chunks_go_at_the_pace_a_game_asks_for() {
+        let mut pace = Pace::default();
+        for _ in 0..50 {
+            assert!(pace.may_send(), "one that never answers is not kept waiting");
+            pace.sent(pace.batch());
+        }
+        let mut pace = Pace::default();
+        pace.sent(8);
+        pace.taken(20.0);
+        assert_eq!(pace.batch(), 20);
+        for _ in 0..10 {
+            pace.sent(20);
+        }
+        assert!(!pace.may_send(), "ten unanswered are the most");
+        pace.taken(f32::NAN);
+        assert!(pace.may_send() && pace.batch() == 1);
+        // An answer does not let the next go sooner than a tick after the last.
+        let mut pace = Pace::default();
+        pace.sent(8);
+        pace.taken(1.0);
+        pace.sent(1);
+        pace.taken(1.0);
+        assert!(pace.next >= pace.last + std::time::Duration::from_millis(49));
+    }
 
     #[test]
     fn chunks_still_to_send_are_put_in_the_order_they_are_wanted() {
@@ -3672,6 +3776,19 @@ mod tests {
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
         add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63, last_death: Some(("minecraft:overworld".into(), (1, 60, -2))), keep: 0 }).unwrap());
         add("SpawnMob", &|o| encode_typed(o, &SpawnMob { entity_id: 5, uuid, kind: 103, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0 }).unwrap());
+        {
+            use titan_protocol::packets::play::{AddTransientBlock, EndCombat, EnterCombat, HighlightTestPos, LookAt, LowDiskSpace, MoveVehicle, ProjectilePower, TurnPlayer};
+            add("AddTransientBlock", &|o| encode_typed(o, &AddTransientBlock { pos: (3, 64, -7), state: 1 }).unwrap());
+            add("MoveVehicle", &|o| encode_typed(o, &MoveVehicle { pos: (1.5, 64.0, -2.5), yaw: 90.0, pitch: 0.0 }).unwrap());
+            add("EnterCombat", &|o| encode_typed(o, &EnterCombat).unwrap());
+            add("EndCombat", &|o| encode_typed(o, &EndCombat { ticks: 120 }).unwrap());
+            add("LookAt", &|o| encode_typed(o, &LookAt { eyes: true, at: (1.0, 65.0, 2.0), entity: None }).unwrap());
+            add("LookAtEntity", &|o| encode_typed(o, &LookAt { eyes: false, at: (1.0, 65.0, 2.0), entity: Some((5, true)) }).unwrap());
+            add("TurnPlayer", &|o| encode_typed(o, &TurnPlayer { yaw: 45.0, pitch: -10.0 }).unwrap());
+            add("ProjectilePower", &|o| encode_typed(o, &ProjectilePower { entity_id: 5, power: 0.1 }).unwrap());
+            add("LowDiskSpace", &|o| encode_typed(o, &LowDiskSpace).unwrap());
+            add("HighlightTestPos", &|o| encode_typed(o, &HighlightTestPos { at: (3, 64, -7), within: (1, 2, 3) }).unwrap());
+        }
         add("HurtAnimation", &|o| encode_typed(o, &HurtAnimation { entity_id: 5, yaw: 90.0 }).unwrap());
         add("EntityEvent", &|o| encode_typed(o, &EntityEvent { entity_id: 5, event: 3 }).unwrap());
         add("RemoveEntities", &|o| encode_typed(o, &RemoveEntities { entity_ids: vec![5, 6] }).unwrap());

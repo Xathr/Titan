@@ -407,6 +407,15 @@ loaded Java takes about 100 MB, and next to nothing of the processor once it has
 Plugins that do heavy work (very large WorldEdit edits) run faster, for more memory, with
 `java_options = "-XX:TieredStopAtLevel=4"`.
 
+Most of that is Java itself and what each plugin keeps, so the way to less is fewer or
+lighter plugins. Measured on Linux with one player on: Titan alone 28 MB, with LuckPerms
+and WorldEdit about 183 MB. LuckPerms' usual database (H2) is some 25 MB of it, and a small
+server does not need it. To keep its data in files instead:
+
+1. Run `/lp export before`, then stop the server.
+2. In `plugins/LuckPerms/config.yml`, set `storage-method: json`.
+3. Start the server and run `/lp import before`.
+
 ### What works
 
 - Plugins load in the order their `plugin.yml` asks for (`depend`, `softdepend`), with

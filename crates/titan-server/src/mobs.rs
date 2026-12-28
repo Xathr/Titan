@@ -324,6 +324,14 @@ pub fn kind_names() -> Vec<&'static str> {
 
 const ALL_KINDS: [Kind; 90] = [Kind::PiglinBrute, Kind::Endermite, Kind::Zoglin, Kind::SnowGolem, Kind::Tadpole, Kind::Sniffer, Kind::HappyGhast, Kind::CopperGolem, Kind::CamelHusk, Kind::WanderingTrader, Kind::TraderLlama, Kind::Giant, Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken, Kind::Zombie, Kind::Spider, Kind::Creeper, Kind::Skeleton, Kind::Villager, Kind::IronGolem, Kind::Cat, Kind::Horse, Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay, Kind::CaveSpider, Kind::Silverfish, Kind::ZombifiedPiglin, Kind::Piglin, Kind::Hoglin, Kind::Ghast, Kind::MagmaCube, Kind::Blaze, Kind::WitherSkeleton, Kind::Enderman, Kind::Phantom, Kind::Strider, Kind::Shulker, Kind::ZombieVillager, Kind::Husk, Kind::Frostbite, Kind::Stray, Kind::Bogged, Kind::Parched, Kind::Slime, Kind::SulfurCube, Kind::ZombieNautilus, Kind::ZombieHorse, Kind::SkeletonHorse, Kind::Rabbit, Kind::Wolf, Kind::Fox, Kind::Donkey, Kind::Mule, Kind::Llama, Kind::Goat, Kind::PolarBear, Kind::Parrot, Kind::Panda, Kind::Ocelot, Kind::Frog, Kind::Turtle, Kind::Mooshroom, Kind::Camel, Kind::Armadillo, Kind::Axolotl, Kind::Squid, Kind::GlowSquid, Kind::Cod, Kind::Salmon, Kind::TropicalFish, Kind::Pufferfish, Kind::Dolphin, Kind::Nautilus, Kind::Bat, Kind::Breeze, Kind::Wither, Kind::Warden, Kind::Bee, Kind::Ravager, Kind::Vex, Kind::Illusioner, Kind::Creaking];
 
+/// A creature as the debug overlays want it: the cells it has left to walk (last first), and
+/// for a bee, the hive it knows.
+pub struct Overlaid {
+    pub id: i32,
+    pub path: Vec<(i32, i32, i32)>,
+    pub bee: Option<Option<(i32, i32, i32)>>,
+}
+
 /// What the game gives each kind of creature to start with (`data/mob_attributes.txt`,
 /// taken from the game's own tables).
 #[derive(Clone, Copy, Default)]
@@ -3669,8 +3677,12 @@ impl Mobs {
     pub fn steer(&self, shared: &Shared, rider: Uuid, pos: (f64, f64, f64), yaw: f32) -> Option<&'static str> {
         let mut state = self.state();
         let m = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider))?;
-        let jump = (pos.0 - m.pos.0).powi(2) + (pos.1 - m.pos.1).powi(2) + (pos.2 - m.pos.2).powi(2);
-        if jump > 100.0 || !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
+        if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
+            return None;
+        }
+        let size = (m.kind.attr().width, m.kind.attr().height);
+        if let Some(back) = crate::vehicles::may_ride_to(shared, m.pos, m.yaw, pos, size) {
+            shared.players.send_to(m.rider.map_or(0, |r| r.1), frame(&back));
             return None;
         }
         m.pos = pos;
@@ -3697,6 +3709,13 @@ impl Mobs {
         let mut state = self.state();
         let State { trials, list, .. } = &mut *state;
         trial::omen(shared, trials, list, who, at)
+    }
+
+    /// The creatures in the chunks `near` picks, as the debug overlays want them.
+    pub fn for_overlays(&self, near: impl Fn(i32, i32) -> bool) -> Vec<Overlaid> {
+        let state = self.state();
+        let seen = state.list.iter().filter(|m| m.dead == 0 && near((m.pos.0.floor() as i32) >> 4, (m.pos.2.floor() as i32) >> 4));
+        seen.filter(|m| !m.path.is_empty() || m.kind == Kind::Bee).map(|m| Overlaid { id: m.id, path: m.path.clone(), bee: (m.kind == Kind::Bee).then_some(m.hive) }).collect()
     }
 
     /// The entity type of the creature with this id.

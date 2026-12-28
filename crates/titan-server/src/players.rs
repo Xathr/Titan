@@ -897,6 +897,18 @@ impl Players {
         self.send_to(id, frame(&titan_protocol::packets::play::SyncPlayerPosition { teleport_id: 900, x: to.0, y: to.1, z: to.2, yaw, pitch, keep_look: false }));
     }
 
+    /// Turns a player where they stand: to a look, or to face something, which their own game
+    /// then works out from where it has them.
+    pub fn turn(&self, uuid: Uuid, (yaw, pitch): (f32, f32), at: Option<titan_protocol::packets::play::LookAt>) {
+        let id = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            (m.motion.yaw, m.motion.pitch) = (yaw, pitch);
+            m.entity_id
+        };
+        self.send_to(id, at.map_or_else(|| frame(&titan_protocol::packets::play::TurnPlayer { yaw, pitch }), |at| frame(&at)));
+    }
+
     /// Sets how much experience a player has in all.
     pub fn set_xp(&self, uuid: Uuid, points: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1488,6 +1500,11 @@ impl Players {
     /// The same, done by a creature (its id).
     pub fn harm_player_by(&self, uuid: Uuid, amount: f32, cause: &'static str, by: i32) {
         self.strike(uuid, Blow { amount, cause, by, ..Blow::default() });
+    }
+
+    /// Where the player with an entity id is.
+    pub fn spot_of(&self, entity_id: i32) -> Option<(f64, f64, f64)> {
+        self.members().values().find(|m| m.entity_id == entity_id).map(|m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
     /// The name of the player with an entity id.

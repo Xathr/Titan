@@ -261,6 +261,13 @@ impl Redstone {
         }
     }
 
+    /// The sculk sensors at the places asked for, and how far each hears.
+    pub fn listeners(&self, shared: &Shared, near: impl Fn(Pos) -> bool) -> Vec<(Pos, i32)> {
+        let sensors: Vec<Pos> = self.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|p| near(*p)).collect();
+        let name = |p: &Pos| shared.world.block_at_resident(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
+        sensors.into_iter().filter_map(|p| Some((p, match name(&p)? { "sculk_sensor" => 8, "calibrated_sculk_sensor" => 16, _ => return None }))).collect()
+    }
+
     /// A block changed at `pos`: the redstone round it is looked at again this tick.
     pub fn changed(&self, pos: Pos) {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
@@ -270,6 +277,7 @@ impl Redstone {
     /// the same way (air to water, leaves to air, dirt to grass), no power can have changed,
     /// so the parts round it are not looked over; observers and sensors still notice.
     pub fn changed_from(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
+        crate::overlays::neighbours(shared, pos);
         let roles = self.role_table(shared);
         let plain = self.plain.get_or_init(|| {
             let blocks = shared.world.blocks();
@@ -298,7 +306,7 @@ impl Redstone {
         } else {
             11
         };
-        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && !crate::overlays::wanted(crate::overlays::kind::EVENTS) {
             return;
         }
         // (Not the redstone working itself, nor the land growing: only what is built or broken.)
@@ -845,6 +853,7 @@ pub fn add_sensor(shared: &Shared, pos: Pos) {
 /// amethyst side hears only the vibration whose frequency matches that
 /// signal's strength, as in the game.
 fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
+    crate::overlays::heard(v.shared, at, frequency);
     if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return;
     }

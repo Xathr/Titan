@@ -234,6 +234,8 @@ impl Fall {
         if shared.edit_block(pos, state).is_err() {
             return self.breaks_up(shared, pos);
         }
+        // (Drawn at once, so that it does not blink out while the game makes the ground anew.)
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::AddTransientBlock { pos, state: i32::from(state) }), pos.0, pos.2);
         if name.ends_with("anvil") {
             shared.players.broadcast_near(frame(&LevelEvent { event: 1031, pos, data: 0 }), pos.0, pos.2);
         }

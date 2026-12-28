@@ -75,6 +75,11 @@ impl Raids {
         self.raid.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The middle of the raid under way, if one is.
+    pub fn center(&self) -> Option<(i32, i32, i32)> {
+        self.raid().as_ref().filter(|r| r.over.is_none()).map(|r| (r.center.0.floor() as i32, r.center.1.floor() as i32, r.center.2.floor() as i32))
+    }
+
     /// The creatures fighting in the raid under way, if one is.
     pub fn raider_ids(&self) -> Vec<i32> {
         self.raid().as_ref().filter(|r| r.over.is_none()).map(|r| r.raiders.clone()).unwrap_or_default()

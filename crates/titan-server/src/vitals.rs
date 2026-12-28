@@ -21,6 +21,10 @@ pub struct Vitals {
     starving: bool,
     /// Who last hurt them (by entity id) and when: a death soon after is put down to them.
     pub foe: Option<(i32, std::time::Instant)>,
+    /// When the fight they are in began, and when they were last hurt in it.
+    pub fight: Option<(std::time::Instant, std::time::Instant)>,
+    /// Until when nothing hurts them, as their game has not shown them the world yet.
+    pub loading: Option<std::time::Instant>,
     /// What they last climbed and have not stood on the ground since: a fall is from that.
     pub climbed: Option<&'static str>,
     /// False when the server has hunger turned off.
@@ -43,11 +47,47 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
     }
 }
 
+/// How long the server waits for a game to say it has shown the world (`clientLoadedTimeoutTimer`).
+const LOADING: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long after the last harm a fight is over (`CombatTracker.RESET_COMBAT_STATUS_TIME`).
+const FIGHT: std::time::Duration = std::time::Duration::from_secs(15);
+
 impl Vitals {
+    /// They have joined, or come back to life: nothing hurts them until their game is ready.
+    pub fn begin_loading(&mut self) {
+        self.loading = Some(std::time::Instant::now() + LOADING);
+    }
+
+    pub fn is_loading(&mut self) -> bool {
+        self.loading = self.loading.filter(|until| *until > std::time::Instant::now());
+        self.loading.is_some()
+    }
+
+    /// They were hurt, by a creature or player if `by_someone`. Returns whether a fight begins.
+    pub fn fights(&mut self, by_someone: bool) -> bool {
+        let now = std::time::Instant::now();
+        match &mut self.fight {
+            Some((_, last)) => *last = now,
+            None if by_someone => {
+                self.fight = Some((now, now));
+                return true;
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// How many ticks the fight that is now over went on, if one is.
+    pub fn fight_over(&mut self, dead: bool) -> Option<i32> {
+        let (began, _) = self.fight.filter(|(_, last)| dead || last.elapsed() > FIGHT)?;
+        self.fight = None;
+        Some((began.elapsed().as_millis() / 50) as i32)
+    }
+
     pub fn health(&self) -> f32 {
         self.health
     }

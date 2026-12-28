@@ -164,6 +164,8 @@ pub struct Config {
     pub update_check: bool,
     /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
     pub bug_report_link: String,
+    /// Whether players accept a code of conduct before they come in (`codeofconduct/<language>.txt`).
+    pub code_of_conduct: bool,
 }
 
 /// Titan's own issue page, where bugs and crashes are reported.
@@ -241,6 +243,7 @@ impl Default for Config {
             plugins: true,
             update_check: true,
             bug_report_link: ISSUES.to_owned(),
+            code_of_conduct: false,
             plugin_network: Vec::new(),
         }
     }
@@ -565,6 +568,12 @@ update_check = {update_check}
 # from 1.21). "" = no button.
 bug_report_link = {bug_report_link}
 
+# true = players are shown a code of conduct they must accept before they come
+# in (games from 1.21.9; those from 1.21.6 see it as a dialog). Put the text in
+# the folder "codeofconduct" beside this file, one file for each language:
+# en_us.txt, de_de.txt and so on. Players whose language has none get en_us.
+code_of_conduct = {code_of_conduct}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -664,6 +673,7 @@ seed = {seed}
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
             update_check = self.update_check,
             bug_report_link = toml::Value::String(self.bug_report_link.clone()),
+            code_of_conduct = self.code_of_conduct,
         )
     }
 

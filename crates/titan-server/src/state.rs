@@ -66,6 +66,7 @@ pub struct Shared {
     like: u8,
     pub config: Arc<Config>,
     pub config_data: Arc<ConfigData>,
+    pub conduct: Arc<crate::conduct::Conduct>,
     pub world: World,
     pub timing: PlayTiming,
     /// Index of the overworld in the `dimension_type` registry.
@@ -183,6 +184,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
+        let conduct = Arc::new(crate::conduct::Conduct::load(config.code_of_conduct, std::path::Path::new("codeofconduct")));
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         crate::genstore::set_limit_mb(config.generated_cache_mb);
         let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
@@ -317,6 +319,7 @@ impl Shared {
             mobs,
             config: Arc::new(config),
             config_data: Arc::new(config_data),
+            conduct,
             world,
             timing,
             overworld_type,
@@ -452,6 +455,7 @@ impl Shared {
             },
             config: self.config.clone(),
             config_data: self.config_data.clone(),
+            conduct: self.conduct.clone(),
             world,
             timing: self.timing,
             overworld_type: self.overworld_type,

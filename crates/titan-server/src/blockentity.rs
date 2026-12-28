@@ -469,6 +469,11 @@ impl BlockEntities {
         self.changed(pos);
     }
 
+    /// How many bees are in each of the hives `near` picks.
+    pub fn hive_counts(&self, near: impl Fn(Pos) -> bool) -> Vec<(Pos, usize)> {
+        self.hives().iter().filter(|(p, _)| near(**p)).map(|(p, bees)| (*p, bees.len())).collect()
+    }
+
     /// Another tick for the bees in every hive `near` says is in memory: where those hives are,
     /// and whether any of its bees has been in long enough.
     pub fn tick_hives(&self, near: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
