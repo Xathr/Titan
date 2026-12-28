@@ -1941,6 +1941,10 @@ impl PlayerSlot<'_> {
         }
     }
 
+    pub fn is_flying(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.flying)
+    }
+
     /// Whether a Java plugin lets them fly and they are flying: their moves are then judged as a creative player's are.
     pub fn flies_by_leave(&self) -> bool {
         self.players.members().get(&self.uuid).is_some_and(|m| m.granted_flight && m.flying)

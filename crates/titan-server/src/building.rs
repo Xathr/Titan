@@ -118,6 +118,16 @@ fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool
     near_spawn(shared.world.spawn(), pos, reach)
 }
 
+/// A player landed after falling this far: farmland is trampled, surer the further the fall.
+pub fn came_down(shared: &Shared, slot: &PlayerSlot<'_>, feet: (i32, i32, i32), fell: f64) {
+    if f64::from(crate::enchant::chance(1000)) >= (fell - 0.5) * 1000.0 {
+        return;
+    }
+    if let Some(soil) = crate::farming::farmland_at(shared, feet).filter(|soil| !guarded(shared, slot, *soil) && !crate::java::trod(slot.uuid(), *soil)) {
+        crate::farming::trample(shared, soil);
+    }
+}
+
 /// Whether a block is within `reach` blocks of the spawn point, east-west and north-south.
 fn near_spawn(spawn: (f64, f64, f64), pos: (i32, i32, i32), reach: i64) -> bool {
     let (dx, dz) = (i64::from(pos.0) - spawn.0.floor() as i64, i64::from(pos.2) - spawn.2.floor() as i64);
@@ -483,8 +493,13 @@ fn spill(shared: &Shared, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>) 
 /// A block broken by the world rather than a player (a piston crushing a
 /// plant, say): it drops what it would for a bare hand.
 pub fn break_by_world(shared: &Shared, pos: (i32, i32, i32), state: u16) {
-    if shared.take_block(pos).unwrap_or(false) && shared.world.blocks().liquid_of(state).is_none() {
-        drop_for_break(shared, Some(state), pos, (None, None), None);
+    let kept = kept_by(shared, pos, Some(state));
+    let held = shared.world.entities().contents(pos);
+    if shared.take_block(pos).unwrap_or(false) {
+        shared.world.entities().remove(pos);
+        if shared.world.blocks().liquid_of(state).is_none() {
+            drop_for_break(shared, Some(state), pos, (held, kept), None);
+        }
     }
 }
 
@@ -530,7 +545,7 @@ pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), at: (f64, f64, f
             let middle = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
             crate::sounds::play(shared, "block.amethyst_block.chime", titan_protocol::packets::play::sound_source::BLOCKS, middle, 1.0, 0.5 + shared.drops.roll() as f32 * 1.2);
         }
-        "decorated_pot" | "chorus_flower" if projectile_breaks(shared, by) => smash(shared, pos, blocks.changed(state, &[("cracked", "true")])),
+        "decorated_pot" | "chorus_flower" if projectile_breaks(shared, by) && !crate::java::block_changed(shared, (-1, "arrow", at), by, pos, 0) => smash(shared, pos, blocks.changed(state, &[("cracked", "true")])),
         _ => {}
     }
 }
@@ -1663,6 +1678,13 @@ pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &Updat
     }
     shared.writers().remove(&update.pos);
     let lines: [String; 4] = std::array::from_fn(|i| update.lines[i].chars().filter(|c| !c.is_control()).take(crate::blockentity::MAX_LINE).collect());
+    let Some(lines) = crate::java::sign_written(slot.uuid(), update.pos, update.front, lines) else {
+        // (Their game shows what they wrote: it is told what stands there.)
+        if let Some(sign) = shared.world.entities().get(update.pos) {
+            shared.players.send_to(slot.entity_id(), frame(&BlockEntityData { pos: update.pos, kind: sign.kind(), nbt: sign.nbt() }));
+        }
+        return;
+    };
     if shared.world.entities().edit(update.pos, update.front, lines) {
         let chunk = (update.pos.0 >> 4, update.pos.2 >> 4);
         shared.world.forget_encoding(chunk);

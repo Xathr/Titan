@@ -22,6 +22,8 @@ public final class Creature {
     /** Who killed it, for the moment its death is told of. */
     Player killer;
     final Entity api;
+    /** Who shot it, if it is an arrow or the like. */
+    org.bukkit.projectiles.ProjectileSource shooter;
     /** The dimension it is in. */
     TitanWorld in = Host.world;
 
@@ -94,6 +96,8 @@ public final class Creature {
     public org.bukkit.Server getServer() { return Host.server; }
 
     public Entity getSource() { return null; }
+    public org.bukkit.projectiles.ProjectileSource getShooter() { return shooter; }
+    public UUID getOwnerUniqueId() { return shooter instanceof Entity one ? one.getUniqueId() : null; }
 
     /** What plugins pinned on creatures, by their number. */
     private static final java.util.Map<Integer, Kept> PINNED = new java.util.concurrent.ConcurrentHashMap<>();
@@ -139,12 +143,19 @@ public final class Creature {
     public static final class Dropped {
         final org.bukkit.inventory.ItemStack stack;
         final TitanPlayer by;
+        /** Its number and where it lies, for one that lies there already. */
+        int id = -1;
+        Location at;
         Dropped(org.bukkit.inventory.ItemStack stack, TitanPlayer by) { this.stack = stack; this.by = by; }
+        public int getEntityId() { return id; }
+        public UUID getUniqueId() { return new UUID(0x7469_7461_6e01_0000L, id); }
+        public boolean isValid() { return true; }
+        public boolean isDead() { return false; }
         public org.bukkit.inventory.ItemStack getItemStack() { return stack; }
         public EntityType getType() { return EntityType.ITEM; }
-        public Location getLocation() { return by.getLocation(); }
-        public org.bukkit.World getWorld() { return Host.world.api; }
-        public UUID getThrower() { return by.uuid; }
+        public Location getLocation() { return at == null ? by.getLocation() : at.clone(); }
+        public org.bukkit.World getWorld() { return by.world().api; }
+        public UUID getThrower() { return at == null ? by.uuid : null; }
         public int getPickupDelay() { return 40; }
     }
 

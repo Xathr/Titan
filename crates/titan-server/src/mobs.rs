@@ -2659,6 +2659,17 @@ const SPAWNER_FIRST: u32 = 20;
 /// The creatures of each chunk of a region, as the game's entity files keep them.
 type EntityChunks = std::collections::BTreeMap<(i32, i32), Vec<crate::nbt::Tag>>;
 
+/// Something a creature is about to do to a block.
+struct Wish {
+    /// Who: its number, kind and where it is.
+    by: (i32, &'static str, (f64, f64, f64)),
+    spot: (i32, i32, i32),
+    /// What the block was, and what it becomes.
+    was: Option<u16>,
+    to: u16,
+    does: Box<dyn FnOnce(&Shared) + Send>,
+}
+
 pub struct Mobs {
     state: Mutex<State>,
     /// What players did with creatures that may earn an advancement, kept apart from the
@@ -2670,6 +2681,8 @@ pub struct Mobs {
     solid: Mutex<Vec<physics::Aabb>>,
     /// Farmland that turned to dirt: what stands on it is lifted on to the higher block next tick.
     raised: Mutex<Vec<(i32, i32, i32)>>,
+    /// What creatures are about to do to blocks, done once they have all had their turn.
+    wishes: Mutex<Vec<Wish>>,
     /// Chunks whose light, biomes and structures spawning or wandering asked about before they were
     /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
     /// so it is never done in the tick: they are worked out in the background, and the
@@ -2735,7 +2748,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -3738,6 +3751,34 @@ impl Mobs {
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
             }
         }
+    }
+
+    /// A creature is about to make `to` of the block at `spot`, which `does` does. That is put off
+    /// till every creature has had its turn: plugins may have something against it, and cannot be
+    /// asked while the creatures are held (they may well ask about a creature themselves).
+    fn would(&self, shared: &Shared, m: &Mob, spot: (i32, i32, i32), to: u16, does: impl FnOnce(&Shared) + Send + 'static) {
+        let was = shared.world.block_at_resident(spot.0, spot.1, spot.2);
+        self.wishes.lock().unwrap_or_else(|e| e.into_inner()).push(Wish { by: (m.id, m.kind.name(), m.pos), spot, was, to, does: Box::new(does) });
+    }
+
+    /// Does what the creatures were about to, where no plugin is against it.
+    fn grant(&self, shared: &Shared) {
+        let wishes = std::mem::take(&mut *self.wishes.lock().unwrap_or_else(|e| e.into_inner()));
+        for w in wishes {
+            // (Another may have been at the same block.)
+            let still = shared.world.block_at_resident(w.spot.0, w.spot.1, w.spot.2) == w.was;
+            if still && !crate::java::block_changed(shared, w.by, None, w.spot, w.to) {
+                (w.does)(shared);
+            }
+        }
+    }
+
+    /// An enderman holds this block now, or none.
+    fn carries(&self, shared: &Shared, id: i32, block: Option<u16>) {
+        self.with(id, |m| {
+            m.carried = block;
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, block)] }), cell(m.pos.0), cell(m.pos.2));
+        });
     }
 
     /// What kind of creature one is, and where.
@@ -5326,7 +5367,9 @@ impl Mobs {
                 if shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == "grass_block") {
                     if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
                         if let Some(dirt) = shared.world.blocks().state_of("dirt") {
-                            let _ = shared.edit_block(under, dirt);
+                            self.would(shared, m, under, dirt, move |shared| {
+                                let _ = shared.edit_block(under, dirt);
+                            });
                         }
                     }
                     m.sheared = false;
@@ -5342,18 +5385,25 @@ impl Mobs {
                     None if rng.next() % 20 == 0 => {
                         let spot = (cell(m.pos.0) + (rng.next() % 5) as i32 - 2, cell(m.pos.1) + (rng.next() % 4) as i32 - 1, cell(m.pos.2) + (rng.next() % 5) as i32 - 2);
                         if let Some(state) = shared.world.block_at_resident(spot.0, spot.1, spot.2).filter(|s| enderman_holdable(blocks.name_of(*s))) {
-                            if shared.edit_block(spot, 0).is_ok() {
-                                m.carried = Some(blocks.state_of(blocks.name_of(state)).unwrap_or(state));
-                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] }), cell(m.pos.0), cell(m.pos.2));
-                            }
+                            let taken = blocks.state_of(blocks.name_of(state)).unwrap_or(state);
+                            let id = m.id;
+                            self.would(shared, m, spot, 0, move |shared| {
+                                if shared.edit_block(spot, 0).is_ok() {
+                                    shared.mobs.carries(shared, id, Some(taken));
+                                }
+                            });
                         }
                     }
                     Some(state) if rng.next() % 2000 == 0 => {
                         let spot = (cell(m.pos.0) + (rng.next() % 3) as i32 - 1, cell(m.pos.1) + (rng.next() % 3) as i32, cell(m.pos.2) + (rng.next() % 3) as i32 - 1);
                         let empty = shared.world.block_at_resident(spot.0, spot.1, spot.2).is_some_and(|s| blocks.is_air(s));
-                        if empty && firm(shared, spot.0, spot.1 - 1, spot.2) && shared.edit_block(spot, state).is_ok() {
-                            m.carried = None;
-                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, None)] }), cell(m.pos.0), cell(m.pos.2));
+                        if empty && firm(shared, spot.0, spot.1 - 1, spot.2) {
+                            let id = m.id;
+                            self.would(shared, m, spot, state, move |shared| {
+                                if shared.edit_block(spot, state).is_ok() {
+                                    shared.mobs.carries(shared, id, None);
+                                }
+                            });
                         }
                     }
                     _ => {}
@@ -5482,9 +5532,11 @@ impl Mobs {
                 }
                 continue;
             }
-            if m.kind == Kind::Silverfish && ticks % 2 == 0 && m.dead == 0 && m.target.is_none() && m.prey.is_none() && m.path.is_empty() && crate::nature::creeping::hides(shared, m.pos) {
-                gone.push(m.id);
-                continue;
+            if m.kind == Kind::Silverfish && ticks % 2 == 0 && m.dead == 0 && m.target.is_none() && m.prey.is_none() && m.path.is_empty()
+                && let Some((spot, new)) = crate::nature::creeping::hides(shared, m.pos)
+            {
+                let (id, at) = (m.id, m.pos);
+                self.would(shared, m, spot, new, move |shared| crate::nature::creeping::hid(shared, id, at, spot, new));
             }
             if copper::weathers(shared, m, rng) {
                 gone.push(m.id);
@@ -6201,6 +6253,7 @@ impl Mobs {
         }
         part("traders, patrols and phantoms");
         drop(state);
+        self.grant(shared);
         for shot in std::mem::take(&mut *self.shots()) {
             gear::loose(shared, shot);
         }
@@ -6563,7 +6616,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         // A heavy enough one coming down on farmland may trample it.
         let young = if m.baby > 0 { 0.125 } else { 1.0 };
         if rng.unit() < fall - 0.5 && attr.width * attr.width * attr.height * young > 0.512 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
-            crate::farming::trample(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)));
+            if let Some(soil) = crate::farming::farmland_at(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))) {
+                shared.mobs.would(shared, m, soil, shared.world.blocks().state_of("dirt").unwrap_or(0), move |shared| crate::farming::trample(shared, soil));
+            }
         }
         // Landing hurts by a point for every block fallen past three.
         let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
@@ -7259,7 +7314,10 @@ fn tend_crops(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
     // Picked, with the crumbs of it, and sown again.
     shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: crop, data: i32::from(state) }), crop.0, crop.2);
     shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), crop.0, crop.2);
-    let _ = shared.edit_block(crop, blocks.changed(state, &[("age", "0")]));
+    let sown = blocks.changed(state, &[("age", "0")]);
+    shared.mobs.would(shared, m, crop, sown, move |shared| {
+        let _ = shared.edit_block(crop, sown);
+    });
     let gained = match name {
         "carrots" | "potatoes" => 1 + (rng.next() % 4) as u8,
         "beetroots" => 1,
@@ -7503,7 +7561,8 @@ fn wither_heads(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), K
         m.view.break_in -= 1;
         if m.view.break_in == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
             let blocks = shared.world.blocks();
-            let mut broke = false;
+            // (Heard once, however many blocks go.)
+            let broke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (x0, y0, z0) = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
             for x in x0 - 1..=x0 + 1 {
                 for y in y0..=y0 + 3 {
@@ -7513,15 +7572,17 @@ fn wither_heads(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), K
                         if blocks.is_air(state) || wither_immune(name) || blocks.liquid_of(state).is_some() {
                             continue;
                         }
-                        if shared.edit_block((x, y, z), 0).is_ok() {
-                            broke = true;
-                            crate::building::let_fall(shared, (x, y, z), state);
-                        }
+                        let broke = broke.clone();
+                        shared.mobs.would(shared, m, (x, y, z), 0, move |shared| {
+                            if shared.edit_block((x, y, z), 0).is_ok() {
+                                crate::building::let_fall(shared, (x, y, z), state);
+                                if !broke.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1022, pos: (x0, y0, z0), data: 0 }), x0, z0);
+                                }
+                            }
+                        });
                     }
                 }
-            }
-            if broke {
-                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1022, pos: (x0, y0, z0), data: 0 }), x0, z0);
             }
         }
     }
@@ -7654,10 +7715,14 @@ fn ravager_tick(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 for z in cell(lo.2)..=cell(hi.2) {
                     let Some(state) = shared.world.block_at_resident(x, y, z) else { continue };
                     let name = blocks.name_of(state);
-                    if name.ends_with("_leaves") && shared.edit_block((x, y, z), 0).is_ok() {
+                    if name.ends_with("_leaves") {
                         broke = true;
-                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: (x, y, z), data: i32::from(state) }), x, z);
-                        crate::building::let_fall(shared, (x, y, z), state);
+                        shared.mobs.would(shared, m, (x, y, z), 0, move |shared| {
+                            if shared.edit_block((x, y, z), 0).is_ok() {
+                                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: (x, y, z), data: i32::from(state) }), x, z);
+                                crate::building::let_fall(shared, (x, y, z), state);
+                            }
+                        });
                     }
                 }
             }
@@ -7889,10 +7954,12 @@ fn batter_door(shared: &Shared, m: &mut Mob, ahead: (i32, i32, i32)) {
         // Both halves go.
         let bottom = if shared.world.block_at_resident(door.0, door.1, door.2).and_then(|s| blocks.property(s, "half")) == Some("upper") { (door.0, door.1 - 1, door.2) } else { door };
         if let Some(state) = shared.world.block_at_resident(bottom.0, bottom.1, bottom.2) {
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1021, pos: bottom, data: 0 }), bottom.0, bottom.2);
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: bottom, data: i32::from(state) }), bottom.0, bottom.2);
-            crate::building::break_by_world(shared, bottom, state);
-            let _ = shared.edit_block((bottom.0, bottom.1 + 1, bottom.2), 0);
+            shared.mobs.would(shared, m, bottom, 0, move |shared| {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1021, pos: bottom, data: 0 }), bottom.0, bottom.2);
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: bottom, data: i32::from(state) }), bottom.0, bottom.2);
+                crate::building::break_by_world(shared, bottom, state);
+                let _ = shared.edit_block((bottom.0, bottom.1 + 1, bottom.2), 0);
+            });
         }
     }
 }
@@ -10616,6 +10683,7 @@ pub(crate) mod tests {
             z.hunting = true;
             z.target = Some((6.5, 0.5));
             step(&shared, &mut z, &mut rng);
+            shared.mobs.grant(&shared);
         }
         assert!(shared.world.blocks().is_air(shared.world.block_at(2, -60, 0).unwrap()), "the door is still there");
         assert!(shared.world.blocks().is_air(shared.world.block_at(2, -59, 0).unwrap()));
@@ -10845,6 +10913,7 @@ pub(crate) mod tests {
         for t in 40..61 {
             wither_heads(&shared, &mut wither, &bodies, t, &mut rng);
         }
+        shared.mobs.grant(&shared);
         assert!(blocks.is_air(shared.world.block_at(31, -59, 30).unwrap()), "the stone is gone");
         assert_eq!(blocks.name_of(shared.world.block_at(29, -59, 30).unwrap()), "bedrock");
     }

@@ -440,7 +440,13 @@ public final class Host {
                 || heard(org.bukkit.event.hanging.HangingPlaceEvent.class) ? 131072 : 0)
             | (heard(org.bukkit.event.entity.EntityExplodeEvent.class) || heard(org.bukkit.event.block.BlockExplodeEvent.class) ? 262144 : 0)
             | (heard(org.bukkit.event.block.BlockIgniteEvent.class) || heard(org.bukkit.event.block.BlockBurnEvent.class)
-                || heard(org.bukkit.event.block.BlockSpreadEvent.class) ? 524288 : 0);
+                || heard(org.bukkit.event.block.BlockSpreadEvent.class) ? 524288 : 0)
+            | (heard(org.bukkit.event.block.BlockPistonExtendEvent.class) || heard(org.bukkit.event.block.BlockPistonRetractEvent.class) ? 1 << 20 : 0)
+            | (heard(org.bukkit.event.block.BlockFromToEvent.class) ? 1 << 21 : 0)
+            | (heard(org.bukkit.event.entity.EntityChangeBlockEvent.class) ? 1 << 22 : 0)
+            | (heard(org.bukkit.event.block.SignChangeEvent.class) ? 1 << 23 : 0)
+            | (heard(org.bukkit.event.entity.EntityPickupItemEvent.class) || heard(org.bukkit.event.player.PlayerAttemptPickupItemEvent.class)
+                || heard(org.bukkit.event.player.PlayerPickupItemEvent.class) || heard(org.bukkit.event.player.PlayerPickupArrowEvent.class) ? 1 << 24 : 0);
         backend.listening(kinds);
     }
 
@@ -675,6 +681,157 @@ public final class Host {
             plugins.callEvent(event);
             return ((org.bukkit.event.Cancellable) event).isCancelled();
         });
+    }
+
+    /**
+     * Something plugins may want to know of that has no call of its own: what it is, and in words
+     * what it is about. Null to let it be, "no" to have it not happen, or what became of it.
+     */
+    public static String happening(String what, String about) {
+        synchronized (TURN) {
+            holder = Thread.currentThread();
+            try {
+                return happened(what, about);
+            } catch (Throwable t) {
+                failed("a plugin", "being told of something (" + what + ")", t);
+                return null;
+            } finally {
+                holder = null;
+            }
+        }
+    }
+
+    private static TitanWorld worldOf(String dim) { return worlds[Math.max(0, Math.min(2, Integer.parseInt(dim)))]; }
+
+    private static TitanBlock blockOf(TitanWorld in, String[] w, int i) { return new TitanBlock(in, Integer.parseInt(w[i]), Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2])); }
+
+    /** An entity from its number, kind (a player's own id, or "-" for none) and place, from word `i` on. */
+    private static org.bukkit.entity.Entity entityOf(TitanWorld in, String[] w, int i) {
+        if (w[i + 1].equals("-")) {
+            return null;
+        }
+        if (w[i + 1].length() == 36) {
+            return server.getPlayer(UUID.fromString(w[i + 1]));
+        }
+        return creatureOf(in, w, i).api;
+    }
+
+    private static Creature creatureOf(TitanWorld in, String[] w, int i) {
+        Creature it = new Creature(Integer.parseInt(w[i]), w[i + 1], Double.parseDouble(w[i + 2]), Double.parseDouble(w[i + 3]), Double.parseDouble(w[i + 4]));
+        it.in = in;
+        return it;
+    }
+
+    /** Lets plugins hear of it. "no" if one would have it not happen. */
+    private static String heardOut(org.bukkit.event.Event event) {
+        plugins.callEvent(event);
+        return ((org.bukkit.event.Cancellable) event).isCancelled() ? "no" : null;
+    }
+
+    private static String happened(String what, String about) {
+        String[] w = about.split("\n", 2)[0].split(" ");
+        switch (what) {
+            case "piston_out", "piston_in" -> {
+                TitanWorld in = worldOf(w[0]);
+                TitanBlock piston = blockOf(in, w, 1);
+                org.bukkit.block.BlockFace way = FACES[Integer.parseInt(w[4])];
+                java.util.List<org.bukkit.block.Block> moved = new java.util.ArrayList<>();
+                for (int i = 5; i + 2 < w.length; i += 3) {
+                    moved.add(blockOf(in, w, i).api);
+                }
+                return heardOut(what.equals("piston_out") ? new org.bukkit.event.block.BlockPistonExtendEvent(piston.api, moved, way) : new org.bukkit.event.block.BlockPistonRetractEvent(piston.api, moved, way));
+            }
+            case "flow" -> {
+                TitanWorld in = worldOf(w[0]);
+                return heardOut(new org.bukkit.event.block.BlockFromToEvent(blockOf(in, w, 1).api, blockOf(in, w, 4).api));
+            }
+            case "change" -> {
+                TitanWorld in = worldOf(w[0]);
+                Creature it = creatureOf(in, w, 1);
+                if (!w[6].equals("-")) {
+                    it.shooter = server.getPlayer(UUID.fromString(w[6]));
+                }
+                return heardOut(new org.bukkit.event.entity.EntityChangeBlockEvent(it.api, blockOf(in, w, 7).api, new TitanBlockData(w[10]).api));
+            }
+            case "trod" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[0]));
+                if (player == null) {
+                    return null;
+                }
+                org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.PHYSICAL, null, blockOf(player.world(), w, 1).api, org.bukkit.block.BlockFace.SELF, null);
+                plugins.callEvent(event);
+                return event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY ? "no" : null;
+            }
+            case "sign" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[0]));
+                if (player == null) {
+                    return null;
+                }
+                var words = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection();
+                String[] given = about.split("\n", -1);
+                java.util.List<net.kyori.adventure.text.Component> lines = new java.util.ArrayList<>();
+                for (int i = 1; i <= 4; i++) {
+                    lines.add(words.deserialize(i < given.length ? given[i] : ""));
+                }
+                org.bukkit.block.sign.Side side = w[4].equals("true") ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK;
+                org.bukkit.event.block.SignChangeEvent event = new org.bukkit.event.block.SignChangeEvent(blockOf(player.world(), w, 1).api, player.api, lines, side);
+                plugins.callEvent(event);
+                if (event.isCancelled()) {
+                    return "no";
+                }
+                StringBuilder now = new StringBuilder();
+                for (int i = 0; i < 4; i++) {
+                    net.kyori.adventure.text.Component line = i < event.lines().size() ? event.line(i) : null;
+                    now.append(i == 0 ? "=" : "\n=").append(line == null ? "" : words.serialize(line).replace("\n", " "));
+                }
+                return now.toString();
+            }
+            case "pickup" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[0]));
+                if (player == null) {
+                    return null;
+                }
+                Creature.Dropped lying = new Creature.Dropped(Items.stack(TitanBlock.material(w[2]), Integer.parseInt(w[3])), player);
+                lying.id = Integer.parseInt(w[1]);
+                lying.at = new org.bukkit.Location(player.world().api, Double.parseDouble(w[4]), Double.parseDouble(w[5]), Double.parseDouble(w[6]));
+                org.bukkit.entity.Item item = Stub.of(org.bukkit.entity.Item.class, lying);
+                if (!w[7].equals("-")) {
+                    Creature arrow = new Creature(lying.id, w[7], lying.at.getX(), lying.at.getY(), lying.at.getZ());
+                    arrow.in = player.world();
+                    return arrow.api instanceof org.bukkit.entity.AbstractArrow one ? heardOut(new org.bukkit.event.player.PlayerPickupArrowEvent(player.api, item, one)) : null;
+                }
+                // (There are three of these, from three ages of Bukkit; each may stop it.)
+                for (org.bukkit.event.Event event : new org.bukkit.event.Event[] {
+                    new org.bukkit.event.player.PlayerAttemptPickupItemEvent(player.api, item, 0),
+                    new org.bukkit.event.player.PlayerPickupItemEvent(player.api, item, 0),
+                    new org.bukkit.event.entity.EntityPickupItemEvent(player.api, item, 0)}) {
+                    if (heardOut(event) != null) {
+                        return "no";
+                    }
+                }
+                return null;
+            }
+            case "shot" -> {
+                TitanWorld in = worldOf(w[0]);
+                Creature arrow = creatureOf(in, w, 1);
+                org.bukkit.entity.Entity by = entityOf(in, w, 6);
+                org.bukkit.entity.Entity victim = entityOf(in, w, 11);
+                if (victim == null) {
+                    return null;
+                }
+                arrow.shooter = by instanceof org.bukkit.projectiles.ProjectileSource one ? one : null;
+                double damage = Double.parseDouble(w[16]);
+                org.bukkit.damage.DamageSource source = new TitanServer.Damage(null).build();
+                if (victim instanceof org.bukkit.entity.Hanging hanging) {
+                    return heardOut(new org.bukkit.event.hanging.HangingBreakByEntityEvent(hanging, by == null ? arrow.api : by, source));
+                }
+                if (victim instanceof org.bukkit.entity.Vehicle vehicle && !(victim instanceof org.bukkit.entity.LivingEntity)) {
+                    return heardOut(new org.bukkit.event.vehicle.VehicleDamageEvent(vehicle, source, by == null ? arrow.api : by, damage));
+                }
+                return heardOut(new org.bukkit.event.entity.EntityDamageByEntityEvent(arrow.api, victim, org.bukkit.event.entity.EntityDamageEvent.DamageCause.PROJECTILE, source, damage));
+            }
+            default -> { return null; }
+        }
     }
 
     /** Fire is about to be lit in a block, to spread to it, or to eat it ("BURN"). True if a plugin would have it not happen. */

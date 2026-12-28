@@ -470,6 +470,9 @@ impl Arrow {
         if self.kind == Kind::Trident && whose.is_some() && !theirs {
             return true;
         }
+        if self.what.pickup != Pickup::Nobody && crate::java::picked_up(who, self.id, &self.what.stack.to_raw(), self.pos, Some(self.kind.name())) {
+            return true;
+        }
         let taken = match self.what.pickup {
             Pickup::Anyone => shared.players.give(who, &self.what.stack.to_raw()),
             Pickup::Creative => shared.players.in_creative(who),
@@ -513,7 +516,7 @@ impl Arrow {
             }
         }
         self.pos = (from.0 + left.0, from.1 + left.1, from.2 + left.2);
-        if shared.props.struck(shared, self.pos) {
+        if shared.props.struck(shared, self.pos, |id| crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, id, 1.0)) {
             return false;
         }
         if let Some((_, cell, state)) = wall {
@@ -550,6 +553,13 @@ impl Arrow {
         if self.what.critical && !trident {
             // Up to half as much again, and one more, as `random.nextInt(damage / 2 + 2)`.
             damage += critical_bonus(damage, crate::enchant::chance(critical_bound(damage)));
+        }
+        if crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, body.id, damage) {
+            // It glances off, having done nothing.
+            self.spent |= trident;
+            self.vel = (-self.vel.0 * 0.1, -self.vel.1 * 0.1, -self.vel.2 * 0.1);
+            self.sync(shared);
+            return Some(true);
         }
         // (The dragon and its crystals, or a boat or minecart.)
         let dragon = if body.thing { shared.fight.shot(shared, body.id, self.what.by, damage as f32, true) } else { None };
@@ -678,7 +688,7 @@ impl Arrow {
         }
         if self.lit > 0 {
             // One that burns sets off TNT, and lights campfires and candles.
-            if name == "tnt" {
+            if name == "tnt" && !crate::java::block_changed(shared, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), cell, 0) {
                 let _ = shared.edit_block(cell, 0);
                 crate::explosion::prime_by(shared, cell, 80, self.owner);
             } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {

@@ -1626,7 +1626,8 @@ impl Props {
 
     /// Something in flight at `at`: knocks out a frame's item, brings down what hangs, breaks
     /// a stand. True if it hit one.
-    pub fn struck(&self, shared: &Shared, at: V3) -> bool {
+    /// `spared` is asked, by its number, whether something is not to be hurt.
+    pub fn struck(&self, shared: &Shared, at: V3, spared: impl FnOnce(i32) -> bool) -> bool {
         let (id, frame, hangs) = {
             let list = self.list();
             let spot = Aabb { min: [at.0 - 0.3, at.1 - 0.3, at.2 - 0.3], max: [at.0 + 0.3, at.1 + 0.3, at.2 + 0.3] };
@@ -1636,6 +1637,9 @@ impl Props {
             }
             (p.id, p.kind.frame() && get(&p.nbt, "Item").is_some(), p.kind.hangs())
         };
+        if spared(id) {
+            return false;
+        }
         if frame {
             let item = self.stack(id, 0);
             self.set_stack(shared, id, 0, &[0]);

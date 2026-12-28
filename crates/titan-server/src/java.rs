@@ -417,6 +417,12 @@ const POUR: u32 = 131072;
 const EXPLODE: u32 = 262144;
 /// Fire lit, spreading and eating blocks.
 const FIRE: u32 = 524288;
+pub const PISTON: u32 = 1 << 20;
+const FLOW: u32 = 1 << 21;
+/// Creatures (and arrows) changing blocks.
+pub const CHANGE: u32 = 1 << 22;
+const SIGN: u32 = 1 << 23;
+pub const PICKUP: u32 = 1 << 24;
 
 /// The kind of thing a plugin may listen for that goes with one of the server's own plugin events.
 pub fn kind_of(export: &str) -> Option<u32> {
@@ -593,8 +599,7 @@ pub fn touched(shared: &Shared, who: Uuid, entity: i32, struck: bool, off_hand: 
     if !listens(TOUCH) {
         return false;
     }
-    let found = shared.mobs.what(entity).or_else(|| shared.props.seen_one(entity).map(|p| (p.kind, p.pos))).or_else(|| shared.vehicles.what(entity));
-    let Some((kind, at)) = found else { return false };
+    let Some((kind, at)) = what_is(shared, entity) else { return false };
     with(|env, host| {
         let (id, kind) = (text(env, &who.to_string())?, text(env, kind)?);
         let about = [
@@ -610,6 +615,97 @@ pub fn touched(shared: &Shared, who: Uuid, entity: i32, struck: bool, off_hand: 
         env.call_static_method(host, "touched", "(Ljava/lang/String;ILjava/lang/String;DDDZZ)Z", &about)?.z()
     })
     .unwrap_or(false)
+}
+
+/// Tells plugins of something that has no call of its own: `what` it is and, in words, what it is
+/// about. Their answer: nothing to let it be, `no` to stop it, or what they made of it.
+fn happening(kind: u32, what: &str, about: impl FnOnce() -> String) -> String {
+    if !listens(kind) {
+        return String::new();
+    }
+    with(|env, host| {
+        let (what, about) = (text(env, what)?, text(env, &about())?);
+        let answer = env.call_static_method(host, "happening", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&what), JValue::Object(&about)])?.l()?;
+        Ok(if answer.is_null() { String::new() } else { said(env, &JString::from(answer)) })
+    })
+    .unwrap_or_default()
+}
+
+/// A piston is about to put out its head or draw it in, by way of side `face`, moving or breaking
+/// these blocks. True if a plugin stopped it.
+pub fn piston(dim: u8, out: bool, pos: (i32, i32, i32), face: usize, cells: &[(i32, i32, i32)]) -> bool {
+    happening(PISTON, if out { "piston_out" } else { "piston_in" }, || {
+        let mut about = format!("{dim} {} {} {} {face}", pos.0, pos.1, pos.2);
+        for c in cells {
+            about += &format!(" {} {} {}", c.0, c.1, c.2);
+        }
+        about
+    }) == "no"
+}
+
+/// Water or lava is about to flow from one block into another. True if a plugin stopped it.
+pub fn flowed(dim: u8, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool {
+    happening(FLOW, "flow", || format!("{dim} {} {} {} {} {} {}", from.0, from.1, from.2, to.0, to.1, to.2)) == "no"
+}
+
+/// A creature or an arrow (`id` and `kind`, at `at`, shot by `by`) is about to make `state` of the
+/// block at `pos`. True if a plugin stopped it. (Never asked while the creatures are being worked
+/// on: see `Mobs::would`.)
+pub fn block_changed(shared: &Shared, (id, kind, at): (i32, &str, (f64, f64, f64)), by: Option<Uuid>, pos: (i32, i32, i32), state: u16) -> bool {
+    happening(CHANGE, "change", || {
+        let by = by.map_or_else(|| "-".to_owned(), |b| b.to_string());
+        format!("{} {id} {kind} {:.3} {:.3} {:.3} {by} {} {} {} minecraft:{}", shared.dim, at.0, at.1, at.2, pos.0, pos.1, pos.2, shared.world.blocks().describe(state))
+    }) == "no"
+}
+
+/// A player wrote on a sign: what is to stand there, which a plugin may have changed. `None` if
+/// one stopped it.
+pub fn sign_written(who: Uuid, pos: (i32, i32, i32), front: bool, lines: [String; 4]) -> Option<[String; 4]> {
+    let answer = happening(SIGN, "sign", || format!("{who} {} {} {} {front}\n{}", pos.0, pos.1, pos.2, lines.join("\n")));
+    match answer.as_str() {
+        "" => Some(lines),
+        "no" => None,
+        // (Each line comes after a mark, so four empty ones are not taken for no answer.)
+        said => {
+            let mut new = said.split('\n').map(|l| l.trim_start_matches('=').to_owned());
+            Some(std::array::from_fn(|_| new.next().unwrap_or_default()))
+        }
+    }
+}
+
+/// A player is about to pick up what lies there (an arrow, if `arrow` says which kind). True if a
+/// plugin stopped it.
+pub fn picked_up(who: Uuid, id: i32, stack: &[u8], at: (f64, f64, f64), arrow: Option<&str>) -> bool {
+    happening(PICKUP, "pickup", || {
+        let item = crate::container::item_of(stack).and_then(crate::drops::item_name).unwrap_or("air");
+        format!("{who} {id} {item} {} {:.3} {:.3} {:.3} {}", crate::drops::count_of(stack), at.0, at.1, at.2, arrow.unwrap_or("-"))
+    }) == "no"
+}
+
+/// An arrow or trident is about to hurt somebody or something. `by` is the entity that shot it.
+/// True if a plugin stopped it.
+pub fn shot(shared: &Shared, (id, kind, at): (i32, &str, (f64, f64, f64)), by: i32, victim: i32, damage: f64) -> bool {
+    happening(TOUCH, "shot", || {
+        // (An entity as its number, what it is (a player's own id) and where.)
+        let who = |id: i32| {
+            if let Some((uuid, at)) = shared.players.target_by_entity(id) {
+                return format!("{id} {uuid} {:.3} {:.3} {:.3}", at.0, at.1, at.2);
+            }
+            let found = what_is(shared, id).unwrap_or(("-", at));
+            format!("{id} {} {:.3} {:.3} {:.3}", found.0, found.1.0, found.1.1, found.1.2)
+        };
+        format!("{} {id} {kind} {:.3} {:.3} {:.3} {} {} {damage}", shared.dim, at.0, at.1, at.2, who(by), who(victim))
+    }) == "no"
+}
+
+/// A player came down on farmland, or the like. True if a plugin stopped what comes of it.
+pub fn trod(who: Uuid, pos: (i32, i32, i32)) -> bool {
+    happening(INTERACT, "trod", || format!("{who} {} {} {}", pos.0, pos.1, pos.2)) == "no"
+}
+
+/// What kind of thing an entity that is no player is, and where.
+fn what_is(shared: &Shared, entity: i32) -> Option<(&'static str, (f64, f64, f64))> {
+    shared.mobs.what(entity).or_else(|| shared.props.seen_one(entity).map(|p| (p.kind, p.pos))).or_else(|| shared.vehicles.what(entity))
 }
 
 /// Fire is about to be lit at `pos` (`cause` as Bukkit names it), or a block there eaten by it
@@ -1420,6 +1516,19 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
                 send(a, &titan_protocol::packets::play::LevelEvent { event, pos: (x, y, z), data });
             }
             String::new()
+        }
+        "push" => {
+            let (w, x, y, z) = place(a)?;
+            let state = w.world.block_at(x, y, z)?;
+            let extended = w.world.blocks().property(state, "extended") == Some("true");
+            let push = if extended { crate::redstone::Push::Stays } else { crate::redstone::push_of(&w, state) };
+            match push {
+                crate::redstone::Push::Moves => "MOVE",
+                crate::redstone::Push::Stays => "BLOCK",
+                crate::redstone::Push::Breaks => "BREAK",
+                crate::redstone::Push::PushedOnly => "PUSH_ONLY",
+            }
+            .to_owned()
         }
         "alive" => {
             let id = a.parse().unwrap_or(-1);

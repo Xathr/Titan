@@ -531,6 +531,8 @@ where
     // After a trip, the client's moves are from where it was until it has
     // taken in the new place, and are passed over as the game does.
     let mut awaiting_teleport = false;
+    // How high a player in creative mode was before coming down (one who can be hurt has `vitals` for it).
+    let mut dropped_from: Option<f64> = None;
     // The game's checks on how the player moves, and the number for the next time they are put back.
     let mut moves = crate::movement::MoveCheck::default();
     let mut put_back_id = 100;
@@ -894,8 +896,8 @@ where
                                     vitals.fall_from_at_most(from);
                                 }
                                 slot.set_fell(vitals.fallen(y));
-                                if mv.on_ground && slot.game_mode() != 3 && f64::from(crate::enchant::chance(1000)) < (vitals.fallen(y) - 0.5) * 1000.0 {
-                                    crate::farming::trample(&shared, (bx, by, bz));
+                                if mv.on_ground {
+                                    building::came_down(&shared, slot, (bx, by, bz), vitals.fallen(y));
                                 }
                                 // Landing ends a glide; gliding itself is no fall.
                                 if mv.on_ground && slot.is_gliding() {
@@ -963,6 +965,12 @@ where
                                     };
                                     hurt(w, &shared, slot, &mut vitals, damage, &Blow::of(cause), false).await?;
                                 }
+                            } else if mv.on_ground || slot.game_mode() == 3 || slot.is_flying() {
+                                if let Some(from) = dropped_from.take().filter(|_| mv.on_ground && slot.game_mode() != 3) {
+                                    building::came_down(&shared, slot, (x.floor() as i32, y.floor() as i32, z.floor() as i32), from - y);
+                                }
+                            } else {
+                                dropped_from = Some(dropped_from.map_or(y, |from| from.max(y)));
                             }
                         }
                         if let Some((x, _, z)) = mv.position {
@@ -1364,6 +1372,7 @@ where
                     }
                     serverbound::ACCEPT_TELEPORTATION => {
                         // A teleport is not a fall, whatever height it started from.
+                        dropped_from = None;
                         vitals.forget_fall();
                         last_move = None;
                         entered_lava_on_vehicle = None;
