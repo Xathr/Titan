@@ -1083,9 +1083,9 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     if shelf(behind) {
         // (A shelf is read from behind only.)
     } else if let Some(fill) = container_signal(v, behind) {
-        // The container's fill and the redstone signal from behind are both inputs:
-        // the stronger of the two wins, as in the game.
-        input = input.max(fill);
+        // The container's fill and the weak redstone power on it from beside it
+        // are both inputs: the strongest of them wins, as in the game.
+        input = input.max(fill).max(v.strong_into(behind, true));
     } else if v.conductor(behind) && input < 15 {
         // A container behind the block, or an item frame hung on its far side.
         if let Some(fill) = container_signal(v, add(behind, back)).max(v.shared.props.signal(behind, back)) {
