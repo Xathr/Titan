@@ -3342,6 +3342,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use titan_protocol::Packet;
 
     #[test]
     fn chunks_still_to_send_are_put_in_the_order_they_are_wanted() {
