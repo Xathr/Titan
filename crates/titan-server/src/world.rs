@@ -1997,7 +1997,6 @@ impl World {
         let slices = kept.unwrap_or_else(|| {
             let edges = self.around_rest(x, z, self.around_kept(&self.read(), x, z));
             let light = light::compute(&light_region(&sections, &edges, &self.blocks));
-            let count = light.sky.len() / CELLS_PER_SECTION;
             light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect()
         });
         let count = slices.len() / 2;

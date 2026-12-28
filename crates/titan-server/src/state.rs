@@ -88,6 +88,8 @@ pub struct Shared {
     writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
     /// Blocks that may have lost what held them.
     pub loose: crate::support::Loose,
+    /// Chunks whose light is to be sent to players on the next tick, at most a few at a time.
+    light_dirty: std::sync::Mutex<std::collections::HashSet<(i32, i32)>>,
     /// Game tests under way.
     pub trials: crate::trials::Trials,
     pub conduits: crate::conduit::Conduits,
@@ -242,6 +244,7 @@ impl Shared {
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            light_dirty: Default::default(),
             trials: Default::default(),
             conduits: Default::default(),
             writers: Default::default(),
@@ -381,6 +384,7 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            light_dirty: Default::default(),
             trials: Default::default(),
             conduits: Default::default(),
             writers: Default::default(),
@@ -643,15 +647,47 @@ impl Shared {
         self.announce_light_at(&positions);
     }
 
-    /// Tells nearby players about light at `positions` when the old block states
-    /// were not kept (as with flowing fluids).
+    /// Queues light updates for `positions` when the old block states were not
+    /// kept (as with flowing fluids); the actual frames are sent on the next tick.
     pub fn announce_light_at(&self, positions: &[(i32, i32, i32)]) {
-        let mut chunks = std::collections::HashSet::new();
-        for &pos in positions {
-            chunks.extend(light_update_chunks(pos));
+        if positions.is_empty() {
+            return;
         }
-        for (cx, cz) in chunks {
+        let mut dirty = crate::stats::locked("the light updates due", &self.light_dirty);
+        for &pos in positions {
+            dirty.extend(light_update_chunks(pos));
+        }
+    }
+
+    /// Sends a few of the queued light updates to the players who can see them.
+    /// Working out light for a chunk and its margin takes a millisecond or two,
+    /// so only a handful are done each tick, letting a big edit spread over ticks.
+    pub fn send_light_updates(&self) {
+        const PER_TICK: usize = 4;
+        let due: Vec<(i32, i32)> = {
+            let mut dirty = crate::stats::locked("the light updates due", &self.light_dirty);
+            if dirty.is_empty() {
+                return;
+            }
+            dirty.drain().collect()
+        };
+        let watchers = self.players.positions();
+        if watchers.is_empty() {
+            return;
+        }
+        let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
+        let mut sent = 0;
+        for (cx, cz) in due {
+            let (px, pz) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
+            if !watchers.iter().any(|p| (p.0 - px).abs() <= reach && (p.2 - pz).abs() <= reach) {
+                continue;
+            }
+            if sent >= PER_TICK {
+                self.light_dirty.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz));
+                continue;
+            }
             self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            sent += 1;
         }
     }
 
