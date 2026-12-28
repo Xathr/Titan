@@ -2274,7 +2274,9 @@ mod tests {
         assert_eq!(view.signal((4, Y, 0), (1, 0, 0), true, true), 15, "lever's strong signal into the chest");
         assert_eq!(view.strong_into((5, Y, 0), true), 15, "weak power on the chest");
         assert_eq!(comparator_output(&view, (6, Y, 0)), 15, "comparator's wanted output");
-        run(&shared, 4);
+        run(&shared, 1);
+        assert!(shared.awaits((6, Y, 0)), "after one tick: dirty={:?}, wanted={}", shared.redstone.dirty.lock().unwrap(), comparator_output(&View::new(&shared), (6, Y, 0)));
+        run(&shared, 3);
         let got = shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied();
         assert_eq!(got, Some(15), "awaits={}, wire={}, comparator={}", shared.awaits((6, Y, 0)), name(&shared, (7, Y, 0)), name(&shared, (6, Y, 0)));
         assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
