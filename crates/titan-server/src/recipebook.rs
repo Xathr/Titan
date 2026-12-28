@@ -546,7 +546,7 @@ pub fn place(bag: &mut Bag, grid: &mut [Stack], wide: usize, also_clear: Option<
         }
     }
     let mut have: Vec<(i32, i32)> = Vec::new();
-    for s in bag.slots[..36].iter().filter(|s| plain(s)).chain(grid.iter()).filter(|s| !s.is_empty()) {
+    for s in bag.slots[..36].iter().chain(grid.iter()).filter(|s| !s.is_empty() && plain(s)) {
         match have.iter_mut().find(|h| h.0 == s.item) {
             Some(h) => h.1 = h.1.saturating_add(s.count),
             None => have.push((s.item, s.count)),

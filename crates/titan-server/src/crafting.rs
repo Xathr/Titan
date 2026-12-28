@@ -974,6 +974,27 @@ mod tests {
     }
 
     #[test]
+    fn a_named_item_in_the_grid_is_not_counted_as_a_plain_ingredient() {
+        use crate::recipebook::{Bag, place};
+        let table = own();
+        let recipe = |n: &str| table.list[table.named(n).unwrap()].clone();
+        let oak = item("oak_planks");
+        let stick = item("stick");
+        let mut bag = Bag { slots: vec![Stack::EMPTY; 37], selected: 0, dropped: Vec::new() };
+        bag.slots[0] = Stack::new(oak, 2);
+        bag.slots[1] = Stack::new(stick, 2);
+        let mut grid = vec![Stack::EMPTY; 9];
+        grid[0] = crate::enchant::with_name(&Stack::new(oak, 1), Some("Odd"));
+        // Only two plain planks are available, so the recipe is shown as a ghost instead
+        // of laying out a half-filled grid with the named plank counted twice.
+        assert!(place(&mut bag, &mut grid, 3, None, &recipe("wooden_pickaxe"), false, false));
+        assert!(grid.iter().all(Stack::is_empty));
+        assert_eq!(bag.slots.iter().filter(|s| s.item == oak).map(|s| s.count).sum::<i32>(), 3);
+        assert!(bag.slots.iter().any(|s| crate::enchant::name(s).as_deref() == Some("Odd")));
+        assert!(bag.dropped.is_empty());
+    }
+
+    #[test]
     fn having_something_teaches_what_it_is_for() {
         let table = own();
         let taught = |n: &str| table.unlocks[&item(n)].iter().map(|i| &*table.list[*i].id).collect::<Vec<_>>();
