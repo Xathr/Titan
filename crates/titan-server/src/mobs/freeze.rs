@@ -50,7 +50,8 @@ pub(super) fn tick(shared: &Shared, m: &mut Mob, blows: &mut Vec<Blow>, ticks: i
     }
     let can = !warm && !immune(m);
     let before = m.view.frozen;
-    m.view.frozen = if can && (snow || effect) { (before + u8::from(snow) + u8::from(effect)).min(THROUGH) } else { before.saturating_sub(2) };
+    // The game's `increaseFreezing` adds one tick whether one is in powder snow, frozen, or both.
+    m.view.frozen = if can && (snow || effect) { (before + 1).min(THROUGH) } else { before.saturating_sub(2) };
     if before != m.view.frozen && (before == 0 || m.view.frozen == 0 || m.view.frozen % 20 == 0 || m.view.frozen == THROUGH || before == THROUGH) {
         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(7, i32::from(m.view.frozen))] }), x, z);
     }
@@ -98,6 +99,23 @@ mod tests {
             tick(&shared, &mut cow, &mut blows, t);
         }
         assert_eq!(cow.view.frozen, 0);
+    }
+
+    #[test]
+    fn powder_snow_and_freezing_together_freeze_in_seven_seconds() {
+        let shared = crate::script::tests::flat(None);
+        let snow = shared.world.blocks().state_of("powder_snow").unwrap();
+        shared.edit_block((8, -60, 8), snow).unwrap();
+        let mut rng = Rng(3);
+        let mut blows = Vec::new();
+        let mut cow = make(&shared, Kind::Cow, (8.5, -60.0, 8.5), None, &mut rng);
+        cow.gear.clear();
+        cow.view.under.push(crate::effects::Effect { id: crate::effects::id::FREEZING, amplifier: 0, ticks: 1000 });
+        for t in 1..=i64::from(THROUGH) {
+            assert!(tick(&shared, &mut cow, &mut blows, t).is_none());
+            assert_eq!(i64::from(cow.view.frozen), t.min(i64::from(THROUGH)), "tick {t}");
+        }
+        assert_eq!(cow.view.frozen, THROUGH);
     }
 
     #[test]

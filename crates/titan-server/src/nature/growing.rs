@@ -769,10 +769,7 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
     let some = || 2 + chance(4);
     match name {
         "wheat" | "carrots" | "potatoes" if age < 7 => grow_crop(&here, pos, state, some()),
-        "beetroots" if age < 3 => {
-            // (A third of what others grow by.)
-            grow_crop(&here, pos, state, some() / 3);
-        }
+        "beetroots" if age < 3 => grow_crop(&here, pos, state, some()),
         "torchflower_crop" => grow_crop(&here, pos, state, 1),
         "pumpkin_stem" | "melon_stem" if age < 7 => {
             let to = (age + some()).min(7);
@@ -894,6 +891,20 @@ mod tests {
         put(&shared, (0, -60, 0), "pitcher_crop[half=lower]");
         until(&shared, (0, -60, 0), || prop(&shared, (0, -60, 0), "age") == "4");
         assert_eq!(prop(&shared, (0, -59, 0), "half"), "upper");
+    }
+
+    #[test]
+    fn bone_meal_always_advances_beetroots() {
+        let shared = flat(None);
+        for n in 0..20 {
+            let p = (10 + n, -60, 10);
+            put(&shared, p, "beetroots[age=0]");
+            assert_eq!(feed(&shared, p), Some(true));
+            let age = prop(&shared, p, "age");
+            assert!(matches!(age.as_str(), "2" | "3"), "bone meal left beetroots at {age}");
+            let _ = feed(&shared, p);
+            assert_eq!(prop(&shared, p, "age"), "3", "bone meal brings them to full age");
+        }
     }
 
     #[test]
