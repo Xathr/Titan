@@ -420,6 +420,20 @@ impl Drops {
     /// them, players pick up what they stand near, and old ones vanish.
     pub fn tick(&self, shared: &Shared) {
         let players = &shared.players;
+        // What a plugin would not have picked up now. (Asked before the list is held, as a plugin
+        // may well look at what lies about, or drop something more.)
+        let mut kept = Vec::new();
+        if crate::java::listens(crate::java::PICKUP) {
+            let ready: Vec<_> = self.list().iter().filter(|d| d.delay == 0).map(|d| (d.id, d.pos, d.only, d.stack.clone())).collect();
+            for (id, pos, only, stack) in ready {
+                if let Some((who, _)) = players.nearest_taker(pos, REACH_XZ, REACH_Y)
+                    && only.is_none_or(|o| o == who)
+                    && crate::java::picked_up(who, id, &stack, pos, None)
+                {
+                    kept.push(id);
+                }
+            }
+        }
         let mut list = self.list();
         if list.is_empty() {
             return;
@@ -456,7 +470,7 @@ impl Drops {
             if (now + i64::from(d.id)) % every == 0 && d.joins() {
                 joins.push(d.id);
             }
-            if d.delay != 0 {
+            if d.delay != 0 || kept.contains(&d.id) {
                 return true;
             }
             let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };

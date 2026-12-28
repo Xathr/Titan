@@ -1178,38 +1178,63 @@ fn piston_powered(v: &View<'_>, p: Pos) -> bool {
     here || ALL.iter().filter(|&&d| d != DOWN).any(|&d| v.power_from(over, d, true) > 0)
 }
 
-/// Whether a block cannot be moved by a piston.
-fn immovable(v: &View<'_>, p: Pos, state: u16) -> bool {
-    let name = v.shared.world.blocks().name_of(state);
-    matches!(
-        name,
-        "obsidian" | "crying_obsidian" | "bedrock" | "end_portal_frame" | "end_portal" | "end_gateway" | "barrier" | "respawn_anchor" | "reinforced_deepslate" | "enchanting_table" | "ender_chest" | "spawner" | "trial_spawner" | "vault" | "beacon" | "conduit" | "lodestone" | "jukebox" | "piston_head" | "moving_piston" | "structure_block" | "jigsaw" | "command_block" | "chain_command_block" | "repeating_command_block" | "light"
-    ) || (matches!(v.role(p), Role::Piston) && v.is(p, "extended", "true"))
-        || matches!(name, "moving_piston" | "piston_head")
-        || v.shared.world.entities().chest(p).is_some()
-        || v.shared.world.entities().furnace(p).is_some()
-        || v.shared.world.entities().get(p).is_some()
-        || name.ends_with("_sign")
-        || name.ends_with("_banner")
-        || name.ends_with("shulker_box")
+/// What becomes of a block a piston moves (the game's `PushReaction`, with what is too hard to
+/// move or keeps something counted as staying).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Push {
+    Moves,
+    /// It is not moved, and holds the piston up.
+    Stays,
+    /// It comes off, dropping what it drops: plants, torches, wire, leaves, doors.
+    Breaks,
+    /// It is pushed, but not drawn or dragged along: glazed terracotta.
+    PushedOnly,
 }
 
-/// Whether a piston breaks a block rather than pushing it (plants, torches,
-/// wire and the other small or loose things).
-fn breaks(v: &View<'_>, state: u16) -> bool {
-    let blocks = v.shared.world.blocks();
-    let name = blocks.name_of(state);
-    blocks.liquid_of(state).is_some()
-        || crate::mobs::walk_through(name)
-        || matches!(name, "pumpkin" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "dragon_egg" | "cobweb" | "cocoa" | "lantern" | "soul_lantern" | "flower_pot" | "cake" | "scaffolding" | "turtle_egg" | "sniffer_egg" | "bamboo" | "sugar_cane" | "cactus" | "big_dripleaf" | "small_dripleaf")
-        || name.ends_with("_bed")
-        || name.ends_with("_door")
-        || name.ends_with("_carpet")
-        || name.ends_with("_head")
-        || name.ends_with("_skull")
-        || name.starts_with("potted_")
-        || name.ends_with("_candle")
-        || name == "candle"
+/// How a piston takes a block, by the state's number.
+pub fn push_of(shared: &Shared, state: u16) -> Push {
+    static KINDS: std::sync::OnceLock<Vec<Push>> = std::sync::OnceLock::new();
+    let kinds = KINDS.get_or_init(|| {
+        let mut by_name = HashMap::new();
+        for line in include_str!("../data/pistons.txt").lines() {
+            let mut words = line.split(' ');
+            let kind = match words.next() {
+                Some("stay") => Push::Stays,
+                Some("break") => Push::Breaks,
+                _ => Push::PushedOnly,
+            };
+            by_name.extend(words.map(|name| (name, kind)));
+        }
+        let blocks = shared.world.blocks();
+        (0..blocks.states()).map(|s| by_name.get(blocks.name_of(s as u16)).copied().unwrap_or(Push::Moves)).collect()
+    });
+    kinds.get(usize::from(state)).copied().unwrap_or(Push::Moves)
+}
+
+/// How a piston takes the block at a place as it stands now (one with its head out stays).
+fn push_at(v: &View<'_>, p: Pos, state: u16) -> Push {
+    if matches!(v.role(p), Role::Piston) && v.is(p, "extended", "true") { Push::Stays } else { push_of(v.shared, state) }
+}
+
+/// Whether a piston can move a block one step `dir` (`PistonBaseBlock.isPushable`). `crush`:
+/// one that would break counts too. `along`: the way it is joined to what moves it.
+fn pushable(v: &View<'_>, p: Pos, state: u16, dir: Dir, crush: bool, along: Dir) -> bool {
+    let (low, high) = v.shared.limits();
+    if !(low..=high).contains(&p.1) || v.shared.border.shape().outside_by((f64::from(p.0) + 0.5, f64::from(p.2) + 0.5), v.shared.world_ticks()) > 0.0 {
+        return false;
+    }
+    if v.shared.world.blocks().is_air(state) {
+        return true;
+    }
+    if dir == DOWN && p.1 == low || dir == UP && p.1 == high {
+        return false;
+    }
+    match push_at(v, p, state) {
+        Push::Moves => true,
+        Push::Stays => false,
+        Push::Breaks => crush,
+        Push::PushedOnly => dir == along,
+    }
 }
 
 /// Whether a block sticks to the blocks round it when a piston moves it.
@@ -1217,63 +1242,127 @@ fn sticky(name: &str) -> bool {
     matches!(name, "slime_block" | "honey_block")
 }
 
-/// The blocks a piston at `piston` moves one step `dir` when it moves the
-/// block at `start` (`PistonStructureResolver`): each block pushes the one in
-/// front of it, and slime and honey drag the blocks stuck to them (slime and
-/// honey do not stick to each other). At most twelve; `None` if something
-/// cannot move. Also what is broken on the way (plants and the like).
+/// What a piston moves, in the order it is moved in, and what is broken on the way.
 type Moves = (Vec<(Pos, u16)>, Vec<(Pos, u16)>);
 
-fn resolve(v: &View<'_>, start: Pos, dir: Dir, piston: Pos) -> Option<Moves> {
-    let blocks = v.shared.world.blocks();
-    let mut moving: Vec<(Pos, u16)> = Vec::new();
-    let mut broken: Vec<(Pos, u16)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    // (place, whether it is only being dragged by a sticky block beside it)
-    let mut queue = std::collections::VecDeque::from([(start, false)]);
-    while let Some((q, dragged)) = queue.pop_front() {
-        if q == piston || !seen.insert(q) {
-            continue;
-        }
-        let state = v.state(q)?;
-        if blocks.is_air(state) {
-            continue;
-        }
-        if breaks(v, state) {
-            // Pushed into, it breaks; merely beside a sticky block, it stays.
-            if !dragged {
-                broken.push((q, state));
-            }
-            continue;
-        }
-        if immovable(v, q, state) || !(v.shared.limits().0 + 1..v.shared.limits().1).contains(&q.1) {
-            if dragged {
-                continue;
-            }
+/// The blocks a piston at `piston`, facing `face`, moves as it puts out its head (`out`) or
+/// draws it in: the game's `PistonStructureResolver`. A row of blocks goes before it, and slime
+/// and honey drag along what sticks to them (but not each other). At most twelve; `None` if
+/// something is in the way.
+fn resolve(v: &View<'_>, piston: Pos, face: Dir, out: bool) -> Option<Moves> {
+    let mut found = Resolver { v, piston, dir: if out { face } else { neg(face) }, moving: Vec::new(), broken: Vec::new() };
+    let start = if out { add(piston, face) } else { add(add(piston, face), face) };
+    let state = v.state(start)?;
+    if !pushable(v, start, state, found.dir, false, face) {
+        // (What breaks right before it does not hold it up.)
+        return (out && push_at(v, start, state) == Push::Breaks).then(|| (Vec::new(), vec![(start, state)]));
+    }
+    if !found.line(start, found.dir)? {
+        return None;
+    }
+    let mut i = 0;
+    while let Some(&(at, state)) = found.moving.get(i) {
+        if sticky(v.shared.world.blocks().name_of(state)) && !found.branches(at, state)? {
             return None;
         }
-        moving.push((q, state));
-        if moving.len() > 12 {
-            return None;
+        i += 1;
+    }
+    Some((found.moving, found.broken))
+}
+
+/// How many blocks a piston moves at most.
+const MOST_MOVED: usize = 12;
+
+struct Resolver<'a> {
+    v: &'a View<'a>,
+    piston: Pos,
+    /// The way everything is moved.
+    dir: Dir,
+    moving: Vec<(Pos, u16)>,
+    broken: Vec<(Pos, u16)>,
+}
+
+// (Each says whether the piston may still move: `Some(false)` if not, `None` where the land is not there.)
+impl Resolver<'_> {
+    fn clings(&self, a: u16, b: u16) -> bool {
+        let blocks = self.v.shared.world.blocks();
+        let (a, b) = (blocks.name_of(a), blocks.name_of(b));
+        // Slime and honey do not hold each other.
+        !(sticky(a) && sticky(b) && a != b) && (sticky(a) || sticky(b))
+    }
+
+    /// The row of blocks through `start`: what sticks to it from behind, itself, and all before it.
+    fn line(&mut self, start: Pos, from: Dir) -> Option<bool> {
+        let (v, dir) = (self.v, self.dir);
+        let blocks = v.shared.world.blocks();
+        let state = v.state(start)?;
+        if blocks.is_air(state) || !pushable(v, start, state, dir, false, from) || start == self.piston || self.moving.iter().any(|m| m.0 == start) {
+            return Some(true);
         }
-        queue.push_back((add(q, dir), false));
-        let name = blocks.name_of(state);
-        if sticky(name) {
-            for d in ALL {
-                let n = add(q, d);
-                if d == dir || seen.contains(&n) {
-                    continue;
-                }
-                let other = v.state(n).map(|s| blocks.name_of(s)).unwrap_or("");
-                // Slime and honey do not hold each other.
-                if sticky(other) && other != name {
-                    continue;
-                }
-                queue.push_back((n, true));
+        if self.moving.len() + 1 > MOST_MOVED {
+            return Some(false);
+        }
+        let mut row = vec![(start, state)];
+        while let Some(&(last, state)) = row.last().filter(|b| sticky(blocks.name_of(b.1))) {
+            let behind = add(last, neg(dir));
+            let next = v.state(behind)?;
+            if blocks.is_air(next) || !self.clings(state, next) || !pushable(v, behind, next, dir, false, neg(dir)) || behind == self.piston {
+                break;
             }
+            row.push((behind, next));
+            if self.moving.len() + row.len() > MOST_MOVED {
+                return Some(false);
+            }
+        }
+        let mut added = row.len();
+        self.moving.extend(row.into_iter().rev());
+        let mut at = add(start, dir);
+        loop {
+            // Up against a row that moves already: this one goes in before it.
+            if let Some(met) = self.moving.iter().position(|m| m.0 == at) {
+                let len = self.moving.len();
+                self.moving[met..].rotate_right(added.min(len - met));
+                for i in 0..=met + added {
+                    let Some(&(spot, state)) = self.moving.get(i) else { break };
+                    if sticky(blocks.name_of(state)) && !self.branches(spot, state)? {
+                        return Some(false);
+                    }
+                }
+                return Some(true);
+            }
+            let next = v.state(at)?;
+            if blocks.is_air(next) {
+                return Some(true);
+            }
+            if !pushable(v, at, next, dir, true, dir) || at == self.piston {
+                return Some(false);
+            }
+            if push_at(v, at, next) == Push::Breaks {
+                self.broken.push((at, next));
+                return Some(true);
+            }
+            if self.moving.len() >= MOST_MOVED {
+                return Some(false);
+            }
+            self.moving.push((at, next));
+            added += 1;
+            at = add(at, dir);
         }
     }
-    Some((moving, broken))
+
+    /// What sticks to the sides of a block of slime or honey.
+    fn branches(&mut self, at: Pos, state: u16) -> Option<bool> {
+        for d in ALL {
+            if d == self.dir || d == neg(self.dir) {
+                continue;
+            }
+            let beside = add(at, d);
+            if self.clings(self.v.state(beside)?, state) && !self.line(beside, d)? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
 }
 
 /// How long a moved block is on its way: two ticks moving, and it is put down on the third.
@@ -1441,7 +1530,10 @@ fn extend(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
     let blocks = shared.world.blocks();
-    let Some(moves) = resolve(v, add(p, face), face, p) else { return };
+    let Some(moves) = resolve(v, p, face, true) else { return };
+    if refused(shared, true, p, face, &moves) {
+        return;
+    }
     piston_event(shared, p, 0, face);
     let sticky = v.state(p).is_some_and(|s| blocks.name_of(s) == "sticky_piston");
     let head = blocks.parse_state(&format!("piston_head[facing={},short=false,type={}]", side_name(face), if sticky { "sticky" } else { "normal" })).unwrap_or(0);
@@ -1451,6 +1543,20 @@ fn extend(v: &View<'_>, p: Pos) {
     carry(shared, add(p, face), face);
     push_creatures(shared, add(p, face), face);
     sound(shared, "block.piston.extend", p, 0.5, 0.7);
+}
+
+/// Whether a plugin stops a piston. `out`: it is putting out its head, else drawing it in.
+fn refused(shared: &Shared, out: bool, p: Pos, face: Dir, (moving, broken): &Moves) -> bool {
+    if !crate::java::listens(crate::java::PISTON) {
+        return false;
+    }
+    let cells: Vec<Pos> = moving.iter().chain(broken).map(|m| m.0).collect();
+    crate::java::piston(shared.dim, out, p, side_of(face), &cells)
+}
+
+/// A direction as the game counts the sides: down, up, north, south, west, east.
+fn side_of(face: Dir) -> usize {
+    [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].iter().position(|d| *d == face).unwrap_or(0)
 }
 
 /// A piston's head came out at `at`, facing `face`: whoever stands in its way is shoved
@@ -1475,6 +1581,11 @@ fn push_creatures(shared: &Shared, at: Pos, face: Dir) {
     }
 }
 
+/// Whether a sticky piston facing `face` draws back the block at `two`, two before it.
+fn drawn_in(v: &View<'_>, two: Pos, face: Dir) -> bool {
+    v.state(two).is_some_and(|s| !v.shared.world.blocks().is_air(s) && push_at(v, two, s) == Push::Moves && pushable(v, two, s, neg(face), false, face))
+}
+
 /// Draws a piston's head back in, and with it (if it is sticky) the block in front and
 /// whatever is stuck to it (`PistonBaseBlock.triggerEvent`, events 1 and 2).
 fn retract(v: &View<'_>, p: Pos) {
@@ -1489,6 +1600,14 @@ fn retract(v: &View<'_>, p: Pos) {
     // not drawn back: how a sticky piston given a short pulse leaves its block behind.
     let two = add(head, face);
     let sent = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner()).get(&two).filter(|piece| piece.facing == face && piece.extending).map(|piece| piece.since);
+    if crate::java::listens(crate::java::PISTON) {
+        // (What it would draw back, looked at as if its head were out of the way already.)
+        let open = View { shared, roles: v.roles, spot: Some((head, 0)) };
+        let moves = if sticky && sent.is_none() && drawn_in(&open, two, face) { resolve(&open, p, face, false) } else { None };
+        if refused(shared, false, p, face, &moves.unwrap_or_default()) {
+            return;
+        }
+    }
     piston_event(shared, p, if sent.is_some_and(|since| now - since <= 1) { 2 } else { 1 }, face);
     // Its head, if still coming out, is gone.
     arrive(shared, head, true);
@@ -1498,15 +1617,13 @@ fn retract(v: &View<'_>, p: Pos) {
         if sent.is_some() {
             arrive(shared, two, true);
         } else {
-            let pullable = v.state(two).is_some_and(|s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, two, s));
-            if pullable {
+            if drawn_in(v, two, face) {
                 // (The head is out of the way first, as the game takes it away before it looks.)
                 if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
                     shared.edit_unseen(&[(head, 0)]);
                 }
-                if let Some((moving, _)) = resolve(v, two, neg(face), p) {
-                    // Pulling breaks nothing: what would be crushed stops it.
-                    start_move(v, (moving, Vec::new()), neg(face), face, Some((p, at_rest, at_rest)), p);
+                if let Some(moves) = resolve(v, p, face, false) {
+                    start_move(v, moves, neg(face), face, Some((p, at_rest, at_rest)), p);
                     drawn = true;
                 }
             }
@@ -2096,10 +2213,45 @@ mod tests {
             run(&shared, 1);
         }
         let v = View::new(&shared);
-        assert!(immovable(&v, (2, Y, 0), shared.world.block_at(2, Y, 0).unwrap()));
+        assert_eq!(push_at(&v, (2, Y, 0), shared.world.block_at(2, Y, 0).unwrap()), Push::Stays);
         settle_moves(&shared);
         assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
         assert!(shared.redstone.moving.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_piston_moves_breaks_and_leaves() {
+        let shared = flat();
+        let is = |name: &str| push_of(&shared, shared.world.blocks().parse_state(name).unwrap());
+        for name in ["oak_leaves", "torch", "stone_button", "moss_block", "redstone_wire", "shulker_box", "water", "red_bed"] {
+            assert_eq!(is(name), Push::Breaks, "{name}");
+        }
+        for name in ["obsidian", "chest", "barrel", "anvil", "oak_sign", "nether_portal"] {
+            assert_eq!(is(name), Push::Stays, "{name}");
+        }
+        assert_eq!((is("stone"), is("slime_block"), is("red_glazed_terracotta")), (Push::Moves, Push::Moves, Push::PushedOnly));
+        let h = Y + 10;
+        // Slime drags what is beside it, but no honey, glazed terracotta or leaves, and pushes what is before it.
+        put(&shared, (0, h, 0), "sticky_piston[extended=false,facing=east]");
+        put(&shared, (1, h, 0), "slime_block");
+        put(&shared, (2, h, 0), "red_glazed_terracotta");
+        put(&shared, (3, h, 0), "torch");
+        put(&shared, (1, h + 1, 0), "oak_planks");
+        put(&shared, (1, h, 1), "honey_block");
+        put(&shared, (1, h, -1), "red_glazed_terracotta");
+        let v = View::new(&shared);
+        let (moving, broken) = resolve(&v, (0, h, 0), (1, 0, 0), true).unwrap();
+        assert_eq!(moving.iter().map(|m| m.0).collect::<Vec<_>>(), [(1, h, 0), (2, h, 0), (1, h + 1, 0)]);
+        assert_eq!(broken.iter().map(|m| m.0).collect::<Vec<_>>(), [(3, h, 0)]);
+        // Nothing past twelve, and nothing through what stays.
+        put(&shared, (3, h, 0), "chest");
+        assert!(resolve(&v, (0, h, 0), (1, 0, 0), true).is_none());
+        for x in 1..=13 {
+            put(&shared, (x, h + 3, 0), "stone");
+        }
+        assert!(resolve(&v, (0, h + 3, 0), (1, 0, 0), true).is_none());
+        put(&shared, (13, h + 3, 0), "air");
+        assert_eq!(resolve(&v, (0, h + 3, 0), (1, 0, 0), true).unwrap().0.len(), 12);
     }
 
     #[test]

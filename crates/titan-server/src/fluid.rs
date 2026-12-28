@@ -513,6 +513,9 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
     }
     let mut land = Land::new(shared, kind, pos);
     let mut set = |p: Pos, there: u16, new: u8, down: bool| {
+        if crate::java::flowed(shared.dim, pos, p) {
+            return;
+        }
         if kind == Fluid::Lava && down && holds_water(blocks, there) {
             if blocks.liquid_of(there).is_some()
                 && let Some(stone) = blocks.state_of("stone")

@@ -426,7 +426,11 @@ Plugins that do heavy work (very large WorldEdit edits) run faster, for more mem
   killing a creature, using what is in hand, dropping it, being teleported by a plugin,
   changing dimension and finishing an advancement; buckets emptied and filled; frames and
   paintings hung and broken; using or hitting a creature or a boat; explosions (a plugin may
-  spare some of the blocks); and fire lit, spreading and burning what is beside it.
+  spare some of the blocks); fire lit, spreading and burning what is beside it; pistons
+  pushing and drawing back, water and lava flowing; creatures changing blocks; an arrow or
+  trident hitting something, with who shot it; farmland trodden on; signs written (a plugin
+  may change the words); and items and arrows picked up. Not yet: a snow golem's snow, bees
+  growing crops, turtle eggs trodden on, and items creatures pick up.
 - Flying by a plugin's leave, potion effects given and taken, hunger and fire.
 - Scoreboards of a plugin's own, shown to the players it chooses (sidebar, player list,
   under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
@@ -485,7 +489,7 @@ LuckPerms keeps its messages in every language it has fetched, 35 of them, which
 | CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
 | Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
 | Vault | 1.7.3 runs: it ties EssentialsX's economy and LuckPerms' permissions and chat to the plugins that ask for them. |
-| WorldGuard | 7.0.22 runs beside WorldEdit, and `/rg define`, `/rg info` and `/rg list` work. In a region, a player who is not a member was tried and stopped from breaking and placing blocks, opening a chest, pouring water, lighting a fire and hitting a cow, and TNT set off beside the region left its blocks whole. Not guarded yet: pistons, water and lava flowing in, arrows, what creatures do to blocks, signs, and picking things up. Titan does not tell plugins of those. |
+| WorldGuard | 7.0.22 runs beside WorldEdit, and `/rg define`, `/rg info` and `/rg list` work. In a region, a player who is not a member was tried and stopped from breaking and placing blocks, opening a chest, pouring water, lighting a fire and hitting a cow, and TNT set off beside the region left its blocks whole. So were pistons pushing blocks in, the player's arrows, falling on farmland, and with their flags set to deny, picking things up and endermen and ravagers taking blocks. WorldGuard only stops water and lava flowing in with `protect-against-liquid-flow: true` in its `config.yml`, as on any server; so set, it does. |
 | BlueMap | 5.31 loads and starts, and finds the world's folders. It draws nothing until you set `accept-download` in its `core.conf`, which says you accept Mojang's terms and lets it fetch the game's textures. Its maps are not tried. |
 | Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. `/mv list`, `/mv info`, `/mv who`, `/mv tp` between them, `/mv setspawn` and `/mv gamerule list` work. Making more worlds (`/mv create`) does not: Titan has the game's three dimensions and no others. A spawn it sets for the nether or the end lasts till the server stops, and Multiverse sets it again when it starts. |
 | AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |

@@ -108,9 +108,12 @@ pub(super) fn raid(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let Some((at, state)) = found else { return };
     let middle = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
     if (middle.0 - m.pos.0).powi(2) + (middle.1 - m.pos.1).powi(2) + (middle.2 - m.pos.2).powi(2) < 1.0 {
-        if shared.edit_block(at, blocks.changed(state, &[("age", "6")])).is_ok() {
-            shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: at, data: i32::from(state) }), at.0, at.2);
-        }
+        let eaten = blocks.changed(state, &[("age", "6")]);
+        shared.mobs.would(shared, m, at, eaten, move |shared| {
+            if shared.edit_block(at, eaten).is_ok() {
+                shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: at, data: i32::from(state) }), at.0, at.2);
+            }
+        });
         m.view.raid.full = 40;
         m.view.raid.look = 20;
     } else {
@@ -159,6 +162,7 @@ mod tests {
             m.view.speed_mod = None;
             raid(&shared, &mut m, &mut rng);
             step(&shared, &mut m, &mut rng);
+            shared.mobs.grant(&shared);
             if bitten() {
                 return;
             }

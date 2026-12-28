@@ -488,17 +488,23 @@ pub fn broken_open(shared: &Shared, pos: Pos, name: &str, tool: Option<&crate::m
     crate::particles::show(shared, "poof", (at.0, at.1 + 0.15, at.2), (0.2, 0.15, 0.2), 0.02, 20);
 }
 
-/// A silverfish creeps into a block beside it. True if it did, and is gone.
-pub fn hides(shared: &Shared, at: Spot) -> bool {
+/// The block beside it a silverfish is about to creep into, and what that becomes.
+pub fn hides(shared: &Shared, at: Spot) -> Option<(Pos, u16)> {
     if chance(10) != 0 || !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
-        return false;
+        return None;
     }
     let here = Here { shared };
     let p = add(cell((at.0, at.1 + 0.5, at.2)), SIDES[chance(6) as usize]);
-    let Some(state) = here.state(p) else { return false };
-    let Some(new) = crate::hands::like(shared, &format!("infested_{}", here.name(p)), state) else { return false };
-    crate::particles::show(shared, "poof", (at.0, at.1 + 0.15, at.2), (0.2, 0.15, 0.2), 0.02, 20);
-    shared.edit_block(p, new).unwrap_or(false)
+    let state = here.state(p)?;
+    Some((p, crate::hands::like(shared, &format!("infested_{}", here.name(p)), state)?))
+}
+
+/// A silverfish creeps into the block at `spot`, and is gone.
+pub fn hid(shared: &Shared, id: i32, at: Spot, spot: Pos, new: u16) {
+    if shared.edit_block(spot, new).unwrap_or(false) {
+        crate::particles::show(shared, "poof", (at.0, at.1 + 0.15, at.2), (0.2, 0.15, 0.2), 0.02, 20);
+        shared.mobs.despawn(shared, id);
+    }
 }
 
 /// One that is infested was hurt: now and then silverfish fall off it.
@@ -589,7 +595,8 @@ mod tests {
         broken_open(&shared, (9, -60, 9), "infested_stone", None);
         assert_eq!(shared.mobs.nearby((9.5, -60.0, 9.5), 1.0).iter().filter(|m| m.1 == "silverfish").count(), 1);
         put(&shared, (8, -60, 9), "stone");
-        assert!((0..2000).any(|_| hides(&shared, (9.5, -60.0, 9.5))));
+        let (spot, new) = (0..2000).find_map(|_| hides(&shared, (9.5, -60.0, 9.5))).unwrap();
+        hid(&shared, -1, (9.5, -60.0, 9.5), spot, new);
         shared.rules.set("mob_griefing", "true").unwrap();
         wake(&shared, (9, -60, 9));
         assert_eq!(here.name((8, -60, 9)), "air");

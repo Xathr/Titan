@@ -329,7 +329,9 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         // For reading back what the server sends when things are opened: the blocks named in
         // the file `TITAN_BOT_USE` (a line each, `x y z`; `dig x y z` to hit one instead, and
         // `hold 0 0 n` to take hotbar slot n in hand, `item yaw pitch 0` to use what is in hand
-        // looking that way, `strike 0 0 0` to hit the entity that appeared last) are used one after another, and with
+        // looking that way, `strike 0 0 0` to hit the entity that appeared last,
+        // `write x y z` to write on a sign, `move x y z` to stand in the
+        // middle of a block, `air x y z` to hang there) are used one after another, and with
         // `TITAN_BOT_INTERACT` set every entity that appears is used once as well. Whatever
         // opens is closed before the next.
         let mut to_do: std::collections::VecDeque<Result<(char, i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
@@ -461,6 +463,21 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                                     body.write_f32(yaw as f32);
                                     body.write_f32(pitch as f32);
                                     send_raw(&mut w, serverbound::USE_ITEM, &body).await?;
+                                }
+                                Ok((how @ ('m' | 'a'), x, y, z)) => {
+                                    for part in [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5] {
+                                        body.write_f64(part);
+                                    }
+                                    body.write_u8(u8::from(how == 'm')); // on the ground
+                                    send_raw(&mut w, serverbound::MOVE_PLAYER_POS, &body).await?;
+                                }
+                                Ok(('w', x, y, z)) => {
+                                    body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+                                    for line in ["hello", "there", "", "end"] {
+                                        body.write_string(line);
+                                    }
+                                    body.write_bool(true);
+                                    send_raw(&mut w, serverbound::SIGN_UPDATE, &body).await?;
                                 }
                                 Ok(('s', ..)) => {
                                     body.write_varint(last_seen);
