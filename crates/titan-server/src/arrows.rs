@@ -128,6 +128,16 @@ fn length(v: Vec3) -> f64 {
     (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt()
 }
 
+/// The bound of a critical arrow's extra damage: `damage / 2 + 2` (`AbstractArrow.onHitEntity`).
+fn critical_bound(damage: f64) -> u32 {
+    (damage.floor() as i32 / 2 + 2).max(1) as u32
+}
+
+/// What a critical arrow adds: a whole number from zero up to `damage / 2 + 1`, evenly.
+fn critical_bonus(damage: f64, draw: u32) -> f64 {
+    f64::from(draw % critical_bound(damage))
+}
+
 fn turned(vel: Vec3) -> (f32, f32) {
     (vel.0.atan2(vel.2).to_degrees() as f32, vel.1.atan2(vel.0.hypot(vel.2)).to_degrees() as f32)
 }
@@ -538,8 +548,8 @@ impl Arrow {
             self.been.push(body.id);
         }
         if self.what.critical && !trident {
-            // Up to half as much again, and a little more.
-            damage += (shared.drops.roll() * (damage / 2.0).floor() + shared.drops.roll() * 2.0).floor().min((damage / 2.0).floor() + 1.0);
+            // Up to half as much again, and one more, as `random.nextInt(damage / 2 + 2)`.
+            damage += critical_bonus(damage, crate::enchant::chance(critical_bound(damage)));
         }
         // (The dragon and its crystals, or a boat or minecart.)
         let dragon = if body.thing { shared.fight.shot(shared, body.id, self.what.by, damage as f32, true) } else { None };
@@ -889,5 +899,14 @@ mod tests {
         let v = aim((0.0, 64.0, 0.0), (10.0, 64.0, 0.0), 1.6);
         assert!(v.0 > 1.5 && v.1 > 0.2 && v.2.abs() < 1e-9);
         assert!((length(v) - 1.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_critical_arrow_adds_a_whole_number_up_to_half_plus_one() {
+        assert_eq!((critical_bound(6.0), critical_bound(7.0), critical_bound(10.0)), (5, 5, 7));
+        for draw in 0..5 {
+            assert_eq!(critical_bonus(6.0, draw), f64::from(draw));
+        }
+        assert_eq!((critical_bonus(6.0, 5), critical_bonus(7.0, 4), critical_bonus(10.0, 6)), (0.0, 4.0, 6.0));
     }
 }

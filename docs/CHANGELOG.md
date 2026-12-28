@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Critical arrows add the game's whole-number bonus.** A fully drawn bow added a biased, fractional bonus from two random rolls (averaging half a point too much), instead of the game's `random.nextInt(damage / 2 + 2)`; critical arrow and crossbow hits now use the same uniform whole-number bonus up to half the damage plus one.
 - **Bone meal always grows beetroots.** Its two-to-five stage growth was divided by three for beetroots, so three times in four a freshly planted beetroot stayed at age 0 while the bone meal was still eaten and its particles shown; it now uses the same growth as other crops, capped at beetroots' full age of 3.
 - **Powder snow and the freezing effect together freeze at the game's pace.** A creature standing in powder snow while also under the freezing effect gained two ticks of cold per tick instead of one, freezing through in three and a half seconds rather than seven; both now add one tick a tick as the game's `increaseFreezing` does.
 - **Comparators keep the stronger signal behind them.** When a chest or another analog block behind a comparator was also weakly powered by redstone (a powered repeater pointing into it, for instance), the container's fill replaced the redstone signal instead of being compared with it, so an empty but powered chest gave no output. The comparator now takes the strongest of the two, as in the game.
