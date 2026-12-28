@@ -1383,7 +1383,7 @@ fn step_carries(shared: &Shared, ticks: i64) {
 /// Puts one carried body at a place.
 fn place(shared: &Shared, who: &Rider, at: (f64, f64, f64)) {
     match who {
-        Rider::Player(name) => shared.players.teleport(name, at),
+        Rider::Player(name) => { let _ = shared.players.teleport(name, at); }
         Rider::Mob(id) => shared.mobs.move_to(shared, *id, at),
         Rider::Drop(id) => shared.drops.move_to(*id, at),
     }
