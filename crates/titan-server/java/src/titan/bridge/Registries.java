@@ -203,6 +203,16 @@ public final class Registries implements RegistryAccess {
         public org.bukkit.inventory.ItemStack createItemStack(int amount) { return Items.stack(asMaterial(), amount); }
         public org.bukkit.Material asMaterial() { return org.bukkit.Material.matchMaterial(key.toString()); }
         public int getMaxStackSize() { return 64; }
+        /** What the kind of block is like, from the server: solid, air, replaceable (see `block_is` on the other side). */
+        private boolean is(int which) {
+            String got = Host.backend.ask("block_is", key.toString(), "");
+            String[] all = got == null ? new String[0] : got.split(" ");
+            return all.length > which && all[which].equals("1");
+        }
+        public boolean isSolid() { return is(0); }
+        public boolean hasCollision() { return is(0); }
+        public boolean isAir() { return is(1); }
+        public boolean isReplaceable() { return is(2); }
         public boolean hasItemType() { return org.bukkit.Registry.ITEM.get(key) != null; }
         public boolean hasBlockType() { return org.bukkit.Registry.BLOCK.get(key) != null; }
         public org.bukkit.block.data.BlockData createBlockData() { return new TitanBlockData(Host.backend.defaultState(key.toString())).api; }

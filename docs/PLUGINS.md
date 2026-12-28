@@ -482,5 +482,11 @@ LuckPerms keeps its messages in every language it has fetched, 35 of them, which
 | CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
 | Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
 | Vault | 1.7.3 runs: it ties EssentialsX's economy and LuckPerms' permissions and chat to the plugins that ask for them. |
+| WorldGuard | 7.0.22 loads and starts beside WorldEdit. Its regions and flags are not tried yet. |
+| BlueMap | 5.31 loads and starts, and finds the world's folders. Its maps are not tried yet. |
+| Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. It finds no safe spawn of its own for the nether and the end, and says so. Making more worlds is not tried. |
+| AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |
+
+The 45 most downloaded Paper plugins were each started on Titan with a player joining. 24 load and start without error. About a dozen cannot: they reach into the game's own code or its network library (ViaVersion, packetevents, DiscordSRV, dynmap, FancyNpcs, voice chat plugins and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
 
 Those lines are the list of what to add next, so they are worth sending in with a report.
