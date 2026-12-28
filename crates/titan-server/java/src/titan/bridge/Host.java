@@ -609,6 +609,30 @@ public final class Host {
         });
     }
 
+    /** Bytes came from a player's game on a named channel: the plugins that listen on it are told. */
+    public static void pluginMessage(String uuid, String channel, byte[] data) {
+        tell(uuid, player -> {
+            if (channel.equals("minecraft:register") || channel.equals("minecraft:unregister")) {
+                // (The game saying which channels it listens on: names with a zero byte between.)
+                for (String one : new String(data, java.nio.charset.StandardCharsets.UTF_8).split("\u0000")) {
+                    if (one.isEmpty()) {
+                        continue;
+                    }
+                    if (channel.endsWith(":register")) {
+                        if (player.channels.add(one)) {
+                            plugins.callEvent(new org.bukkit.event.player.PlayerRegisterChannelEvent(player.api, one));
+                        }
+                    } else if (player.channels.remove(one)) {
+                        plugins.callEvent(new org.bukkit.event.player.PlayerUnregisterChannelEvent(player.api, one));
+                    }
+                }
+            } else {
+                server.getMessenger().dispatchIncomingMessage(player.api, channel, data);
+            }
+            return false;
+        });
+    }
+
     /** A player stepped into another block. */
     public static void moved(String uuid, int x, int y, int z) {
         // (A step is not worth waiting for a busy plugin to hear of.)

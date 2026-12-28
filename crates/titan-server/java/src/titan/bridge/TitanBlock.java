@@ -45,6 +45,33 @@ public final class TitanBlock {
     public Block getRelative(int dx, int dy, int dz) { return new TitanBlock(world, x + dx, y + dy, z + dz).api; }
     public Block getRelative(BlockFace face) { return getRelative(face, 1); }
     public Block getRelative(BlockFace face, int far) { return getRelative(face.getModX() * far, face.getModY() * far, face.getModZ() * far); }
+    public org.bukkit.block.BlockState getState() { return new Snapshot(this).api; }
+    public org.bukkit.block.BlockState getState(boolean snapshot) { return getState(); }
+    public org.bukkit.Chunk getChunk() { return world.getChunkAt(x >> 4, z >> 4); }
+    /** The light at the block, as "sky block"; nothing where the server has not worked it out. */
+    private int light(int which) {
+        String[] got = Host.backend.ask("light", world.dim + " " + x + " " + y + " " + z, "").split(" ");
+        try { return got.length == 2 ? Integer.parseInt(got[which]) : 0; } catch (NumberFormatException e) { return 0; }
+    }
+    public byte getLightFromSky() { return (byte) light(0); }
+    public byte getLightFromBlocks() { return (byte) light(1); }
+    public byte getLightLevel() { return (byte) Math.max(light(0), light(1)); }
+    public org.bukkit.block.Biome getBiome() { return world.getBiome(x, y, z); }
+    public org.bukkit.block.Biome getComputedBiome() { return getBiome(); }
+    public byte getData() { return 0; }
+    public BlockFace getFace(Block other) {
+        for (BlockFace face : BlockFace.values()) {
+            if (x + face.getModX() == other.getX() && y + face.getModY() == other.getY() && z + face.getModZ() == other.getZ()) {
+                return face;
+            }
+        }
+        return null;
+    }
+    private static final Kept.Places PINNED = new Kept.Places();
+    public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) { PINNED.at(world.dim, x, y, z, true).set(key, value); }
+    public java.util.List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { Kept kept = PINNED.at(world.dim, x, y, z, false); return kept == null ? new java.util.ArrayList<>() : kept.get(key); }
+    public boolean hasMetadata(String key) { Kept kept = PINNED.at(world.dim, x, y, z, false); return kept != null && kept.has(key); }
+    public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { Kept kept = PINNED.at(world.dim, x, y, z, false); if (kept != null) kept.remove(key, plugin); }
     public boolean breakNaturally() { Host.backend.command("setblock " + x + " " + y + " " + z + " minecraft:air destroy"); return true; }
     public String translationKey() { return "block.minecraft." + getType().getKey().getKey(); }
     @Override public boolean equals(Object other) { return other instanceof TitanBlock b && b.world == world && b.x == x && b.y == y && b.z == z; }

@@ -54,4 +54,5 @@ final class Native implements Backend {
     @Override public native void listening(int kinds);
     @Override public native void registerCommand(String name, String description, String plugin);
     @Override public native String setting(String name);
+    @Override public native String ask(String what, String a, String b);
 }

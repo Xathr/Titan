@@ -679,10 +679,12 @@ where
                     serverbound::PLUGIN_MESSAGE => {
                         // Plugin channels: a plugin may take them. Anything it
                         // does not know is dropped, as a server would.
-                        if let Ok(message) = packet.decode::<ServerboundPluginMessage>()
-                            && shared.plugins.wants("on_plugin_message")
-                        {
-                            shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                        if let Ok(message) = packet.decode::<ServerboundPluginMessage>() {
+                            // (Java plugins that listen on the channel hear it too.)
+                            crate::java::plugin_message(name, &message.0.channel, &message.0.data);
+                            if shared.plugins.wants("on_plugin_message") {
+                                shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                            }
                         }
                     }
                     // The debug screen's ping graph: the number it sent comes straight back.

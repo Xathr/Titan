@@ -660,10 +660,17 @@ impl Shared {
     }
 
     /// Sends a few of the queued light updates to the players who can see them.
-    /// Working out light for a chunk and its margin takes a millisecond or two,
-    /// so only a handful are done each tick, letting a big edit spread over ticks.
-    pub fn send_light_updates(&self) {
+    /// Working out light for a chunk and its margin can take many milliseconds, so it is
+    /// done off the tick, a handful of chunks at a time: a big edit spreads over ticks,
+    /// and the tick never waits for it.
+    pub fn send_light_updates(self: &Arc<Self>) {
         const PER_TICK: usize = 4;
+        /// Whether the last handful is still being worked out (then this one waits its turn,
+        /// so updates for a chunk go out in the order its blocks changed).
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if self.light_dirty.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
         let due: Vec<(i32, i32)> = {
             let mut dirty = crate::stats::locked("the light updates due", &self.light_dirty);
             if dirty.is_empty() {
@@ -673,10 +680,12 @@ impl Shared {
         };
         let watchers = self.players.positions();
         if watchers.is_empty() {
+            BUSY.store(false, std::sync::atomic::Ordering::Release);
             return;
         }
         let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
         let mut sent = 0;
+        let mut now = Vec::new();
         for (cx, cz) in due {
             let (px, pz) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
             if !watchers.iter().any(|p| (p.0 - px).abs() <= reach && (p.2 - pz).abs() <= reach) {
@@ -686,8 +695,25 @@ impl Shared {
                 self.light_dirty.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz));
                 continue;
             }
-            self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            now.push((cx, cz));
             sent += 1;
+        }
+        let there = Arc::clone(self);
+        let work = move || {
+            for (cx, cz) in now {
+                there.players.broadcast_near(there.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            }
+            BUSY.store(false, std::sync::atomic::Ordering::Release);
+        };
+        // (Tests look for the update straight away.)
+        if cfg!(test) {
+            work();
+        } else if let Err(err) = std::thread::Builder::new().name("light".to_owned()).stack_size(512 << 10).spawn(move || {
+            crate::stats::background_thread();
+            work();
+        }) {
+            tracing::warn!(%err, "could not start working out light");
+            BUSY.store(false, std::sync::atomic::Ordering::Release);
         }
     }
 

@@ -196,6 +196,139 @@ public final class TitanWorld {
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }
     public int getSeaLevel() { return 63; }
 
+    private static String ask(String what, String about) { String got = Host.backend.ask(what, about, ""); return got == null ? "" : got; }
+    public long getSeed() { try { return Long.parseLong(ask("seed", "")); } catch (NumberFormatException e) { return 0; } }
+
+    public org.bukkit.Difficulty getDifficulty() {
+        return switch (ask("difficulty", "")) {
+            case "peaceful" -> org.bukkit.Difficulty.PEACEFUL;
+            case "easy" -> org.bukkit.Difficulty.EASY;
+            case "hard" -> org.bukkit.Difficulty.HARD;
+            default -> org.bukkit.Difficulty.NORMAL;
+        };
+    }
+
+    public void setDifficulty(org.bukkit.Difficulty to) { Host.backend.command("difficulty " + to.name().toLowerCase(java.util.Locale.ROOT)); }
+
+    /** 0 clear, 1 rain, 2 thunder. Only the overworld has weather. */
+    private int weather() {
+        try { return dim == 0 ? Integer.parseInt(ask("weather", "")) : 0; } catch (NumberFormatException e) { return 0; }
+    }
+
+    public boolean hasStorm() { return weather() > 0; }
+    public boolean isThundering() { return weather() > 1; }
+    public boolean isClearWeather() { return weather() == 0; }
+    public void setStorm(boolean storm) { if (dim == 0 && storm != hasStorm()) Host.backend.command(storm ? "weather rain" : "weather clear"); }
+    public void setThundering(boolean thunder) { if (dim == 0 && thunder != isThundering()) Host.backend.command(thunder ? "weather thunder" : "weather rain"); }
+
+    /** Rules whose old names are not the new ones in other letters. */
+    private static final java.util.Map<String, String> RENAMED = java.util.Map.ofEntries(
+        java.util.Map.entry("doDaylightCycle", "advance_time"), java.util.Map.entry("doWeatherCycle", "advance_weather"),
+        java.util.Map.entry("doMobSpawning", "spawn_mobs"), java.util.Map.entry("doPatrolSpawning", "spawn_patrols"),
+        java.util.Map.entry("doInsomnia", "spawn_phantoms"), java.util.Map.entry("doTraderSpawning", "spawn_wandering_traders"),
+        java.util.Map.entry("doWardenSpawning", "spawn_wardens"), java.util.Map.entry("doMobLoot", "mob_drops"),
+        java.util.Map.entry("doTileDrops", "block_drops"), java.util.Map.entry("doEntityDrops", "entity_drops"),
+        java.util.Map.entry("naturalRegeneration", "natural_health_regeneration"), java.util.Map.entry("doImmediateRespawn", "immediate_respawn"),
+        java.util.Map.entry("doLimitedCrafting", "limited_crafting"), java.util.Map.entry("doVinesSpread", "spread_vines"),
+        java.util.Map.entry("announceAdvancements", "show_advancement_messages"), java.util.Map.entry("spawnRadius", "respawn_radius"),
+        java.util.Map.entry("playersSleepingPercentage", "players_sleeping_percentage"),
+        java.util.Map.entry("tntExplodes", "tnt_explodes"), java.util.Map.entry("commandBlockOutput", "command_block_output"),
+        java.util.Map.entry("logAdminCommands", "log_admin_commands"), java.util.Map.entry("snowAccumulationHeight", "max_snow_accumulation_height"),
+        java.util.Map.entry("maxCommandChainLength", "max_command_sequence_length"), java.util.Map.entry("maxCommandForkCount", "max_command_forks"),
+        java.util.Map.entry("commandModificationBlockLimit", "max_block_modifications"), java.util.Map.entry("enderPearlsVanishOnDeath", "ender_pearls_vanish_on_death"));
+
+    /** A game rule by a name a plugin gave: its name here and what it is set to. Older names ("keepInventory") are understood where they are the new one in other letters. */
+    private static String[] rule(String given) {
+        if (given == null) {
+            return null;
+        }
+        String name = given.startsWith("minecraft:") ? given.substring(10) : given;
+        String snake = name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
+        for (String tried : new String[] {name, snake, RENAMED.getOrDefault(name, snake), snake.startsWith("do_") ? snake.substring(3) : snake}) {
+            String value = ask("rule", tried);
+            if (!value.isEmpty()) {
+                return new String[] {tried, value};
+            }
+        }
+        return null;
+    }
+
+    public String getGameRuleValue(String name) { String[] found = rule(name); return found == null ? null : found[1]; }
+    public boolean isGameRule(String name) { return rule(name) != null; }
+
+    public boolean setGameRuleValue(String name, String value) {
+        String[] found = rule(name);
+        if (found != null) {
+            Host.backend.command("gamerule " + found[0] + " " + value);
+        }
+        return found != null;
+    }
+
+    private static String[] rule(org.bukkit.GameRule<?> wanted) {
+        String[] found = rule(wanted.getKey().getKey());
+        return found != null ? found : rule(wanted.getName());
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> T getGameRuleValue(org.bukkit.GameRule<T> wanted) {
+        String[] found = rule(wanted);
+        if (found == null) {
+            return null;
+        }
+        // (A rule is either a yes or no, or a number.)
+        if (found[1].equals("true") || found[1].equals("false")) {
+            return (T) Boolean.valueOf(found[1]);
+        }
+        try { return (T) Integer.valueOf(found[1]); } catch (NumberFormatException e) { return null; }
+    }
+
+    public <T> boolean setGameRule(org.bukkit.GameRule<T> wanted, T value) {
+        String[] found = rule(wanted);
+        if (found != null) {
+            Host.backend.command("gamerule " + found[0] + " " + value);
+        }
+        return found != null;
+    }
+
+    public boolean getPVP() { String[] found = rule("pvp"); return found == null || "true".equals(found[1]); }
+    public void setPVP(boolean pvp) { setGameRuleValue("pvp", String.valueOf(pvp)); }
+
+    /** The chunks the server keeps going: those about the players. */
+    public org.bukkit.Chunk[] getLoadedChunks() {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        for (String line : ask("chunks", String.valueOf(dim)).split("\n")) {
+            String[] w = line.split(" ");
+            if (w.length == 2) {
+                out.add(getChunkAt(Integer.parseInt(w[0]), Integer.parseInt(w[1])));
+            }
+        }
+        return out.toArray(new org.bukkit.Chunk[0]);
+    }
+
+    public int getChunkCount() { return getLoadedChunks().length; }
+    // (Nothing in place of the game's own way of making land.)
+    public org.bukkit.generator.ChunkGenerator getGenerator() { return null; }
+    public org.bukkit.generator.BiomeProvider getBiomeProvider() { return null; }
+    public org.bukkit.WorldType getWorldType() { return org.bukkit.WorldType.NORMAL; }
+    public int getLogicalHeight() { return dim == 0 ? 384 : dim == 1 ? 128 : 256; }
+    public double getCoordinateScale() { return dim == 1 ? 8 : 1; }
+    public int getViewDistance() { return Host.serverImpl.getViewDistance(); }
+    public int getSimulationDistance() { return Host.serverImpl.getSimulationDistance(); }
+    public int getHighestBlockYAt(Location at) { return getHighestBlockYAt(at.getBlockX(), at.getBlockZ()); }
+
+    /** The biome at a block, where the land there is in memory (plains where it is not). */
+    public org.bukkit.block.Biome getBiome(int x, int y, int z) {
+        String name = ask("biome", dim + " " + x + " " + y + " " + z);
+        org.bukkit.NamespacedKey key = name.isEmpty() ? null : org.bukkit.NamespacedKey.fromString(name.contains(":") ? name : "minecraft:" + name);
+        // (The biomes' own names are made first: looking one up while they are being made goes round in a ring.)
+        org.bukkit.block.Biome plains = org.bukkit.block.Biome.PLAINS;
+        org.bukkit.block.Biome found = key == null ? null : org.bukkit.Registry.BIOME.get(key);
+        return found == null ? plains : found;
+    }
+
+    public org.bukkit.block.Biome getBiome(Location at) { return getBiome(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
+    public org.bukkit.block.Biome getBiome(int x, int z) { return getBiome(x, 64, z); }
+
     public int getHighestBlockYAt(int x, int z) {
         for (int y = getMaxHeight() - 1; y >= getMinHeight(); y--) {
             String here = Host.backend.block(dim, x, y, z);
