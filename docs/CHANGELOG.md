@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Scoreboard operations take one source score, not every source at once.** `/scoreboard players operation a n += @a n` added the score of every player `@a` picked to each target's score, so two players with 2 added 4 instead of 2; as in the game, only the first holder the source argument means is used once per target.
 - **The recipe book no longer counts a named or enchanted item in the grid as plain ingredients.** Clicking a recipe only looked at plain stacks in the bag when filling the grid, but counted the grid's enchanted or named stacks too; when those were put back they could not be used, so the grid was left half-filled and made nothing instead of showing the recipe as a ghost. Both now use the same plain stacks.
 - **Critical arrows add the game's whole-number bonus.** A fully drawn bow added a biased, fractional bonus from two random rolls (averaging half a point too much), instead of the game's `random.nextInt(damage / 2 + 2)`; critical arrow and crossbow hits now use the same uniform whole-number bonus up to half the damage plus one.
 - **`/debug start` and `/perf start` profile the ticks.** While one runs, each tick's length and what each part of it took are kept; `/debug stop` (or `/perf stop`, or ten seconds passing for `/perf`) writes a report to `debug/profile-results-<time>.txt`: ticks a second, the average and longest tick, how many ran over, and each part of the tick by what it cost. Before, both only said they had started.
