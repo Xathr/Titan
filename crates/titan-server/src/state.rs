@@ -646,12 +646,23 @@ impl Shared {
     /// Tells nearby players about light at `positions` when the old block states
     /// were not kept (as with flowing fluids).
     pub fn announce_light_at(&self, positions: &[(i32, i32, i32)]) {
+        if positions.is_empty() {
+            return;
+        }
+        let watchers = self.players.positions();
+        if watchers.is_empty() {
+            return;
+        }
+        let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
         let mut chunks = std::collections::HashSet::new();
         for &pos in positions {
             chunks.extend(light_update_chunks(pos));
         }
         for (cx, cz) in chunks {
-            self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            let (px, pz) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
+            if watchers.iter().any(|p| (p.0 - px).abs() <= reach && (p.2 - pz).abs() <= reach) {
+                self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            }
         }
     }
 
