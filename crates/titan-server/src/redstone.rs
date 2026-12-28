@@ -201,6 +201,29 @@ pub struct Redstone {
     burned: Mutex<HashMap<Pos, i64>>,
     /// Blocks a piston is moving, by where each is going.
     moving: Mutex<HashMap<Pos, Piece>>,
+    /// Players, creatures and dropped items a piston is carrying along over its move ticks.
+    carries: Mutex<Vec<Carried>>,
+}
+
+/// How long a piston takes to carry whoever stands in its way (the game's two half-block steps).
+const CARRY_TICKS: i64 = 2;
+
+/// One thing a piston is carrying along, from where it stood to where the block puts it.
+#[derive(Debug, Clone, PartialEq)]
+enum Rider {
+    Player(String),
+    Mob(i32),
+    Drop(i32),
+}
+
+/// A body sliding along with a piston's moving block.
+#[derive(Debug, Clone)]
+struct Carried {
+    who: Rider,
+    from: (f64, f64, f64),
+    to: (f64, f64, f64),
+    since: i64,
+    due: i64,
 }
 
 /// A block on its way, a piston having moved it (the game's `PistonMovingBlockEntity`): the
@@ -544,6 +567,7 @@ pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
 
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
+    step_carries(shared, ticks);
     arrivals(shared, ticks);
     let view = View::new(shared);
     // Changes no power can come of: only what watches or listens near them notices.
@@ -1304,12 +1328,65 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
     }
 }
 
-/// A block (or a piston's head) has come into `cell` moving `dir`: players, creatures and
-/// things lying there go with it.
+/// A block (or a piston's head) has come into `cell` moving `dir`: whoever is in its way slides
+/// along with it over [`CARRY_TICKS`], as the game moves collided entities half a block a tick.
 fn carry(shared: &Shared, cell: Pos, dir: Dir) {
-    shared.players.pushed_out(cell, dir);
-    shared.mobs.pushed_out(shared, cell, dir);
-    shared.drops.pushed_out(cell, dir);
+    let players: Vec<(String, (f64, f64, f64), (f64, f64, f64))> = shared.players.carried_by(cell, dir);
+    let mobs = shared.mobs.carried_by(cell, dir);
+    let drops = shared.drops.carried_by(cell, dir);
+    if players.is_empty() && mobs.is_empty() && drops.is_empty() {
+        return;
+    }
+    let now = shared.world_ticks();
+    let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, from, to) in players {
+        remember(&mut carries, Rider::Player(name), from, to, now);
+    }
+    for (id, from, to) in mobs {
+        remember(&mut carries, Rider::Mob(id), from, to, now);
+    }
+    for (id, from, to) in drops {
+        remember(&mut carries, Rider::Drop(id), from, to, now);
+    }
+}
+
+/// Starts (or restarts) one body's slide with a block.
+fn remember(carries: &mut Vec<Carried>, who: Rider, from: (f64, f64, f64), to: (f64, f64, f64), now: i64) {
+    carries.retain(|c| c.who != who);
+    carries.push(Carried { who, from, to, since: now, due: now + CARRY_TICKS });
+}
+
+/// Moves each carried body the share of its way that has come due, and forgets those that arrived.
+fn step_carries(shared: &Shared, ticks: i64) {
+    let due: Vec<Carried> = {
+        let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+        if carries.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *carries)
+    };
+    let mut still = Vec::new();
+    for c in due {
+        let span = (c.due - c.since).max(1) as f64;
+        let fraction = ((ticks - c.since).max(0) as f64 / span).clamp(0.0, 1.0);
+        let at = ((c.from.0 + (c.to.0 - c.from.0) * fraction), (c.from.1 + (c.to.1 - c.from.1) * fraction), (c.from.2 + (c.to.2 - c.from.2) * fraction));
+        place(shared, &c.who, at);
+        if fraction < 1.0 {
+            still.push(c);
+        }
+    }
+    if !still.is_empty() {
+        shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner()).extend(still);
+    }
+}
+
+/// Puts one carried body at a place.
+fn place(shared: &Shared, who: &Rider, at: (f64, f64, f64)) {
+    match who {
+        Rider::Player(name) => { let _ = shared.players.teleport(name, at); }
+        Rider::Mob(id) => shared.mobs.move_to(shared, *id, at),
+        Rider::Drop(id) => shared.drops.move_to(*id, at),
+    }
 }
 
 /// A moved block arrives (or, `early`, is cut short where it is going): it is itself again.
@@ -1349,6 +1426,7 @@ fn arrivals(shared: &Shared, ticks: i64) {
 /// Puts down every block a piston is still moving, at once: before the world is saved, so no
 /// block is written as on its way to somewhere.
 pub fn settle_moves(shared: &Shared) {
+    step_carries(shared, i64::MAX);
     arrivals(shared, i64::MAX);
 }
 
@@ -2050,8 +2128,18 @@ mod tests {
         put(&shared, (0, Y, 10), "piston[extended=false,facing=east]");
         put(&shared, (1, Y, 10), "stone");
         put(&shared, (0, Y, 11), "redstone_block");
-        run(&shared, 2);
         let at = |name: &str| shared.players.position_of(name).unwrap().1;
+        let mut halfway = false;
+        let mut before = at("Front").0;
+        for _ in 0..6 {
+            run(&shared, 1);
+            let now = at("Front").0;
+            if (now - before).abs() > 0.001 && (now - 2.31).abs() > 0.001 {
+                halfway = true;
+            }
+            before = now;
+        }
+        assert!(halfway, "whoever stands in the way slides part of the way, not all at once");
         assert!((at("Front").0 - 2.31).abs() < 0.001 && at("Front").2 == 0.5, "{:?}", at("Front"));
         assert!((at("Beyond").0 - 3.31).abs() < 0.001, "{:?}", at("Beyond"));
         assert_eq!(at("Aside"), (1.5, f64::from(Y), 3.5), "nothing came their way");

@@ -197,13 +197,23 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// What lies where a block has come, with where each started and where it ends up.
+    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> Vec<(i32, (f64, f64, f64), (f64, f64, f64))> {
+        self.list().iter().filter_map(|d| crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir).map(|to| (d.id, d.pos, to))).collect()
+    }
+
+    /// Moves one dropped item to a place while a piston carries it along.
+    pub fn move_to(&self, id: i32, to: (f64, f64, f64)) {
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            d.pos = to;
+            d.on_ground = false;
+        }
+    }
+
     /// A block has come into `cell`, moving `dir`: what lies in the way goes with it.
     pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
-        for d in self.list().iter_mut() {
-            if let Some(to) = crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir) {
-                d.pos = to;
-                d.on_ground = false;
-            }
+        for (id, _, to) in self.carried_by(cell, dir) {
+            self.move_to(id, to);
         }
     }
 
