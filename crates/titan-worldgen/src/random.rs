@@ -61,6 +61,21 @@ impl Random {
         Self::new(Seed128::from_world_seed(seed))
     }
 
+    /// One of `/random`'s sequences (`RandomSequence.createSequence`).
+    pub fn sequence(seed: i64, name: Option<&str>) -> Self {
+        let lo = (seed as u64) ^ SILVER_RATIO_64;
+        let mut both = Seed128 { lo, hi: lo.wrapping_add(GOLDEN_RATIO_64) };
+        if let Some(name) = name.map(Seed128::from_hash_of) {
+            both = both.xor(name.lo, name.hi);
+        }
+        Self::from_halves(mix_stafford13(both.lo), mix_stafford13(both.hi))
+    }
+
+    /// Where it stands, for [`from_halves`](Self::from_halves).
+    pub fn halves(&self) -> (u64, u64) {
+        (self.lo, self.hi)
+    }
+
     pub fn from_halves(lo: u64, hi: u64) -> Self {
         if lo | hi == 0 {
             return Self { lo: 0, hi: 0 }.fixed();

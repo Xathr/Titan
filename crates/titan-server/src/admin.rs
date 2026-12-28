@@ -572,7 +572,7 @@ mod tests {
         run("bossbar set event value 40");
         let bar = shared.bossbars.get("event").unwrap();
         assert_eq!((bar.players.clone(), bar.value, bar.name.clone()), (vec!["Amy".to_owned()], 40, "The §6Event".to_owned()));
-        assert_eq!(shared.bossbars.join_packets("amy").len(), 1);
+        assert_eq!(shared.bossbars.join_packets("amy", uuid::Uuid::from_u128(1)).len(), 1);
         assert!(run("bossbar set event color teal")[0].starts_with('!'));
         run("bossbar remove event");
         assert!(shared.bossbars.get("event").is_none());

@@ -989,7 +989,7 @@ impl Props {
                     list.add(Prop::new(shared, kind, at, (0.0, 0.0), &t));
                 }
             }
-            for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
                 if !entry.file_name().to_string_lossy().ends_with(".mca") {
                     continue;
                 }

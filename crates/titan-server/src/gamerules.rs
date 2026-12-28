@@ -48,7 +48,7 @@ pub const RULES: [(&str, Kind, i32); 58] = [
     ("locator_bar", Kind::Bool, 1),
     ("log_admin_commands", Kind::Bool, 1),
     ("max_block_modifications", Kind::Int(1, i32::MAX), 32_768),
-    ("max_command_forks", Kind::Int(1, i32::MAX), 65_536),
+    ("max_command_forks", Kind::Int(0, i32::MAX), 65_536),
     ("max_command_sequence_length", Kind::Int(0, i32::MAX), 65_536),
     ("max_entity_cramming", Kind::Int(0, i32::MAX), 24),
     ("max_snow_accumulation_height", Kind::Int(0, 8), 1),
@@ -406,9 +406,9 @@ mod tests {
         assert_eq!(rules.set("minecraft:random_tick_speed", "10").as_deref(), Ok("10"));
         assert!(rules.set("random_tick_speed", "-1").is_err());
         assert!(rules.set("max_snow_accumulation_height", "9").is_err());
-        // As in the game, at least one command fork is allowed (never zero).
-        assert!(rules.set("max_command_forks", "0").is_err());
-        assert_eq!(rules.set("max_command_forks", "1").as_deref(), Ok("1"));
+        // (The game's own lower bound is zero: `GameRules.MAX_COMMAND_FORKS`.)
+        assert_eq!(rules.set("max_command_forks", "0").as_deref(), Ok("0"));
+        assert!(rules.set("max_command_forks", "-1").is_err());
         assert!(rules.set("keep_inventory", "yes").is_err());
         assert!(rules.set("no_such_rule", "true").is_err());
         assert_eq!(rules.set_difficulty("hard"), Ok("hard"));

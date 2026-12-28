@@ -134,29 +134,43 @@ fn near_spawn(spawn: (f64, f64, f64), pos: (i32, i32, i32), reach: i64) -> bool 
     dx.abs().max(dz.abs()) <= reach
 }
 
-/// A new world's bonus chest: by the spawn, filled from the game's table for it, a torch
-/// on each side where one can stand. Returns where it was put.
+/// A new world's bonus chest, somewhere in the chunk the spawn is in. Returns where it was put.
 pub fn bonus_chest(shared: &Shared) -> Option<(i32, i32, i32)> {
-    let blocks = shared.world.blocks();
     let spawn = shared.world.spawn();
-    let (sx, sz) = (spawn.0.floor() as i32, spawn.2.floor() as i32);
-    let open = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s) || replaceable(blocks.name_of(s)));
-    let stands = |p: (i32, i32, i32)| open(p) && shared.world.block_at(p.0, p.1 - 1, p.2).is_some_and(|s| crate::support::sturdy(s, (0, 1, 0)));
-    // The first place near the spawn (not on it) with ground under it and air in it.
-    let around = (2..=6).flat_map(|r| [(r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)]);
-    let at = around.flat_map(|(dx, dz)| (-3..=3).map(move |dy| (sx + dx, spawn.1.floor() as i32 + dy, sz + dz))).find(|p| stands(*p))?;
+    let at = place_bonus_chest(shared, (spawn.0.floor() as i32, spawn.2.floor() as i32))?;
+    tracing::info!("A bonus chest stands at {} {} {}", at.0, at.1, at.2);
+    Some(at)
+}
+
+/// The game's `BonusChestFeature`: on the ground of the first of the chunk's columns, looked at
+/// in no order, that has room; filled from the game's table for it, with a torch on each side
+/// where one can stand.
+pub fn place_bonus_chest(shared: &Shared, (x, z): (i32, i32)) -> Option<(i32, i32, i32)> {
+    let blocks = shared.world.blocks();
+    let look = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2);
+    let mix = |from: i32| {
+        let mut of: Vec<i32> = (from..from + 16).collect();
+        for i in (1..of.len()).rev() {
+            of.swap(i, crate::enchant::chance(i as u32 + 1) as usize);
+        }
+        of
+    };
+    let (xs, zs) = (mix(x & !15), mix(z & !15));
+    let at = xs.iter().flat_map(|x| zs.iter().map(move |z| (*x, *z))).find_map(|(x, z)| {
+        let at = (x, crate::script::execute::surface(shared, x, z, "motion_blocking_no_leaves").ok()?, z);
+        look(at).is_some_and(|s| crate::physics::boxes_of(s).is_empty()).then_some(at)
+    })?;
     shared.edit_block(at, blocks.state_of("chest")?).ok()?;
     shared.world.entities().create_chest(at);
     shared.world.entities().set_chest(at, crate::script::loot::chest(shared, "chests/spawn_bonus_chest", shared.world.seed(), at, crate::blockentity::CHEST_SLOTS));
     if let Some(torch) = blocks.state_of("torch") {
         for side in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let beside = (at.0 + side.0, at.1, at.2 + side.1);
-            if stands(beside) {
+            if crate::support::may_stand(shared, beside, torch) {
                 let _ = shared.edit_block(beside, torch);
             }
         }
     }
-    tracing::info!("A bonus chest stands at {} {} {}", at.0, at.1, at.2);
     Some(at)
 }
 
@@ -919,6 +933,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     // (Where a plugin lets the block be used but not the item, a bed is still slept in; what else is done here takes something in hand.)
     let served = opened || block_first && reaches && (!empty_handed || clicked.ends_with("_bed")) && crate::farming::use_block(shared, slot, click);
+    // (A vault takes its key in adventure mode too.)
+    let served = served || !empty_handed && use_key(shared, slot, click);
     // Players in adventure mode use blocks, but what they hold on them only if it says it may be.
     if !served && (empty_handed || slot.game_mode() == 2 && !crate::uses::allows(shared, &slot.held_stack(), "can_place_on", click.pos)) {
         resync(shared, slot, click.pos);
@@ -929,7 +945,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click) || use_water_bottle(shared, slot, click));
+    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_water_bottle(shared, slot, click));
     let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
     if used || opened {
@@ -1068,17 +1084,9 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     true
 }
 
-/// A trial key used on a vault.
+/// Something used on a vault: its key, or what does not fit it.
 fn use_key(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
-    let Some(key) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "trial_key" | "ominous_trial_key")) else { return false };
-    if !slot.reaches(click.pos) || !shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "vault") {
-        return false;
-    }
-    if shared.vaults.open(shared, click.pos, slot.uuid(), key) && slot.spends() {
-        let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
-    }
-    true
+    slot.reaches(click.pos) && shared.vaults.use_on(shared, slot, click.pos)
 }
 
 /// An end crystal put on obsidian or bedrock.
@@ -1733,7 +1741,7 @@ mod tests {
         let name = |p: (i32, i32, i32)| blocks.name_of(shared.world.block_at(p.0, p.1, p.2).unwrap());
         assert_eq!(name(at), "chest");
         let spawn = shared.world.spawn();
-        assert!((f64::from(at.0) - spawn.0).abs() <= 7.0 && (f64::from(at.2) - spawn.2).abs() <= 7.0);
+        assert!((at.0 >> 4, at.2 >> 4) == ((spawn.0.floor() as i32) >> 4, (spawn.2.floor() as i32) >> 4));
         assert_eq!([(1, 0), (-1, 0), (0, 1), (0, -1)].iter().filter(|d| name((at.0 + d.0, at.1, at.2 + d.1)) == "torch").count(), 4);
         let inside = shared.world.entities().chest(at).expect("it holds something");
         assert!(inside.iter().any(|s| s.first().is_some_and(|c| *c != 0)), "tools and food");

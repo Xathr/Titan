@@ -250,6 +250,7 @@ pub const SKULL_TYPE: i32 = 16;
 pub const CAMPFIRE_TYPE: i32 = 32;
 pub const POT_TYPE: i32 = 41;
 pub const STATUE_TYPE: i32 = 47;
+pub const VAULT_TYPE: i32 = 44;
 pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
 pub const STRUCTURE_TYPE: i32 = 21;
@@ -1142,11 +1143,12 @@ impl BlockEntities {
                     let (brew, fuel) = (n("BrewTime").unwrap_or(0).clamp(0, 400), n("Fuel").unwrap_or(0).clamp(0, 127));
                     self.marks().insert(pos, crate::brewing::Stand { brew: brew as i16, fuel: fuel as i16 }.to_mark());
                 }
-                "banner" | "skull" | "decorated_pot" | "copper_golem_statue" => {
+                "banner" | "skull" | "decorated_pot" | "copper_golem_statue" | "vault" => {
                     let (kind, keeps): (i32, &[&str]) = match id {
                         "banner" => (BANNER_TYPE, &["patterns", "CustomName", "components"]),
                         "skull" => (SKULL_TYPE, &["profile", "note_block_sound", "custom_name", "components"]),
                         "copper_golem_statue" => (STATUE_TYPE, &["components"]),
+                        "vault" => (VAULT_TYPE, &["config", "shared_data", "server_data", "components"]),
                         _ => (POT_TYPE, &["sherds", "components"]),
                     };
                     if kind == POT_TYPE {
@@ -1196,7 +1198,11 @@ impl BlockEntities {
         let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
-        out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(s.data.clone())))));
+        out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| {
+            // (Who had its reward, and what is in it, is the vault's own business.)
+            let told = s.data.iter().filter(|(k, _)| s.kind != VAULT_TYPE || k == "shared_data").cloned().collect();
+            (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(told)))
+        }));
         out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
         out.extend(self.chests().range(low..=high).filter(|(pos, s)| s.len() == 3 && inside(pos)).map(|(pos, s)| {
             let items = Tag::List(s.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());

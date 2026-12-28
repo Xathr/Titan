@@ -529,11 +529,27 @@ pub fn rotate(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok((1, format!("Rotated {}", b.name)))
 }
 
-/// `/random <value|roll> <range>`; its sequences (`reset`) are not kept.
+/// `/random <value|roll> <range> [sequence]`, `/random reset <*|sequence> [seed] [with the world's seed] [with its name]`.
 pub fn random(src: &Source, r: &mut Reader<'_>) -> Deed {
     let how = word(r, "value, roll or reset")?;
     if how == "reset" {
-        return Ok((1, "Titan keeps no random sequences: each roll is new".to_owned()));
+        let name = word(r, "* or a sequence")?;
+        let start = if done(r) {
+            None
+        } else {
+            let seed = word(r, "The seed")?;
+            let seed = seed.parse::<i32>().map_err(|_| format!("! {seed} is not a whole number"))?;
+            let mut flag = || if done(r) { Ok(true) } else { match word(r, "true or false")? { "true" => Ok(true), "false" => Ok(false), other => Err(format!("! {other}? Use true or false")) } };
+            Some((seed, flag()?, flag()?))
+        };
+        end(r)?;
+        if name == "*" {
+            let n = src.shared.script.sequences(|s| s.clear(start));
+            return Ok((n as i32, format!("Reset {n} random sequence(s)")));
+        }
+        let name = full(name);
+        src.shared.script.sequences(|s| s.reset(&name, src.shared.world.seed() as i64, start));
+        return Ok((1, format!("Reset random sequence {name}")));
     }
     if !matches!(how, "value" | "roll") {
         return Err(format!("! {how}? Use value, roll or reset"));
@@ -547,7 +563,13 @@ pub fn random(src: &Source, r: &mut Reader<'_>) -> Deed {
     if wide >= i64::from(i32::MAX) {
         return Err("! The range of the random value must be at most 2147483646".to_owned());
     }
-    let n = (lo + i64::from(crate::enchant::chance(wide as u32 + 1))) as i32;
+    let n = if done(r) {
+        (lo + i64::from(crate::enchant::chance(wide as u32 + 1))) as i32
+    } else {
+        let name = full(word(r, "The sequence")?);
+        end(r)?;
+        src.shared.script.sequences(|s| s.between(&name, src.shared.world.seed() as i64, lo as i32, hi as i32))
+    };
     if how == "roll" {
         let line = format!("{} rolled {n} (from {lo} to {hi})", src.name);
         src.shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChat::new(line)));

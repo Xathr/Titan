@@ -796,6 +796,11 @@ pub fn gift(shared: &Shared, name: &str, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case::at(shared, pos)).unwrap_or_default()
 }
 
+/// What a table gives a player who opened something with what they hold, with their luck.
+pub fn for_player(shared: &Shared, name: &str, pos: (f64, f64, f64), who: uuid::Uuid, tool: Vec<u8>) -> Vec<Vec<u8>> {
+    named(name, &Case { me: super::select::player_of(shared, who), tool: Some(tool), luck: shared.players.attribute(who, "luck"), ..Case::at(shared, pos) }).unwrap_or_default()
+}
+
 /// The same with dice that always fall the same way for a seed.
 pub fn gift_of(shared: &Shared, name: &str, seed: u64, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case { seed: Some(std::cell::Cell::new(seed)), ..Case::at(shared, pos) }).unwrap_or_default()

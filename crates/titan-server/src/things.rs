@@ -714,7 +714,7 @@ impl Keep {
             }
             let old = std::fs::read_to_string(dir.join("vehicles.txt")).ok();
             shared.vehicles.read_old(shared, old.as_deref().unwrap_or_default());
-            for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
                 if !entry.file_name().to_string_lossy().ends_with(".mca") {
                     continue;
                 }

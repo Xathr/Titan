@@ -461,7 +461,7 @@ impl Node {
                 let volume = Volume::new([2, 2, 2], [x - ix, y - iy, z - iz], [*cell_xz, *cell_y, *cell_xz]);
                 let corners = input.sample_volume(&volume);
                 let at = |a, b, c| corners[volume.index(a, b, c)];
-                lerp3(
+                blend_corners(
                     ix as f32 / *cell_xz as f32,
                     iy as f32 / *cell_y as f32,
                     iz as f32 / *cell_xz as f32,
@@ -496,9 +496,16 @@ impl Node {
     }
 }
 
-fn lerp3(a1: f32, a2: f32, a3: f32, c: [f32; 8]) -> f32 {
-    let lerp2 = |a1, a2, x00, x10, x01, x11| lerp(a2, lerp(a1, x00, x10), lerp(a1, x01, x11));
-    lerp(a3, lerp2(a1, a2, c[0], c[1], c[2], c[3]), lerp2(a1, a2, c[4], c[5], c[6], c[7]))
+/// Between two corners of a cell, as the game's upscaler weighs them.
+fn blend(alpha: f32, a: f32, b: f32) -> f32 {
+    (1.0 - alpha) * a + alpha * b
+}
+
+/// A spot in a cell from its eight corners (x changing fastest, then y): along x, then z, then y.
+fn blend_corners(ax: f32, ay: f32, az: f32, c: [f32; 8]) -> f32 {
+    let low = blend(az, blend(ax, c[0], c[1]), blend(ax, c[4], c[5]));
+    let high = blend(az, blend(ax, c[2], c[3]), blend(ax, c[6], c[7]));
+    blend(ay, low, high)
 }
 
 /// Results already worked out for one volume, so shared parts of the tree are
@@ -794,7 +801,7 @@ fn interpolate_blocks(input: &Arc<Node>, cell_xz: i32, cell_y: i32, vol: &Volume
     let corner_size: Vec<i32> = (0..3).map(|a| if vol.max_block(a).rem_euclid(cells[a]) == 0 { count[a] } else { count[a] + 1 }).collect();
     let corners = Volume::new([corner_size[0], corner_size[1], corner_size[2]], [min_cell[0] * cell_xz, min_cell[1] * cell_y, min_cell[2] * cell_xz], [cell_xz, cell_y, cell_xz]);
     let buffer = input.volume(&corners, memo);
-    let (inv_xz, inv_y) = (1.0_f32 / cell_xz as f32, 1.0_f32 / cell_y as f32);
+    let inv_y = 1.0_f32 / cell_y as f32;
     let mut out = vec![0.0; vol.len()];
     for cz in 0..count[2] {
         let nz = (cz + 1).min(corners.size[2] - 1);
@@ -808,22 +815,22 @@ fn interpolate_blocks(input: &Arc<Node>, cell_xz: i32, cell_y: i32, vol: &Volume
                 let (ox, oy, oz) = (corners.block(0, cx) - vol.min[0], corners.block(1, cy) - vol.min[1], corners.block(2, cz) - vol.min[2]);
                 let (x0, y0, z0) = ((-ox).max(0), (-oy).max(0), (-oz).max(0));
                 let (x1, y1, z1) = (cell_xz.min(vol.size[0] - ox) - 1, cell_y.min(vol.size[1] - oy) - 1, cell_xz.min(vol.size[2] - oz) - 1);
-                for z in z0..=z1 {
-                    let alpha_z = z as f32 * inv_xz;
-                    let v00 = lerp(alpha_z, v000, v001);
-                    let v01 = lerp(alpha_z, v010, v011);
-                    let v10 = lerp(alpha_z, v100, v101);
-                    let v11 = lerp(alpha_z, v110, v111);
-                    for x in x0..=x1 {
-                        let alpha_x = x as f32 * inv_xz;
-                        let v_0 = lerp(alpha_x, v00, v10);
-                        let v_1 = lerp(alpha_x, v01, v11);
+                // Along x, then z, then y, as the game does: another order rounds differently,
+                // and moves a block here and there.
+                for x in x0..=x1 {
+                    let alpha_x = x as f32 / cell_xz as f32;
+                    let v00 = blend(alpha_x, v000, v100);
+                    let v01 = blend(alpha_x, v010, v110);
+                    let v10 = blend(alpha_x, v001, v101);
+                    let v11 = blend(alpha_x, v011, v111);
+                    for z in z0..=z1 {
+                        let alpha_z = z as f32 / cell_xz as f32;
+                        let v_0 = blend(alpha_z, v00, v10);
+                        let v_1 = blend(alpha_z, v01, v11);
                         let value_step = (v_1 - v_0) * inv_y;
-                        let mut value = v_0 + value_step * y0 as f32;
                         let start = vol.index(ox + x, oy + y0, oz + z);
-                        for slot in &mut out[start..start + (y1 - y0 + 1).max(0) as usize] {
-                            *slot = value;
-                            value += value_step;
+                        for (slot, y) in out[start..start + (y1 - y0 + 1).max(0) as usize].iter_mut().zip(y0..) {
+                            *slot = v_0 + value_step * y as f32;
                         }
                     }
                 }

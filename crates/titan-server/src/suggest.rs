@@ -21,6 +21,8 @@ enum What {
     Functions,
     Tests,
     Dialogs,
+    /// `/random`'s sequences.
+    Sequences,
     /// A plugin that has added commands.
     Plugins,
     /// Somebody by name, or one of the selectors.
@@ -69,6 +71,9 @@ fn expects(shared: &Shared, words: &[&str]) -> What {
         ("playsound", 3) => What::Who,
         ("tag", 2) => What::Words(&["add", "remove", "list"]),
         ("function", 1) => What::Functions,
+        ("random", 1) => What::Words(&["value", "roll", "reset"]),
+        ("random", 2) if said(1) == "reset" => What::Sequences,
+        ("random", 3) if said(1) != "reset" => What::Sequences,
         ("schedule", 1) => What::Words(&["function", "clear"]),
         ("schedule", 2) => What::Functions,
         ("locate", 1) => What::Words(&["structure", "biome", "poi"]),
@@ -111,6 +116,7 @@ fn names(shared: &Arc<Shared>, what: &What) -> Vec<String> {
         What::Sounds => crate::sounds::names().map(str::to_owned).collect(),
         What::Dimensions => ["overworld", "the_nether", "the_end"].into_iter().map(str::to_owned).chain(crate::land::worlds().map(|w| w.1.to_owned())).collect(),
         What::Functions => shared.script.packs().functions.keys().cloned().collect(),
+        What::Sequences => shared.script.sequences(|s| s.names()),
         What::Tests => crate::extras::of("test_instance").map(|t| t.0.to_owned()).chain(["always_pass".to_owned()]).collect(),
         What::Who => ["@a", "@p", "@r", "@s", "@e", "@n"].into_iter().map(str::to_owned).chain(shared.players.names()).collect(),
         What::Words(all) => own(all),

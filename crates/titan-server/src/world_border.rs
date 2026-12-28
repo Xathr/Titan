@@ -1,7 +1,7 @@
 //! The world border (`WorldBorder`): a square round a centre that players
 //! cannot pass and are hurt beyond. `/worldborder` moves and resizes it, at
 //! once or over a while. It is kept in the world folder as the game keeps it
-//! (`data/minecraft/world_border.dat`), a change under way included; a border kept in
+//! (`data/minecraft/world_border.dat` in the overworld's folder), a change under way included; a border kept in
 //! Titan's older `worldborder.txt` is read once and written the new way.
 
 use std::path::PathBuf;
@@ -70,7 +70,7 @@ impl Border {
     /// The border kept in a world folder, or the usual (no border) if there is none.
     pub fn load(dir: Option<PathBuf>) -> Self {
         let old = dir.as_ref().map(|d| d.join("worldborder.txt"));
-        let file = dir.map(|d| d.join(FILE));
+        let file = dir.map(|d| crate::layout::land(&d).join(FILE));
         let mut shape = Shape::default();
         if let Some(data) = file.as_ref().and_then(|f| crate::nbt::read_data(f)) {
             // As the game keeps it: where it is now, and what it is on its way to and how long that takes.
@@ -207,11 +207,11 @@ mod tests {
         std::fs::write(dir.join("worldborder.txt"), "10 -20 300 0.5 3 7 9\n").unwrap();
         let b = Border::load(Some(dir.clone()));
         assert_eq!((b.shape().center, b.shape().size(0), b.shape().damage, b.shape().warning_blocks), ((10.0, -20.0), 300.0, 0.5, 7));
-        assert!(dir.join(FILE).exists() && !dir.join("worldborder.txt").exists());
+        assert!(crate::layout::land(&dir).join(FILE).exists() && !dir.join("worldborder.txt").exists());
         // Shrinking over two hundred ticks, saved half way: after a restart it goes on from there.
         b.resize(100.0, 200, 1000);
         b.save_now(1100);
-        let data = crate::nbt::read_data(&dir.join(FILE)).unwrap();
+        let data = crate::nbt::read_data(&crate::layout::land(&dir).join(FILE)).unwrap();
         let number = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number).unwrap();
         assert_eq!((number("size"), number("lerp_time"), number("lerp_target"), number("center_z"), number("safe_zone")), (200.0, 100.0, 100.0, -20.0, 3.0));
         let again = Border::load(Some(dir.clone()));
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!((again.shape().center, again.shape().safe, again.shape().warning_time), ((10.0, -20.0), 3.0, 9));
         // (With `TITAN_KEEP_SAVED` set to a folder, the file is copied there for the game's own code to read back.)
         if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
-            let _ = std::fs::copy(dir.join(FILE), std::path::Path::new(&to).join("world_border.dat"));
+            let _ = std::fs::copy(crate::layout::land(&dir).join(FILE), std::path::Path::new(&to).join("world_border.dat"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

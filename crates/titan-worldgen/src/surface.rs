@@ -691,12 +691,12 @@ impl SurfaceBuilder {
                 let is_carved = carved.is_some_and(|c| c[(y - low_y()) as usize]);
                 let melt_air = block == AIR && y < top && random.next_double() > 0.01;
                 let grow = melt_air || (block == WATER && y > bottom && y < self.sea_level && random.next_double() > 0.15);
-                if grow && !is_carved {
-                    if snow_depth <= max_snow_depth && y > min_snow_height {
-                        blocks[index] = self.snow_block;
-                        snow_depth += 1;
-                    } else {
-                        blocks[index] = self.packed_ice;
+                if grow {
+                    // Snow a cave keeps out still counts towards how deep the snow is.
+                    let snow = snow_depth <= max_snow_depth && y > min_snow_height;
+                    snow_depth += i32::from(snow);
+                    if !is_carved {
+                        blocks[index] = if snow { self.snow_block } else { self.packed_ice };
                     }
                 }
             }

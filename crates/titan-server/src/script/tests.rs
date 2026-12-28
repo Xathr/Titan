@@ -723,6 +723,12 @@ fn features_structures_and_templates_are_placed_by_name() {
     // Which house is by chance, and not each has that connector.
     assert!((0..40).any(|_| say(&shared, "place jigsaw village/plains/houses minecraft:bottom 1 -8 201 -8").is_ok()));
     assert!(say(&shared, "place jigsaw nothing minecraft:bottom 1 -8 201 -8").is_err());
+    // The two the server places itself.
+    assert_eq!(say(&shared, "place feature end_podium_active 18 202 -14"), Ok(1));
+    assert_eq!(say(&shared, "execute if block 18 205 -14 bedrock if block 19 202 -14 end_portal if block 18 204 -15 wall_torch"), Ok(1));
+    assert_eq!(say(&shared, "place feature end_podium_inactive 18 202 -14"), Ok(1));
+    assert_eq!(say(&shared, "execute if block 19 202 -14 air"), Ok(1));
+    assert_eq!(say(&shared, "place feature bonus_chest 0 201 0"), Ok(1));
     assert!(say(&shared, "place feature nothing 0 201 0").unwrap_err().contains("There is no feature"));
     assert!(say(&shared, "place structure igloo 4000 80 0").unwrap_err().contains("not loaded"));
 }

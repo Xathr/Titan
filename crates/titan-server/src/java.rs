@@ -1465,8 +1465,8 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
         "default_gamemode" => s.config.default_gamemode.clone(),
         // Where each dimension's files are kept.
         "world_dir" => s.config.world_dir.display().to_string(),
-        "world_dir_1" => crate::state::dimension_dir(&s.config.world_dir, "DIM-1").display().to_string(),
-        "world_dir_2" => crate::state::dimension_dir(&s.config.world_dir, "DIM1").display().to_string(),
+        "world_dir_1" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::NETHER).display().to_string(),
+        "world_dir_2" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::END).display().to_string(),
         "spawn_protection" => s.config.spawn_protection.to_string(),
         _ => String::new(),
     });

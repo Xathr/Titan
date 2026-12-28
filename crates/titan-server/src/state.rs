@@ -109,7 +109,7 @@ pub struct Shared {
     pub eyes: crate::portal::Eyes,
     pub props: crate::props::Props,
     pub rockets: crate::rockets::Rockets,
-    pub vaults: crate::archaeology::Vaults,
+    pub vaults: crate::vaults::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
     /// Who shows on whose locator bar, in every dimension.
@@ -231,7 +231,7 @@ impl Shared {
         let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
-            players.set_data_dir(config.world_dir.join("playerdata"));
+            players.set_data_dir(config.world_dir.join("players/data"));
             mobs.load(&config.world_dir);
         }
         Ok(Self {
@@ -280,7 +280,7 @@ impl Shared {
             creeping: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
-                let vaults = crate::archaeology::Vaults::default();
+                let vaults = crate::vaults::Vaults::default();
                 if !config.world_dir.as_os_str().is_empty() {
                     vaults.set_folder(&config.world_dir);
                 }
@@ -348,8 +348,8 @@ impl Shared {
 
     /// The overworld, with the nether and the end made beside it: what the server runs.
     pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
-        let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, "DIM-1", "nether_wastes")?);
-        let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, "DIM1", "the_end")?);
+        let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, crate::layout::NETHER, "nether_wastes")?);
+        let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, crate::layout::END, "the_end")?);
         let mut kept = vec![nether, end];
         for (dim, name) in crate::land::worlds() {
             kept.push(Arc::new(self.sibling(dim, crate::land::kind_of(dim), &pack_folder(name), "plains")?));
@@ -420,7 +420,7 @@ impl Shared {
             creeping: Default::default(),
             raids: Default::default(),
             vaults: {
-                let vaults = crate::archaeology::Vaults::default();
+                let vaults = crate::vaults::Vaults::default();
                 if saved {
                     vaults.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
@@ -984,12 +984,17 @@ impl Shared {
         if self.config.world_dir.as_os_str().is_empty() {
             return None;
         }
-        Some(match self.dim {
-            0 => self.config.world_dir.clone(),
-            1 => dimension_dir(&self.config.world_dir, "DIM-1"),
-            2 => dimension_dir(&self.config.world_dir, "DIM1"),
-            n => self.config.world_dir.join(pack_folder(crate::land::name_of(n))),
-        })
+        Some(folder_of(&self.config.world_dir, self.dim))
+    }
+}
+
+/// The folder of a dimension's own files: the world folder for the overworld.
+pub fn folder_of(world: &std::path::Path, dim: u8) -> std::path::PathBuf {
+    match dim {
+        0 => world.to_owned(),
+        1 => dimension_dir(world, crate::layout::NETHER),
+        2 => dimension_dir(world, crate::layout::END),
+        n => world.join(pack_folder(crate::land::name_of(n))),
     }
 }
 
@@ -1001,16 +1006,18 @@ fn pack_folder(name: &str) -> String {
     format!("dimensions/{}/{}", safe(space), safe(path))
 }
 
-/// Where a dimension's folder is: inside the world folder (`DIM-1` for the nether, `DIM1`
-/// for the end), as the game keeps them; or, for a world that came from Paper, which keeps
-/// them in folders beside it (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
+/// Where a dimension's folder is: inside the world folder, as the game keeps them; or, for a
+/// world that came from an older Paper, which kept them in folders beside it
+/// (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
 pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBuf {
     let ours = world.join(folder);
-    if !folder.starts_with("DIM") {
-        return ours;
-    }
+    let (beside, inside) = match folder {
+        crate::layout::NETHER => ("nether", "DIM-1"),
+        crate::layout::END => ("the_end", "DIM1"),
+        _ => return ours,
+    };
     let name = world.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
-    let paper = world.with_file_name(format!("{name}_{}", if folder == "DIM-1" { "nether" } else { "the_end" })).join(folder);
+    let paper = world.with_file_name(format!("{name}_{beside}")).join(inside);
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }
 }
 
@@ -1030,20 +1037,21 @@ fn light_update_chunks(pos: (i32, i32, i32)) -> impl Iterator<Item = (i32, i32)>
 #[cfg(test)]
 mod dimension_tests {
     use super::*;
+    use crate::layout::{END, NETHER};
 
     #[test]
     fn a_papers_nether_and_end_are_found_beside_the_world() {
         let base = std::env::temp_dir().join(format!("titan-dims-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let world = base.join("world");
-        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"), "a new world keeps them inside, as the game does");
+        assert_eq!(dimension_dir(&world, NETHER), world.join(NETHER), "a new world keeps them inside, as the game does");
         std::fs::create_dir_all(base.join("world_nether").join("DIM-1").join("region")).unwrap();
         std::fs::create_dir_all(base.join("world_the_end").join("DIM1").join("region")).unwrap();
-        assert_eq!(dimension_dir(&world, "DIM-1"), base.join("world_nether").join("DIM-1"));
-        assert_eq!(dimension_dir(&world, "DIM1"), base.join("world_the_end").join("DIM1"));
+        assert_eq!(dimension_dir(&world, NETHER), base.join("world_nether").join("DIM-1"));
+        assert_eq!(dimension_dir(&world, END), base.join("world_the_end").join("DIM1"));
         // Once the game's own layout has regions, that is the one used.
-        std::fs::create_dir_all(world.join("DIM-1").join("region")).unwrap();
-        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"));
+        std::fs::create_dir_all(world.join(NETHER).join("region")).unwrap();
+        assert_eq!(dimension_dir(&world, NETHER), world.join(NETHER));
         let _ = std::fs::remove_dir_all(&base);
     }
 

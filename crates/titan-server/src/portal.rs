@@ -465,10 +465,15 @@ fn exit_podium(end: &Shared) {
         return;
     }
     let Some(top) = (1..128).rev().find(|&y| !matches!(name((0, y, 0)), "air" | "")) else { return };
-    let origin = (0, top, 0);
+    podium(end, (0, top, 0), end.fight.beaten());
+}
+
+/// The game's `EndPodiumFeature`: the exit portal round its pillar of bedrock, open or closed.
+pub fn podium(end: &Shared, origin: Pos, open: bool) {
+    let blocks = end.world.blocks();
     let id = |spec: &str| blocks.parse_state(spec).unwrap_or(0);
     let (bedrock, stone) = (id("bedrock"), id("end_stone"));
-    let portal = if end.fight.beaten() { id("end_portal") } else { 0 };
+    let portal = if open { id("end_portal") } else { 0 };
     let mut edits = Vec::new();
     for z in -4..=4 {
         for y in origin.1 - 1..=origin.1 + 32 {
@@ -487,15 +492,15 @@ fn exit_podium(end: &Shared) {
                 } else {
                     portal
                 };
-                edits.push(((x, y, z), block));
+                edits.push(((origin.0 + x, y, origin.2 + z), block));
             }
         }
     }
     for y in 0..4 {
-        edits.push(((0, origin.1 + y, 0), bedrock));
+        edits.push(((origin.0, origin.1 + y, origin.2), bedrock));
     }
     for (facing, (dx, dz)) in [("north", (0, -1)), ("east", (1, 0)), ("south", (0, 1)), ("west", (-1, 0))] {
-        edits.push(((dx, origin.1 + 2, dz), id(&format!("wall_torch[facing={facing}]"))));
+        edits.push(((origin.0 + dx, origin.1 + 2, origin.2 + dz), id(&format!("wall_torch[facing={facing}]"))));
     }
     end.edit_many(&edits);
 }

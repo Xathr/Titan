@@ -1516,6 +1516,11 @@ impl Players {
         self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
     }
 
+    /// The same, with who each is.
+    pub fn lively_ids(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
     /// Where a player is, with their name as spelt.
     pub fn position_of(&self, name: &str) -> Option<(String, (f64, f64, f64))> {
         let members = self.members();

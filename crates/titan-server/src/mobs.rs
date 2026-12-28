@@ -2257,6 +2257,9 @@ impl Mind {
     }
 }
 
+/// Where the game keeps when a wandering trader may come, in the world folder.
+const TRADER_FILE: &str = "data/minecraft/wandering_trader.dat";
+
 /// A structure creature put away while nobody is near.
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
@@ -2503,9 +2506,18 @@ impl Kept {
         });
         let pack = if kind == Kind::Allay { tag.get("Inventory").and_then(Tag::as_list).and_then(|l| l.first()).and_then(crate::playerdata::item_from_tag).map(|s| vec![s]) } else { pack };
         let collar = tag.get("CollarColor").and_then(Tag::as_int).filter(|c| (0..16).contains(c)).map_or(RED, |c| c as u8);
+        // A villager's own bed and workplace, where they are in this world.
+        let place = |name: &str| {
+            let at = tag.get("Brain")?.get("memories")?.get(name)?.get("value")?;
+            match at.get("pos") {
+                Some(Tag::IntArray(p)) if p.len() == 3 && kind == Kind::Villager && at.get("dimension").and_then(Tag::as_str) == Some("minecraft:overworld") => Some((p[0], p[1], p[2])),
+                _ => None,
+            }
+        };
+        let (bed, work) = (place("minecraft:home"), place("minecraft:job_site").or(weathers));
         let marks = Marks::from_game(tag, kind);
         let marks = Marks { set: marks.set & !STAYS, ..marks.beside(kind) };
-        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks, mind: Mind::from_game(tag) })
+        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed, work, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks, mind: Mind::from_game(tag) })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -2991,9 +3003,16 @@ impl Mobs {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Writes the creatures of structures and the spawners to `creatures.txt` in `dir`.
+    /// Writes the creatures of structures and the spawners to `creatures.txt` in `dir`, and
+    /// when the wandering trader may come next, as the game keeps it, with the overworld's.
     pub fn save(&self, dir: &std::path::Path) -> std::io::Result<()> {
-        let text = self.state().to_text();
+        let (text, visits) = {
+            let state = self.state();
+            (state.to_text(), state.visits)
+        };
+        if crate::layout::land(dir) != dir {
+            crate::nbt::save_data(&dir.join(TRADER_FILE), crate::nbt::compound([("spawn_delay", crate::nbt::Tag::Int(visits.0 as i32)), ("spawn_chance", crate::nbt::Tag::Int(visits.1 as i32))]))?;
+        }
         let path = dir.join("creatures.txt");
         let temporary = dir.join("creatures.txt.tmp");
         std::fs::write(&temporary, text)?;
@@ -3003,12 +3022,16 @@ impl Mobs {
     /// Reads them back, when the server starts. A world from the game or Paper, which has no
     /// `creatures.txt`, has its creatures read from the game's own `entities` files instead.
     pub fn load(&self, dir: &std::path::Path) {
+        if let Some(kept) = crate::nbt::read_data(&dir.join(TRADER_FILE)) {
+            let n = |k: &str, usual: u32| kept.get(k).and_then(crate::nbt::Tag::as_int).and_then(|n| u32::try_from(n).ok()).unwrap_or(usual);
+            self.state().visits = (n("spawn_delay", 24_000), n("spawn_chance", 25));
+        }
         if let Ok(text) = std::fs::read_to_string(dir.join("creatures.txt")) {
             self.state().read_text(&text);
             return;
         }
         let mut state = self.state();
-        for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(crate::layout::land(dir).join("entities")).into_iter().flatten().flatten() {
             if !entry.file_name().to_string_lossy().ends_with(".mca") {
                 continue;
             }
@@ -3045,7 +3068,7 @@ impl Mobs {
             regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(tag);
         }
         let mut written = self.game_files.lock().unwrap_or_else(|e| e.into_inner());
-        let folder = dir.join("entities");
+        let folder = crate::layout::land(dir).join("entities");
         // Regions whose creatures have all gone since they were written: written empty.
         let gone: Vec<(i32, i32)> = written.keys().filter(|r| !regions.contains_key(r)).copied().collect();
         for region in gone {
@@ -12661,9 +12684,9 @@ pub(crate) mod tests {
             state.away.entry((2, 3)).or_default().extend([horse, sheep]);
         }
         mobs.save_for_the_game(&dir, Vec::new()).unwrap();
-        assert!(dir.join("entities").join("r.0.0.mca").exists() && dir.join("entities").join("r.-2.0.mca").exists());
+        assert!(crate::layout::land(&dir).join("entities").join("r.0.0.mca").exists() && crate::layout::land(&dir).join("entities").join("r.-2.0.mca").exists());
         if let Ok(keep) = std::env::var("KEEP_ENTITIES") {
-            std::fs::copy(dir.join("entities").join("r.0.0.mca"), keep).unwrap();
+            std::fs::copy(crate::layout::land(&dir).join("entities").join("r.0.0.mca"), keep).unwrap();
         }
         // A world from the game or Paper: no creatures.txt, only the game's files.
         let back = Mobs::default();
@@ -12678,10 +12701,10 @@ pub(crate) mod tests {
         assert_eq!((wolf.owner, wolf.tamed, wolf.baby), (Some(owner), true, 1200));
         drop(state);
         // Writing again with nothing changed leaves the files alone.
-        let before = std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap();
+        let before = std::fs::metadata(crate::layout::land(&dir).join("entities").join("r.0.0.mca")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         mobs.save_for_the_game(&dir, Vec::new()).unwrap();
-        assert_eq!(std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::metadata(crate::layout::land(&dir).join("entities").join("r.0.0.mca")).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -12800,7 +12823,7 @@ pub(crate) mod tests {
         let strider = Kept { pack: None, lead: None, kind: Kind::Strider, pos: (20.5, 40.0, 20.5), health: 15.0, look: 2, trader: None, saddled: true, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() };
         nether.mobs.state().away.entry((1, 1)).or_default().push(strider);
         let folder = nether.folder().unwrap();
-        assert_eq!(folder, dir.join("DIM-1"));
+        assert_eq!(folder, dir.join(crate::layout::NETHER));
         nether.mobs.save(&folder).unwrap();
         drop((nether, overworld));
         let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();

@@ -284,7 +284,7 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
                 let _ = if table.is_empty() { writeln!(out, "B {x} {y} {z} {state} n") } else { writeln!(out, "B {x} {y} {z} {state} n {table}") };
                 // What else is kept in a block.
                 let filled = d.get("Items").and_then(Tag::as_list).is_some_and(|l| !l.is_empty());
-                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner") {
+                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner" | "vault") {
                     let _ = writeln!(out, "D {x} {y} {z} {}", line_of(d));
                 }
             }

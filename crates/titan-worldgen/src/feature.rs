@@ -1028,8 +1028,30 @@ impl Ctx {
     fn face_full(&self, id: u16, face: usize) -> bool {
         match self.name(id) {
             "sculk_sensor" | "sculk_shrieker" => face == 0,
-            _ => self.full_collision(id),
+            // Not a whole cube to the game's collision, but whole to lean on.
+            "soul_sand" | "mud" | "shulker_box" => true,
+            "composter" => face != 1,
+            name if name.ends_with("_stairs") || name.ends_with("_slab") => self.part_face_full(id, face),
+            name => template::full_block(name) && self.full_collision(id),
         }
+    }
+
+    /// The same for stairs and slabs: the bottom or top they lie on, and the back of a stair.
+    fn part_face_full(&self, id: u16, face: usize) -> bool {
+        let full = self.names.get(usize::from(id)).map_or("", String::as_str);
+        let has = |prop: &str| full.contains(prop);
+        if face < 2 {
+            let (half, kind) = [("half=bottom", "type=bottom"), ("half=top", "type=top")][face];
+            return has("type=double") || has(half) || has(kind);
+        }
+        // Round the compass, so that the next one is to the right.
+        const ROUND: [&str; 4] = ["facing=north", "facing=east", "facing=south", "facing=west"];
+        let Some(back) = ROUND.iter().position(|f| has(f)) else { return has("type=double") };
+        let side = [0, 2, 3, 1][face - 2];
+        if has("shape=outer") {
+            return false;
+        }
+        side == back || has("shape=inner_left") && side == (back + 3) % 4 || has("shape=inner_right") && side == (back + 1) % 4
     }
 
     /// A block with a full top face (kelp, seagrass and the like stand on it).

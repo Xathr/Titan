@@ -393,7 +393,7 @@ where
     }
     shared.fight.join_packets(&mut out)?;
     encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
-    for bar in shared.bossbars.join_packets(name) {
+    for bar in shared.bossbars.join_packets(name, slot.uuid()) {
         encode_typed(&mut out, &bar)?;
     }
     shared.scoreboard.join_packets(&mut out);

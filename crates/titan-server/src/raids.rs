@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use titan_protocol::packets::play::{BossChange, BossEvent};
 use uuid::Uuid;
 
+use crate::nbt::{Tag, compound};
 use crate::players::frame;
 use crate::state::Shared;
 
@@ -21,6 +22,9 @@ const WAVES: [(&str, [u32; 8]); 5] = [
     ("witch", [0, 0, 0, 0, 3, 0, 0, 1]),
     ("ravager", [0, 0, 0, 1, 0, 1, 0, 2]),
 ];
+
+/// Where the game keeps the overworld's raids, in its folder.
+const FILE: &str = "data/minecraft/raids.dat";
 
 /// Ticks between waves (the bar fills meanwhile), how far out a wave comes
 /// from, how far round the village counts, how long a raid may last at most,
@@ -76,14 +80,33 @@ impl Raids {
         self.raid().as_ref().filter(|r| r.over.is_none()).map(|r| r.raiders.clone()).unwrap_or_default()
     }
 
-    /// The raid kept in a world folder (`raid.txt`), if one was under way. The wave
+    /// The raid kept in a world folder (as the game keeps it), if one was under way. The wave
     /// that was on comes again: its raiders were not kept.
     pub fn load(dir: Option<std::path::PathBuf>) -> Self {
-        let file = dir.map(|d| d.join("raid.txt"));
-        let raid = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|text| {
-            let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let old = dir.as_ref().map(|d| d.join("raid.txt"));
+        let file = dir.map(|d| crate::layout::land(&d).join(FILE));
+        // Titan's older file, read once.
+        let from_old = || {
+            let path = old.as_ref()?;
+            let n: Vec<f64> = std::fs::read_to_string(path).ok()?.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let _ = std::fs::remove_file(path);
             let [x, y, z, wave, waves, omen] = n[..] else { return None };
-            Some(Raid { center: (x, y, z), wave: (wave as u32).saturating_sub(1), waves: waves as u32, omen: omen as u8, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), began: RESUMED, next: None, cleared: None, over: None, title: "Raid".to_owned() })
+            Some(((x, y, z), wave as u32, waves as u32, omen as u8))
+        };
+        let from_game = || {
+            let data = crate::nbt::read_data(file.as_ref()?)?;
+            let on = |r: &&Tag| r.get("active").and_then(Tag::as_number) == Some(1.0) && r.get("status").and_then(Tag::as_str) == Some("ongoing");
+            let r = data.get("raids")?.as_list()?.iter().find(on)?;
+            let n = |k: &str| r.get(k).and_then(Tag::as_number).unwrap_or(0.0).max(0.0) as u32;
+            let Some(Tag::IntArray(at)) = r.get("center") else { return None };
+            let &[x, y, z] = &at[..] else { return None };
+            let omen = n("raid_omen_level").min(5);
+            // (Between two waves the game counts down to the next; the one before is beaten.)
+            let wave = n("groups_spawned") + u32::from(n("cooldown_ticks") > 0);
+            Some(((f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), wave, n("group_count") + u32::from(omen > 1), omen as u8))
+        };
+        let raid = from_old().or_else(from_game).map(|(center, wave, waves, omen)| {
+            Raid { center, wave: wave.saturating_sub(1), waves, omen, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), began: RESUMED, next: None, cleared: None, over: None, title: "Raid".to_owned() }
         });
         if raid.is_some() {
             tracing::info!("A raid was under way: it carries on");
@@ -94,13 +117,18 @@ impl Raids {
     /// Writes the raid under way, or forgets it once it is over.
     fn keep(&self, raid: Option<&Raid>) {
         let Some(file) = &self.file else { return };
-        match raid.filter(|r| r.over.is_none()) {
-            Some(r) => {
-                let _ = std::fs::write(file, format!("{} {} {} {} {} {}\n", r.center.0, r.center.1, r.center.2, r.wave, r.waves, r.omen));
-            }
-            None => {
-                let _ = std::fs::remove_file(file);
-            }
+        let raid = raid.filter(|r| r.over.is_none());
+        if raid.is_none() && !file.exists() {
+            return;
+        }
+        // Its raiders are not kept, so it is told as waiting for the wave that was on to come.
+        let one = |r: &Raid| {
+            let at = [r.center.0, r.center.1, r.center.2].map(|n| n.floor() as i32).to_vec();
+            let flag = |on| Tag::Byte(i8::from(on));
+            compound([("id", Tag::Int(1)), ("started", flag(true)), ("active", flag(true)), ("ticks_active", Tag::Long(0)), ("raid_omen_level", Tag::Int(i32::from(r.omen))), ("groups_spawned", Tag::Int(r.wave.saturating_sub(1) as i32)), ("cooldown_ticks", Tag::Int(BETWEEN as i32)), ("post_raid_ticks", Tag::Int(0)), ("total_health", Tag::Float(0.0)), ("group_count", Tag::Int((r.waves - u32::from(r.omen > 1 && r.waves > 0)) as i32)), ("status", Tag::String("ongoing".to_owned())), ("center", Tag::IntArray(at)), ("heroes_of_the_village", Tag::List(Vec::new()))])
+        };
+        if let Err(err) = crate::nbt::save_data(file, compound([("raids", Tag::List(raid.into_iter().map(one).collect())), ("next_id", Tag::Int(2)), ("tick", Tag::Int(0))])) {
+            tracing::warn!(%err, "could not save the raid");
         }
     }
 
@@ -278,12 +306,15 @@ mod tests {
         shared.rules.set_difficulty("normal").unwrap();
         let raids = Raids::load(Some(dir.clone()));
         assert!(raids.start(&shared, (8.5, -60.0, 8.5), 1));
-        assert!(dir.join("raid.txt").exists());
+        assert!(crate::layout::land(&dir).join(FILE).exists());
         // Read back: the same raid, from the wave before the one that was on, carrying on soon after.
         if let Some(r) = raids.raid().as_mut() {
             r.wave = 3;
         }
         raids.keep(raids.raid().as_ref());
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let _ = std::fs::copy(crate::layout::land(&dir).join(FILE), std::path::Path::new(&to).join("raids.dat"));
+        }
         let again = Raids::load(Some(dir.clone()));
         {
             let r = again.raid();
