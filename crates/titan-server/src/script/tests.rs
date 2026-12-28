@@ -946,3 +946,70 @@ fn locate_finds_points_of_interest() {
     assert!(run("locate poi #acquirable_job_site").contains("6 -60 0"));
     assert!(run("locate poi nonsense").contains("no point of interest"));
 }
+
+#[test]
+fn a_function_is_traced_and_the_servers_own_commands_answer_as_the_games() {
+    let dir = std::env::temp_dir().join(format!("titan-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |path: &str, text: &str| {
+        let at = dir.join("datapacks/one").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write("pack.mcmeta", "{\"pack\":{\"description\":\"x\",\"min_format\":100,\"max_format\":200}}");
+    write("data/t/function/outer.mcfunction", "scoreboard objectives add traced dummy\nexecute unless block 0 -60 0 stone run function t:inner\nscoreboard players set a traced 4\nscoreboard players get nobody traced\n");
+    write("data/t/function/inner.mcfunction", "scoreboard players add a traced 3\n");
+    let shared = flat(Some(&dir));
+    super::function::reload(&shared);
+    let said = |line: &str| run(&Source::server(&shared, "Server"), line).lines;
+    let done = said("debug function t:outer");
+    let file = done[0].strip_prefix("Traced 4 command(s) from function 't:outer' to output file ").unwrap_or_else(|| panic!("{done:?}"));
+    let path = std::path::Path::new("debug").join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir("debug");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[..3], ["t:outer", "    [F] t:outer size=4", "        [C] scoreboard objectives add traced dummy"], "{text}");
+    assert!(lines[3].starts_with("            [M] ") && lines[4] == "        [R = 1] scoreboard objectives add traced dummy", "{text}");
+    let at = lines.iter().position(|l| l.starts_with("        [C] execute unless block")).unwrap();
+    assert_eq!(lines[at + 1..at + 3], ["        [F] t:inner size=1", "            [C] scoreboard players add a traced 3"], "{text}");
+    assert!(lines.iter().any(|l| l.contains("[E] ")), "{text}");
+    assert_eq!(said("debug function t:nothing"), ["! There is no function t:nothing"]);
+    assert_eq!(said("jfr start"), ["! Failed to start JFR profiling"]);
+    *shared.published.lock().unwrap() = Some("127.0.0.1:25570".parse().unwrap());
+    assert_eq!(said("publish"), ["! Local game is already hosted on port 25570"]);
+    // They are for those with the leave the game asks: a command block has not.
+    let block = Source { level: 2, ..Source::server(&shared, "@") };
+    for line in ["perf start", "debug start", "publish", "jfr start"] {
+        assert!(run(&block, line).lines[0].ends_with("cannot be run from here"), "{line}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn light_leaves_barriers_and_fire_behave_as_the_games() {
+    let shared = flat(None);
+    let blocks = shared.world.blocks();
+    let put = |p, s: &str| shared.edit_block(p, blocks.parse_state(s).unwrap()).unwrap();
+    let at = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2).unwrap();
+    // Bone meal has a propagule hang from mangrove leaves, where there is room.
+    put((0, -50, 0), "mangrove_leaves");
+    assert_eq!(crate::nature::feed(&shared, (0, -50, 0)), Some(true));
+    let hung = at((0, -51, 0));
+    assert_eq!((blocks.name_of(hung), blocks.property(hung, "hanging"), blocks.property(hung, "age")), ("mangrove_propagule", Some("true"), Some("0")));
+    assert_ne!(crate::nature::feed(&shared, (0, -50, 0)), Some(true));
+    // Only somebody in creative gets at the water in a barrier.
+    let wet = blocks.parse_state("barrier[waterlogged=true]").unwrap();
+    assert!(crate::building::scoop(blocks, wet, false).is_none());
+    assert_eq!(crate::building::scoop(blocks, wet, true).map(|s| s.1), Some("water_bucket"));
+    put((2, -50, 0), "barrier");
+    assert!(crate::building::pour(&shared, (2, -50, 0), at((2, -50, 0)), crate::fluid::Fluid::Water) && at((2, -50, 0)) == wet);
+    // What burns sets light to candles, campfires and TNT it strikes.
+    put((4, -60, 0), "candle[lit=false]");
+    put((6, -60, 0), "campfire[lit=false,waterlogged=true]");
+    put((8, -60, 0), "tnt");
+    for x in [4, 6, 8] {
+        crate::building::hit_by_fire(&shared, (x, -60, 0), (9, "small_fireball", (0.0, 0.0, 0.0)), None, 9);
+    }
+    assert_eq!((blocks.property(at((4, -60, 0)), "lit"), blocks.property(at((6, -60, 0)), "lit"), at((8, -60, 0))), (Some("true"), Some("false"), 0));
+}

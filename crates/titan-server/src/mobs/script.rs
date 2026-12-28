@@ -296,34 +296,10 @@ impl Mobs {
             }
             self.set_nbt(shared, id, &whole);
         }
-        if name == "mannequin" {
-            let shown = self.with(id, |m| {
-                Self::dress_mannequin(m, nbt);
-                crate::mobs::mannequin_data(m)
-            });
-            if let Some(entries) = shown.filter(|e| !e.is_empty()) {
-                shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityData { entity_id: id, entries }));
-            }
-        }
         Some(id)
     }
 
-/// A mannequin's own state, from its NBT (`pose`, `hidden_layers`,
-/// `description`, `immovable`), told to everyone near.
-pub(super) fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
-    let Some(tag) = nbt else { return };
-    let num = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
-    let mm = &mut m.view.mannequin;
-    mm.pose = num("pose").map_or(mm.pose, |n| n as i32);
-    if let Some(Tag::List(layers)) = tag.get("hidden_layers") {
-        let bit = |name: &str, b: u8| if layers.iter().any(|t| t.as_str() == Some(name)) { b } else { 0 };
-        mm.hidden = bit("cape", 1) | bit("jacket", 2) | bit("left_sleeve", 4) | bit("right_sleeve", 8) | bit("left_pants_leg", 16) | bit("right_pants_leg", 32) | bit("hat", 64);
-    }
-    mm.description = tag.get("description").is_some_and(|d| !matches!(d, Tag::String(s) if s.is_empty()));
-    mm.immovable = tag.get("immovable").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
-}
-
-/// Sets a player riding a creature, or one creature another.
+    /// Sets a player riding a creature, or one creature another.
     pub fn seat(&self, shared: &Shared, rider: Option<(Uuid, i32)>, mount_of: Option<i32>, vehicle: i32) -> bool {
         let mut state = self.state();
         if !state.list.iter().any(|m| m.id == vehicle && m.dead == 0) {
@@ -595,6 +571,9 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         }
     }
     entries.push(DataEntry::Byte(0, flags(m)));
+    if m.kind == Kind::Mannequin {
+        entries.extend(mannequin_data(m));
+    }
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

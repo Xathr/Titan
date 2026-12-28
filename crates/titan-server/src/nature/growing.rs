@@ -801,6 +801,8 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
             }
             return Some(grew);
         }
+        // A propagule hangs from the leaves.
+        "mangrove_leaves" if here.empty(down(pos, 1)) => here.set(down(pos, 1), here.with(here.plain("mangrove_propagule"), &[("hanging", "true"), ("age", "0")])),
         "mangrove_propagule" if blocks.property(state, "hanging") == Some("true") => {
             if age >= 4 {
                 return Some(false);

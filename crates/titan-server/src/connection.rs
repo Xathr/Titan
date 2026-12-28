@@ -493,11 +493,7 @@ where
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
     let mut flags = vec!["minecraft:vanilla".to_owned()];
-    for flag in shared.script.packs().feature_flags.iter() {
-        if !flags.contains(flag) {
-            flags.push(flag.clone());
-        }
-    }
+    flags.extend(shared.rules.experiments(&shared.script.packs().feature_flags));
     encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {

@@ -36,9 +36,7 @@ pub struct Packs {
     pub advancements: Vec<(String, Value)>,
     /// Anything else, by the folder it is in and its name, for [`crate::extras`].
     pub others: Vec<(String, String, Value)>,
-    /// Experimental feature flags the packs in use ask for (`pack.required`
-    /// and `pack.experimental` are read by the game; flags come from
-    /// `pack.feature_flags`).
+    /// The experimental features the packs in use turn on (`features.enabled` in `pack.mcmeta`).
     pub feature_flags: Vec<String>,
 }
 
@@ -78,12 +76,12 @@ fn pack_fits(path: &Path) -> bool {
     low.is_none_or(|l| l <= FORMAT) && high.is_none_or(|h| h >= FORMAT)
 }
 
-/// The experimental feature flags a pack asks for, from its `pack.mcmeta`'s
-/// `pack.feature_flags` list. Empty for an ordinary pack.
+/// The experimental features a pack turns on, from `features.enabled` in its `pack.mcmeta`.
+/// None for an ordinary pack.
 fn pack_flags(path: &Path) -> Vec<String> {
     let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return Vec::new() };
-    meta["pack"]["feature_flags"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect()
+    meta["features"]["enabled"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(super::full)).collect()
 }
 
 /// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
@@ -160,7 +158,7 @@ fn folder(path: &Path) -> Vec<(String, Vec<u8>)> {
 const LARGEST: u64 = 16 << 20;
 
 /// The files of a zip, stored or deflated, from its list at the end.
-fn unzip(raw: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
+pub fn unzip(raw: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
     let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(raw.get(at..at + 2)?.try_into().ok()?)));
     let u32_at = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
     let end = (0..=raw.len().checked_sub(22)?).rev().take(70_000).find(|&i| raw[i..].starts_with(b"PK\x05\x06"))?;
@@ -523,9 +521,10 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let packs = script.packs();
     let what = word(r, "list, enable, disable or create")?;
     if what == "list" {
-        let on: Vec<&str> = packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str()).collect();
+        let own = src.shared.rules.experiments(&[]);
+        let on: Vec<&str> = own.iter().map(|e| super::bare(e)).chain(packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str())).collect();
         let off: Vec<&str> = packs.list.iter().filter(|p| !p.1).map(|p| p.0.as_str()).collect();
-        return Ok((on.len() as i32, if packs.list.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
+        return Ok((on.len() as i32, if packs.list.is_empty() && on.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
     }
     // `/datapack create <name> <description>`: a new, empty pack in the world's folder, in use at once.
     if what == "create" {
@@ -557,6 +556,15 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     r.space();
     let name = r.quoted()?.unwrap_or_else(|| r.rest().trim().to_owned());
     let name = name.strip_prefix("file/").unwrap_or(&name).to_owned();
+    // The game's own experiments are part of a world from when it is made.
+    let experiment = super::full(&name);
+    if on && crate::gamerules::EXPERIMENTS.contains(&experiment.as_str()) && !packs.list.iter().any(|p| p.0 == name) {
+        return Err(if src.shared.rules.experiments(&packs.feature_flags).contains(&experiment) {
+            format!("! Pack '{name}' is already enabled!")
+        } else {
+            format!("! Pack '{name}' cannot be enabled, since required flags are not enabled in this world: {experiment}!")
+        });
+    }
     let Some(pack) = packs.list.iter().find(|p| p.0 == name) else { return Err(format!("! Unknown data pack '{name}'")) };
     if on && script.world().is_some_and(|dir| !pack_fits(&dir.join("datapacks").join(&name))) {
         return Err(format!("! Pack '{name}' does not support this version of the game (format {FORMAT})"));

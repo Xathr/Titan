@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 /// Whether a rule is true/false or a number, and for numbers the smallest and largest value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,13 +17,18 @@ pub enum Kind {
     Int(i32, i32),
 }
 
-/// Every rule of the game: name, kind, default (1/0 for true/false).
-/// (`max_minecart_speed` is left out: as in the game, it is only there with the
-/// minecart experiment, which Titan does not have.)
 /// Where the game keeps its rules in a world folder.
 const GAME_FILE: &str = "data/minecraft/game_rules.dat";
 
-pub const RULES: [(&str, Kind, i32); 58] = [
+/// The feature that has minecarts run the new way, and gives them a rule for how fast.
+pub const CARTS: &str = "minecraft:minecart_improvements";
+
+/// The experiments of the game, which a world has only if it asks for them.
+pub const EXPERIMENTS: [&str; 3] = [CARTS, "minecraft:redstone_experiments", "minecraft:trade_rebalance"];
+
+/// Every rule of the game: name, kind, default (1/0 for true/false).
+/// (`max_minecart_speed` is there only with the minecart experiment.)
+pub const RULES: [(&str, Kind, i32); 59] = [
     ("advance_time", Kind::Bool, 1),
     ("advance_weather", Kind::Bool, 1),
     ("allow_entering_nether_using_portals", Kind::Bool, 1),
@@ -51,6 +56,7 @@ pub const RULES: [(&str, Kind, i32); 58] = [
     ("max_command_forks", Kind::Int(0, i32::MAX), 65_536),
     ("max_command_sequence_length", Kind::Int(0, i32::MAX), 65_536),
     ("max_entity_cramming", Kind::Int(0, i32::MAX), 24),
+    ("max_minecart_speed", Kind::Int(1, 1000), 8),
     ("max_snow_accumulation_height", Kind::Int(0, 8), 1),
     ("mob_drops", Kind::Bool, 1),
     ("mob_explosion_drop_decay", Kind::Bool, 1),
@@ -125,6 +131,7 @@ pub mod rule {
     pub const PEARLS_VANISH: usize = index("ender_pearls_vanish_on_death");
     pub const ADVANCE_WEATHER: usize = index("advance_weather");
     pub const FIRE_SPREAD_RADIUS: usize = index("fire_spread_radius_around_player");
+    pub const MAX_MINECART_SPEED: usize = index("max_minecart_speed");
     pub const MAX_SNOW: usize = index("max_snow_accumulation_height");
     pub const SPREAD_VINES: usize = index("spread_vines");
     pub const BLOCK_EXPLOSION_DROP_DECAY: usize = index("block_explosion_drop_decay");
@@ -178,13 +185,17 @@ pub struct Rules {
     locked: std::sync::atomic::AtomicBool,
     file: Mutex<Option<PathBuf>>,
     config_seen: Mutex<Vec<(&'static str, String)>>,
+    /// The experiments this world has (`experiments` in `titan.toml`, or `level.dat`).
+    experiments: Vec<String>,
+    /// Whether minecarts run the new way: by those, or by a data pack in use.
+    new_carts: AtomicBool,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         // (Tests know where players start.)
         let usual = |i: usize| if cfg!(test) && i == rule::RESPAWN_RADIUS { 0 } else { RULES[i].2 };
-        Self { values: std::array::from_fn(|i| AtomicI32::new(usual(i))), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()) }
+        Self { values: std::array::from_fn(|i| AtomicI32::new(usual(i))), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()), experiments: Vec::new(), new_carts: AtomicBool::new(false) }
     }
 }
 
@@ -194,7 +205,13 @@ impl Rules {
     /// A setting changed in `titan.toml` since the last start (the difficulty,
     /// pvp, fall damage, animals, monsters) is taken on over what the world had.
     pub fn load(dir: Option<&Path>, config: &crate::config::Config) -> Self {
-        let rules = Self::default();
+        let mut rules = Self { experiments: config.experiments.iter().map(|e| crate::script::full(e.trim())).filter(|e| EXPERIMENTS.contains(&e.as_str())).collect(), ..Self::default() };
+        for flag in dir.map(crate::leveldat::experiments).unwrap_or_default() {
+            if EXPERIMENTS.contains(&flag.as_str()) && !rules.experiments.contains(&flag) {
+                rules.experiments.push(flag);
+            }
+        }
+        rules.new_carts.store(rules.experiments.iter().any(|e| e == CARTS), Ordering::Relaxed);
         let from_config = Self::from_config(config);
         for (key, value) in &from_config {
             rules.apply(key, value);
@@ -256,8 +273,35 @@ impl Rules {
         } else if key == "difficulty_locked" {
             self.locked.store(value == "true", Ordering::Relaxed);
         } else {
-            let _ = self.set(key, value);
+            let _ = self.put(key, value);
         }
+    }
+
+    /// Which experiments the world has, those of its data packs' (`of_packs`) with them.
+    pub fn experiments(&self, of_packs: &[String]) -> Vec<String> {
+        let mut all = self.experiments.clone();
+        all.extend(of_packs.iter().filter(|f| *f != "minecraft:vanilla" && !self.experiments.contains(f)).cloned());
+        all
+    }
+
+    /// The data packs have been read, and ask for these features.
+    pub fn heed_packs(&self, flags: &[String]) {
+        self.new_carts.store(self.experiments.iter().chain(flags).any(|f| f == CARTS), Ordering::Relaxed);
+    }
+
+    /// Whether minecarts run as in the minecart experiment.
+    pub fn new_carts(&self) -> bool {
+        self.new_carts.load(Ordering::Relaxed)
+    }
+
+    /// Whether this world has the rule in that place among them.
+    fn has(&self, i: usize) -> bool {
+        i != rule::MAX_MINECART_SPEED || self.new_carts()
+    }
+
+    /// The names of the rules this world has.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        RULES.iter().enumerate().filter(|(i, _)| self.has(*i)).map(|(_, r)| r.0)
     }
 
     fn save(&self) {
@@ -265,7 +309,8 @@ impl Rules {
         let mut text = String::from("# Titan: the world's game rules (/gamerule) and difficulty (/difficulty)\n");
         text.push_str(&format!("difficulty = {}\n", self.difficulty_name()));
         text.push_str(&format!("difficulty_locked = {}\n", self.locked()));
-        for (i, (name, ..)) in RULES.iter().enumerate() {
+        // (One it does not have now is still kept, if somebody set it.)
+        for (i, (name, ..)) in RULES.iter().enumerate().filter(|(i, r)| self.has(*i) || self.number(*i) != r.2) {
             text.push_str(&format!("{name} = {}\n", self.show(i)));
         }
         // What titan.toml said at the last start, to see when it is changed.
@@ -278,7 +323,7 @@ impl Rules {
         // And as the game keeps its rules, for a world taken to the game's own server
         // (`data/minecraft/game_rules.dat`): each rule by its full name, true or false or a number.
         use crate::nbt::Tag;
-        let rules = RULES.iter().enumerate().map(|(i, (name, kind, _))| {
+        let rules = RULES.iter().enumerate().filter(|(i, _)| self.has(*i)).map(|(i, (name, kind, _))| {
             let value = self.values[i].load(Ordering::Relaxed);
             (format!("minecraft:{name}"), if matches!(kind, Kind::Bool) { Tag::Byte(i8::from(value != 0)) } else { Tag::Int(value) })
         });
@@ -310,11 +355,18 @@ impl Rules {
 
     /// The value of the rule called `name`, if there is one.
     pub fn get(&self, name: &str) -> Option<String> {
-        RULES.iter().position(|r| r.0 == name).map(|i| self.show(i))
+        RULES.iter().position(|r| r.0 == name).filter(|i| self.has(*i)).map(|i| self.show(i))
     }
 
     /// Sets a rule from what was typed. Returns the value it now has.
     pub fn set(&self, name: &str, value: &str) -> Result<String, String> {
+        if !self.new_carts() && crate::script::bare(name) == RULES[rule::MAX_MINECART_SPEED].0 {
+            return Err(format!("No game rule called {name}"));
+        }
+        self.put(name, value)
+    }
+
+    fn put(&self, name: &str, value: &str) -> Result<String, String> {
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
         let i = RULES.iter().position(|r| r.0 == name).ok_or_else(|| format!("No game rule called {name}"))?;
         let parsed = match RULES[i].1 {
@@ -392,6 +444,23 @@ pub fn difficulty_packet(rules: &Rules) -> titan_protocol::packets::play::Change
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_speed_of_minecarts_is_a_rule_only_with_their_experiment() {
+        let rules = Rules::default();
+        assert!(rules.set("max_minecart_speed", "20").is_err() && rules.get("max_minecart_speed").is_none());
+        assert_eq!(rules.names().count(), 58);
+        rules.heed_packs(&[CARTS.to_owned()]);
+        assert_eq!(rules.get("max_minecart_speed").as_deref(), Some("8"));
+        assert_eq!(rules.set("minecraft:max_minecart_speed", "20").as_deref(), Ok("20"));
+        assert!(rules.set("max_minecart_speed", "0").is_err() && rules.set("max_minecart_speed", "1001").is_err());
+        assert_eq!(rules.names().count(), 59);
+        // From titan.toml, by its short name or its full one; what is no experiment is left out.
+        let config = crate::config::Config { experiments: vec!["minecart_improvements".to_owned(), "nonsense".to_owned()], ..Default::default() };
+        let rules = Rules::load(None, &config);
+        assert!(rules.new_carts());
+        assert_eq!(rules.experiments(&["minecraft:trade_rebalance".to_owned()]), [CARTS, "minecraft:trade_rebalance"]);
+    }
 
     #[test]
     fn rules_are_set_checked_and_kept() {

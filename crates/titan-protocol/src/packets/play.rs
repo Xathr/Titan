@@ -1013,7 +1013,47 @@ impl Encode for MoveEntityPosRot {
     }
 }
 
-/// Clientbound, Play state, ID 0x39 (Update Entity Rotation).
+/// A stretch of the way a minecart went in a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CartStep {
+    pub pos: (f64, f64, f64),
+    pub velocity: (f64, f64, f64),
+    pub yaw: f32,
+    pub pitch: f32,
+    /// How much of the time it took, against the others.
+    pub weight: f32,
+}
+
+/// Clientbound, Play state, ID 0x39 (Move Minecart Along Track): the way a minecart went, with
+/// the minecart experiment on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveMinecart {
+    pub entity_id: i32,
+    pub steps: Vec<CartStep>,
+}
+
+impl Packet for MoveMinecart {
+    const ID: i32 = 0x39;
+}
+
+impl Encode for MoveMinecart {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(self.steps.len() as i32);
+        for step in &self.steps {
+            for (x, y, z) in [step.pos, step.velocity] {
+                out.write_f64(x);
+                out.write_f64(y);
+                out.write_f64(z);
+            }
+            out.write_u8(pack_angle(step.yaw));
+            out.write_u8(pack_angle(step.pitch));
+            out.write_f32(step.weight);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x3A (Update Entity Rotation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveEntityRot {
     pub entity_id: i32,
@@ -5077,5 +5117,20 @@ mod map_maker_tests {
             SpectatorAction::decode(&mut Reader::new(&out)).unwrap().entity_id
         };
         assert_eq!((read(0), read(1), read(78)), (None, Some(0), Some(77)));
+    }
+}
+
+#[cfg(test)]
+mod cart_tests {
+    use super::*;
+
+    /// (These bytes were read back by the game's own code.)
+    #[test]
+    fn the_way_a_minecart_went_is_written_as_the_game_reads_it() {
+        let step = |pos, yaw, pitch, weight| CartStep { pos, velocity: (0.4, 0.0, 0.0), yaw, pitch, weight };
+        let mut out = Vec::new();
+        MoveMinecart { entity_id: 7, steps: vec![step((1.5, -59.9, 0.5), 90.0, -45.0, 0.25), step((2.0, -59.0, 0.5), 0.0, 0.0, 1.0)] }.encode(&mut out);
+        let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "07023ff8000000000000c04df333333333333fe00000000000003fd999999999999a0000000000000000000000000000000040e03e8000004000000000000000c04d8000000000003fe00000000000003fd999999999999a0000000000000000000000000000000000003f800000");
     }
 }

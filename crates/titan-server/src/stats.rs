@@ -236,89 +236,6 @@ pub fn take_searched() -> Duration {
     Duration::from_nanos(SEARCHED.with(|s| s.replace(0)))
 }
 
-/// A run of the tick profiler (`/debug start`, `/perf start`): each tick's length and what
-/// each part of it took, from when it was started.
-struct Profile {
-    began: Instant,
-    ticks: u64,
-    total: Duration,
-    longest: Duration,
-    over: u64,
-    /// For each part of the tick: its time in all, its longest, and how often it ran.
-    parts: Vec<(&'static str, Duration, Duration, u64)>,
-    /// Stopped by itself after this long, if it was asked to (`/perf` runs ten seconds).
-    limit: Option<Duration>,
-}
-
-static PROFILE: std::sync::Mutex<Option<Profile>> = std::sync::Mutex::new(None);
-/// Whether a profile is being kept (so a tick need not take the lock to find there is none).
-static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Starts the tick profiler. False if it runs already.
-pub fn profile_start(limit: Option<Duration>) -> bool {
-    let mut profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-    if profile.is_some() {
-        return false;
-    }
-    *profile = Some(Profile { began: Instant::now(), ticks: 0, total: Duration::ZERO, longest: Duration::ZERO, over: 0, parts: Vec::new(), limit });
-    PROFILING.store(true, std::sync::atomic::Ordering::Relaxed);
-    true
-}
-
-/// A part of a tick took this long (told by the tick as it goes, while a profile is kept).
-pub fn profile_part(part: &'static str, took: Duration) {
-    if !PROFILING.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    if let Some(profile) = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        match profile.parts.iter_mut().find(|p| p.0 == part) {
-            Some(p) => (p.1, p.2, p.3) = (p.1 + took, p.2.max(took), p.3 + 1),
-            None => profile.parts.push((part, took, took, 1)),
-        }
-    }
-}
-
-/// A whole tick took this long. Gives the report if that was the profile's last tick (one
-/// started for a set time).
-pub fn profile_tick(took: Duration, budget: Duration) -> Option<String> {
-    if !PROFILING.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    let done = {
-        let mut profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-        let p = profile.as_mut()?;
-        (p.ticks, p.total, p.longest, p.over) = (p.ticks + 1, p.total + took, p.longest.max(took), p.over + u64::from(took > budget));
-        p.limit.is_some_and(|limit| p.began.elapsed() >= limit)
-    };
-    if done { profile_stop().map(|(_, _, file)| file) } else { None }
-}
-
-/// Stops the profiler and writes what it found to a file in `debug/`, as the game writes
-/// its own. Gives how long it ran, how many ticks, and the file; `None` if none was running.
-pub fn profile_stop() -> Option<(Duration, u64, String)> {
-    let p = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-    PROFILING.store(false, std::sync::atomic::Ordering::Relaxed);
-    let ran = p.began.elapsed();
-    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    let each = |d: Duration, n: u64| if n == 0 { 0.0 } else { ms(d) / n as f64 };
-    let mut text = String::from("---- Titan tick profile ----\n\n");
-    text.push_str(&format!("Time span: {:.0} ms\nTick span: {} ticks\n", ms(ran), p.ticks));
-    text.push_str(&format!("// This is approximately {:.2} ticks per second. It should be 20 ticks per second\n\n", p.ticks as f64 / ran.as_secs_f64().max(0.001)));
-    text.push_str(&format!("Tick: {:.3} ms on average, {:.3} ms longest, {} over the 50 ms it has\n\n", each(p.total, p.ticks), ms(p.longest), p.over));
-    text.push_str("--- BEGIN PROFILE DUMP ---\n\n");
-    let mut parts = p.parts.clone();
-    parts.sort_by_key(|part| std::cmp::Reverse(part.1));
-    for (name, total, longest, runs) in &parts {
-        let share = if p.total.is_zero() { 0.0 } else { 100.0 * total.as_secs_f64() / p.total.as_secs_f64() };
-        text.push_str(&format!("[00] {name}({runs}/{}) - {share:.2}% - {:.3} ms a tick, {:.3} ms longest\n", p.ticks, each(*total, p.ticks), ms(*longest)));
-    }
-    text.push_str("\n--- END PROFILE DUMP ---\n");
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let file = std::path::Path::new("debug").join(format!("profile-results-{stamp}.txt"));
-    let written = std::fs::create_dir_all("debug").and_then(|()| std::fs::write(&file, text));
-    Some((ran, p.ticks, if written.is_ok() { file.display().to_string() } else { String::new() }))
-}
-
 /// The players whose debug screens graph the server's ticks, by entity id.
 static TICK_WATCHERS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
@@ -539,32 +456,6 @@ pub fn give_back_memory() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tick_profiler_writes_what_each_part_took() {
-        // (One at a time: the profiler is the server's one.)
-        let _ = profile_stop();
-        assert!(profile_start(None));
-        assert!(!profile_start(None), "already running");
-        for _ in 0..4 {
-            profile_part("creatures", Duration::from_millis(3));
-            profile_part("redstone", Duration::from_millis(1));
-            assert!(profile_tick(Duration::from_millis(5), Duration::from_millis(50)).is_none());
-        }
-        profile_part("creatures", Duration::from_millis(60));
-        profile_tick(Duration::from_millis(61), Duration::from_millis(50));
-        let (_, ticks, file) = profile_stop().expect("it was running");
-        assert_eq!(ticks, 5);
-        let report = std::fs::read_to_string(&file).unwrap();
-        let _ = std::fs::remove_file(&file);
-        let _ = std::fs::remove_dir("debug");
-        assert!(report.contains("Tick span: 5 ticks") && report.contains("1 over the 50 ms"), "{report}");
-        // The parts by what they cost, the dearest first.
-        let (creatures, redstone) = (report.find("creatures(5/5)").unwrap(), report.find("redstone(4/5)").unwrap());
-        assert!(creatures < redstone && report.contains("60.000 ms longest"), "{report}");
-        assert!(profile_stop().is_none());
-        assert!(!PROFILING.load(std::sync::atomic::Ordering::Relaxed));
-    }
 
     #[test]
     fn a_steady_twenty_ticks_a_second_is_twenty() {

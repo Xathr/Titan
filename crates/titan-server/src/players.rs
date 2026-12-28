@@ -1527,6 +1527,11 @@ impl Players {
         self.members().values().find(|m| m.entity_id == entity_id).map(|m| m.name.clone())
     }
 
+    /// A player's skin, as the session server signed it (nothing for one who came unasked for).
+    pub fn properties_of(&self, uuid: Uuid) -> Arc<[Property]> {
+        self.members().get(&uuid).map(|m| m.properties.clone()).unwrap_or_default()
+    }
+
     /// A player's id and their name as spelt.
     pub fn uuid_of(&self, name: &str) -> Option<(Uuid, String)> {
         let members = self.members();

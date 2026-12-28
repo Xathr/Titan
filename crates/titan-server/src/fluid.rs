@@ -126,7 +126,7 @@ pub fn fills(blocks: &WorldBlocks, state: u16) -> bool {
 /// Fills a block that can hold water with it (`placeLiquid`): a campfire or candle goes out.
 pub fn fill(shared: &Shared, pos: Pos, state: u16) {
     let blocks = shared.world.blocks();
-    if !fills(blocks, state) || holds_water(blocks, state) {
+    if !fills(blocks, state) && blocks.name_of(state) != "barrier" || holds_water(blocks, state) {
         return;
     }
     let name = blocks.name_of(state);

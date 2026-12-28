@@ -182,6 +182,14 @@ impl Fall {
             self.fall = fell;
         }
         let blocks = shared.world.blocks();
+        // Frogspawn it comes through is gone.
+        let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        for y in (self.pos.1.floor() as i32..=from.1.floor() as i32).rev() {
+            if let Some(spawn) = shared.world.block_at_resident(x, y, z).filter(|s| blocks.name_of(*s) == "frogspawn") {
+                shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: (x, y, z), data: i32::from(spawn) }), x, z);
+                let _ = shared.edit_block((x, y, z), 0);
+            }
+        }
         let powder = blocks.name_of(self.block).ends_with("_concrete_powder");
         let wet = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
         // Powder stops at the first water it comes to, however fast it falls.
@@ -448,5 +456,22 @@ mod tests {
         }
         assert_eq!(at((9, -60, 9)), "torch");
         assert!(shared.drops.positions().iter().any(|p| (p.0 - 9.5).abs() < 1.0), "it left an item");
+    }
+
+    #[test]
+    fn frogspawn_is_crushed_by_what_falls_through_it() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let blocks = shared.world.blocks();
+        let put = |p: Pos, name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        put((0, -60, 0), "water");
+        put((0, -59, 0), "frogspawn");
+        put((0, -55, 0), "sand");
+        check(&shared, (0, -55, 0));
+        for _ in 0..60 {
+            tick(&shared);
+        }
+        let name = |y: i32| blocks.name_of(shared.world.block_at(0, y, 0).unwrap());
+        assert_eq!((name(-59), name(-60)), ("air", "sand"));
     }
 }

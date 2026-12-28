@@ -175,7 +175,7 @@ impl World<'_> {
 
     /// The collision boxes of the blocks round `area`, in blocks. Where the chunk
     /// is not in memory there is a full block, so nothing falls out of the world.
-    fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
+    pub fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
         let mut out = Vec::with_capacity(16);
         // No block's shape reaches out of its own cell but towards the next one up, east or
         // south (a fence or wall upwards, a piston's arm), so only the cells the box covers,
@@ -474,7 +474,7 @@ fn collide_axis(axis: usize, area: &Aabb, boxes: &[Aabb], mut d: f64) -> f64 {
 }
 
 /// A move slid against `boxes`: up or down first, then the longer way across, then the other.
-fn collide_with(movement: [f64; 3], area: &Aabb, boxes: &[Aabb]) -> [f64; 3] {
+pub fn collide_with(movement: [f64; 3], area: &Aabb, boxes: &[Aabb]) -> [f64; 3] {
     if boxes.is_empty() {
         return movement;
     }

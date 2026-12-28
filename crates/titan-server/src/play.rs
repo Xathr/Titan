@@ -1456,7 +1456,7 @@ where
                         }
                         // And an operator's screen of game rules for those.
                         if command.action == 2 && crate::access::is_op(name) {
-                            let rules = crate::gamerules::RULES.iter().filter_map(|(rule, ..)| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
+                            let rules = shared.rules.names().filter_map(|rule| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
                             write_typed(w, &titan_protocol::packets::play::GameRuleValues { rules }).await?;
                         }
                         // The credits are over: home, as if through the portal.

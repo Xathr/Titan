@@ -44,7 +44,7 @@ pub struct Core {
     /// How far it has fallen.
     pub fall: f64,
     /// Where players were last told it is, and how it was moving.
-    told: (V3, V3),
+    pub told: (V3, V3),
     /// The fields commands gave it that most do without: its name, tags, data and the like.
     pub more: Fields,
 }

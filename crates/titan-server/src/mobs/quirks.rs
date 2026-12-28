@@ -1137,9 +1137,11 @@ mod tests {
         shared.mobs.summon(&shared, "mannequin", (12.5, -60.0, 14.5));
         let mut state = shared.mobs.state();
         let m = state.list.iter_mut().find(|m| m.kind == Kind::Mannequin).expect("it is there");
-        m.view.mannequin = super::super::Mannequin { pose: 1, hidden: 0b100_0001, description: true, immovable: true };
+        m.view.mannequin = super::super::mannequin_fields(&crate::script::snbt::parse("{id:\"mannequin\",pose:\"crouching\",hidden_layers:[\"cape\",\"hat\"],immovable:1b,main_hand:\"left\",profile:{name:\"Amy\"}}").unwrap());
         let entries = super::super::mannequin_data(m);
-        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)));
+        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)) && entries.contains(&DataEntry::MainHand(0)));
+        // (41 is a profile, as the game counts its kinds of data; it read all this back.)
+        assert!(entries.iter().any(|e| matches!(e, DataEntry::Raw(17, 41, _))));
         if let Ok(path) = std::env::var("TITAN_DATA_OUT") {
             let mut text = String::new();
             for packet in [SetEntityData { entity_id: m.id, entries }, SetEntityData { entity_id: 9, entries: vec![DataEntry::Byte(super::super::PANDA_FLAGS, super::super::PANDA_SITS)] }] {

@@ -236,6 +236,17 @@ fn local_date_time(when: std::time::SystemTime) -> (String, String) {
     (format!("{y:04}-{m:02}-{d:02}"), format!("{:02}:{:02}:{:02}.{:03}", rest / 3600, rest / 60 % 60, rest % 60, since.subsec_millis()))
 }
 
+/// `when` in the names of files, as the game writes it (`2026-12-17_19.24.05`).
+pub fn stamp(when: std::time::SystemTime) -> String {
+    stamp_with_millis(when).chars().take(19).collect()
+}
+
+/// The same to the thousandth of a second.
+pub fn stamp_with_millis(when: std::time::SystemTime) -> String {
+    let (date, time) = local_date_time(when);
+    format!("{date}_{}", time.replace(':', "."))
+}
+
 /// The calendar date `days` after 1970-01-01 (Howard Hinnant's method).
 pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;

@@ -302,6 +302,10 @@ pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: b
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
         crate::nature::creeping::broken_open(shared, *pos, shared.world.blocks().name_of(state), None);
+        // (A creaking heart that grew in the world gives the player who blew it up its experience.)
+        if name == "creaking_heart" && who.is_some() && blocks.property(state, "natural") == Some("true") {
+            shared.orbs.drop_xp(shared, at, 20 + crate::enchant::chance(5));
+        }
         for stack in crate::script::loot::block(shared, *pos, state, None, kept, decays.then_some(power)) {
             // What is all alike goes together.
             if let Some(item) = crate::container::item_of(&stack).filter(|i| stack == crate::drops::stack_of(*i, crate::drops::count_of(&stack))) {

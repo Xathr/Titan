@@ -398,7 +398,12 @@ impl Shots {
         for ((kind, power), at, player, creature, returned, owner) in landed {
             // (A shulker's bullet and a llama's spit break nothing.)
             if player.is_none() && creature.is_none() && !matches!(kind, Kind::Bullet | Kind::Spit) {
-                crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), at, returned.map(|r| r.0));
+                let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+                crate::building::hit_by_projectile(shared, cell, at, returned.map(|r| r.0));
+                // (Fireballs burn; skulls, gusts and a dragon's breath do not.)
+                if matches!(kind, Kind::Fireball | Kind::Small) {
+                    crate::building::hit_by_fire(shared, cell, (-1, "fireball", at), returned.map(|r| r.0), owner);
+                }
             }
             let (cause, what) = match kind.harm() {
                 // Nobody's: a dispenser's fireball, or a skull whose wither is not about.

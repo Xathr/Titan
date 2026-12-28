@@ -439,7 +439,11 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                         };
                         let points = if most == 0 { 0 } else { least + roll % (most - least + 1) };
                         // (Silk touch leaves none.)
-                        let points = crate::powers::of_item(shared, &slot.held_stack(), "block_experience", f64::from(points), None).max(0.0) as u32;
+                        let mut points = crate::powers::of_item(shared, &slot.held_stack(), "block_experience", f64::from(points), None).max(0.0) as u32;
+                        // A creaking heart that grew in the world gives its own, whatever it is broken with.
+                        if name == "creaking_heart" && old.is_some_and(|s| shared.world.blocks().property(s, "natural") == Some("true")) {
+                            points = 20 + crate::enchant::chance(5);
+                        }
                         if points > 0 {
                             shared.orbs.drop_xp(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), points);
                         }
@@ -561,6 +565,20 @@ pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), at: (f64, f64, f
         }
         "decorated_pot" | "chorus_flower" if projectile_breaks(shared, by) && !crate::java::block_changed(shared, (-1, "arrow", at), by, pos, 0) => smash(shared, pos, blocks.changed(state, &[("cracked", "true")])),
         _ => {}
+    }
+}
+
+/// Something that burns hit a block: TNT is lit, and so are campfires and candles. `shot` is its
+/// entity id, its kind and where it is.
+pub fn hit_by_fire(shared: &Shared, pos: (i32, i32, i32), shot: (i32, &str, (f64, f64, f64)), by: Option<uuid::Uuid>, owner: i32) {
+    let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
+    let blocks = shared.world.blocks();
+    let name = blocks.name_of(state);
+    if name == "tnt" && !crate::java::block_changed(shared, shot, by, pos, 0) {
+        let _ = shared.edit_block(pos, 0);
+        crate::explosion::prime_by(shared, pos, 80, owner);
+    } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
+        let _ = shared.edit_block(pos, blocks.changed(state, &[("lit", "true")]));
     }
 }
 
@@ -715,7 +733,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 });
                 let hit = found.and_then(|ray| state_at(ray.hit).map(|s| (ray, s)));
                 if let Some((ray, state)) = hit
-                    && let Some((left, full)) = scoop(blocks, state)
+                    && let Some((left, full)) = scoop(blocks, state, !slot.spends())
                     && !stopped_pouring(shared, slot, "fill", ray.hit, ray.before, full, packet.off_hand)
                     && shared.edit_block(ray.hit, left).is_ok()
                 {
@@ -734,7 +752,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     state_at(c).is_none_or(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none())
                 });
                 // (A block that can stand in water is filled with it, unless the player sneaks.)
-                let holds = |r: &fluid::Ray| kind == crate::fluid::Fluid::Water && !slot.is_sneaking() && state_at(r.hit).is_some_and(|s| crate::fluid::fills(blocks, s));
+                let holds = |r: &fluid::Ray| kind == crate::fluid::Fluid::Water && !slot.is_sneaking() && state_at(r.hit).is_some_and(|s| crate::fluid::fills(blocks, s) || !slot.spends() && blocks.name_of(s) == "barrier");
                 let solid = found.as_ref().map(|r| r.hit);
                 let before = found.and_then(|r| if holds(&r) { Some(r.hit) } else { r.before });
                 let name = slot.held_item().and_then(crate::drops::item_name).unwrap_or("water_bucket");
@@ -816,7 +834,11 @@ pub fn scooped_out(blocks: &crate::world::WorldBlocks, state: u16) -> Option<u16
 }
 
 /// What an empty bucket takes from a block: what is left there, and the bucket it makes.
-pub fn scoop(blocks: &crate::world::WorldBlocks, state: u16) -> Option<(u16, &'static str)> {
+/// (`free` for somebody in creative: only they get at the water in a barrier.)
+pub fn scoop(blocks: &crate::world::WorldBlocks, state: u16, free: bool) -> Option<(u16, &'static str)> {
+    if !free && blocks.name_of(state) == "barrier" {
+        return None;
+    }
     if blocks.name_of(state) == "powder_snow" {
         return Some((0, "powder_snow_bucket"));
     }
@@ -836,7 +858,7 @@ pub fn fill_sound(full: &str) -> &'static str {
 /// Pours a bucket out where `there` is. Whether it could be.
 pub fn pour(shared: &Shared, at: (i32, i32, i32), there: u16, kind: crate::fluid::Fluid) -> bool {
     let blocks = shared.world.blocks();
-    if kind == crate::fluid::Fluid::Water && crate::fluid::fills(blocks, there) {
+    if kind == crate::fluid::Fluid::Water && (crate::fluid::fills(blocks, there) || blocks.name_of(there) == "barrier") {
         crate::fluid::fill(shared, at, there);
         return true;
     }

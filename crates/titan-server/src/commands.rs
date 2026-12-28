@@ -109,6 +109,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 name,
                 crate::gamerules::RULES
                     .iter()
+                    .filter(|r| r.0 != "max_minecart_speed" || allowed(crate::gamerules::CARTS))
                     .map(|(rule, kind, _)| match kind {
                         crate::gamerules::Kind::Bool => Spec::word(rule, vec![simple("true"), simple("false")]),
                         crate::gamerules::Kind::Int(..) => Spec::word(rule, vec![Spec::arg("value", ArgType::Integer, vec![])]),
@@ -257,6 +258,11 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "posteffect" => Spec::word_then(name, ["add", "remove", "clear", "list"].into_iter().map(then).collect()),
             "compute" => Spec::word_then(name, ["default", "block", "entity"].into_iter().map(then).collect()),
             "unpublish" => simple(name),
+            "perf" => Spec::word(name, vec![simple("start"), simple("stop")]),
+            "jfr" => Spec::word_then(name, vec![simple("start"), simple("stop")]),
+            "debug" => Spec::word_then(name, vec![simple("start"), simple("stop"), simple("report"), Spec::word_then("function", vec![Spec::arg("name", ArgType::Text, vec![])])]),
+            "publish" => Spec::word(name, vec![Spec::word("true", vec![Spec::arg("port", ArgType::Integer, vec![])]), Spec::word("false", vec![Spec::arg("port", ArgType::Integer, vec![])])]),
+            "fetchprofile" => Spec::word_then(name, vec![Spec::word_then("name", vec![Spec::arg("name", ArgType::Text, vec![])]), Spec::word_then("id", vec![Spec::arg("id", ArgType::Word, vec![])]), then("entity")]),
             "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
             "item" => Spec::word_then(name, ["replace", "fill", "override", "modify"].into_iter().map(then).collect()),
             "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable"), then("create")]),
@@ -353,12 +359,12 @@ const HELP: [(&str, &str, &str, &str); 97] = [
     ("Server", "/memory", "memory the server uses", "/mem"),
     ("Server", "/uptime", "how long the server has been running", ""),
     ("Server", "/ping", "your connection delay", ""),
-    ("Server", "/perf", "the server's health figures, as /lag gives them", ""),
+    ("Server", "/perf [start|stop]", "measure the server for ten seconds and write a report; by itself, its health figures", ""),
     ("Server", "/debug <start|stop|report|function <name>>", "the server's own diagnostics, or a function run and written down", ""),
-    ("Server", "/jfr <start|stop>", "the game's profiler, which Titan has no use for", ""),
+    ("Server", "/jfr <start|stop>", "Java's own recorder, which a server without Java has none of", ""),
     ("Server", "/unpublish", "close a player's game to the network, which a server is not", ""),
-    ("Server", "/fetchprofile", "where a player's skin comes from", ""),
-    ("Server", "/publish", "the address the server listens on", ""),
+    ("Server", "/fetchprofile <name|id|entity> <whose>", "an account's name, id and skin, and its head or a mannequin of it", ""),
+    ("Server", "/publish", "open a player's game to the network, which a server already is", ""),
     ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
     ("Server", "/plugins [plugin]", "plugins loaded, or one plugin's commands", "/pl"),
     ("Admin", "/op <player>", "make a player an operator (ops.txt)", ""),
@@ -689,12 +695,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "mspt" => mspt(ctx),
         "lag" => lag(ctx),
         "perf" => perf(command, ctx),
-        "publish" => publish(command, ctx),
+        "publish" => publish(ctx),
         // (A server is not a game opened to the network by one of its players: there is nothing to close.)
         "unpublish" => vec!["! No multiplayer game published".to_owned()],
         "debug" => debug(command, ctx),
-        "jfr" => jfr(command, ctx),
-        "fetchprofile" => fetchprofile(ctx),
+        "jfr" => jfr(command),
+        "fetchprofile" => crate::script::Source::of(ctx).map_or_else(needs_server, |src| crate::profiles::command(&src, command.trim().trim_start_matches('/'))),
         "memory" | "mem" => memory(ctx),
         "uptime" => uptime(ctx),
         "ping" => match ctx.latency {
@@ -748,8 +754,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
 /// players, 4 for those that manage the server itself.
 pub fn needs(name: &str) -> u8 {
     match name {
-        "stop" | "save-all" | "save-off" | "save-on" => 4,
-        "ban" | "ban-ip" | "banlist" | "deop" | "kick" | "op" | "ops" | "pardon" | "pardon-ip" | "unban" | "whitelist" | "setidletimeout" | "transfer" | "tick" => 3,
+        "stop" | "save-all" | "save-off" | "save-on" | "perf" | "publish" | "jfr" => 4,
+        "ban" | "ban-ip" | "banlist" | "deop" | "kick" | "op" | "ops" | "pardon" | "pardon-ip" | "unban" | "whitelist" | "setidletimeout" | "transfer" | "tick" | "debug" => 3,
         _ => 2,
     }
 }
@@ -781,7 +787,7 @@ fn allowed(name: &str, ctx: &Context<'_>) -> bool {
 /// `name` is who they are for: a Java plugin that manages permissions may have given them more.
 pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spec> {
     let op = level >= 2;
-    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")));
+    let mut specs = tree(&|command| if command == crate::gamerules::CARTS { server.rules.new_carts() } else { level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")) });
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
     let markers: Vec<String> = server.script.packs().timelines().into_iter().flat_map(|timeline| timeline.3).map(|(name, _)| name).collect();
     if !markers.is_empty() {
@@ -1427,9 +1433,9 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
     match words.as_slice() {
         [] => {
             let mut out = vec!["Game rules:".to_owned()];
-            let listed: Vec<String> = crate::gamerules::RULES
-                .iter()
-                .map(|(rule, ..)| {
+            let listed: Vec<String> = rules
+                .names()
+                .map(|rule| {
                     let value = rules.get(rule).unwrap_or_default();
                     format!("{rule}=§a{value}§r")
                 })
@@ -1620,15 +1626,37 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// `/perf` (vanilla's performance probe): the same health figures as `/lag`,
-/// with the slowest phase the tick timing names.
+/// `/perf start` measures the server for ten seconds, `/perf stop` ends that early; by itself
+/// it gives the same health figures as `/lag`, with what last held a tick up.
 fn perf(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    // `/perf start` profiles the ticks for ten seconds and writes what it found; `/perf stop` ends it early.
     match command.split_whitespace().nth(1) {
         Some("start") => {
-            return vec![if crate::stats::profile_start(Some(std::time::Duration::from_secs(10))) { "Started a 10-second performance profiling run (use '/perf stop' to stop early)" } else { "! The performance profiler is already started" }.to_owned()];
+            if !crate::profiler::start_perf(ctx.name) {
+                return vec!["! The performance profiler is already started".to_owned()];
+            }
+            // (While nobody is on, there are no ticks to end it.)
+            if let Some(shared) = ctx.server.and_then(crate::state::Shared::arc) {
+                let _ = std::thread::Builder::new().name("profiler".to_owned()).stack_size(1 << 20).spawn(move || {
+                    std::thread::sleep(crate::profiler::RUN + std::time::Duration::from_millis(500));
+                    if crate::profiler::overdue() {
+                        end_perf(&shared);
+                    }
+                });
+            }
+            return vec!["Started a 10-second performance profiling run (use '/perf stop' to stop early)".to_owned()];
         }
-        Some("stop") => return profile_stopped("performance"),
+        Some("stop") => {
+            let Some(server) = ctx.server else { return needs_server() };
+            return match stop_perf(server) {
+                None => vec!["! The performance profiler hasn't started".to_owned()],
+                Some((by, lines)) if by == ctx.name => lines,
+                // (It is told to whoever started it.)
+                Some((by, lines)) => {
+                    tell(server, &by, &lines);
+                    Vec::new()
+                }
+            };
+        }
         _ => {}
     }
     let mut lines = lag(ctx);
@@ -1643,83 +1671,94 @@ fn perf(command: &str, ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// What `/debug stop` and `/perf stop` say: how long the profiler ran, and where its report is.
-fn profile_stopped(kind: &str) -> Vec<String> {
-    match crate::stats::profile_stop() {
-        None => vec![format!("! The {kind} profiler hasn't started")],
-        Some((ran, ticks, file)) => {
-            let seconds = ran.as_secs_f64();
-            let mut lines = vec![format!("Stopped {} profiling after {seconds:.2} second(s) and {ticks} tick(s) ({:.2} tick(s) per second)", if kind == "tick" { "tick" } else { "performance" }, ticks as f64 / seconds.max(0.001))];
-            lines.push(if file.is_empty() { "! Failed to create debug report".to_owned() } else { format!("Created debug report in {file}") });
-            lines
+/// The ten seconds of `/perf` are over: the report is written, and whoever asked is told.
+pub fn end_perf(shared: &crate::state::Shared) {
+    if let Some((by, lines)) = stop_perf(shared) {
+        tell(shared, &by, &lines);
+    }
+}
+
+fn stop_perf(shared: &crate::state::Shared) -> Option<(String, Vec<String>)> {
+    let world = shared.config.world_dir.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
+    crate::profiler::stop_perf(&world, &system(shared))
+}
+
+/// What the game's reports say of the server and the computer it is on.
+fn system(shared: &crate::state::Shared) -> String {
+    let game = titan_protocol::GAME_VERSION;
+    let mebibytes = |n: u64| format!("{n} bytes ({} MiB)", n >> 20);
+    let names: Vec<String> = crate::script::select::everyone(shared).into_iter().map(|p| p.name).collect();
+    let packs = shared.script.packs();
+    let mut lines = vec![
+        format!("Minecraft Version: {game}"),
+        format!("Minecraft Version ID: {game}"),
+        format!("Operating System: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        format!("Titan Version: {}", crate::updates::VERSION),
+    ];
+    lines.extend(crate::stats::process_memory().map(|(now, peak)| format!("Memory: {} in use, {} at most", mebibytes(now), mebibytes(peak))));
+    lines.push(format!("CPUs: {}", std::thread::available_parallelism().map_or(1, usize::from)));
+    lines.push("Server Running: true".to_owned());
+    lines.push(format!("All players: {} / {}; {}", names.len(), shared.config.max_players, names.join(", ")));
+    lines.push(format!("Enabled Feature Flags: {}", [vec!["minecraft:vanilla".to_owned()], shared.rules.experiments(&packs.feature_flags)].concat().join(", ")));
+    lines.push(format!("World Seed: {}", shared.world.seed() as i64));
+    lines.push("Is Modded: Definitely; Server brand changed to 'Titan'".to_owned());
+    lines.push("Type: Dedicated Server (map_server.txt)".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// Tells whoever ran a command what came of it later: a player in chat, the console in the log.
+pub fn tell(shared: &crate::state::Shared, who: &str, lines: &[String]) {
+    match shared.players.entity_of(who).filter(|_| who != CONSOLE) {
+        Some((id, _)) => {
+            for line in lines {
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(shown(line, shared.config.command_symbols))));
+            }
+        }
+        None => {
+            for line in lines {
+                tracing::info!("{}", titan_protocol::text::strip_codes(line.trim_start_matches("! ")));
+            }
         }
     }
 }
 
-/// `/publish` (vanilla's LAN announcement): records the address the server is
-/// bound to, so players on the same network can find it. Titan has no
-/// broadcast thread, so this names the address rather than shouting it out.
-fn publish(command: &str, ctx: &Context<'_>) -> Vec<String> {
+/// `/publish` opens a player's own world to others; a server is open already, as the game says too.
+fn publish(ctx: &Context<'_>) -> Vec<String> {
     let Some(server) = ctx.server else { return needs_server() };
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let Some(addr) = server.published.lock().unwrap_or_else(|e| e.into_inner()).map(|a| a.to_string()) else {
-        return vec!["! The server has no address to publish.".to_owned()];
-    };
-    let motd = if words.is_empty() { server.config.motd.clone() } else { words.join(" ") };
-    vec![
-        format!("§aServer published as §f{addr}§r"),
-        format!("§7Join address:§r §f{addr}§r"),
-        format!("§7MOTD:§r {motd}"),
-    ]
+    let port = server.published.lock().unwrap_or_else(|e| e.into_inner()).map(|a| a.port());
+    vec![port.map_or_else(|| "! Unable to host local game".to_owned(), |port| format!("! Local game is already hosted on port {port}"))]
 }
 
-/// `/debug` (vanilla's diagnostic probe): the server's own diagnostics.
+/// `/debug start` times the parts of the ticks until `/debug stop`; `/debug function` runs a
+/// function and writes down all it did. (`/debug report` is Titan's own.)
 fn debug(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let what = command.split_whitespace().nth(1).unwrap_or("").to_ascii_lowercase();
-    match what.as_str() {
-        "" => vec!["! Usage: /debug <start|stop|report|function <name>>".to_owned()],
-        // `/debug function <name>`: the function is run, and what it ran is written down.
-        "function" => {
-            let Some(name) = command.split_whitespace().nth(2) else { return vec!["! Usage: /debug function <name>".to_owned()] };
+    let mut words = command.split_whitespace().skip(1);
+    match (words.next().unwrap_or(""), words.next()) {
+        ("function", Some(name)) => {
             let Some(src) = crate::script::Source::of(ctx) else { return needs_server() };
-            let Some(lines) = src.shared.script.packs().functions.get(&crate::script::full(name)).cloned() else { return vec![format!("! There is no function {name}")] };
-            let out = crate::script::run(&src, &format!("function {name}"));
-            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let file = std::path::Path::new("debug").join(format!("debug-trace-{stamp}.txt"));
-            let mut text = format!("{name}\n");
-            text.extend(lines.iter().map(|line| format!("    [C] {line}\n")));
-            text.push_str(&format!("    [R] {}\n", out.lines.join(" | ")));
-            if std::fs::create_dir_all("debug").and_then(|()| std::fs::write(&file, text)).is_err() {
-                return vec!["! Failed to trace function".to_owned()];
-            }
-            vec![format!("Traced {} command(s) from function '{name}' to output file {}", lines.len(), file.display())]
+            crate::script::function::trace(&src, name).unwrap_or_else(|line| vec![line])
         }
-        // `/debug start` profiles the ticks until `/debug stop`, which writes what it found to a file.
-        "start" => vec![if crate::stats::profile_start(None) { "Started tick profiling" } else { "! The tick profiler is already started" }.to_owned()],
-        "stop" => profile_stopped("tick"),
-        "report" => {
+        ("start", _) => vec![if crate::profiler::start_ticks() { "Started tick profiling" } else { "! The tick profiler is already started" }.to_owned()],
+        ("stop", _) => crate::profiler::stop_ticks(),
+        ("report", _) => {
             let mut lines = version(ctx);
             lines.push("# Debug report".to_owned());
             lines.extend(memory(ctx).into_iter().skip(1));
             lines
         }
-        other => vec![format!("! {other}? Use start, stop, report or function")],
+        _ => vec!["! Usage: /debug <start|stop|report|function <name>>".to_owned()],
     }
 }
 
-/// `/jfr` (vanilla's Java Flight Recorder): Rust has no JFR, so this says so.
-fn jfr(command: &str, _ctx: &Context<'_>) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    if !matches!(words.first().copied(), Some("start" | "stop" | "dump")) {
-        return vec!["! Usage: /jfr <start|stop>".to_owned()];
+/// `/jfr` starts Java's flight recorder. There is no Java here to record, so it fails the way
+/// the game's own does where Java has none.
+fn jfr(command: &str) -> Vec<String> {
+    vec![match command.split_whitespace().nth(1) {
+        Some("start") => "! Failed to start JFR profiling",
+        Some("stop") => "! Failed to dump JFR recording: No recording in progress",
+        _ => "! Usage: /jfr <start|stop>",
     }
-    vec!["§eJFR is a Java tool; Titan runs on Rust and has no flight recorder. §7Use /perf for the tick breakdown.".to_owned()]
-}
-
-/// `/fetchprofile` (vanilla's profiler upload): there is no profiler upload
-/// endpoint to fetch from, so this says so.
-fn fetchprofile(_ctx: &Context<'_>) -> Vec<String> {
-    vec!["§eTitan has no profiler upload to fetch from; §7use /perf and /mspt for the tick breakdown.".to_owned()]
+    .to_owned()]
 }
 
 #[cfg(test)]

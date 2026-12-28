@@ -687,13 +687,7 @@ impl Arrow {
             crate::building::smash(shared, cell, state);
         }
         if self.lit > 0 {
-            // One that burns sets off TNT, and lights campfires and candles.
-            if name == "tnt" && !crate::java::block_changed(shared, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), cell, 0) {
-                let _ = shared.edit_block(cell, 0);
-                crate::explosion::prime_by(shared, cell, 80, self.owner);
-            } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
-                let _ = shared.edit_block(cell, blocks.changed(state, &[("lit", "true")]));
-            }
+            crate::building::hit_by_fire(shared, cell, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), self.owner);
         }
         let weapon = self.weapon().clone();
         crate::powers::hit_block(shared, &weapon, (self.owner != 0).then_some(self.owner), &self.being(shared), self.pos, state);

@@ -158,6 +158,10 @@ impl Going<'_> {
         if name == "sulfur_cube_bucket" {
             return blocks.is_air(there) && shared.mobs.out_of_bucket(shared, front, stack);
         }
+        // (Only somebody in creative puts water in a barrier.)
+        if blocks.name_of(there) == "barrier" {
+            return false;
+        }
         let boils = fluid == crate::fluid::Fluid::Water && crate::environment::flag_at(shared, "gameplay/water_evaporates", front);
         if boils {
             crate::redstone::sound(shared, "block.fire.extinguish", front, 0.5, 2.6);
@@ -321,7 +325,7 @@ impl Going<'_> {
             "equip" => used(wearable(name) && self.dress(name, stack)),
             "equip_chest" => if shared.mobs.dispensed(shared, front, &as_if(stack, "chest")) { Quiet(less(stack)) } else { No },
             "fill_bucket" => {
-                let Some((left, full)) = crate::building::scoop(blocks, self.there()) else { return No };
+                let Some((left, full)) = crate::building::scoop(blocks, self.there(), false) else { return No };
                 if shared.edit_block(front, left).is_err() {
                     return No;
                 }

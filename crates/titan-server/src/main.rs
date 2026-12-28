@@ -60,6 +60,8 @@ mod mining;
 mod net;
 #[cfg(feature = "online")]
 mod online;
+mod profiler;
+mod profiles;
 mod play;
 mod plugin_net;
 mod pathfind;

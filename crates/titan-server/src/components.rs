@@ -872,6 +872,12 @@ pub fn to_nbt(data: &[u8]) -> Vec<(String, Tag)> {
     read_patch(&mut In { bytes: data, at: 0 }).0
 }
 
+/// A profile (`{name, id, properties}`, or only a name) as it is sent.
+pub fn profile(tag: &Tag) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    Shape::Profile.write(tag, &mut out).map(|()| out)
+}
+
 /// A stack's data from NBT, what Titan does not know left out.
 pub fn from_nbt(components: Option<&Tag>) -> Vec<u8> {
     let (mut added, mut removed) = (Vec::new(), Vec::new());

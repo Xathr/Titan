@@ -1632,14 +1632,12 @@ impl Kind {
 const PANDA_FLAGS: u8 = 23;
 const PANDA_SITS: u8 = 8;
 
-/// What a mannequin keeps in mind of itself.
-#[derive(Default, Clone, Copy)]
-struct Mannequin {
-    pose: i32,
-    hidden: u8,
-    description: bool,
-    immovable: bool,
-}
+/// What a mannequin alone has, as the game saves it (the fields of [`MANNEQUIN`] it was given).
+type Mannequin = Option<Box<Vec<(String, crate::nbt::Tag)>>>;
+
+const MANNEQUIN: [&str; 7] = ["profile", "hidden_layers", "main_hand", "pose", "immovable", "description", "hide_description"];
+/// The poses a mannequin may be put in, and the game's numbers for them.
+const MANNEQUIN_POSES: [(&str, i32); 5] = [("standing", 0), ("crouching", 5), ("swimming", 3), ("fall_flying", 1), ("sleeping", 2)];
 
 /// What the game's `ServerEntity` keeps for a creature to tell players how it
 /// moves, and where its head points (the game's `LookControl`).
@@ -1733,10 +1731,7 @@ struct View {
     sent_vel: (f64, f64, f64),
     last: (f64, f64, f64),
     started: bool,
-    /// A mannequin's own state: its pose (0 standing, 1 crouching, 2 swimming,
-    /// 3 fall_flying, 4 sleeping), which skin layers are hidden (a bit for each:
-    /// cape, jacket, left sleeve, right sleeve, left leg, right leg, hat), whether
-    /// it has a description, and whether it may be moved.
+    /// A mannequin's own state.
     mannequin: Mannequin,
     /// It walked into something last tick, for how many ticks running, and
     /// the ticks before it may jump again.
@@ -2181,16 +2176,18 @@ struct Mind {
     stung: u16,
     /// The voice it was given (see `voice`).
     voice: Option<u8>,
+    mannequin: Mannequin,
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone() }
     }
 
     fn put(self, m: &mut Mob) {
         m.view.under = self.under;
         m.view.voice = self.voice;
+        m.view.mannequin = self.mannequin;
         m.view.allay.set_note(self.note);
         m.view.dolphin.fed = self.fed;
         m.view.dry = self.dry;
@@ -2224,7 +2221,7 @@ impl Mind {
         Self { under, note, fed: parts.next() == Some("1"), dry: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), hive: parts.next().and_then(|h| match numbers(h)[..] {
             [x, y, z] => Some((x, y, z)),
             _ => None,
-        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), voice: parts.next().and_then(|v| v.parse().ok()) }
+        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), voice: parts.next().and_then(|v| v.parse().ok()), mannequin: None }
     }
 
     /// As the game writes it; the memories of an allay's brain go in with whom it likes.
@@ -2238,6 +2235,7 @@ impl Mind {
             out.extend(self.hive.map(|(x, y, z)| ("hive_pos".to_owned(), Tag::IntArray(vec![x, y, z]))));
             out.push(("CannotEnterHiveTicks".to_owned(), Tag::Int(i32::from(self.out))));
         }
+        out.extend(self.mannequin.iter().flat_map(|f| f.iter().cloned()));
         if kind == Kind::Dolphin {
             out.push(("GotFish".to_owned(), Tag::Byte(i8::from(self.fed))));
             out.push(("Moistness".to_owned(), Tag::Int(2400 - i32::from(self.dry))));
@@ -2266,9 +2264,24 @@ impl Mind {
             // (How long it has left is not kept; a minute at most.)
             stung: if number("HasStung").is_some_and(|n| n != 0.0) { 600 } else { 0 },
             voice: voice::from_game(tag),
+            mannequin: mannequin_fields(tag),
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
         }
     }
+}
+
+/// A mannequin told to stay put (`immovable`).
+fn held_still(m: &Mob) -> bool {
+    m.view.mannequin.as_ref().is_some_and(|f| f.iter().any(|(k, v)| k == "immovable" && crate::script::snbt::number(v).is_some_and(|n| n != 0.0)))
+}
+
+/// What a mannequin's NBT says of what it alone has.
+fn mannequin_fields(tag: &crate::nbt::Tag) -> Mannequin {
+    if tag.get("id").and_then(crate::nbt::Tag::as_str).is_none_or(|id| id.trim_start_matches("minecraft:") != "mannequin") {
+        return None;
+    }
+    let own: Vec<_> = MANNEQUIN.iter().filter_map(|k| tag.get(k).map(|v| ((*k).to_owned(), v.clone()))).collect();
+    (!own.is_empty()).then(|| Box::new(own))
 }
 
 /// Where the game keeps when a wandering trader may come, in the world folder.
@@ -5039,7 +5052,7 @@ impl Mobs {
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             m.idle = if m.hunting || m.hurt > 0 { 0 } else { m.idle.saturating_add(1) };
             // One told to think of nothing (`NoAI`) stays just as it is.
-            if m.marks.has(NO_AI) && nearest < DESPAWN_DISTANCE {
+            if (m.marks.has(NO_AI) || held_still(m)) && nearest < DESPAWN_DISTANCE {
                 m.hurt = m.hurt.saturating_sub(1);
                 continue;
             }
@@ -10352,25 +10365,30 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
     entries
 }
 
-/// What a mannequin is shown as: its pose, description, hidden layers and
-/// whether it may be moved (the game's own places and kinds of data).
+/// What a mannequin is shown as (the game's own places and kinds of data): 6 is every entity's
+/// pose, 15 and 16 the main hand and the skin layers shown, and 17 to 19 its own.
 fn mannequin_data(m: &Mob) -> Vec<DataEntry> {
-    let mm = &m.view.mannequin;
-    // The game's places: 6 is every entity's pose, 16 the skin layers shown (a player's
-    // kind of data), and 18 and 19 the mannequin's own.
-    let pose = match mm.pose {
-        1 => 5, // crouching
-        2 => 3, // swimming
-        3 => 1, // gliding
-        4 => 2, // sleeping
-        _ => 0,
-    };
-    let mut out = vec![DataEntry::Pose(pose), DataEntry::Byte(16, !mm.hidden & 0x7f), DataEntry::Bool(18, mm.immovable)];
-    if mm.description {
-        let mut text = Vec::new();
-        titan_protocol::WriteExt::write_u8(&mut text, 1); // present
-        titan_protocol::text::write_component_nbt(&mut text, "NPC", None);
-        out.push(DataEntry::Raw(19, 6, text));
+    use crate::nbt::Tag;
+    const PROFILE: i32 = 41;
+    const LAYERS: [&str; 7] = ["cape", "jacket", "left_sleeve", "right_sleeve", "left_pants_leg", "right_pants_leg", "hat"];
+    let own = |key: &str| m.view.mannequin.iter().flat_map(|f| f.iter()).find(|(k, _)| k == key).map(|(_, v)| v);
+    let yes = |key: &str| own(key).and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
+    let pose = own("pose").and_then(Tag::as_str).and_then(|p| MANNEQUIN_POSES.iter().find(|(name, _)| *name == p)).map_or(0, |p| p.1);
+    let hidden = own("hidden_layers").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|l| LAYERS.iter().position(|n| Some(*n) == l.as_str())).fold(0u8, |bits, i| bits | 1 << i);
+    let mut out = vec![DataEntry::Pose(pose), DataEntry::Byte(16, !hidden & 0x7f), DataEntry::Bool(18, yes("immovable"))];
+    if own("main_hand").and_then(Tag::as_str) == Some("left") {
+        out.push(DataEntry::MainHand(0));
+    }
+    if let Some(profile) = own("profile").and_then(crate::components::profile) {
+        out.push(DataEntry::Raw(17, PROFILE, profile));
+    }
+    // "NPC" is under its name unless it is given something else to say, or nothing.
+    if yes("hide_description") {
+        out.push(DataEntry::Raw(19, crate::things::serial::MAYBE_TEXT, vec![0]));
+    } else {
+        let usual = || crate::nbt::compound([("translate", Tag::String("entity.minecraft.mannequin.label".to_owned()))]);
+        let text = own("description").cloned().unwrap_or_else(usual);
+        out.push(DataEntry::Raw(19, crate::things::serial::MAYBE_TEXT, [vec![1], crate::nbt::write_network(&text)].concat()));
     }
     out
 }
@@ -12620,7 +12638,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_creature_has_in_mind_is_kept() {
-        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None };
+        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None };
         assert_eq!(Mind::from_text(&mind.to_text()), mind);
         assert_eq!(Mind::default().to_text(), "-");
         let shared = flat_with_a_player();

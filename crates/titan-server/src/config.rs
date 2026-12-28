@@ -49,6 +49,8 @@ pub struct Config {
     pub generation_threads: usize,
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
+    /// Experiments of the game this world has: `minecart_improvements` and the like.
+    pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
@@ -191,6 +193,7 @@ impl Default for Config {
             world_type: "vanilla".to_owned(),
             generation_threads: 0,
             seed: 0,
+            experiments: Vec::new(),
             compression_threshold: 256,
             compress_local: false,
             online_mode: true,
@@ -608,6 +611,13 @@ generation_threads = {gen_threads}
 # Number that decides the terrain; the same seed gives the same world.
 # 0 picks a random one when the world is first made.
 seed = {seed}
+
+# Experiments of the game to have on, by name, as a new world's settings offer them
+# (a world made with one in the game has it here too). Titan has:
+#   "minecart_improvements" = minecarts take bends and slopes better, and the game
+#                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
+#                    they go. For example: experiments = ["minecart_improvements"]
+experiments = {experiments}
 "#,
             address = self.address,
             port = self.port,
@@ -640,6 +650,7 @@ seed = {seed}
             autosave = self.autosave_seconds,
             world_type = self.world_type,
             seed = self.seed,
+            experiments = toml::Value::Array(self.experiments.iter().cloned().map(toml::Value::String).collect()),
             gen_threads = self.generation_threads,
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,

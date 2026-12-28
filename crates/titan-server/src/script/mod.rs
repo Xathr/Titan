@@ -54,6 +54,8 @@ pub struct Source {
     left: Arc<AtomicI32>,
     /// How deep in functions this is.
     depth: u32,
+    /// Where all that is run is written down (`/debug function`).
+    trace: Option<Arc<std::sync::Mutex<function::Trace>>>,
 }
 
 /// What came of a command.
@@ -115,7 +117,7 @@ impl Source {
     /// The server itself, at the world's spawn.
     pub fn server(shared: &Arc<Shared>, name: &str) -> Self {
         let left = shared.rules.number(crate::gamerules::rule::MAX_COMMAND_SEQUENCE_LENGTH).max(1);
-        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, left: Arc::new(AtomicI32::new(left)), depth: 0 }
+        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, left: Arc::new(AtomicI32::new(left)), depth: 0, trace: None }
     }
 
     fn with(&self, being: Being) -> Self {
@@ -340,9 +342,15 @@ pub const NAMES: [&str; 55] = [
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
 
-/// Every attribute of the game.
 /// Runs a command.
 pub fn run(src: &Source, line: &str) -> Out {
+    match &src.trace {
+        Some(trace) => function::traced(trace, src, line, || run_it(src, line)),
+        None => run_it(src, line),
+    }
+}
+
+fn run_it(src: &Source, line: &str) -> Out {
     let line = line.trim().trim_start_matches('/');
     if src.left.fetch_sub(1, Ordering::Relaxed) <= 0 {
         return Out::failed("! Stopped: more commands ran one after another than max_command_sequence_length allows".to_owned());
