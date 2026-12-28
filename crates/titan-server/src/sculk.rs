@@ -90,17 +90,21 @@ impl Sculk {
                 crate::nature::changing::found(shared, pos);
             }
         }
-        // Shrieks end.
+        // Shrieks end, in time or with the shrieker broken (it is answered then too).
+        let blocks = shared.world.blocks();
+        let gone = |p: &Pos| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) != "sculk_shrieker");
         let ended: Vec<Pos> = {
             let mut shrieking = self.shrieking.lock().unwrap_or_else(|e| e.into_inner());
-            let ended: Vec<Pos> = shrieking.iter().filter(|(_, until)| **until <= now).map(|(p, _)| *p).collect();
+            let ended: Vec<Pos> = shrieking.iter().filter(|(p, until)| **until <= now || gone(p)).map(|(p, _)| *p).collect();
             for p in &ended {
                 shrieking.remove(p);
             }
             ended
         };
         for p in ended {
-            set(shared, p, "shrieking", "false");
+            if !gone(&p) {
+                set(shared, p, "shrieking", "false");
+            }
             let response = self.responses.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
             if let Some((player, level, when)) = response {
                 self.respond(shared, p, player, level, when);
@@ -171,9 +175,8 @@ impl Sculk {
     /// When the shriek ends, the warden replies with darkness, its sound, and on the
     /// fourth warning a warden (`SculkShriekerBlockEntity.tryRespond`).
     fn respond(&self, shared: &Shared, pos: Pos, player: Uuid, level: u8, now: i64) {
-        let blocks = shared.world.blocks();
-        let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
-        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
+        // (Only one that can summon has an answer waiting.)
+        if shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
             return;
         }
         let centre = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
@@ -269,5 +272,13 @@ mod tests {
         shared.sculk.tick(&shared, now + SHRIEK_TICKS);
         assert!(!blocks.describe(shared.world.block_at(0, -61, 0).unwrap()).contains("shrieking=true"));
         assert!(shared.sculk.responses.lock().unwrap().is_empty(), "the reply is given when the shriek ends");
+        // Broken while it shrieks, it is answered at once, and what is there now is left alone.
+        let now = now + 300;
+        shared.sculk.shriek(&shared, (0, -61, 0), Uuid::from_u128(5), now);
+        assert!(shared.sculk.responses.lock().unwrap().contains_key(&(0, -61, 0)));
+        shared.edit_block((0, -61, 0), blocks.parse_state("stone").unwrap()).unwrap();
+        shared.sculk.tick(&shared, now + 1);
+        assert!(shared.sculk.responses.lock().unwrap().is_empty() && shared.sculk.shrieking.lock().unwrap().is_empty());
+        assert!(blocks.describe(shared.world.block_at(0, -61, 0).unwrap()).contains("stone"));
     }
 }

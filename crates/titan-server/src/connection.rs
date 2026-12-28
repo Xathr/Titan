@@ -78,9 +78,19 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut write = FrameWriter::new(write);
-    let mut read = FrameReader::new(read);
+    // (Boxed: it is only there for some, and the others need not carry its size.)
+    if crate::wire::wanted() {
+        return Box::pin(crate::wire::serve(read, write, peer, shared, trusted)).await;
+    }
+    handle_frames(FrameReader::new(read), FrameWriter::new(write), peer, shared, trusted).await;
+}
 
+/// Serves one connection over what frames its packets.
+pub(crate) async fn handle_frames<R, W>(mut read: FrameReader<R>, mut write: FrameWriter<W>, peer: SocketAddr, shared: Arc<Shared>, trusted: Option<Trusted>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     match serve(&mut read, &mut write, &shared, peer, trusted).await {
         Ok(()) => trace!(%peer, "connection closed"),
         Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {
@@ -302,7 +312,7 @@ where
     debug!(%name, %uuid, "player logging in");
     // The threshold is announced now but only takes effect once the player has
     // confirmed the login (the options byte of the login packet says so).
-    let threshold = if internal { -1 } else { threshold_for(&shared.config, peer.ip()) };
+    let threshold = if internal || r.stays_plain() { -1 } else { threshold_for(&shared.config, peer.ip()) };
     let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
     if threshold >= 0 {
         write_typed(w, &SetCompression { threshold }).await?;

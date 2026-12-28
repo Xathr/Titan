@@ -352,6 +352,8 @@ struct Member {
     chat_session: Option<Arc<titan_protocol::packets::play::ChatSession>>,
     /// Where they joined from.
     ip: Option<std::net::IpAddr>,
+    /// And its port there.
+    port: u16,
     /// The dimension that spot is in.
     bed_dim: u8,
     /// Where they last died.
@@ -803,6 +805,13 @@ impl Players {
     /// Where a player joined from.
     pub fn ip_of(&self, name: &str) -> Option<std::net::IpAddr> {
         self.members().values().find(|m| m.name.eq_ignore_ascii_case(name))?.ip
+    }
+
+    /// The same with its port, as "ip port".
+    pub fn address_of(&self, name: &str) -> Option<String> {
+        let members = self.members();
+        let m = members.values().find(|m| m.name.eq_ignore_ascii_case(name))?;
+        Some(format!("{} {}", m.ip?, m.port))
     }
 
     /// Everyone who joined from an address.
@@ -1763,6 +1772,7 @@ impl Players {
                 hero: None,
                 chat_session: None,
                 ip: None,
+                port: 0,
                 bed_dim,
                 died,
                 dig: None,
@@ -1839,6 +1849,7 @@ impl PlayerSlot<'_> {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.ip = Some(address.ip());
+            m.port = address.port();
         }
     }
 

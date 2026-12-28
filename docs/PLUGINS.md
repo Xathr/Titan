@@ -392,7 +392,7 @@ To turn it on:
 2. Set `java_plugins = true` in `titan.toml`.
 3. Put the plugins' `.jar` files in the `plugins` folder, beside Titan's own `.wasm` ones.
 4. Start the server. The first time, it fetches what the plugins are written against
-   (the Paper API, about 35 MB) into a `libraries` folder.
+   (the Paper API and the libraries that come with it, about 45 MB) into a `libraries` folder.
 
 `/plugins` lists them after Titan's own: green for running, red for one that would not
 start, and the log says why. `/plugins <name>` or `/help <name>` lists the commands one
@@ -476,6 +476,17 @@ LuckPerms keeps its messages in every language it has fetched, 35 of them, which
 17 MB of that. If English is enough, set `auto-install-translations: false` in
 `plugins/LuckPerms/config.yml` and delete the folder `plugins/LuckPerms/translations/repository`.
 
+### Plugins that work on connections
+
+Plugins like ViaVersion read and change the packets themselves, through netty, the network
+library the game uses. Titan does its own networking, so it only brings netty in when a
+plugin asks to be told of connections the way Paper offers (`ChannelInitializeListener`).
+From then on every packet of a new connection passes through a netty channel, with handlers
+by the names the game uses (`splitter`, `decoder`, `prepender`, `encoder`,
+`packet_handler`), as whole packets with their number in front. Titan still does the
+compressing and encrypting, so there are no `compress`, `decompress` or `encrypt` handlers.
+With no such plugin, connections never go near Java.
+
 ### Plugins tried
 
 | Plugin | How it does |
@@ -492,8 +503,12 @@ LuckPerms keeps its messages in every language it has fetched, 35 of them, which
 | WorldGuard | 7.0.22 runs beside WorldEdit, and `/rg define`, `/rg info` and `/rg list` work. In a region, a player who is not a member was tried and stopped from breaking and placing blocks, opening a chest, pouring water, lighting a fire and hitting a cow, and TNT set off beside the region left its blocks whole. So were pistons pushing blocks in, the player's arrows, falling on farmland, and with their flags set to deny, picking things up and endermen and ravagers taking blocks. WorldGuard only stops water and lava flowing in with `protect-against-liquid-flow: true` in its `config.yml`, as on any server; so set, it does. |
 | BlueMap | 5.31 loads and starts, and finds the world's folders. It draws nothing until you set `accept-download` in its `core.conf`, which says you accept Mojang's terms and lets it fetch the game's textures. Its maps are not tried. |
 | Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. `/mv list`, `/mv info`, `/mv who`, `/mv tp` between them, `/mv setspawn` and `/mv gamerule list` work. Making more worlds (`/mv create`) does not: Titan has the game's three dimensions and no others. A spawn it sets for the nether or the end lasts till the server stops, and Multiverse sets it again when it starts. |
+| ViaVersion | 5.13.3 runs, alone or with ViaBackwards and ViaRewind, and lets games of other versions in. Test clients of 1.7.10, 1.8, 1.12.2, 1.20.1, 1.20.6 and 1.21.11 joined, were sent the world and stayed. Titan can also do this by itself, without Java and for far less memory: `multiversion = true`. If both are on, Titan's own does it. |
+| Plasmo Voice | Loads and starts. Talking has not been tried. |
+| Simple Voice Chat | 2.6.28 starts its voice server and greets players. It does not know this version of the game yet and says so in the log: its messages are plainer for it. Talking has not been tried. |
+| DiscordSRV | 1.30.6 starts, and stops at asking for a bot token. It has not been tried with one. |
 | AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |
 
-The 45 most downloaded Paper plugins were each started on Titan with a player joining. 24 load and start without error. Fifteen cannot: they reach into the game's own code or the libraries that come with it (ViaVersion, packetevents, DiscordSRV, dynmap, FancyNpcs, voice chat plugins and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
+The 45 most downloaded Paper plugins were each started on Titan with a player joining. 29 load and start without error (ViaBackwards and ViaRewind beside the ViaVersion they need). Most of the others cannot, as they reach into the game's own code (packetevents, dynmap, FancyNpcs, Emotecraft and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

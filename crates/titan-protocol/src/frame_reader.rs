@@ -27,22 +27,41 @@ pub struct FrameReader<R> {
     /// Compression threshold once enabled; frames then carry a data length.
     compression: Option<i32>,
     decrypt: Option<crate::crypto::Decrypt>,
+    /// Who faces the player, where that is not this reader.
+    terms: Option<std::sync::Arc<crate::terms::Terms>>,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub fn new(reader: R) -> Self {
-        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0, compression: None, decrypt: None }
+        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0, compression: None, decrypt: None, terms: None }
+    }
+
+    /// A reader on the server's side of a connection in two halves: what comes is plain, and
+    /// the other half is told what is agreed on with the player.
+    pub fn facing(reader: R, terms: std::sync::Arc<crate::terms::Terms>) -> Self {
+        Self { terms: Some(terms), ..Self::new(reader) }
+    }
+
+    /// Whether compression is not to be agreed on.
+    pub fn stays_plain(&self) -> bool {
+        self.terms.as_ref().is_some_and(|t| t.plain.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Decrypts everything received from now on, including bytes that have
     /// already arrived but not been used yet.
     pub fn enable_encryption(&mut self, mut cipher: crate::crypto::Decrypt) {
+        if let Some(terms) = &self.terms {
+            return terms.decrypt(cipher);
+        }
         cipher.apply(&mut self.buf[self.pos..]);
         self.decrypt = Some(cipher);
     }
 
     /// Expects the compressed frame layout from the next packet on.
     pub fn enable_compression(&mut self, threshold: i32) {
+        if let Some(terms) = &self.terms {
+            return terms.expect_compressed(threshold);
+        }
         self.compression = Some(threshold);
     }
 
@@ -51,6 +70,9 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         loop {
             if let Some(packet) = self.try_parse()? {
                 return Ok(packet);
+            }
+            if let Some(terms) = &self.terms {
+                terms.want();
             }
             self.make_room();
             let n = self.reader.read_buf(&mut self.buf).await?;

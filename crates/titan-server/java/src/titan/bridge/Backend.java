@@ -149,4 +149,7 @@ public interface Backend {
 
     /** Something asked of the server by name, about `a` and `b`: the door for what has no call of its own ("" where there is no answer). */
     String ask(String what, String a, String b);
+
+    /** Something of a connection plugins have a hand in: a packet for one side or the other, or how it stands (see `Wire`). */
+    void wire(int id, int what, byte[] data);
 }

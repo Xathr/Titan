@@ -205,7 +205,7 @@ fn libraries(dir: &Path) -> Result<Vec<PathBuf>, String> {
         let right = |bytes: &[u8]| sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == hash;
         if !std::fs::read(&file).is_ok_and(|bytes| right(&bytes)) {
             if fetched == 0 {
-                tracing::info!("Fetching what Java plugins are written against into {} (once, about 35 MB)", dir.display());
+                tracing::info!("Fetching what Java plugins are written against into {} (once, about 45 MB)", dir.display());
             }
             let bytes = fetch(&format!("{REPOSITORY}{rel}"))?;
             if !right(&bytes) {
@@ -1481,6 +1481,56 @@ extern "system" fn native_ask<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, what:
     env.new_string(answer).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// Java has a packet, or something else, to say of a connection (see `wire`).
+extern "system" fn native_wire<'l>(env: JNIEnv<'l>, _this: JObject<'l>, id: jint, what: jint, data: jni::objects::JByteArray<'l>) {
+    use crate::wire::{Heard, heard};
+    let bytes = || if data.is_null() { Vec::new() } else { env.convert_byte_array(&data).unwrap_or_default() };
+    heard(id, match what {
+        0 => Heard::ToClient(bytes()),
+        1 => Heard::ToServer(bytes()),
+        2 => Heard::Read,
+        3 => Heard::Written,
+        _ => Heard::Closed,
+    });
+}
+
+/// A connection is opened that plugins are to know of.
+pub fn wire_opened(id: i32, peer: std::net::SocketAddr) {
+    let told = with(|env, host| {
+        let address = text(env, &peer.ip().to_string())?;
+        env.call_static_method(host, "wireOpened", "(ILjava/lang/String;I)V", &[JValue::Int(id), JValue::Object(&address), JValue::Int(i32::from(peer.port()))])?;
+        Ok(())
+    });
+    if told.is_none() {
+        crate::wire::heard(id, crate::wire::Heard::Closed);
+    }
+}
+
+/// A packet the player's game sent goes through the plugins' handlers.
+pub fn wire_read(id: i32, packet: &[u8]) {
+    wire_packet("wireRead", id, packet);
+}
+
+/// A packet for the player's game goes through the plugins' handlers.
+pub fn wire_write(id: i32, packet: &[u8]) {
+    wire_packet("wireWrite", id, packet);
+}
+
+fn wire_packet(how: &str, id: i32, packet: &[u8]) {
+    let told = with(|env, host| {
+        let bytes = env.byte_array_from_slice(packet)?;
+        env.call_static_method(host, how, "(I[B)V", &[JValue::Int(id), JValue::Object(&bytes)])?;
+        Ok(())
+    });
+    if told.is_none() {
+        crate::wire::heard(id, crate::wire::Heard::Closed);
+    }
+}
+
+pub fn wire_over(id: i32) {
+    with(|env, host| env.call_static_method(host, "wireOver", "(I)V", &[JValue::Int(id)]).map(|_| ()));
+}
+
 fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
     // A place: "dim x y z".
     let place = |text: &str| -> Option<(Arc<Shared>, i32, i32, i32)> {
@@ -1488,8 +1538,14 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         Some((s.dimension((*n.first()?).clamp(0, 2) as u8), *n.get(1)?, *n.get(2)?, *n.get(3)?))
     };
     Some(match what {
+        // Whether connections go by way of plugins from now on.
+        "wired" => {
+            crate::wire::want(a == "1");
+            String::new()
+        }
         // A player's number among the entities.
         "entity_id" => s.players.entity_of(a)?.0.to_string(),
+        "address" => s.players.address_of(a)?,
         "more" => s.players.plugin_more(a)?,
         // How far a player has fallen is set (to nothing, so that a landing does not hurt).
         "fell" => {
@@ -1655,6 +1711,7 @@ fn natives() -> Vec<NativeMethod> {
         one("registerCommand", &format!("({S}{S}{S})V"), native_register as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
         one("ask", &format!("({S}{S}{S}){S}"), native_ask as *mut _),
+        one("wire", "(II[B)V", native_wire as *mut _),
     ]
 }
 
