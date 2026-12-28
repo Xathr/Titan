@@ -273,7 +273,7 @@ impl Encode for GameEvent {
     }
 }
 
-/// Clientbound, Play state, ID 0x60 (Set Center Chunk).
+/// Clientbound, Play state, ID 0x61 (Set Center Chunk).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetCenterChunk {
     pub x: i32,
@@ -288,6 +288,25 @@ impl Encode for SetCenterChunk {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.x);
         out.write_varint(self.z);
+    }
+}
+
+/// Clientbound, Play state, ID 0x27 (Forget Level Chunk): unload one chunk on the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgetLevelChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Packet for ForgetLevelChunk {
+    const ID: i32 = 0x27;
+}
+
+impl Encode for ForgetLevelChunk {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // `ChunkPos.asLong`: x in the lower half, z in the upper half (as in `ChunkBiomes`).
+        let pos = (i64::from(self.x) & 0xFFFF_FFFF) | (i64::from(self.z) << 32);
+        out.write_i64(pos);
     }
 }
 
@@ -437,6 +456,10 @@ impl Encode for ChunkBatchFinished {
 
 /// Clientbound, Play state, ID 0x2E (Chunk Data and Update Light).
 pub const LEVEL_CHUNK_WITH_LIGHT_ID: i32 = 0x2F;
+
+/// Clientbound, Play state, ID 0x32 (Update Light): `chunk_x: VarInt`,
+/// `chunk_z: VarInt`, `light_data: ClientboundLightUpdatePacketData`.
+pub const LIGHT_UPDATE_ID: i32 = 0x32;
 
 /// Clientbound, Play state, ID 0x41 (Player Abilities).
 #[derive(Debug, Clone, Copy, PartialEq)]

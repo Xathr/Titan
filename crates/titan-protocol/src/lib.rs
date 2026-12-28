@@ -11,6 +11,7 @@ pub mod error;
 pub mod forwarding;
 pub mod frame;
 pub mod frame_reader;
+pub mod legacy;
 pub mod packet;
 pub mod packets;
 pub mod reader;

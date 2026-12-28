@@ -210,6 +210,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("weather");
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");
+        shared.send_light_updates();
         crate::redstone::tick(shared, ticks);
         shared.trials.tick(shared);
         if ticks % 80 == 0 {

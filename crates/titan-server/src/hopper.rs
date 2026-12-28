@@ -117,7 +117,6 @@ pub fn tick(shared: &Shared, now: i64) {
             let d = offset(facing);
             let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
             if let Some(mut theirs) = Store::at(shared, target) {
-                let was_empty = theirs.is_empty();
                 let side = if facing == "down" { Side::Top } else { Side::Flank };
                 for slot in own.iter_mut() {
                     let Some(one) = with_count_one(slot) else { continue };
@@ -128,8 +127,9 @@ pub fn tick(shared: &Shared, now: i64) {
                     }
                 }
                 theirs.save();
-                // An empty hopper that got something waits before it passes it on.
-                if moved && was_empty && shared.world.block_at_resident(target.0, target.1, target.2).is_some_and(|s| blocks.name_of(s) == "hopper") {
+                // A hopper that got something from another hopper waits before it passes it on,
+                // even if it already had items of its own.
+                if moved && shared.world.block_at_resident(target.0, target.1, target.2).is_some_and(|s| blocks.name_of(s) == "hopper") {
                     waits.push((target, now + EVERY - 1));
                 }
             }
@@ -179,5 +179,42 @@ mod tests {
             tick(&shared, t);
         }
         assert_eq!(count((4, -52, 3)), 10);
+    }
+
+    #[test]
+    fn a_hopper_receiving_from_another_waits_even_when_it_holds_something() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let put = |at: Pos, spec: &str| {
+            let state = shared.world.blocks().parse_state(spec).unwrap();
+            shared.edit_block(at, state).unwrap();
+            crate::building::furnish(&shared, at, state);
+        };
+        put((3, -51, 3), "hopper[facing=east,enabled=true]");
+        put((4, -51, 3), "hopper[facing=east,enabled=true]");
+        put((5, -51, 3), "barrel");
+        let kept = shared.world.entities();
+        let diamond = crate::drops::item_named("diamond").unwrap();
+        let stone = crate::drops::item_named("stone").unwrap();
+        let mut first = vec![EMPTY.to_vec(); 5];
+        first[0] = stack_of(diamond, 1);
+        kept.set_chest((3, -51, 3), first);
+        let mut second = vec![EMPTY.to_vec(); 5];
+        second[4] = stack_of(stone, 1);
+        kept.set_chest((4, -51, 3), second);
+        let count = |p: Pos| kept.chest(p).unwrap().iter().filter(|s| item_of(s).is_some()).map(|s| crate::drops::count_of(s)).sum::<u32>();
+        // Boxes are visited in position order, so the first hopper passes the diamond to the
+        // second, which is not empty. It must wait its turn rather than pass it on the same tick.
+        tick(&shared, 1);
+        assert_eq!(count((3, -51, 3)), 0);
+        assert_eq!(count((4, -51, 3)), 2);
+        assert_eq!(count((5, -51, 3)), 0);
+        for t in 2..=7 {
+            tick(&shared, t);
+            assert_eq!(count((5, -51, 3)), 0);
+        }
+        tick(&shared, 8);
+        assert_eq!(count((5, -51, 3)), 1);
+        assert_eq!(item_of(&kept.chest((5, -51, 3)).unwrap()[0]), Some(diamond));
     }
 }

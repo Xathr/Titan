@@ -201,6 +201,29 @@ pub struct Redstone {
     burned: Mutex<HashMap<Pos, i64>>,
     /// Blocks a piston is moving, by where each is going.
     moving: Mutex<HashMap<Pos, Piece>>,
+    /// Players, creatures and dropped items a piston is carrying along over its move ticks.
+    carries: Mutex<Vec<Carried>>,
+}
+
+/// How long a piston takes to carry whoever stands in its way (the game's two half-block steps).
+const CARRY_TICKS: i64 = 2;
+
+/// One thing a piston is carrying along, from where it stood to where the block puts it.
+#[derive(Debug, Clone, PartialEq)]
+enum Rider {
+    Player(String),
+    Mob(i32),
+    Drop(i32),
+}
+
+/// A body sliding along with a piston's moving block.
+#[derive(Debug, Clone)]
+struct Carried {
+    who: Rider,
+    from: (f64, f64, f64),
+    to: (f64, f64, f64),
+    since: i64,
+    due: i64,
 }
 
 /// A block on its way, a piston having moved it (the game's `PistonMovingBlockEntity`): the
@@ -219,9 +242,6 @@ struct Piece {
     due: i64,
     /// Places the move touched, told to the players afresh once it is over.
     touched: Vec<Pos>,
-    /// Whether it moves into its place (so carries what is there), or only stands for a
-    /// piston drawing its head in.
-    carries: bool,
 }
 
 impl Redstone {
@@ -547,6 +567,7 @@ pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
 
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
+    step_carries(shared, ticks);
     arrivals(shared, ticks);
     let view = View::new(shared);
     // Changes no power can come of: only what watches or listens near them notices.
@@ -1062,11 +1083,13 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     if shelf(behind) {
         // (A shelf is read from behind only.)
     } else if let Some(fill) = container_signal(v, behind) {
-        input = fill;
+        // The container's fill and the weak redstone power on it from beside it
+        // are both inputs: the strongest of them wins, as in the game.
+        input = input.max(fill).max(v.strong_into(behind, true));
     } else if v.conductor(behind) && input < 15 {
         // A container behind the block, or an item frame hung on its far side.
         if let Some(fill) = container_signal(v, add(behind, back)).max(v.shared.props.signal(behind, back)) {
-            input = fill;
+            input = input.max(fill);
         }
     }
     let side = v.side_input(p);
@@ -1287,12 +1310,12 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
     {
         let mut pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
         for &(pos, state) in &moving {
-            pieces.insert(add(pos, dir), Piece { state, cut_short: state, facing, extending, since: now, due: now + MOVE_TICKS, touched: Vec::new(), carries: true });
+            pieces.insert(add(pos, dir), Piece { state, cut_short: state, facing, extending, since: now, due: now + MOVE_TICKS, touched: Vec::new() });
         }
         if let Some((pos, state, cut_short)) = also {
             let sticky = blocks.property(state, "type") == Some("sticky") || blocks.name_of(state) == "sticky_piston";
             edits.push((pos, on_its_way(sticky)));
-            pieces.insert(pos, Piece { state, cut_short, facing, extending, since: now, due: now + MOVE_TICKS, touched, carries: extending });
+            pieces.insert(pos, Piece { state, cut_short, facing, extending, since: now, due: now + MOVE_TICKS, touched });
         } else if let Some(first) = moving.first() {
             if let Some(piece) = pieces.get_mut(&add(first.0, dir)) {
                 piece.touched = touched;
@@ -1307,20 +1330,69 @@ fn start_move(v: &View<'_>, (moving, broken): Moves, dir: Dir, facing: Dir, also
     }
 }
 
-/// A block (or a piston's head) is coming into `cell` moving `dir`: players, creatures and
-/// things lying there go with it. A player is moved the whole way at once, as their own game
-/// moves them with the block it draws sliding; creatures and things lying about go half the
-/// way now and the rest a tick later (`carry_on`), as the block does.
+/// A block (or a piston's head) has come into `cell` moving `dir`: whoever is in its way slides
+/// along with it over [`CARRY_TICKS`], as the game moves collided entities half a block a tick.
 fn carry(shared: &Shared, cell: Pos, dir: Dir) {
-    shared.players.pushed_out(cell, dir);
-    shared.mobs.pushed_part(shared, cell, dir, 0.5);
-    shared.drops.pushed_part(cell, dir, 0.5);
+    let players = shared.players.carried_by(cell, dir);
+    let mobs = shared.mobs.carried_by(cell, dir);
+    let drops = shared.drops.carried_by(cell, dir);
+    if players.is_empty() && mobs.is_empty() && drops.is_empty() {
+        return;
+    }
+    let now = shared.world_ticks();
+    let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, from, to) in players {
+        remember(&mut carries, Rider::Player(name), from, to, now);
+    }
+    for (id, from, to) in mobs {
+        remember(&mut carries, Rider::Mob(id), from, to, now);
+    }
+    for (id, from, to) in drops {
+        remember(&mut carries, Rider::Drop(id), from, to, now);
+    }
 }
 
-/// The second half of the way, a tick after `carry`.
-fn carry_on(shared: &Shared, cell: Pos, dir: Dir) {
-    shared.mobs.pushed_out(shared, cell, dir);
-    shared.drops.pushed_out(cell, dir);
+/// Starts (or restarts) one body's slide with a block.
+fn remember(carries: &mut Vec<Carried>, who: Rider, from: (f64, f64, f64), to: (f64, f64, f64), now: i64) {
+    carries.retain(|c| c.who != who);
+    carries.push(Carried { who, from, to, since: now, due: now + CARRY_TICKS });
+}
+
+/// Moves each carried body the share of its way that has come due, and forgets those that arrived.
+fn step_carries(shared: &Shared, ticks: i64) {
+    let due: Vec<Carried> = {
+        let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+        if carries.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *carries)
+    };
+    let mut still = Vec::new();
+    for c in due {
+        let span = (c.due - c.since).max(1) as f64;
+        let fraction = ((ticks - c.since).max(0) as f64 / span).clamp(0.0, 1.0);
+        let at = ((c.from.0 + (c.to.0 - c.from.0) * fraction), (c.from.1 + (c.to.1 - c.from.1) * fraction), (c.from.2 + (c.to.2 - c.from.2) * fraction));
+        place(shared, &c.who, at);
+        if fraction < 1.0 {
+            still.push(c);
+        }
+    }
+    if !still.is_empty() {
+        let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+        // (A body another piston picked up while this was being worked out keeps its newer slide,
+        // which would otherwise be undone by the one it had before.)
+        still.retain(|c| !carries.iter().any(|newer| newer.who == c.who));
+        carries.extend(still);
+    }
+}
+
+/// Puts one carried body at a place.
+fn place(shared: &Shared, who: &Rider, at: (f64, f64, f64)) {
+    match who {
+        Rider::Player(name) => { let _ = shared.players.teleport(name, at); }
+        Rider::Mob(id) => shared.mobs.move_to(shared, *id, at),
+        Rider::Drop(id) => shared.drops.move_to(*id, at),
+    }
 }
 
 /// A moved block arrives (or, `early`, is cut short where it is going): it is itself again.
@@ -1348,14 +1420,6 @@ fn arrivals(shared: &Shared, ticks: i64) {
         if pieces.is_empty() {
             return;
         }
-        // Blocks a tick on their way are there now: what they carry goes the rest of the way.
-        // (Not the piston itself as it draws its head in: it does not move.)
-        let there: Vec<(Pos, Dir)> = pieces.iter().filter(|(_, piece)| piece.since + 1 == ticks && piece.carries).map(|(pos, piece)| (*pos, if piece.extending { piece.facing } else { neg(piece.facing) })).collect();
-        drop(pieces);
-        for (pos, dir) in there {
-            carry_on(shared, pos, dir);
-        }
-        let pieces = shared.redstone.moving.lock().unwrap_or_else(|e| e.into_inner());
         let mut due: Vec<Pos> = pieces.iter().filter(|(_, piece)| piece.due <= ticks).map(|(pos, _)| *pos).collect();
         due.sort_unstable();
         due
@@ -1368,6 +1432,7 @@ fn arrivals(shared: &Shared, ticks: i64) {
 /// Puts down every block a piston is still moving, at once: before the world is saved, so no
 /// block is written as on its way to somewhere.
 pub fn settle_moves(shared: &Shared) {
+    step_carries(shared, i64::MAX);
     arrivals(shared, i64::MAX);
 }
 
@@ -2038,30 +2103,6 @@ mod tests {
     }
 
     #[test]
-    fn a_creature_before_a_pushed_block_goes_half_the_way_then_the_rest() {
-        let shared = flat();
-        put(&shared, (0, Y, 20), "piston[extended=false,facing=east]");
-        put(&shared, (1, Y, 20), "stone");
-        shared.mobs.summon(&shared, "pig", (2.5, f64::from(Y), 20.5));
-        let pig = || shared.mobs.seen().into_iter().find(|m| m.kind == "pig").unwrap().pos.0;
-        put(&shared, (0, Y, 21), "redstone_block");
-        while !name(&shared, (0, Y, 20)).contains("extended=true") {
-            run(&shared, 1);
-        }
-        // The block is half way into the pig's place: the pig's near side is at the block's far face.
-        assert!((pig() - 2.96).abs() < 0.001, "{}", pig());
-        run(&shared, 1);
-        assert!((pig() - 3.46).abs() < 0.001, "{}", pig());
-        run(&shared, 3);
-        assert_eq!(name(&shared, (2, Y, 20)), "stone");
-        assert!((pig() - 3.46).abs() < 0.001, "it is not moved again when the block is put down: {}", pig());
-        // Part of the way: a thing in the half the block has reached is carried, one beyond it is not yet.
-        assert_eq!(crate::physics::carried_part((5.2, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (1, 0, 0), 0.5), Some((5.5 + 0.125 + 0.01, 5.0, 0.5)));
-        assert_eq!(crate::physics::carried_part((5.8, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (1, 0, 0), 0.5), None);
-        assert_eq!(crate::physics::carried_part((5.8, 5.0, 0.5), 0.25, 0.25, (5, 5, 0), (-1, 0, 0), 0.5), Some((5.5 - 0.125 - 0.01, 5.0, 0.5)));
-    }
-
-    #[test]
     fn a_sticky_piston_given_a_short_pulse_leaves_its_block_behind() {
         let shared = flat();
         put(&shared, (0, Y, 0), "sticky_piston[extended=false,facing=east]");
@@ -2093,8 +2134,18 @@ mod tests {
         put(&shared, (0, Y, 10), "piston[extended=false,facing=east]");
         put(&shared, (1, Y, 10), "stone");
         put(&shared, (0, Y, 11), "redstone_block");
-        run(&shared, 2);
         let at = |name: &str| shared.players.position_of(name).unwrap().1;
+        let mut halfway = false;
+        let mut before = at("Front").0;
+        for _ in 0..6 {
+            run(&shared, 1);
+            let now = at("Front").0;
+            if (now - before).abs() > 0.001 && (now - 2.31).abs() > 0.001 {
+                halfway = true;
+            }
+            before = now;
+        }
+        assert!(halfway, "whoever stands in the way slides part of the way, not all at once");
         assert!((at("Front").0 - 2.31).abs() < 0.001 && at("Front").2 == 0.5, "{:?}", at("Front"));
         assert!((at("Beyond").0 - 3.31).abs() < 0.001, "{:?}", at("Beyond"));
         assert_eq!(at("Aside"), (1.5, f64::from(Y), 3.5), "nothing came their way");
@@ -2208,5 +2259,21 @@ mod tests {
         put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
         run(&shared, 4);
         assert!(name(&shared, (7, Y, 0)).contains("power=2"), "{}", name(&shared, (7, Y, 0)));
+    }
+
+    #[test]
+    fn a_comparator_takes_the_stronger_of_a_container_and_rear_power() {
+        let shared = flat();
+        // An empty chest gives no fill, but a powered repeater pointing into it
+        // puts weak redstone power on it, which the comparator must also read.
+        put(&shared, (3, Y, 0), "redstone_block");
+        put(&shared, (4, Y, 0), "repeater[delay=1,facing=west,locked=false,powered=true]");
+        put(&shared, (5, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
+        shared.world.entities().create_chest((5, Y, 0));
+        put(&shared, (6, Y, 0), "comparator[facing=west,mode=compare,powered=false]");
+        put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        run(&shared, 8);
+        assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
+        assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
     }
 }

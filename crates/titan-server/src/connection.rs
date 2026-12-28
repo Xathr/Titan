@@ -50,9 +50,15 @@ pub struct Handover {
     pub game_protocol: i32,
 }
 
-pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
+pub async fn handle(mut stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
     let _ = stream.set_nodelay(true);
+    // A game older than 1.7 asks the server list in the protocol that came before the handshake.
+    // It is answered as the game's own server answers it (it cannot then join).
+    if crate::status::serve_legacy_ping(&mut stream, &shared.config, shared.players.online()).await {
+        trace!(%peer, "legacy server-list ping answered");
+        return;
+    }
     // A client on another version goes through the translator, if that is allowed.
     if shared.config.multiversion {
         if let Some(protocol) = crate::multiversion::peek_protocol(&stream).await {

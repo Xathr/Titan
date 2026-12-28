@@ -244,6 +244,7 @@ pub fn compute(region: &Region) -> Light {
 }
 
 /// Packs one level per cell into the protocol's nibble arrays, low nibble first.
+#[cfg(test)]
 pub fn pack(levels: &[u8]) -> Vec<u8> {
     levels.chunks(2).map(|pair| pair[0] | (pair[1] << 4)).collect()
 }

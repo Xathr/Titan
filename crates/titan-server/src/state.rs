@@ -88,6 +88,8 @@ pub struct Shared {
     writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
     /// Blocks that may have lost what held them.
     pub loose: crate::support::Loose,
+    /// Chunks whose light is to be sent to players on the next tick, at most a few at a time.
+    light_dirty: std::sync::Mutex<std::collections::HashSet<(i32, i32)>>,
     /// Game tests under way.
     pub trials: crate::trials::Trials,
     pub conduits: crate::conduit::Conduits,
@@ -242,6 +244,7 @@ impl Shared {
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            light_dirty: Default::default(),
             trials: Default::default(),
             conduits: Default::default(),
             writers: Default::default(),
@@ -381,6 +384,7 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             loose: Default::default(),
+            light_dirty: Default::default(),
             trials: Default::default(),
             conduits: Default::default(),
             writers: Default::default(),
@@ -583,9 +587,11 @@ impl Shared {
                 matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)).then_some((pos, state, old))
             })
             .collect();
+        let triples: Vec<_> = changed.iter().map(|&(pos, state, old)| (pos, old, state)).collect();
         let olds: Vec<u16> = changed.iter().map(|c| c.2).collect();
         let changed: Vec<_> = changed.into_iter().map(|(pos, state, _)| (pos, state)).collect();
         self.announce(&changed);
+        self.announce_light(&triples);
         for (&(pos, state), &old) in changed.iter().zip(&olds) {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
@@ -599,6 +605,7 @@ impl Shared {
     /// Changes blocks without telling the players, who are told another way (a piston's
     /// move, which their games work out for themselves). What the changes set off is the same.
     pub fn edit_unseen(&self, edits: &[((i32, i32, i32), u16)]) {
+        let mut lit = Vec::new();
         for &(pos, state) in edits {
             let mut old = state;
             if matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)) {
@@ -606,8 +613,13 @@ impl Shared {
                 self.redstone.changed_from(self, pos, old, state);
                 crate::support::changed(self, pos, state);
                 self.redstone.vibration_at(self, pos, old, state);
+                if self.world.light_changed(old, state) {
+                    lit.push(pos);
+                }
             }
         }
+        // One Light Update per chunk even when a piston moves many blocks at once.
+        self.announce_light_at(&lit);
     }
 
     /// Tells every player about blocks that have already been changed.
@@ -621,6 +633,61 @@ impl Shared {
         }
         for (section, blocks) in sections {
             self.players.broadcast_near(frame(&titan_protocol::packets::play::SectionBlocksUpdate { section, blocks }), section.0 * 16, section.2 * 16);
+        }
+    }
+
+    /// Tells nearby players about light changes from blocks whose dampening,
+    /// emission or light shape changed, using the game's `Light Update` packet.
+    pub fn announce_light(&self, changed: &[((i32, i32, i32), u16, u16)]) {
+        let positions: Vec<_> = changed
+            .iter()
+            .filter(|&&(_, old, state)| self.world.light_changed(old, state))
+            .map(|&(pos, _, _)| pos)
+            .collect();
+        self.announce_light_at(&positions);
+    }
+
+    /// Queues light updates for `positions` when the old block states were not
+    /// kept (as with flowing fluids); the actual frames are sent on the next tick.
+    pub fn announce_light_at(&self, positions: &[(i32, i32, i32)]) {
+        if positions.is_empty() {
+            return;
+        }
+        let mut dirty = crate::stats::locked("the light updates due", &self.light_dirty);
+        for &pos in positions {
+            dirty.extend(light_update_chunks(pos));
+        }
+    }
+
+    /// Sends a few of the queued light updates to the players who can see them.
+    /// Working out light for a chunk and its margin takes a millisecond or two,
+    /// so only a handful are done each tick, letting a big edit spread over ticks.
+    pub fn send_light_updates(&self) {
+        const PER_TICK: usize = 4;
+        let due: Vec<(i32, i32)> = {
+            let mut dirty = crate::stats::locked("the light updates due", &self.light_dirty);
+            if dirty.is_empty() {
+                return;
+            }
+            dirty.drain().collect()
+        };
+        let watchers = self.players.positions();
+        if watchers.is_empty() {
+            return;
+        }
+        let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
+        let mut sent = 0;
+        for (cx, cz) in due {
+            let (px, pz) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
+            if !watchers.iter().any(|p| (p.0 - px).abs() <= reach && (p.2 - pz).abs() <= reach) {
+                continue;
+            }
+            if sent >= PER_TICK {
+                self.light_dirty.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz));
+                continue;
+            }
+            self.players.broadcast_near(self.world.light_update_frame(cx, cz), cx * 16, cz * 16);
+            sent += 1;
         }
     }
 
@@ -715,6 +782,9 @@ impl Shared {
             }
         }
         self.announce(&changed);
+        // Fluids flow by writing to the world directly (with no old state kept), and
+        // rising lava or spreading water can change the light around them.
+        self.announce_light_at(&changed.iter().map(|&(pos, _)| pos).collect::<Vec<_>>());
         crate::support::settle(self);
     }
 
@@ -808,6 +878,7 @@ impl Shared {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }
+            self.announce_light(&[(pos, old, state)]);
         }
         Ok(changed)
     }
@@ -917,6 +988,19 @@ pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBu
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }
 }
 
+/// The chunks whose light a light-changing edit at `pos` can reach: light
+/// travels 14 blocks, so only edits near a border reach the next chunk.
+fn light_update_chunks(pos: (i32, i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    let (cx, cz, lx, lz) = (pos.0 >> 4, pos.2 >> 4, pos.0 & 15, pos.2 & 15);
+    (-1..=1).flat_map(move |dx| {
+        let x_ok = (dx != -1 || lx < 14) && (dx != 1 || lx >= 2);
+        (-1..=1).filter_map(move |dz| {
+            let z_ok = (dz != -1 || lz < 14) && (dz != 1 || lz >= 2);
+            (x_ok && z_ok).then_some((cx + dx, cz + dz))
+        })
+    })
+}
+
 #[cfg(test)]
 mod dimension_tests {
     use super::*;
@@ -935,5 +1019,19 @@ mod dimension_tests {
         std::fs::create_dir_all(world.join("DIM-1").join("region")).unwrap();
         assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn light_updates_reach_nearby_chunks_within_fourteen_blocks() {
+        use std::collections::HashSet;
+        // Local x/z in chunk (0, 0); light reaches all eight neighbours from the middle.
+        let set = |lx: i32, lz: i32| light_update_chunks((lx, -60, lz)).collect::<HashSet<_>>();
+        let square = |xs: &[i32], zs: &[i32]| xs.iter().flat_map(|&x| zs.iter().map(move |&z| (x, z))).collect::<HashSet<_>>();
+        assert_eq!(set(8, 8), square(&[-1, 0, 1], &[-1, 0, 1]));
+        // Fourteen blocks from the far edges: those two directions are out of reach.
+        assert_eq!(set(14, 14), square(&[0, 1], &[0, 1]));
+        assert_eq!(set(1, 1), square(&[-1, 0], &[-1, 0]));
+        // Thirteen blocks from an edge still reaches it.
+        assert_eq!(set(13, 13), square(&[-1, 0, 1], &[-1, 0, 1]));
     }
 }

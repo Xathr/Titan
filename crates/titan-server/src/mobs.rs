@@ -2529,7 +2529,7 @@ impl Kept {
         self.bed = spot(words.first());
         self.work = spot(words.get(1));
         self.gear = words.get(2).filter(|g| **g != "-").map(|g| g.split('/').filter_map(Piece::from_text).collect()).unwrap_or_default();
-        self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect());
+        self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(c.get(i..i + 2)?, 16).ok()).collect());
         self.baby = words.get(4).and_then(|b| b.parse().ok()).unwrap_or(0);
         let text = |n: &str| (n.len() % 2 == 0 && n.is_ascii()).then(|| (0..n.len()).step_by(2).map(|i| u8::from_str_radix(&n[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten().and_then(|b| String::from_utf8(b).ok());
         self.name = words.get(5).filter(|n| **n != "-").and_then(|n| text(n));
@@ -3896,21 +3896,20 @@ impl Mobs {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.kind.name(), m.pos)).collect()
     }
 
-    /// A block has come into `cell`, moving `dir`: creatures in the way are carried out of
-    /// it that way.
-    pub fn pushed_out(&self, shared: &Shared, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
-        self.pushed_part(shared, cell, dir, 1.0);
-    }
-
-    /// The same by a block only `part` of the way there.
-    pub fn pushed_part(&self, shared: &Shared, cell: (i32, i32, i32), dir: (i32, i32, i32), part: f64) {
-        for m in self.state().list.iter_mut().filter(|m| m.dead == 0 && m.mount.is_none()) {
+    /// What stands where a block has come, with where each started and where it ends up.
+    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> crate::physics::Carry<i32> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none()).filter_map(|m| {
             let attr = m.kind.attr();
             let grown = if m.baby > 0 { 0.5 } else { 1.0 };
-            if let Some(to) = crate::physics::carried_part(m.pos, attr.width * grown, attr.height * grown, cell, dir, part) {
-                m.pos = to;
-                shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: to.0, y: to.1, z: to.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell.0, cell.2);
-            }
+            crate::physics::carried_out(m.pos, attr.width * grown, attr.height * grown, cell, dir).map(|to| (m.id, m.pos, to))
+        }).collect()
+    }
+
+    /// Moves one creature to a place while a piston carries it along.
+    pub fn move_to(&self, shared: &Shared, id: i32, to: (f64, f64, f64)) {
+        if let Some(m) = self.state().list.iter_mut().find(|m| m.id == id && m.dead == 0) {
+            m.pos = to;
+            shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: to.0, y: to.1, z: to.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell(to.0), cell(to.2));
         }
     }
 

@@ -138,8 +138,8 @@ public final class TitanWorld {
     public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData to) { Host.backend.setBlock(dim, x, y, z, to.getAsString()); }
     public void setBlockData(Location at, org.bukkit.block.data.BlockData to) { setBlockData(at.getBlockX(), at.getBlockY(), at.getBlockZ(), to); }
     /** The edge of the world: the game's own, as wide as the world goes, about the middle. */
-    public static final class Border {
-        public Location getCenter() { return new Location(Host.world.api, 0, 0, 0); }
+    public final class Border {
+        public Location getCenter() { return new Location(api, 0, 0, 0); }
         public double getSize() { return 59999968; }
         public double getMaxSize() { return 59999968; }
         public double getMaxCenterCoordinate() { return 29999984; }
@@ -148,7 +148,7 @@ public final class TitanWorld {
         public double getDamageBuffer() { return 5; }
         public int getWarningDistance() { return 5; }
         public int getWarningTime() { return 15; }
-        public World getWorld() { return Host.world.api; }
+        public World getWorld() { return api; }
     }
 
     public org.bukkit.NamespacedKey getKey() { return org.bukkit.NamespacedKey.minecraft(dim == 1 ? "the_nether" : dim == 2 ? "the_end" : "overworld"); }
@@ -158,17 +158,17 @@ public final class TitanWorld {
     public org.bukkit.WorldBorder getWorldBorder() { return border; }
 
     /** A chunk, which to a plugin here is little more than where it is. */
-    public static final class TitanChunk {
+    public final class TitanChunk {
         final int x, z;
         TitanChunk(int x, int z) { this.x = x; this.z = z; }
         public int getX() { return x; }
         public int getZ() { return z; }
-        public World getWorld() { return Host.world.api; }
+        public World getWorld() { return api; }
         public boolean isLoaded() { return true; }
         public boolean isGenerated() { return true; }
         public boolean load() { return true; }
         public boolean load(boolean generate) { return true; }
-        public org.bukkit.block.Block getBlock(int bx, int y, int bz) { return new TitanBlock(x * 16 + bx, y, z * 16 + bz).api; }
+        public org.bukkit.block.Block getBlock(int bx, int y, int bz) { return new TitanBlock(TitanWorld.this, x * 16 + bx, y, z * 16 + bz).api; }
         public long getChunkKey() { return (long) x & 0xffffffffL | ((long) z & 0xffffffffL) << 32; }
         @Override public boolean equals(Object other) { return other instanceof TitanChunk c && c.x == x && c.z == z; }
         @Override public int hashCode() { return x * 31 + z; }
