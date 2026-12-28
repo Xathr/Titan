@@ -1015,27 +1015,27 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
             let other = objective(r)?;
             let mut sum = 0i32;
             for name in &who {
-                for source in &from {
-                    let b = board.get(source, &other).unwrap_or(0);
-                    let a = board.get(name, &what).unwrap_or(0);
-                    let new = match how {
-                        "=" => b,
-                        "+=" => a.wrapping_add(b),
-                        "-=" => a.wrapping_sub(b),
-                        "*=" => a.wrapping_mul(b),
-                        // Rounded down, and by nothing it stays as it is.
-                        "/=" => if b == 0 { return Err("! Cannot divide by zero".to_owned()) } else { { let (a, b) = (i64::from(a), i64::from(b)); (a / b - i64::from(a % b != 0 && (a < 0) != (b < 0))) as i32 } },
-                        "%=" => if b == 0 { return Err("! Cannot divide by zero".to_owned()) } else { ((i64::from(a) % i64::from(b) + i64::from(b)) % i64::from(b)) as i32 },
-                        "<" => a.min(b),
-                        ">" => a.max(b),
-                        "><" => {
-                            board.update(players, source, &other, |_| a)?;
-                            b
-                        }
-                        other => return Err(format!("! {other}? Use =, +=, -=, *=, /=, %=, <, > or ><")),
-                    };
-                    board.update(players, name, &what, |_| new)?;
-                }
+                // The game takes the first holder the source argument means, once for each target.
+                let Some(source) = from.first() else { continue };
+                let b = board.get(source, &other).unwrap_or(0);
+                let a = board.get(name, &what).unwrap_or(0);
+                let new = match how {
+                    "=" => b,
+                    "+=" => a.wrapping_add(b),
+                    "-=" => a.wrapping_sub(b),
+                    "*=" => a.wrapping_mul(b),
+                    // Rounded down, and by nothing it stays as it is.
+                    "/=" => if b == 0 { return Err("! Cannot divide by zero".to_owned()) } else { { let (a, b) = (i64::from(a), i64::from(b)); (a / b - i64::from(a % b != 0 && (a < 0) != (b < 0))) as i32 } },
+                    "%=" => if b == 0 { return Err("! Cannot divide by zero".to_owned()) } else { ((i64::from(a) % i64::from(b) + i64::from(b)) % i64::from(b)) as i32 },
+                    "<" => a.min(b),
+                    ">" => a.max(b),
+                    "><" => {
+                        board.update(players, source, &other, |_| a)?;
+                        b
+                    }
+                    other => return Err(format!("! {other}? Use =, +=, -=, *=, /=, %=, <, > or ><")),
+                };
+                board.update(players, name, &what, |_| new)?;
                 sum = sum.wrapping_add(board.get(name, &what).unwrap_or(0));
             }
             Ok((sum, match &who[..] {
@@ -1606,4 +1606,22 @@ pub fn recipe(src: &Source, r: &mut Reader<'_>) -> Deed {
 pub fn attribute(src: &Source, r: &mut Reader<'_>) -> Deed {
     let b = one(src, r)?;
     super::state::attribute(src, &b, r)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scoreboard_operation_uses_only_the_first_source_holder() {
+        let shared = crate::script::tests::flat(None);
+        crate::script::tests::player(&shared, "Amy", (0.5, -60.0, 0.5));
+        crate::script::tests::player(&shared, "Boris", (40.5, -60.0, 0.5));
+        let say = |line: &str| crate::script::tests::say(&shared, line).unwrap();
+        say("scoreboard players set a n 10");
+        say("scoreboard players set @a n 2");
+        // `@a` means both players, but the game applies the operation with just the first one.
+        say("scoreboard players operation a n += @a n");
+        assert_eq!(shared.scoreboard.get("a", "n"), Some(12));
+        assert_eq!(shared.scoreboard.get("Amy", "n"), Some(2));
+        assert_eq!(shared.scoreboard.get("Boris", "n"), Some(2));
+    }
 }
