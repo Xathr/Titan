@@ -1989,7 +1989,7 @@ impl World {
         // Reuse the chunk's cached light when its version is already up to date.
         self.work_out_light(x, z);
         let kept = {
-            let looked = crate::stats::read_locked("light and biomes kept", &self.looked);
+            let looked = crate::stats::locked("light and biomes kept", &self.looked);
             looked.light.get(&(x, z)).map(|(_, slices)| slices.clone())
         };
         let sections = self.read().get(&(x, z)).map(|c| Arc::new(c.sections.clone())).unwrap_or_else(|| self.generated((x, z)));
