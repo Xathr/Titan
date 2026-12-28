@@ -616,7 +616,12 @@ seed = {seed}
 # (a world made with one in the game has it here too). Titan has:
 #   "minecart_improvements" = minecarts take bends and slopes better, and the game
 #                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
-#                    they go. For example: experiments = ["minecart_improvements"]
+#                    they go
+#   "redstone_experiments" = redstone dust settles from the source outwards, always in
+#                    the same order
+#   "trade_rebalance" = villagers trade by the biome they are from, for enchanted
+#                    books above all
+# For example: experiments = ["minecart_improvements", "trade_rebalance"]
 experiments = {experiments}
 "#,
             address = self.address,

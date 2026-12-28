@@ -197,6 +197,7 @@ fn main() -> ExitCode {
     }
 
     if !config.world_dir.as_os_str().is_empty() {
+        script::packs::use_new_trades(gamerules::experiments_of(Some(&config.world_dir), &config).iter().any(|e| e == gamerules::TRADES));
         extras::load(&config.world_dir);
     }
 

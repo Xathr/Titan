@@ -751,8 +751,15 @@ impl Prop {
         shown(self.kind, &self.nbt, self.facing, self.fire > 0)
     }
 
-    /// Everything a player who comes to see it is sent.
+    /// Everything a player who comes to see it is sent, taken in at one go.
     fn packets(&self, out: &mut Vec<u8>) {
+        let _ = titan_protocol::packets::play::bundled(out, |out| {
+            self.all_packets(out);
+            Ok(())
+        });
+    }
+
+    fn all_packets(&self, out: &mut Vec<u8>) {
         let _ = titan_protocol::encode_typed(out, &self.spawn());
         let usual = usual(self.kind);
         let entries = self.shown().into_iter().zip(usual).filter(|(a, b)| a != *b).map(|(a, _)| DataEntry::Raw(a.0, a.1, a.2)).collect::<Vec<_>>();
@@ -2298,8 +2305,9 @@ mod tests {
             rest = &rest[at + size..];
             n += 1;
         }
-        // Eight made, all eight with something to say of themselves, one with things on.
-        assert_eq!(n, 17);
+        // Eight made, all eight with something to say of themselves, one with things on, and each
+        // between two marks that have it taken in at one go.
+        assert_eq!(n, 17 + 16);
         if let Ok(keep) = std::env::var("KEEP_PACKETS") {
             std::fs::write(keep, hex).unwrap();
         }

@@ -1385,14 +1385,26 @@ impl Players {
     /// Throws a player, in blocks a tick: their own game does the moving. (Throws that come
     /// together count together.)
     pub fn fling(&self, uuid: Uuid, by: (f64, f64, f64)) {
-        let told = self.members().get_mut(&uuid).map(|m| {
+        if let Some((entity_id, velocity)) = self.thrown(uuid, by) {
+            self.send_to(entity_id, frame(&titan_protocol::packets::play::SetEntityMotion { entity_id, velocity }));
+        }
+    }
+
+    /// Notes that a player is thrown, for a throw that comes with it to be added to. Their
+    /// entity and how they are thrown altogether.
+    fn thrown(&self, uuid: Uuid, by: (f64, f64, f64)) -> Option<(i32, (f64, f64, f64))> {
+        self.members().get_mut(&uuid).map(|m| {
             let was = m.flung.filter(|f| f.1.elapsed() < std::time::Duration::from_millis(40)).map_or((0.0, 0.0, 0.0), |f| f.0);
             let now = (was.0 + by.0, was.1 + by.1, was.2 + by.2);
             m.flung = Some((now, std::time::Instant::now()));
             (m.entity_id, now)
-        });
-        if let Some((entity_id, velocity)) = told {
-            self.send_to(entity_id, frame(&titan_protocol::packets::play::SetEntityMotion { entity_id, velocity }));
+        })
+    }
+
+    /// Pushes a player on top of how they move already, as an explosion does.
+    pub fn push(&self, uuid: Uuid, push: (f64, f64, f64)) {
+        if let Some((entity_id, _)) = self.thrown(uuid, push) {
+            self.send_to(entity_id, frame(&titan_protocol::packets::play::AddEntityMotion { entity_id, push }));
         }
     }
 
@@ -2535,11 +2547,7 @@ impl PlayerSlot<'_> {
         let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old), chat: None });
         let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
         let there = self.players.in_dim(dim);
-        there.broadcast_except(frame(&spawn), self.entity_id);
-        there.broadcast_except(frame(&SetEntityData { entity_id: me.entity_id, entries: me.look.entries() }), self.entity_id);
-        if let Some(equipment) = me.equipment() {
-            there.broadcast_except(frame(&equipment), self.entity_id);
-        }
+        there.broadcast_except(arrival(&spawn, me), self.entity_id);
         members
             .iter()
             .filter(|(id, m)| m.announced && m.dim == dim && **id != self.uuid)
@@ -2710,18 +2718,43 @@ impl PlayerSlot<'_> {
         // the snapshot above and this announcement.
         let here = self.players.in_dim(mine);
         self.players.broadcast_everywhere(frame(&PlayerInfoUpdate { players: vec![entry] }));
-        here.broadcast_except(frame(&spawn), self.entity_id);
-        let data = SetEntityData { entity_id: me.entity_id, entries: me.look.entries() };
-        here.broadcast_except(frame(&data), self.entity_id);
-        if let Some(equipment) = me.equipment() {
-            here.broadcast_except(frame(&equipment), self.entity_id);
-        }
+        here.broadcast_except(arrival(&spawn, me), self.entity_id);
         // (A Java plugin that listens for players coming in says it itself, or says something else, or nothing.)
         if !crate::java::listens(crate::java::JOIN) {
             self.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_joined", &[("name", &self.name)]), "yellow")));
         }
         others
     }
+}
+
+impl Peer {
+    /// The packets that show them, taken in at one go.
+    pub fn show(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
+        titan_protocol::packets::play::bundled(out, |out| {
+            encode_typed(out, &self.spawn)?;
+            encode_typed(out, &self.data)?;
+            if let Some(equipment) = &self.equipment {
+                encode_typed(out, equipment)?;
+            }
+            out.extend_from_slice(self.attributes.as_deref().unwrap_or_default());
+            Ok(())
+        })
+    }
+}
+
+/// What the others are shown of a player who comes to where they are.
+fn arrival(spawn: &SpawnPlayer, me: &Member) -> Frame {
+    let mut out = Vec::new();
+    let peer = Peer {
+        entry: PlayerListEntry { uuid: spawn.uuid, name: String::new(), game_mode: me.game_mode, properties: Arc::from([]) },
+        spawn: spawn.clone(),
+        data: SetEntityData { entity_id: me.entity_id, entries: me.look.entries() },
+        equipment: me.equipment(),
+        attributes: None,
+        here: true,
+    };
+    peer.show(&mut out).expect("encodes");
+    out.into()
 }
 
 impl Drop for PlayerSlot<'_> {
@@ -2845,7 +2878,7 @@ mod tests {
         a.record_stack(5, &[1, 2, 0, 0]); // a helmet
         let mut seen = Vec::new();
         while let Ok(m) = rx.try_recv() {
-            if m.frame[1] == SetEquipment::ID as u8 {
+            if inside(&m.frame).contains(&SetEquipment::ID) {
                 seen.push(m);
             }
         }
@@ -2910,6 +2943,19 @@ mod tests {
         assert_eq!(players.names(), ["alice", "Bob"], "sorted ignoring case");
     }
 
+    /// The packets in a frame, by their ids.
+    fn inside(mut frame: &[u8]) -> Vec<i32> {
+        let mut out = Vec::new();
+        while !frame.is_empty() {
+            let mut r = titan_protocol::Reader::new(frame);
+            let size = r.read_varint().unwrap() as usize;
+            let body = frame.len() - r.remaining();
+            out.push(r.read_varint().unwrap());
+            frame = &frame[body + size..];
+        }
+        out
+    }
+
     #[tokio::test]
     async fn announcements_reach_subscribers_in_order() {
         let players = Players::new(4);
@@ -2918,8 +2964,7 @@ mod tests {
         a.announce();
         // The player list entry comes before the entity that uses it.
         assert_eq!(rx.recv().await.unwrap().frame[1], PlayerInfoUpdate::ID as u8);
-        assert_eq!(rx.recv().await.unwrap().frame[1], SpawnPlayer::ID as u8);
-        assert_eq!(rx.recv().await.unwrap().frame[1], SetEntityData::ID as u8, "their look follows the spawn");
+        assert_eq!(inside(&rx.recv().await.unwrap().frame), [0, SpawnPlayer::ID, SetEntityData::ID, 0], "their look comes with them, taken in at one go");
         assert_eq!(rx.recv().await.unwrap().frame[1], SystemChat::ID as u8);
         drop(a);
         assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
@@ -3054,11 +3099,10 @@ mod tests {
         let mut rx = players.subscribe();
         let a = players.reserve(id(1), "A", 11).unwrap();
         a.announce();
-        let kinds: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
+        let kinds: Vec<_> = (0..3).map(|_| rx.try_recv().unwrap()).collect();
         assert_eq!(kinds[0].frame[1], PlayerInfoUpdate::ID as u8);
-        assert_eq!((kinds[1].frame[1], kinds[1].except), (SpawnPlayer::ID as u8, Some(11)));
-        assert_eq!((kinds[2].frame[1], kinds[2].except), (SetEntityData::ID as u8, Some(11)));
-        assert_eq!(kinds[3].frame[1], SystemChat::ID as u8);
+        assert_eq!((inside(&kinds[1].frame), kinds[1].except), (vec![0, SpawnPlayer::ID, SetEntityData::ID, 0], Some(11)));
+        assert_eq!(kinds[2].frame[1], SystemChat::ID as u8);
         drop(a);
         assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
     }
@@ -3111,10 +3155,10 @@ mod tests {
         a.set_client_info(0x7F, 1); // before joining: remembered, not announced
         assert!(rx.try_recv().is_err());
         a.announce();
-        let kinds: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
-        assert_eq!(kinds[2].frame[1], SetEntityData::ID as u8, "right after the spawn");
-        assert_eq!(kinds[2].except, Some(11));
-        assert!(kinds[2].frame.windows(3).any(|w| w == [16, 0, 0x7F]), "with the skin layers");
+        let kinds: Vec<_> = (0..3).map(|_| rx.try_recv().unwrap()).collect();
+        assert_eq!(inside(&kinds[1].frame)[2], SetEntityData::ID, "right after the spawn");
+        assert_eq!(kinds[1].except, Some(11));
+        assert!(kinds[1].frame.windows(3).any(|w| w == [16, 0, 0x7F]), "with the skin layers");
 
         // A newcomer is handed the existing look.
         let b = players.reserve(id(2), "B", 12).unwrap();

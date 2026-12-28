@@ -878,6 +878,9 @@ fn player_slot(kind: MenuKind, index: usize) -> Option<u8> {
 }
 
 /// Whether what the client says a slot holds is what the server worked out.
+/// How many slots a client got wrong are put right one by one; past that it is sent the lot.
+const MOST_CORRECTED: usize = 8;
+
 fn agrees(reported: Option<Hashed>, actual: &Stack) -> bool {
     match reported {
         None => actual.is_empty(),
@@ -1190,20 +1193,30 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     }
     let result = menu.result_slot();
     let reported = |i: usize| click.changed.iter().find(|(s, _)| usize::try_from(*s) == Ok(i)).map(|(_, h)| *h);
-    let wrong = !agrees(click.carried, &menu.carried)
-        || menu.slots.iter().enumerate().any(|(i, stack)| {
-            Some(i) != result
-                && match reported(i) {
+    let wrong: Vec<usize> = menu
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(i, stack)| {
+            Some(*i) != result
+                && match reported(*i) {
                     Some(h) => !agrees(h, stack),
-                    None => *stack != before[i],
+                    None => **stack != before[*i],
                 }
-        });
-    if wrong {
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if wrong.len() > MOST_CORRECTED {
         let stacks = menu.slots.iter().map(Stack::to_raw).collect();
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window, state_id: click.state_id, stacks, carried: menu.carried.to_raw() }));
-    } else if let Some(r) = result {
-        // Only the server knows what the grid makes.
-        shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: r as i16, stack: menu.slots[r].to_raw() }));
+    } else {
+        // (Only the server knows what a grid makes: that is always told.)
+        for i in wrong.into_iter().chain(result) {
+            shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: i as i16, stack: menu.slots[i].to_raw() }));
+        }
+        if !agrees(click.carried, &menu.carried) {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetCursorItem(menu.carried.to_raw())));
+        }
     }
 }
 

@@ -32,7 +32,7 @@ static EXTRAS: OnceLock<Extras> = OnceLock::new();
 
 /// Reads what the packs of a world add, before anything asks. Nothing changes afterwards.
 pub fn load(world: &Path) {
-    if !world.join("datapacks").is_dir() {
+    if !world.join("datapacks").is_dir() && !crate::script::packs::new_trades() {
         return;
     }
     let extras = Extras::read(world);
@@ -58,7 +58,10 @@ pub fn of(registry: &str) -> impl Iterator<Item = (&'static str, &'static Value)
 
 impl Extras {
     pub fn read(world: &Path) -> Self {
-        let (packs, _) = Packs::read(world);
+        Self::of_packs(Packs::read(world).0)
+    }
+
+    pub fn of_packs(packs: Packs) -> Self {
         let mut this = Self::default();
         for (kind, name, json) in &packs.others {
             if crate::config_data::is_synced(kind) && fits(kind, json) {

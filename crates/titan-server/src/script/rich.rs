@@ -322,7 +322,7 @@ pub fn tellraw(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
 
 /// `/title <targets> <title|subtitle|actionbar> <text>`.
 pub fn title(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
-    use titan_protocol::packets::play::{SetSubtitleNbt, SetTitleNbt, SystemChatNbt};
+    use titan_protocol::packets::play::{SetActionBarNbt, SetSubtitleNbt, SetTitleNbt};
     let who = super::players(src, r)?;
     let what = super::word(r, "title, subtitle, actionbar, clear, reset or times")?;
     r.space();
@@ -331,7 +331,7 @@ pub fn title(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
         let packet = match what {
             "title" => crate::players::frame(&SetTitleNbt(nbt)),
             "subtitle" => crate::players::frame(&SetSubtitleNbt(nbt)),
-            "actionbar" => crate::players::frame(&SystemChatNbt { nbt, overlay: true }),
+            "actionbar" => crate::players::frame(&SetActionBarNbt(nbt)),
             other => return Err(format!("! {other}? Use title, subtitle, actionbar, clear, reset or times")),
         };
         src.shared.players.send_to(b.id, packet);

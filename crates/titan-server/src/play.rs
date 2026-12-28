@@ -419,12 +419,7 @@ where
             encode_typed(&mut out, &titan_protocol::packets::play::PlayerChatSessions { players: sessions })?;
         }
         for peer in others.iter().filter(|p| p.here) {
-            encode_typed(&mut out, &peer.spawn)?;
-            encode_typed(&mut out, &peer.data)?;
-            if let Some(equipment) = &peer.equipment {
-                encode_typed(&mut out, equipment)?;
-            }
-            out.extend_from_slice(peer.attributes.as_deref().unwrap_or_default());
+            peer.show(&mut out)?;
         }
     }
     if slot.xp() > 0 {
@@ -1973,8 +1968,9 @@ where
             _ = heal_ticker.tick() => {
                 slot.show_dig();
                 if overlays.mask != 0 {
-                    for packet in overlays.update(&shared, center, radius) {
-                        shared.players.send_to(slot.entity_id(), packet.into());
+                    let packets = overlays.update(&shared, center, radius).concat();
+                    if !packets.is_empty() {
+                        shared.players.send_to(slot.entity_id(), packets.into());
                     }
                 }
                 if let Some(ticks) = vitals.fight_over(false) {
@@ -2709,12 +2705,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         out.extend_from_slice(&weather);
     }
     for peer in peers {
-        encode_typed(&mut out, &peer.spawn)?;
-        encode_typed(&mut out, &peer.data)?;
-        if let Some(equipment) = &peer.equipment {
-            encode_typed(&mut out, equipment)?;
-        }
-        out.extend_from_slice(peer.attributes.as_deref().unwrap_or_default());
+        peer.show(&mut out)?;
     }
     for e in vitals.effects.list() {
         out.extend(crate::effects::show(slot.entity_id(), e));
@@ -3711,6 +3702,20 @@ mod tests {
         add("WaypointGone", &|o| encode_typed(o, &TrackedWaypoint::gone(uuid)).unwrap());
         add("GlobalLevelEvent", &|o| encode_typed(o, &GlobalLevelEvent(LevelEvent { event: 1023, pos: (1, 70, -2), data: 0 })).unwrap());
         add("AdvancementChat", &|o| encode_typed(o, &SystemChatNbt { nbt: crate::advancements::announcement_sample(), overlay: false }).unwrap());
+        {
+            use titan_protocol::packets::play::{AddEntityMotion, DisguisedChat, SetActionBarNbt, SetBorderSize, SetBorderWarningDelay, SetBorderWarningDistance, SetCursorItem};
+            let text = |s: &str| crate::nbt::write_network(&crate::nbt::Tag::String(s.to_owned()));
+            add("AddMotion", &|o| encode_typed(o, &AddEntityMotion { entity_id: 5, push: (0.5, 1.25, -0.75) }).unwrap());
+            add("Disguised", &|o| encode_typed(o, &DisguisedChat { message: text("hello"), chat_type: 1, name: text("Server") }).unwrap());
+            add("ActionBar", &|o| encode_typed(o, &SetActionBarNbt(text("over the hotbar"))).unwrap());
+            add("BorderSize", &|o| encode_typed(o, &SetBorderSize(250.5)).unwrap());
+            add("BorderDelay", &|o| encode_typed(o, &SetBorderWarningDelay(15)).unwrap());
+            add("BorderDistance", &|o| encode_typed(o, &SetBorderWarningDistance(5)).unwrap());
+            add("CursorItem", &|o| encode_typed(o, &SetCursorItem(crate::drops::stack_of(1, 64))).unwrap());
+            for (name, packet) in crate::overlays::samples() {
+                add(name, &|o| o.extend_from_slice(&packet));
+            }
+        }
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());

@@ -142,7 +142,7 @@ fn knot_spot((x, y, z): Pos) -> V3 {
 
 const KNOT_SIZE: (f64, f64) = (0.375, 0.5);
 
-fn size_of(m: &Mob) -> (f64, f64) {
+pub(super) fn size_of(m: &Mob) -> (f64, f64) {
     let attr = m.kind.attr();
     let grown = if m.baby > 0 { 0.5 } else { 1.0 };
     (attr.width * grown, attr.height * grown)

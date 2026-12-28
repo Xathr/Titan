@@ -390,7 +390,7 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
             let size = if how == "add" { border.shape().target + n } else { n };
             let ticks = seconds(3)?;
             let packet = border.resize(size, ticks, now);
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok(if ticks > 0 { format!("Growing the world border to {size:.0} block(s) wide over {} second(s)", ticks / 20) } else { format!("Set the world border to {size:.0} block(s) wide") })
         }
         Some("center") => {
@@ -412,11 +412,11 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
         Some("warning") => {
             let n = number(3)? as i32;
             let packet = match words.get(2).copied() {
-                Some("distance") => border.set_warning(Some(n), None, now),
-                Some("time") => border.set_warning(None, Some(n), now),
+                Some("distance") => border.set_warning(n, false, now),
+                Some("time") => border.set_warning(n, true, now),
                 _ => return Err("! Usage: /worldborder warning <distance|time> <number>".to_owned()),
             };
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok("Set the world border warning".to_owned())
         }
         Some(other) => Err(format!("! {other}? Use get, set, add, center, damage or warning")),

@@ -302,28 +302,30 @@ pub enum OverlayAt {
 /// and `value` what it shows as that overlay has it, or `None` where there is nothing now.
 pub fn overlay_packet(at: OverlayAt, overlay: i32, value: Option<&[u8]>) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + value.map_or(0, <[u8]>::len));
-    match at {
+    let id = match at {
         OverlayAt::Block((x, y, z)) => {
-            out.write_varint(0x1B);
             out.write_i64(pack_position(x, y, z));
+            0x1B
         }
         OverlayAt::Chunk((x, z)) => {
-            out.write_varint(0x1C);
             // (One long: x in the low half, z in the high one.)
             out.write_i64((i64::from(x) & 0xFFFF_FFFF) | (i64::from(z) << 32));
+            0x1C
         }
         OverlayAt::Entity(id) => {
-            out.write_varint(0x1D);
             out.write_varint(id);
+            0x1D
         }
-        OverlayAt::Event => out.write_varint(0x1E),
-    }
+        OverlayAt::Event => 0x1E,
+    };
     out.write_varint(overlay);
     if at != OverlayAt::Event {
         out.write_bool(value.is_some());
     }
     out.write_bytes(value.unwrap_or_default());
-    out
+    let mut framed = Vec::with_capacity(out.len() + 4);
+    crate::encode_frame(&mut framed, id, &out).expect("a small packet");
+    framed
 }
 
 /// The Play state's Update Tags, ID 0x8A, whose body is that of the Configuration state's.
@@ -3412,6 +3414,50 @@ impl Encode for SetBorderCenter {
     }
 }
 
+/// Clientbound, Play state, ID 0x5D (Set Border Size): the border is this wide at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderSize(pub f64);
+
+impl Packet for SetBorderSize {
+    const ID: i32 = 0x5D;
+}
+
+impl Encode for SetBorderSize {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x5E (Set Border Warning Delay): how many seconds before a
+/// shrinking border comes their screen turns red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBorderWarningDelay(pub i32);
+
+impl Packet for SetBorderWarningDelay {
+    const ID: i32 = 0x5E;
+}
+
+impl Encode for SetBorderWarningDelay {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x5F (Set Border Warning Distance): how many blocks from the
+/// border it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBorderWarningDistance(pub i32);
+
+impl Packet for SetBorderWarningDistance {
+    const ID: i32 = 0x5F;
+}
+
+impl Encode for SetBorderWarningDistance {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
+    }
+}
+
 /// Clientbound, Play state (Set Border Lerp Size): the border grows or shrinks to `target` over `ticks`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SetBorderLerpSize {
@@ -3464,6 +3510,79 @@ impl Encode for SystemChatNbt {
         out.extend_from_slice(&self.nbt);
         out.write_bool(self.overlay);
     }
+}
+
+/// Clientbound, Play state, ID 0x5A (Set Action Bar Text): the line over the hotbar, its text's
+/// NBT ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetActionBarNbt(pub Vec<u8>);
+
+impl Packet for SetActionBarNbt {
+    const ID: i32 = 0x5A;
+}
+
+impl Encode for SetActionBarNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x22 (Disguised Chat): something said that no player signed, shown
+/// the way a chat type has it. The texts' NBT is ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisguisedChat {
+    pub message: Vec<u8>,
+    /// The chat type's number in its registry.
+    pub chat_type: i32,
+    pub name: Vec<u8>,
+}
+
+impl Packet for DisguisedChat {
+    const ID: i32 = 0x22;
+}
+
+impl Encode for DisguisedChat {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.message);
+        out.write_varint(self.chat_type + 1); // (a holder: 0 would be one written out)
+        out.extend_from_slice(&self.name);
+        out.write_bool(false); // no one it is said to
+    }
+}
+
+/// Clientbound, Play state, ID 0x63 (Set Cursor Item): the stack a player holds on the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCursorItem(pub Vec<u8>);
+
+impl Packet for SetCursorItem {
+    const ID: i32 = 0x63;
+}
+
+impl Encode for SetCursorItem {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x00 (Bundle Delimiter): everything between two of these is taken
+/// in at one go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleDelimiter;
+
+impl Packet for BundleDelimiter {
+    const ID: i32 = 0x00;
+}
+
+impl Encode for BundleDelimiter {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Has a player's game take in the packets `write` adds to `out` at one go, so that nothing is
+/// seen half there. (Not to be put inside another.)
+pub fn bundled(out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>) -> Result<()>) -> Result<()> {
+    crate::encode_typed(out, &BundleDelimiter)?;
+    write(out)?;
+    crate::encode_typed(out, &BundleDelimiter)
 }
 
 /// A title whose text's NBT is ready made.
@@ -3876,6 +3995,25 @@ pub struct SetEntityMotion {
 
 impl Packet for SetEntityMotion {
     const ID: i32 = 0x68;
+}
+
+/// Clientbound, Play state, ID 0x02 (Add Entity Motion): a push on top of how it moves already, in
+/// blocks a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AddEntityMotion {
+    pub entity_id: i32,
+    pub push: (f64, f64, f64),
+}
+
+impl Packet for AddEntityMotion {
+    const ID: i32 = 0x02;
+}
+
+impl Encode for AddEntityMotion {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        write_lp_vec3(out, self.push);
+    }
 }
 
 /// Writes a vector the compact way 26.x does: three 15-bit parts scaled by a

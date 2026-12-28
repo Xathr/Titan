@@ -2124,7 +2124,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_click_that_claims_items_from_nowhere_is_corrected() {
-        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen, SetCursorItem};
         let (addr, _shutdown) = start().await;
         let mut s = login_and_join(addr, "Alice").await;
         pick_item(&mut s, 36, crate::drops::item_named("chest").unwrap()).await;
@@ -2138,9 +2138,8 @@ mod tests {
         // A dishonest client clicks an empty chest slot and says 64 diamonds are now on its cursor.
         let diamond = crate::drops::item_named("diamond").unwrap();
         click(&mut s, window, 0, &[], Some((diamond, 64))).await;
-        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
-        let (_, stacks) = window_contents(&body);
-        assert!(stacks.iter().flatten().all(|(item, _)| *item != diamond), "the server shows the window as it is: no diamonds");
+        let (_, body) = next_of(&mut s, &[SetCursorItem::ID]).await;
+        assert_eq!(body, [0], "the server shows the cursor as it is: no diamonds");
     }
 
     #[tokio::test]

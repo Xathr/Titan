@@ -996,4 +996,55 @@ mod tests {
             assert!((2 + 3 * level..=64).contains(&book.price().1), "{level} {:?}", book.price());
         }
     }
+
+    /// The villager trade experiment, read from the game's own pack for it.
+    #[test]
+    fn the_trade_experiment_has_books_by_where_a_villager_is_from() {
+        let nowhere = std::env::temp_dir().join("titan-no-such-world");
+        let read = |new| crate::script::packs::Packs::read_with(&nowhere, new).0;
+        assert!(!crate::extras::Extras::of_packs(read(false)).has_tags("villager_trade"));
+        let packs: &'static crate::extras::Extras = Box::leak(Box::new(crate::extras::Extras::of_packs(read(true))));
+        let table = with_packs(packs);
+        let shared = crate::script::tests::flat(None);
+        let loot = read(true);
+        for chest in ["abandoned_mineshaft", "ancient_city", "desert_pyramid", "jungle_temple", "pillager_outpost"] {
+            assert!(loot.loot(&format!("chests/{chest}")).is_some(), "{chest}");
+        }
+        shared.script.set_packs(loot);
+        struct Here<'a>(&'a crate::state::Shared, usize);
+        impl Origin for Here<'_> {
+            fn kind(&self) -> u8 {
+                self.1 as u8
+            }
+            fn explorer_map(&mut self, _: &MapSpec<'_>) -> Option<Stack> {
+                None
+            }
+            fn case(&self, _: u8, _: u8) -> Option<Case<'_>> {
+                use crate::nbt::{Tag, compound};
+                let me = crate::script::select::Being::bare(crate::script::select::Who::Creature, 0, uuid::Uuid::nil(), "villager", (0.0, 0.0, 0.0), 0);
+                Some(Case { me: Some(me), was: Some(compound([("VillagerData", compound([("type", Tag::String(format!("minecraft:{}", KINDS[self.1])))]))])), ..Case::at(self.0, (0.0, 0.0, 0.0)) })
+            }
+        }
+        let first = [["fire_protection", "thorns", "infinity"], ["feather_falling", "projectile_protection", "power"], ["punch", "smite", "bane_of_arthropods"], ["knockback", "binding_curse", "sweeping_edge"], ["aqua_affinity", "looting", "frost_walker"], ["depth_strider", "respiration", "vanishing_curse"], ["blast_protection", "fire_aspect", "flame"]];
+        let librarian = &table[usize::from(job("librarian"))];
+        let armorer = &table[usize::from(job("armorer"))];
+        for (kind, name) in KINDS.iter().enumerate() {
+            let offers = |level: usize, jobs: &[Level; 5], job: u8| -> Vec<Offer> { jobs[level].pool.iter().filter_map(|t| Offer::of(t, (job, level as u8 + 1), &mut |_| 0, &mut Here(&shared, kind))).collect() };
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..60 {
+                let books: Vec<Offer> = offers(0, librarian, 9).into_iter().filter(|o| !crate::enchant::of(&o.result).is_empty()).collect();
+                assert_eq!(books.len(), 1, "{name}");
+                let (id, _) = crate::enchant::of(&books[0].result)[0];
+                seen.insert(crate::enchant::get(id).unwrap().name.to_owned());
+            }
+            assert_eq!(seen, first[kind].iter().map(|e| (*e).to_owned()).collect(), "{name}");
+            // The best books come one to each land.
+            let best = offers(4, librarian, 9);
+            assert_eq!(best.iter().filter(|o| !crate::enchant::of(&o.result).is_empty()).count(), 1, "{name}");
+            for level in 0..5 {
+                assert!(!offers(level, armorer, 1).is_empty(), "{name} {level}");
+            }
+        }
+        assert_eq!(table[usize::from(job("farmer"))][0].pool, games()[usize::from(job("farmer"))][0].pool, "the rest stay as they were");
+    }
 }

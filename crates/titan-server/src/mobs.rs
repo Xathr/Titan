@@ -328,6 +328,18 @@ pub struct Overlaid {
     pub id: i32,
     pub path: Vec<(i32, i32, i32)>,
     pub bee: Option<Option<(i32, i32, i32)>>,
+    pub kind: &'static str,
+    pub pos: (f64, f64, f64),
+    pub size: (f64, f64),
+    pub health: (f32, f32),
+    /// What it is about, by the names the game has for such things.
+    pub goals: Vec<&'static str>,
+    /// The player it is after.
+    pub prey: Option<Uuid>,
+    /// A villager's job and experience; its bed, workstation and bell; the food it carries.
+    pub job: Option<(&'static str, i32)>,
+    pub places: [Option<(i32, i32, i32)>; 3],
+    pub food: u8,
 }
 
 /// What the game gives each kind of creature to start with (`data/mob_attributes.txt`,
@@ -3735,7 +3747,38 @@ impl Mobs {
     pub fn for_overlays(&self, near: impl Fn(i32, i32) -> bool) -> Vec<Overlaid> {
         let state = self.state();
         let seen = state.list.iter().filter(|m| m.dead == 0 && near((m.pos.0.floor() as i32) >> 4, (m.pos.2.floor() as i32) >> 4));
-        seen.filter(|m| !m.path.is_empty() || m.kind == Kind::Bee).map(|m| Overlaid { id: m.id, path: m.path.clone(), bee: (m.kind == Kind::Bee).then_some(m.hive) }).collect()
+        seen.map(|m| {
+            let goals = [
+                (m.panic > 0, "PanicGoal"),
+                (m.asleep, "SleepInBed"),
+                (m.hide > 0, "HideFromBell"),
+                (m.fuse > 0, "SwellGoal"),
+                (m.sitting, "SitWhenOrderedToGoal"),
+                (m.love > 0, "BreedGoal"),
+                (m.prey.is_some(), "NearestAttackableTargetGoal"),
+                (m.angry > 0, "HurtByTargetGoal"),
+                (m.admire > 0, "AdmireItem"),
+                (m.door.is_some(), "InteractWithDoor"),
+                (m.hunting, "MoveTowardsTargetGoal"),
+                (!m.hunting && m.target.is_some(), "WaterAvoidingRandomStrollGoal"),
+                (m.target.is_none() && m.wait > 0, "DoNothing"),
+            ];
+            Overlaid {
+                id: m.id,
+                path: m.path.clone(),
+                bee: (m.kind == Kind::Bee).then_some(m.hive),
+                kind: m.kind.name(),
+                pos: m.pos,
+                size: leads::size_of(m),
+                health: (m.health, m.most_health()),
+                goals: goals.into_iter().filter(|g| g.0).map(|g| g.1).collect(),
+                prey: m.prey,
+                job: (m.kind == Kind::Villager).then(|| m.trader.as_ref().map_or(("none", 0), |t| (crate::trades::PROFESSIONS.get(usize::from(t.profession)).copied().unwrap_or("none"), t.xp as i32))),
+                places: [m.bed, m.work, m.meet],
+                food: m.food,
+            }
+        })
+        .collect()
     }
 
     /// The entity type of the creature with this id.
@@ -4113,7 +4156,7 @@ impl Mobs {
     /// The packets that show every animal to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
-            shown(m, out)?;
+            titan_protocol::packets::play::bundled(out, |out| shown(m, out))?;
         }
         // Creatures that ride other creatures, once both have been shown.
         let state = self.state();

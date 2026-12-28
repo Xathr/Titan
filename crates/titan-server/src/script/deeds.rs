@@ -904,9 +904,11 @@ pub fn say(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     }
     let line = if used == "me" { format!("* {} {said}", src.name) } else { format!("[{}] {said}", src.name) };
     tracing::info!("{line}");
-    let plain = frame(&titan_protocol::packets::play::SystemChat::new(line));
+    let kind = if used == "me" { "emote_command" } else { "say_command" };
+    let text_of = |s: &str| crate::nbt::write_network(&crate::nbt::Tag::String(s.to_owned()));
+    let plain = frame(&titan_protocol::packets::play::DisguisedChat { message: text_of(&said), chat_type: crate::config_data::registry_entry_id("chat_type", kind).unwrap_or(0), name: text_of(&src.name) });
     // Signed by the game, and nothing in it changed: it goes on signed.
-    match crate::signed::carried(text, &src.name, if used == "me" { "emote_command" } else { "say_command" }, None).filter(|_| said == text) {
+    match crate::signed::carried(text, &src.name, kind, None).filter(|_| said == text) {
         Some(signed) => src.shared.players.broadcast_signed(plain, signed),
         None => src.shared.players.broadcast_everywhere(plain),
     }

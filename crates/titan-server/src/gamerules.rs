@@ -24,7 +24,11 @@ const GAME_FILE: &str = "data/minecraft/game_rules.dat";
 pub const CARTS: &str = "minecraft:minecart_improvements";
 
 /// The experiments of the game, which a world has only if it asks for them.
-pub const EXPERIMENTS: [&str; 3] = [CARTS, "minecraft:redstone_experiments", "minecraft:trade_rebalance"];
+pub const EXPERIMENTS: [&str; 3] = [CARTS, WIRE, TRADES];
+/// The redstone experiment.
+const WIRE: &str = "minecraft:redstone_experiments";
+/// The villager trade experiment.
+pub const TRADES: &str = "minecraft:trade_rebalance";
 
 /// Every rule of the game: name, kind, default (1/0 for true/false).
 /// (`max_minecart_speed` is there only with the minecart experiment.)
@@ -189,13 +193,26 @@ pub struct Rules {
     experiments: Vec<String>,
     /// Whether minecarts run the new way: by those, or by a data pack in use.
     new_carts: AtomicBool,
+    /// Whether redstone wire settles the new way, likewise.
+    new_wire: AtomicBool,
+}
+
+/// The experiments a world has: those of `titan.toml`, and those it was made with.
+pub fn experiments_of(dir: Option<&Path>, config: &crate::config::Config) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for flag in config.experiments.iter().map(|e| crate::script::full(e.trim())).chain(dir.map(crate::leveldat::experiments).unwrap_or_default()) {
+        if EXPERIMENTS.contains(&flag.as_str()) && !all.contains(&flag) {
+            all.push(flag);
+        }
+    }
+    all
 }
 
 impl Default for Rules {
     fn default() -> Self {
         // (Tests know where players start.)
         let usual = |i: usize| if cfg!(test) && i == rule::RESPAWN_RADIUS { 0 } else { RULES[i].2 };
-        Self { values: std::array::from_fn(|i| AtomicI32::new(usual(i))), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()), experiments: Vec::new(), new_carts: AtomicBool::new(false) }
+        Self { values: std::array::from_fn(|i| AtomicI32::new(usual(i))), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()), experiments: Vec::new(), new_carts: AtomicBool::new(false), new_wire: AtomicBool::new(false) }
     }
 }
 
@@ -205,13 +222,8 @@ impl Rules {
     /// A setting changed in `titan.toml` since the last start (the difficulty,
     /// pvp, fall damage, animals, monsters) is taken on over what the world had.
     pub fn load(dir: Option<&Path>, config: &crate::config::Config) -> Self {
-        let mut rules = Self { experiments: config.experiments.iter().map(|e| crate::script::full(e.trim())).filter(|e| EXPERIMENTS.contains(&e.as_str())).collect(), ..Self::default() };
-        for flag in dir.map(crate::leveldat::experiments).unwrap_or_default() {
-            if EXPERIMENTS.contains(&flag.as_str()) && !rules.experiments.contains(&flag) {
-                rules.experiments.push(flag);
-            }
-        }
-        rules.new_carts.store(rules.experiments.iter().any(|e| e == CARTS), Ordering::Relaxed);
+        let rules = Self { experiments: experiments_of(dir, config), ..Self::default() };
+        rules.heed_packs(&[]);
         let from_config = Self::from_config(config);
         for (key, value) in &from_config {
             rules.apply(key, value);
@@ -286,7 +298,14 @@ impl Rules {
 
     /// The data packs have been read, and ask for these features.
     pub fn heed_packs(&self, flags: &[String]) {
-        self.new_carts.store(self.experiments.iter().chain(flags).any(|f| f == CARTS), Ordering::Relaxed);
+        let has = |flag: &str| self.experiments.iter().chain(flags).any(|f| f == flag);
+        self.new_carts.store(has(CARTS), Ordering::Relaxed);
+        self.new_wire.store(has(WIRE), Ordering::Relaxed);
+    }
+
+    /// Whether redstone wire works as in the redstone experiment.
+    pub fn new_wire(&self) -> bool {
+        self.new_wire.load(Ordering::Relaxed)
     }
 
     /// Whether minecarts run as in the minecart experiment.

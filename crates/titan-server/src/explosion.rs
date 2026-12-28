@@ -409,7 +409,7 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&'sta
             if soft {
                 shared.players.soften(uuid);
             }
-            shared.players.fling(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
+            shared.players.push(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
         }
     }
     for m in shared.mobs.seen() {

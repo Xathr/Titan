@@ -300,8 +300,15 @@ pub trait Thing {
     /// What else a player who comes to see it is sent.
     fn show_more(&self, _out: &mut Vec<u8>) {}
 
-    /// Everything a player who comes to see it is sent.
+    /// Everything a player who comes to see it is sent, taken in at one go.
     fn show(&self, out: &mut Vec<u8>) {
+        let _ = titan_protocol::packets::play::bundled(out, |out| {
+            self.show_all(out);
+            Ok(())
+        });
+    }
+
+    fn show_all(&self, out: &mut Vec<u8>) {
         let c = self.core();
         let _ = titan_protocol::encode_typed(out, &SpawnObject { entity_id: c.id, uuid: c.uuid, kind: type_id(self.kind()), x: c.pos.0, y: c.pos.1, z: c.pos.2, data: self.detail(), velocity: c.vel, yaw: c.rot.0, pitch: c.rot.1 });
         let mut entries = Vec::new();

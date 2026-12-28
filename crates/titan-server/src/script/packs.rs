@@ -131,6 +131,21 @@ fn lay_over(all: Vec<(String, Vec<u8>)>, folders: &[String]) -> Vec<(String, Vec
     out.into_iter().map(|((_, path), (_, raw))| (path, raw)).collect()
 }
 
+/// The game's own pack for its villager trade experiment, a file a line (`data/... json`).
+const TRADES: &str = include_str!("../../data/trade_rebalance.txt");
+
+/// Whether this world has that experiment.
+static NEW_TRADES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has the game's pack of new villager trades read with the world's, before any are.
+pub fn use_new_trades(on: bool) {
+    NEW_TRADES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn new_trades() -> bool {
+    NEW_TRADES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a file of a pack is one that may be read at all.
 fn of_use(path: &str) -> bool {
     path == "pack.mcmeta" || path.starts_with("data/") || path.split('/').nth(1) == Some("data")
@@ -222,6 +237,11 @@ impl Packs {
 
     /// As [`load`](Self::load), with their recipes as written and nothing done with them.
     pub fn read(world: &Path) -> (Self, BTreeMap<String, Value>) {
+        Self::read_with(world, new_trades())
+    }
+
+    /// As [`read`](Self::read), with the game's pack of new trades under the world's own or not.
+    pub fn read_with(world: &Path, new_trades: bool) -> (Self, BTreeMap<String, Value>) {
         let dir = world.join("datapacks");
         let off: Vec<String> = std::fs::read_to_string(dir.join("disabled.txt")).unwrap_or_default().lines().map(|l| l.trim().to_owned()).collect();
         let mut found: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| (e.path().is_dir() && e.path().join("pack.mcmeta").is_file()) || e.path().extension().is_some_and(|x| x == "zip")).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -229,6 +249,9 @@ impl Packs {
         let mut this = Self::default();
         let mut raw_tags: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut recipes = BTreeMap::new();
+        for (path, raw) in TRADES.lines().filter(|_| new_trades).filter_map(|l| l.split_once(' ')) {
+            this.take_in("trade_rebalance", path, raw.as_bytes(), &mut raw_tags, &mut recipes);
+        }
         for pack in found {
             // The game refuses a pack whose `pack.mcmeta` `supported_formats` does not
             // cover this version's format (or that has no `pack.mcmeta` at all): it is
