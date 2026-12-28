@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **WebAssembly plugins cannot corrupt their own memory with a bad output pointer.** `get_player_position` and `get_player_rotation` ignored whether writing the answer into the plugin's memory succeeded, and a negative pointer was clamped to address 0, so a plugin passing a bad pointer was told the player was online while its data segment was overwritten; both now report failure (0) and reject negative pointers, with a regression test.
 - **Glow lichen and sculk veins search along the wall.** `MultifaceFeature` steps its search position one block at a time in the direction it looks for a place to grow, but the generator kept working the position out from the origin, so it only ever looked at the single block next to it and never found a wall further away. The search now advances each step, as in the game.
 - **Bans and the whitelist check the name the player was verified as, not just the name they typed.** A proxy or the session server can settle on a different name from the one in `LoginStart`, so a banned or unwhitelisted player could join by claiming someone else's name at login; the settled identity is now checked against `banned.txt` and `whitelist.txt` before a slot is reserved.
 - **A piston moving blocks no longer holds up the tick.** The light for the chunks it changed was worked out on the tick itself, up to four chunks at a time, which could take over 200 ms (shown as a slow `redstone` part). It is worked out on a thread of its own now, and the tick does not wait.
