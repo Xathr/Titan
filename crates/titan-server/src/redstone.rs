@@ -1083,11 +1083,13 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     if shelf(behind) {
         // (A shelf is read from behind only.)
     } else if let Some(fill) = container_signal(v, behind) {
-        input = fill;
+        // The container's fill and the redstone signal from behind are both inputs:
+        // the stronger of the two wins, as in the game.
+        input = input.max(fill);
     } else if v.conductor(behind) && input < 15 {
         // A container behind the block, or an item frame hung on its far side.
         if let Some(fill) = container_signal(v, add(behind, back)).max(v.shared.props.signal(behind, back)) {
-            input = fill;
+            input = input.max(fill);
         }
     }
     let side = v.side_input(p);
@@ -2257,5 +2259,19 @@ mod tests {
         put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
         run(&shared, 4);
         assert!(name(&shared, (7, Y, 0)).contains("power=2"), "{}", name(&shared, (7, Y, 0)));
+    }
+
+    #[test]
+    fn a_comparator_takes_the_stronger_of_a_container_and_rear_power() {
+        let shared = flat();
+        // An empty chest gives no fill, but a lever on its far side strongly powers it.
+        put(&shared, (4, Y, 0), "lever[face=wall,facing=west,powered=true]");
+        put(&shared, (5, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
+        shared.world.entities().create_chest((5, Y, 0));
+        put(&shared, (6, Y, 0), "comparator[facing=west,mode=compare,powered=false]");
+        put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        run(&shared, 4);
+        assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
+        assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
     }
 }

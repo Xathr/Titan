@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Comparators keep the stronger signal behind them.** When a chest or another analog block behind a comparator was also powered by redstone (a lever on its side, for instance), the container's fill replaced the redstone signal instead of being compared with it, so an empty but powered chest gave no output. The comparator now takes the strongest of the two, as in the game.
 - **Java plugins see the right world in every dimension.** A chunk or world border a plugin got from the Nether or the End always pointed back at the overworld: chunk block lookups read and changed overworld blocks, and `getWorld()` / `getCenter()` returned the overworld. Chunks and borders now belong to the world they came from.
 - **Light updates spread over ticks and skip chunks nobody can see.** Instead of working out light for nine chunks on every block edit, light-changing edits now queue their chunks and send at most four `Light Update` packets a tick, only to players within view distance; large explosions and flowing fluids no longer hold up the tick.
 - **A hopper given an item by another hopper waits its turn even when it already holds items.** Before, the receiving hopper only got its cooldown when it had been completely empty, so a non-empty hopper in a chain could pass a newly received item straight on in the same tick, moving items through two hoppers at once.
