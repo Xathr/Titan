@@ -156,10 +156,10 @@ public final class Host {
             });
             // WorldEdit asks by this name for what stands between it and the server (see WorldEditShim).
             System.setProperty("worldedit.bukkit.adapter", WorldEditShim.NAME);
-            // Plugins that log through Log4j get its plain logger, there being no other here.
-            if (System.getProperty("log4j2.loggerContextFactory") == null) {
-                System.setProperty("log4j2.loggerContextFactory", "org.apache.logging.log4j.simple.SimpleLoggerContextFactory");
-            }
+            // What plugins log through Log4j goes to the server's log (it is only set up once one does).
+            System.setProperty("log4j2.configurationFactory", "titan.bridge.Log4j");
+            System.setProperty("log4j2.disableJmx", "true");
+            System.setProperty("log4j.shutdownHookEnabled", "false");
             scheduler = new Scheduler();
             console = new TitanConsole();
             worlds = new TitanWorld[] {new TitanWorld(0), new TitanWorld(1), new TitanWorld(2)};
@@ -833,6 +833,16 @@ public final class Host {
             default -> { return null; }
         }
     }
+
+    /** Whether a plugin wants to be told of connections. */
+    public static void wired(boolean wanted) { backend.ask("wired", wanted ? "1" : "0", ""); }
+
+    static int port() { return server.getPort(); }
+
+    public static void wireOpened(int id, String address, int port) { Wire.opened(id, address, port); }
+    public static void wireRead(int id, byte[] packet) { Wire.read(id, packet); }
+    public static void wireWrite(int id, byte[] packet) { Wire.write(id, packet); }
+    public static void wireOver(int id) { Wire.over(id); }
 
     /** Fire is about to be lit in a block, to spread to it, or to eat it ("BURN"). True if a plugin would have it not happen. */
     public static boolean ignited(String cause, String uuid, int dim, int x, int y, int z, int fromX, int fromY, int fromZ) {

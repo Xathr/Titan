@@ -17,6 +17,7 @@ pub mod packets;
 pub mod reader;
 pub mod session;
 pub mod state;
+pub mod terms;
 pub mod text;
 pub mod varint;
 pub mod writer;

@@ -171,7 +171,7 @@ public final class Subclass {
                 Class<?> humanClass = PLAYERS.define(HUMAN, base);
                 permField = humanClass.getDeclaredField("perm");
                 permField.setAccessible(true);
-                playerClass = PLAYERS.define(CRAFT + ".entity.CraftPlayer", bytes(CRAFT + ".entity.CraftPlayer", org.bukkit.entity.Player.class, false, false, human, TitanPlayer.class));
+                playerClass = PLAYERS.define(CRAFT + ".entity.CraftPlayer", bytes(CRAFT + ".entity.CraftPlayer", Handles.CraftPlayer.class, false, false, human, TitanPlayer.class));
                 MINE.add(playerClass);
             }
         }

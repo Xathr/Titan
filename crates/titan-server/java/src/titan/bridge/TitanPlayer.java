@@ -40,7 +40,20 @@ public final class TitanPlayer {
     public String getDisplayName() { return shown == null ? name : plain(shown); }
     public void setDisplayName(String to) { shown = to == null ? null : LegacyComponentSerializer.legacySection().deserialize(to); }
     public void displayName(Component to) { shown = to; }
-    public java.net.InetSocketAddress getAddress() { return new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0); }
+    private java.net.InetSocketAddress address;
+    public java.net.InetSocketAddress getAddress() {
+        if (address == null) {
+            String[] at = Host.backend.ask("address", name, "").split(" ");
+            if (at.length != 2) {
+                return new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0);
+            }
+            address = new java.net.InetSocketAddress(at[0], Integer.parseInt(at[1]));
+        }
+        return address;
+    }
+    public Handles.ServerPlayer getHandle() { return new Handles.ServerPlayer(Wire.of(getAddress())); }
+    public void addChannel(String channel) { channels.add(channel); }
+    public void removeChannel(String channel) { channels.remove(channel); }
     public Location getRespawnLocation() { return null; }
     public Location getRespawnLocation(boolean load) { return null; }
     public Location getPotentialRespawnLocation() { return null; }

@@ -24,7 +24,9 @@ import org.bukkit.scheduler.BukkitScheduler;
 /** The server, as plugins see it. */
 public final class TitanServer {
     // (Under the name Paper's own server goes by: plugins look at it to tell where they are.)
-    final Server api = Subclass.named(Subclass.CRAFT + ".CraftServer", Server.class, this);
+    final Server api = Subclass.named(Subclass.CRAFT + ".CraftServer", Handles.CraftServer.class, this);
+    /** What the game's own server would be: there is none, so it is Titan's. */
+    public Object getServer() { return this; }
     private final ServicesManager services = new SimpleServicesManager();
     private final Messenger messenger = new StandardMessenger();
     private final Logger logger = Logger.getLogger("Titan");

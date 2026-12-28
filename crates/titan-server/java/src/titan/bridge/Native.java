@@ -55,4 +55,5 @@ final class Native implements Backend {
     @Override public native void registerCommand(String name, String description, String plugin);
     @Override public native String setting(String name);
     @Override public native String ask(String what, String a, String b);
+    @Override public native void wire(int id, int what, byte[] data);
 }

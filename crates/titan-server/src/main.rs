@@ -45,6 +45,7 @@ mod light;
 mod mobs;
 mod movement;
 mod multiversion;
+mod wire;
 mod logging;
 mod login;
 mod nature;

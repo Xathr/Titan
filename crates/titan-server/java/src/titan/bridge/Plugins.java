@@ -115,6 +115,8 @@ public final class Plugins {
             placed.add(next.description.getName());
             order.add(next);
         }
+        // Every one is made before any is loaded, as Paper does it: some have a word with another as they are made.
+        List<JavaPlugin> made = new ArrayList<>();
         for (PluginLoader loader : order) {
             String name = loader.description.getName();
             List<String> missing = new ArrayList<>(loader.needs);
@@ -132,11 +134,19 @@ public final class Plugins {
                     permissions.putIfAbsent(permission.getName().toLowerCase(java.util.Locale.ROOT), permission);
                 }
                 addCommands(plugin);
-                plugin.onLoad();
+                made.add(plugin);
             } catch (Throwable t) {
                 // (One that would not load is not started either.)
                 broken.add(name);
                 Host.failed(name, "loading", t);
+            }
+        }
+        for (JavaPlugin plugin : made) {
+            try {
+                plugin.onLoad();
+            } catch (Throwable t) {
+                broken.add(plugin.getName());
+                Host.failed(plugin, "loading", t);
             }
         }
     }
