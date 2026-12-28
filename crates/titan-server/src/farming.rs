@@ -565,7 +565,8 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
         crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
         return;
     }
-    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);
+    // The game sets the respawn point on the head, whichever half was clicked.
+    slot.set_bed(Some((f64::from(head.0) + 0.5, f64::from(head.1) + 0.6, f64::from(head.2) + 0.5)), shared.dim);
     if slot.sleeping().is_some() {
         return;
     }
@@ -650,6 +651,21 @@ mod tests {
         assert_eq!(crop_of("wheat_seeds"), Some("wheat"));
         assert_eq!(crop_of("potato"), Some("potatoes"));
         assert_eq!(crop_of("stone"), None);
+    }
+
+    #[test]
+    fn a_bed_sets_spawn_at_its_head_whichever_half_is_clicked() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        // A bed facing north: foot at (0, -60, 0), head at (0, -60, -1).
+        shared.edit_block((0, -60, 0), blocks.parse_state("red_bed[facing=north,part=foot]").unwrap()).unwrap();
+        shared.edit_block((0, -60, -1), blocks.parse_state("red_bed[facing=north,part=head]").unwrap()).unwrap();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Sleeper", 99).unwrap();
+        sleep(&shared, &slot, (0, -60, 0));
+        assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the foot sets spawn on the head");
+        sleep(&shared, &slot, (0, -60, -1));
+        assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the head agrees");
+        std::mem::forget(slot);
     }
     #[test]
     fn trampled_farmland_lifts_whoever_stands_on_it() {
