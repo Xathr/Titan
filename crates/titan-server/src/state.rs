@@ -601,6 +601,7 @@ impl Shared {
     /// Changes blocks without telling the players, who are told another way (a piston's
     /// move, which their games work out for themselves). What the changes set off is the same.
     pub fn edit_unseen(&self, edits: &[((i32, i32, i32), u16)]) {
+        let mut lit = Vec::new();
         for &(pos, state) in edits {
             let mut old = state;
             if matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)) {
@@ -608,9 +609,13 @@ impl Shared {
                 self.redstone.changed_from(self, pos, old, state);
                 crate::support::changed(self, pos, state);
                 self.redstone.vibration_at(self, pos, old, state);
-                self.announce_light(&[(pos, old, state)]);
+                if self.world.light_changed(old, state) {
+                    lit.push(pos);
+                }
             }
         }
+        // One Light Update per chunk even when a piston moves many blocks at once.
+        self.announce_light_at(&lit);
     }
 
     /// Tells every player about blocks that have already been changed.
@@ -983,16 +988,14 @@ mod dimension_tests {
     #[test]
     fn light_updates_reach_nearby_chunks_within_fourteen_blocks() {
         use std::collections::HashSet;
-        let set = |pos| light_update_chunks(pos).collect::<HashSet<_>>();
-        // Deep inside a chunk: only that chunk's light can change.
-        assert_eq!(set((8, -60, 8)), HashSet::from([(0, 0)]));
-        // 13 from the west border, 13 from the north border: those two neighbours.
-        assert_eq!(set((13, -60, 13)), HashSet::from([(-1, -1), (-1, 0), (0, -1), (0, 0)]));
-        // 14 from the west border: too far to change the western neighbour.
-        assert_eq!(set((14, -60, 8)), HashSet::from([(0, 0), (1, 0)]));
-        // 2 from the west border: 14 blocks to the eastern neighbour, so it is reached.
-        assert_eq!(set((2, -60, 8)), HashSet::from([(-1, 0), (0, 0), (1, 0)]));
-        // 1 from the west border: 15 blocks to it, too far.
-        assert_eq!(set((1, -60, 8)), HashSet::from([(-1, 0), (0, 0)]));
+        // Local x/z in chunk (0, 0); light reaches all eight neighbours from the middle.
+        let set = |lx: i32, lz: i32| light_update_chunks((lx, -60, lz)).collect::<HashSet<_>>();
+        let square = |xs: &[i32], zs: &[i32]| xs.iter().flat_map(|&x| zs.iter().map(move |&z| (x, z))).collect::<HashSet<_>>();
+        assert_eq!(set(8, 8), square(&[-1, 0, 1], &[-1, 0, 1]));
+        // Fourteen blocks from the far edges: those two directions are out of reach.
+        assert_eq!(set(14, 14), square(&[0, 1], &[0, 1]));
+        assert_eq!(set(1, 1), square(&[-1, 0], &[-1, 0]));
+        // Thirteen blocks from an edge still reaches it.
+        assert_eq!(set(13, 13), square(&[-1, 0, 1], &[-1, 0, 1]));
     }
 }

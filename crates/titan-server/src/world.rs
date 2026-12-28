@@ -659,6 +659,7 @@ pub struct World {
 /// blocks'). Most slices are the same throughout (solid rock, open sky, no
 /// torch anywhere near) and are kept as one value; the rest take half a byte
 /// a cell.
+#[derive(Clone)]
 enum LightSlice {
     Same(u8),
     Each(Box<[u8; CELLS_PER_SECTION / 2]>),
@@ -1985,15 +1986,25 @@ impl World {
     /// A clientbound `Light Update` frame for the chunk at `(x, z)`, telling
     /// nearby clients about light after an edit without resending the chunk.
     pub fn light_update_frame(&self, x: i32, z: i32) -> crate::players::Frame {
-        self.touch_around((x, z));
+        // Reuse the chunk's cached light when its version is already up to date.
+        self.work_out_light(x, z);
+        let kept = {
+            let looked = crate::stats::read_locked("light and biomes kept", &self.looked);
+            looked.light.get(&(x, z)).map(|(_, slices)| slices.clone())
+        };
         let sections = self.read().get(&(x, z)).map(|c| Arc::new(c.sections.clone())).unwrap_or_else(|| self.generated((x, z)));
-        let edges = self.around_rest(x, z, self.around_kept(&self.read(), x, z));
         let heights = column_heights(&sections, &self.blocks);
-        let light = light::compute(&light_region(&sections, &edges, &self.blocks));
+        let slices = kept.unwrap_or_else(|| {
+            let edges = self.around_rest(x, z, self.around_kept(&self.read(), x, z));
+            let light = light::compute(&light_region(&sections, &edges, &self.blocks));
+            let count = light.sky.len() / CELLS_PER_SECTION;
+            light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect()
+        });
+        let count = slices.len() / 2;
         let mut body = Vec::new();
         body.write_varint(x);
         body.write_varint(z);
-        write_light_data(&mut body, &light, &heights);
+        write_light_data(&mut body, &slices[..count], &slices[count..], &heights);
         let mut out = Vec::new();
         titan_protocol::encode_frame(&mut out, LIGHT_UPDATE_ID, &body).expect("light update fits in a frame");
         out.into()
@@ -2663,11 +2674,14 @@ fn write_light(
     around: &[Near; 8],
 ) {
     let light = light::compute(&light_region(sections, around, blocks));
-    write_light_data(out, &light, heights);
+    let count = light.sky.len() / CELLS_PER_SECTION;
+    let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
+    write_light_data(out, &slices[..count], &slices[count..], heights);
 }
 
-/// The `ClientboundLightUpdatePacketData` part of a chunk or light-update packet.
-fn write_light_data(out: &mut Vec<u8>, light: &light::Light, heights: &[u64; HEIGHTMAP_ENTRIES]) {
+/// The `ClientboundLightUpdatePacketData` part of a chunk or light-update packet:
+/// sky and block slices, one per section, starting at the section below the world.
+fn write_light_data(out: &mut Vec<u8>, sky: &[LightSlice], block: &[LightSlice], heights: &[u64; HEIGHTMAP_ENTRIES]) {
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
     let last = (top_section + 1).min(section_count() - 1); // plus one of open air above it
@@ -2676,17 +2690,25 @@ fn write_light_data(out: &mut Vec<u8>, light: &light::Light, heights: &[u64; HEI
     let (mut block_present, mut block_dark) = (0u128, 0u128);
     let (mut sky_arrays, mut block_arrays) = (Vec::new(), Vec::new());
     for section in 0..=last {
-        let range = (section + 1) * CELLS_PER_SECTION..(section + 2) * CELLS_PER_SECTION;
-        for (levels, present, dark, arrays) in [
-            (&light.sky, &mut sky_present, &mut sky_dark, &mut sky_arrays),
-            (&light.block, &mut block_present, &mut block_dark, &mut block_arrays),
+        let i = section + 1;
+        for (slices, present, dark, arrays) in [
+            (sky, &mut sky_present, &mut sky_dark, &mut sky_arrays),
+            (block, &mut block_present, &mut block_dark, &mut block_arrays),
         ] {
-            let cells = &levels[range.clone()];
-            if cells.iter().any(|l| *l > 0) {
-                *present |= 1 << (section + 1);
-                arrays.push(light::pack(cells));
+            let nonzero = match slices.get(i) {
+                Some(LightSlice::Same(level)) => *level != 0,
+                Some(LightSlice::Each(packed)) => packed.iter().any(|b| *b != 0),
+                None => false,
+            };
+            if nonzero {
+                *present |= 1 << i;
+                let packed = match &slices[i] {
+                    LightSlice::Same(level) => vec![(*level & 15) * 17; CELLS_PER_SECTION / 2],
+                    LightSlice::Each(packed) => packed.to_vec(),
+                };
+                arrays.push(packed);
             } else {
-                *dark |= 1 << (section + 1);
+                *dark |= 1 << i;
             }
         }
     }
