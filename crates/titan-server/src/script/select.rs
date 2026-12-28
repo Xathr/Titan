@@ -494,7 +494,8 @@ mod tests {
         assert!(upper.holds_angle(120.0));
         assert!(!upper.holds_angle(45.0));
 
-        let wrapped = Range::parse("90..-90").unwrap();
+        // 270° wraps to -90°, so 90..270 is the wrapped range through 180°.
+        let wrapped = Range::parse("90..270").unwrap();
         assert!(wrapped.holds_angle(120.0));
         assert!(wrapped.holds_angle(-120.0));
         assert!(!wrapped.holds_angle(0.0));
