@@ -122,13 +122,18 @@ fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
     }
 }
 
+/// Writes bytes into a plugin's memory at `out`; false if the pointer is bad or out of range.
+fn write_at(caller: &mut Caller<'_, Host>, out: i32, bytes: &[u8]) -> bool {
+    let Ok(at) = usize::try_from(out) else { return false };
+    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else { return false };
+    memory.write(caller, at, bytes).is_ok()
+}
+
 /// Writes bytes into a plugin's memory if they fit in `capacity`; returns how many it needs.
 fn give_back(caller: &mut Caller<'_, Host>, out: i32, capacity: i32, bytes: &[u8]) -> i32 {
     let needed = bytes.len() as i32;
     if needed <= capacity {
-        if let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) {
-            let _ = memory.write(caller, out.max(0) as usize, bytes);
-        }
+        let _ = write_at(caller, out, bytes);
     }
     needed
 }
@@ -266,7 +271,9 @@ fn linker(engine: &Engine) -> Linker<Host> {
         let Some(shared) = c.data().shared.upgrade() else { return 0 };
         let Some((_, (x, y, z))) = shared.players.position_of(&name) else { return 0 };
         let bytes: Vec<u8> = [x, y, z].iter().flat_map(|v| v.to_le_bytes()).collect();
-        give_back(&mut c, out, 24, &bytes);
+        if !write_at(&mut c, out, &bytes) {
+            return 0;
+        }
         1
     });
     // A block, written out in full (`oak_stairs[facing=east,...]`); returns the length it needs, or -1 outside the world.
@@ -332,7 +339,9 @@ fn add_player_calls(linker: &mut Linker<Host>) {
     let _ = linker.func_wrap("titan", "get_player_rotation", move |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32| -> i32 {
         let Some(v) = view(&c, np, nl) else { return 0 };
         let bytes: Vec<u8> = [v.yaw, v.pitch].iter().flat_map(|n| n.to_le_bytes()).collect();
-        give_back(&mut c, out, 8, &bytes);
+        if !write_at(&mut c, out, &bytes) {
+            return 0;
+        }
         1
     });
     let _ = linker.func_wrap("titan", "get_game_mode", move |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 { view(&c, np, nl).map_or(-1, |v| v.game_mode) });
@@ -1383,5 +1392,38 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(plugin.call("on_second", &[], &[], &[]), None);
         assert!(started.elapsed().as_secs() < 5, "stopped by its budget");
+    }
+
+    /// Reads a player's position and rotation into a pointer the plugin chooses.
+    const POINTERS: &str = r#"
+        (module
+          (import "titan" "get_player_position" (func $pos (param i32 i32 i32) (result i32)))
+          (import "titan" "get_player_rotation" (func $rot (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "Amy")
+          (func (export "position") (param $out i32) (result i32)
+            (call $pos (i32.const 0) (i32.const 3) (local.get $out)))
+          (func (export "rotation") (param $out i32) (result i32)
+            (call $rot (i32.const 0) (i32.const 3) (local.get $out)))
+          (func (export "head") (result i32)
+            (i32.load8_u (i32.const 0))))
+    "#;
+
+    #[test]
+    fn bad_output_pointers_fail_without_clobbering_memory() {
+        let shared = std::sync::Arc::new(crate::state::Shared::new(crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() }, Default::default()).unwrap());
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(2), "Amy", 99).unwrap();
+        let _ = slot.announce();
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let mut plugin = Plugin::from_bytes(&engine, &linker(&engine), "pointers", &wat::parse_str(POINTERS).unwrap()).unwrap();
+        plugin.store.data_mut().shared = std::sync::Arc::downgrade(&shared);
+        assert_eq!(plugin.call("position", &[], &[512], &[]), Some(1));
+        assert_eq!(plugin.call("rotation", &[], &[1024], &[]), Some(1));
+        assert_eq!(plugin.call("position", &[], &[-1], &[]), Some(0));
+        assert_eq!(plugin.call("rotation", &[], &[-1], &[]), Some(0));
+        assert_eq!(plugin.call("head", &[], &[], &[]), Some(i32::from(b'A')), "a bad pointer must not write at address 0");
+        std::mem::forget(slot);
     }
 }

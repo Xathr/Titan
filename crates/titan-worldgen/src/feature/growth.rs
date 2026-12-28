@@ -314,6 +314,8 @@ pub(super) fn place_multiface(m: &Multiface, region: &mut Region, random: &mut W
         let mut placement: Vec<usize> = m.directions.iter().copied().filter(|&d| d != opposite(search)).collect();
         shuffle(&mut placement, random);
         for _ in 0..m.search_range {
+            // (Always the block next to the origin, however often it looks: the game sets its
+            // position from the origin each time round, `setWithOffset(origin, searchDirection)`.)
             let pos = step(origin, search);
             let state = region.get(pos.0, pos.1, pos.2);
             if !air_or_water(state) && !m.by_state.contains_key(&state) {
