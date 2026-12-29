@@ -693,7 +693,7 @@ fn command_list(p: &[u8]) -> Result<Vec<u8>> {
                     w.string(parser);
                     match name {
                         "brigadier:float" | "brigadier:integer" => number_range(&mut r, &mut w, 4)?,
-                        "brigadier:double" => number_range(&mut r, &mut w, 8)?,
+                        "brigadier:double" | "brigadier:long" => number_range(&mut r, &mut w, 8)?,
                         "brigadier:string" => {
                             varint_copy(&mut r, &mut w)?;
                         }

@@ -2,6 +2,12 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync keeps its trailing fields.
+- **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
+- **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.
+- **Cake gives the right saturation.** A slice of cake, with or without a candle, gives 0.8 saturation points (the game's 0.4 saturation modifier on two food), not 0.4.
+- **Unlit campfires cool past their old cap.** Cooking progress on an out campfire now drops the full two ticks per tick down to zero.
+- **Older 26.2 clients keep their footing after a teleport.** The teleport answer forwarded x, y, z, yaw and pitch but dropped the trailing on-ground byte; all of it is now passed on, as in the game.
 - **The world rests after a minute, not at once.** With nobody on it runs for `pause_when_empty_seconds` (60) more, saves, and stands still. `0` keeps it running always.
 - **Spam rules are the game's.** Ten messages at once, or ten commands, and a player is sent away; operators are let off. `chat_spam_seconds` and `command_spam_seconds` set how many. The "too quickly" warning before it is gone, as the game has none.
 - **Operators hear what the console does.** Commands typed there, or through the remote console, are told to operators who are on, as the game does. `broadcast_console_to_ops` and `broadcast_rcon_to_ops` turn that off.
