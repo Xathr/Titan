@@ -764,6 +764,7 @@ impl World {
     /// is an older superflat world and stays flat.
     pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
         set_aside_old_world(dir)?;
+        crate::layout::upgrade(dir)?;
         let storage = Storage::open(dir)?;
         // Only which regions are saved is read now; their chunks are read when needed.
         let saved = storage.regions_on_disk()?;
@@ -1496,7 +1497,7 @@ impl World {
     }
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.
-    fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
+    pub(crate) fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
         use crate::nbt::Tag;
         let mut out = self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)));
         // What the land was made with and nobody has touched is not kept anywhere: the game
@@ -1518,6 +1519,15 @@ impl World {
                 out.push(Tag::Compound(tag));
             }
         }
+        // A vault's settings too: without them the game would have an ominous one open to the usual key.
+        for pos in self.find_in_chunk(key.0, key.1, |n| n == "vault") {
+            let made = crate::vaults::made(self, pos);
+            match out.iter_mut().find(|t| place(t) == Some(pos)) {
+                Some(Tag::Compound(there)) if !there.iter().any(|(k, _)| k == "config") => there.extend(made.get("config").map(|c| ("config".to_owned(), c.clone()))),
+                Some(_) => {}
+                None => out.push(made),
+            }
+        }
         out
     }
 
@@ -1537,6 +1547,11 @@ impl World {
         (low_y()..low_y() + tall()).contains(&y)
             && x.abs() <= MAX_HORIZONTAL
             && z.abs() <= MAX_HORIZONTAL
+    }
+
+    /// The block the land was made with at a place.
+    pub fn as_made(&self, (x, y, z): (i32, i32, i32)) -> Option<u16> {
+        Self::in_bounds(x, y, z).then(|| self.generated((x >> 4, z >> 4))[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)))
     }
 
     /// The block state at a position, or `None` outside the world.
@@ -2067,6 +2082,11 @@ impl World {
         } else {
             2
         }
+    }
+
+    /// The boxes of the pieces of each structure that starts in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> Vec<Vec<[i32; 6]>> {
+        self.generator.structures_starting_in(cx, cz)
     }
 
     /// Something to look for structures with (worlds made by the game's generator only).
@@ -3405,7 +3425,7 @@ mod tests {
             w.set_block((i * 16 + 3, -60, 3), 1, |_| {}).unwrap();
         }
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 20, regions: 1 });
-        let file = dir.join("region").join("r.0.0.mca");
+        let file = crate::layout::land(&dir).join("region").join("r.0.0.mca");
         let whole = std::fs::read(&file).unwrap();
         // One more change: one chunk written, onto the end; the rest of the file as it was.
         w.set_block((5 * 16 + 4, -60, 3), 2, |_| {}).unwrap();
@@ -3457,7 +3477,7 @@ mod tests {
         assert_eq!(w.entities().get((40, -60, 40)).unwrap().front[3], "there");
         // Kept for the game's own reader to look at, when asked.
         if let Ok(keep) = std::env::var("KEEP_REGION") {
-            std::fs::copy(dir.join("region").join("r.0.0.mca"), keep).unwrap();
+            std::fs::copy(crate::layout::land(&dir).join("region").join("r.0.0.mca"), keep).unwrap();
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3512,12 +3532,12 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap(); // region (0, 0)
         w.set_block((16 * 40, 10, 0), 1, |_| {}).unwrap(); // region (1, 0)
         assert_eq!(w.save().unwrap().regions, 2);
-        let first = std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap();
+        let first = std::fs::metadata(crate::layout::land(&dir).join("region").join("r.0.0.mca")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         w.set_block((16 * 40, 11, 0), 1, |_| {}).unwrap();
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
-        assert_eq!(std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
+        assert_eq!(std::fs::metadata(crate::layout::land(&dir).join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
         assert_eq!(w.save().unwrap(), SaveStats::default(), "and now there is nothing to do again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3544,10 +3564,10 @@ mod tests {
         let w = open(&dir);
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
-        assert!(dir.join("region").join("r.0.0.mca").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca").exists());
         w.set_block((0, 10, 0), 0, |_| {}).unwrap(); // put it back
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 0, regions: 1 });
-        assert!(!dir.join("region").join("r.0.0.mca").exists(), "the now-empty region file is removed");
+        assert!(!crate::layout::land(&dir).join("region").join("r.0.0.mca").exists(), "the now-empty region file is removed");
         assert!(open(&dir).edited_chunks() == 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3582,13 +3602,13 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
         drop(w);
-        let file = dir.join("region").join("r.0.0.mca");
+        let file = crate::layout::land(&dir).join("region").join("r.0.0.mca");
         std::fs::write(&file, b"cut short").unwrap();
 
         let w = open(&dir);
         assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
-        assert!(dir.join("region").join("r.0.0.mca.corrupt").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca.corrupt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

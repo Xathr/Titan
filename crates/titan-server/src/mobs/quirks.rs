@@ -23,24 +23,29 @@ pub(super) struct Quirk {
     /// it is at, and which horns it has lost (1 the left, 2 the right).
     ram_in: u32,
     ram: Option<Ram>,
-    horns_lost: u8,
+    pub(super) horns_lost: u8,
     /// A goat: ticks until its next long jump (0 before it has been given a wait).
     jump_in: u32,
     /// A llama: what hurt it, to be spat at, and in how many ticks.
     spit_at: Option<Foe>,
     spit_in: u8,
-    /// A turtle: where it came into the world, whether it carries eggs, and how long it
-    /// has been digging.
-    home: Option<(i32, i32, i32)>,
-    egg: bool,
+    /// A turtle: where it came into the world, whether it carries eggs (a frog too), and
+    /// how long it has been digging.
+    pub(super) home: Option<(i32, i32, i32)>,
+    pub(super) egg: bool,
     digging: u16,
     /// An axolotl: ticks more it plays dead, and what hurt it, when.
     limp: u16,
     avenged: Option<(i32, i64)>,
+    /// A panda in love with no bamboo about it, and the ticks until it says so again.
+    pub(super) no_bamboo: bool,
+    pub(super) unhappy: u16,
     /// A villager: ticks until it may next throw a hero a gift.
     gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
-    face: u8,
+    pub(super) face: u8,
+    /// An ocelot fed until it trusts players.
+    pub(super) trusting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -70,6 +75,7 @@ const UNROLLING: u8 = 3;
 const ARMADILLO_STATE: (u8, i32) = (18, 36);
 const SHULKER_FACE: (u8, i32) = (16, 12);
 const GOAT_LEFT_HORN: u8 = 19;
+pub(super) const OCELOT_TRUSTS: u8 = 18;
 /// Where an axolotl's entity data says it is playing dead (after its colour).
 const AXOLOTL_LIMP: u8 = 19;
 
@@ -98,6 +104,7 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
     match m.kind {
         Kind::Armadillo if q.state != IDLE => vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![q.state])],
         Kind::Axolotl if q.limp > 0 => vec![DataEntry::Bool(AXOLOTL_LIMP, true)],
+        Kind::Ocelot if q.trusting => vec![DataEntry::Bool(OCELOT_TRUSTS, true)],
         Kind::Shulker if q.face != 0 => vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![q.face])],
         Kind::Goat if q.horns_lost != 0 => (0..2).filter(|side| q.horns_lost >> side & 1 == 1).map(|side| DataEntry::Bool(GOAT_LEFT_HORN + side, false)).collect(),
         _ => Vec::new(),
@@ -124,7 +131,11 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64)
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
-        Kind::Panda => panda(shared, m, rng),
+        Kind::Frog => frog(shared, m, ticks),
+        Kind::Panda => {
+            breeding::panda_wants_bamboo(shared, m);
+            panda(shared, m, rng)
+        }
         Kind::Villager => {
             gift(shared, m, ticks, rng);
             false
@@ -618,7 +629,7 @@ fn gift(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
 
 // ---- Turtles (`Turtle.TurtleLayEggGoal`) ----
 
-/// One of a pair of turtles that have mated carries the eggs.
+/// One of a pair of turtles, or frogs, that have mated carries the eggs.
 pub(super) fn with_egg(m: &mut Mob) {
     m.view.quirk.egg = true;
     m.view.quirk.digging = 0;
@@ -665,6 +676,46 @@ fn turtle(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         m.view.quirk.digging = 0;
         m.love = 0;
     }
+    true
+}
+
+// ---- Frogs (`TryFindLandNearLiquid`, `TryLaySpawnOnFluidNearLand`) ----
+
+/// A frog with spawn to lay looks for a bank to sit on, and lays it on the water beside it.
+fn frog(shared: &Shared, m: &mut Mob, ticks: i64) -> bool {
+    if !m.view.quirk.egg {
+        return false;
+    }
+    let blocks = shared.world.blocks();
+    let state = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2);
+    let bare = |p: (i32, i32, i32)| state(p).is_some_and(|s| crate::physics::boxes_of(s).is_empty());
+    let water = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.fluid_of(s) == Some((crate::fluid::Fluid::Water, 0)));
+    let clear = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.is_air(s));
+    // Beside a place there is still water with nothing over it.
+    let beside = |p: (i32, i32, i32)| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().map(|(x, z)| (p.0 + x, p.1, p.2 + z)).find(|&q| clear(q) && water((q.0, q.1 - 1, q.2)) && bare((q.0, q.1 - 1, q.2)));
+    let here = spot_of(m.pos);
+    if m.on_ground && !water(here) {
+        if let Some((at, spawn)) = beside(here).zip(blocks.state_of("frogspawn")) {
+            let _ = shared.edit_block(at, spawn);
+            crate::redstone::sound(shared, "entity.frog.lay_spawn", at, 1.0, 1.0);
+            m.view.quirk.egg = false;
+            m.target = None;
+            m.path.clear();
+            return false;
+        }
+    }
+    // Every two seconds it looks for the nearest bank within eight blocks.
+    if (ticks + i64::from(m.id)) % 40 == 0 {
+        let near = |r: i32| (-r..=r).flat_map(move |x| (-r..=r).flat_map(move |z| (-3..=3i32).map(move |y| (x, y, z))));
+        let banks = near(8).filter(|d| (d.0, d.2) != (0, 0)).map(|d: (i32, i32, i32)| (d.0.abs() + d.1.abs() + d.2.abs(), (here.0 + d.0, here.1 + d.1, here.2 + d.2)));
+        let bank = banks.filter(|(_, p)| bare(*p) && !water(*p) && !bare((p.0, p.1 - 1, p.2)) && beside(*p).is_some()).min_by_key(|b| b.0);
+        m.view.quirk.home = bank.map(|b| b.1);
+    }
+    let Some(bank) = m.view.quirk.home else { return false };
+    m.target = Some((f64::from(bank.0) + 0.5, f64::from(bank.2) + 0.5));
+    m.high = f64::from(bank.1);
+    m.hunting = true;
+    m.view.speed_mod = Some(1.0);
     true
 }
 
@@ -791,7 +842,7 @@ mod tests {
                 (m.health, m.hurt) = (30.0, 0);
                 (m.id, m.pos)
             };
-            shared.mobs.shot(shared, id, at, None, 4.0, ("mob_projectile", "shulker_bullet"));
+            shared.mobs.shot(shared, id, at, (None, 0), 4.0, ("mob_projectile", "shulker_bullet"));
         };
         // Shut, a bullet only hurts it.
         for _ in 0..20 {
@@ -817,7 +868,7 @@ mod tests {
                 (m.health, m.hurt, m.burst) = (30.0, 0, 1);
                 (m.id, m.pos)
             };
-            shared.mobs.shot(&shared, id, at, None, 1.0, ("arrow", "arrow"));
+            shared.mobs.shot(&shared, id, at, (None, 0), 1.0, ("arrow", "arrow"));
         }
         assert_eq!(count(), before);
     }
@@ -999,7 +1050,7 @@ mod tests {
         let cows: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Cow).map(|m| m.id).collect();
         let (plain, hardy) = (cows[0], cows[1]);
         // Resistance II: two fifths of a blow come to nothing.
-        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600 });
+        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600, how: 0 });
         let who = Uuid::from_u128(77);
         let health = |id| shared.mobs.with(id, |m| m.health).unwrap();
         let (before_plain, before_hardy) = (health(plain), health(hardy));
@@ -1011,6 +1062,38 @@ mod tests {
         assert_eq!(shared.statistics.named(who, "minecraft.custom:minecraft.damage_dealt_resisted"), Some(20));
         assert_eq!(crate::statistics::custom_id("damage_dealt_absorbed"), Some(crate::statistics::custom::DAMAGE_DEALT_ABSORBED));
         assert_eq!(crate::statistics::custom_id("damage_dealt_resisted"), Some(crate::statistics::custom::DAMAGE_DEALT_RESISTED));
+    }
+
+    #[test]
+    fn a_blast_is_told_as_whose_it_was_and_hurts_with_the_difficulty() {
+        use crate::explosion::{By, Setter, explode, explode_as};
+        use titan_protocol::text::TextPart;
+        let shared = world();
+        let me = Uuid::from_u128(1);
+        shared.players.set_game_mode_for_tests(me, 0);
+        let at = shared.players.targets_all().iter().find(|t| t.0 == me).unwrap().1;
+        let beside = (at.0 + 1.5, at.1 + 0.5, at.2);
+        let hit = |level: &str| {
+            shared.rules.set_difficulty(level).unwrap();
+            explode(&shared, beside, 3.0, By::Tnt);
+            shared.players.take_blow(me).map_or(0.0, |b| b.amount)
+        };
+        let (easy, normal, hard) = (hit("easy"), hit("normal"), hit("hard"));
+        assert!(normal > 2.0 && (easy - (normal / 2.0 + 1.0)).abs() < 1e-3 && (hard - normal * 1.5).abs() < 1e-3, "TNT too: {easy} {normal} {hard}");
+        // A creeper's is a `player_explosion`, and it is named though it is gone.
+        shared.mobs.summon(&shared, "creeper", beside);
+        let id = with(&shared, Kind::Creeper, |m| m.id);
+        {
+            let mut state = shared.mobs.state();
+            let i = state.list.iter().position(|m| m.id == id).unwrap();
+            shared.mobs.remember_burst(&state.list[i]);
+            state.list.remove(i);
+        }
+        explode_as(&shared, beside, 3.0, By::Monster, Setter::Creature(id), "creeper");
+        let blow = shared.players.take_blow(me).unwrap();
+        assert_eq!((blow.cause, blow.by), ("player_explosion", id));
+        let (key, args) = crate::play::death_message_of(&shared, TextPart::Plain("Amy".to_owned()), blow.cause, Some(id));
+        assert_eq!((key.as_str(), &args[1]), ("death.attack.explosion.player", &TextPart::Key("entity.minecraft.creeper".to_owned())));
     }
 
     #[test]
@@ -1105,9 +1188,11 @@ mod tests {
         shared.mobs.summon(&shared, "mannequin", (12.5, -60.0, 14.5));
         let mut state = shared.mobs.state();
         let m = state.list.iter_mut().find(|m| m.kind == Kind::Mannequin).expect("it is there");
-        m.view.mannequin = super::super::Mannequin { pose: 1, hidden: 0b100_0001, description: true, immovable: true };
+        m.view.mannequin = super::super::mannequin_fields(&crate::script::snbt::parse("{id:\"mannequin\",pose:\"crouching\",hidden_layers:[\"cape\",\"hat\"],immovable:1b,main_hand:\"left\",profile:{name:\"Amy\"}}").unwrap());
         let entries = super::super::mannequin_data(m);
-        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)));
+        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)) && entries.contains(&DataEntry::MainHand(0)));
+        // (41 is a profile, as the game counts its kinds of data; it read all this back.)
+        assert!(entries.iter().any(|e| matches!(e, DataEntry::Raw(17, 41, _))));
         if let Ok(path) = std::env::var("TITAN_DATA_OUT") {
             let mut text = String::new();
             for packet in [SetEntityData { entity_id: m.id, entries }, SetEntityData { entity_id: 9, entries: vec![DataEntry::Byte(super::super::PANDA_FLAGS, super::super::PANDA_SITS)] }] {

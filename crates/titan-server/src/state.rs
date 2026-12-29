@@ -43,6 +43,9 @@ struct Schedule {
     /// Earliest first.
     queue: std::collections::BinaryHeap<std::cmp::Reverse<Due>>,
     pending: std::collections::HashSet<(i32, i32, i32)>,
+    /// Chunks that something due waits for, to be made away from the tick, and whether some are being made.
+    wanted: std::collections::HashSet<(i32, i32)>,
+    making: bool,
 }
 
 /// The most fluid and button updates run in one tick, so a huge flood spreads
@@ -66,6 +69,7 @@ pub struct Shared {
     like: u8,
     pub config: Arc<Config>,
     pub config_data: Arc<ConfigData>,
+    pub conduct: Arc<crate::conduct::Conduct>,
     pub world: World,
     pub timing: PlayTiming,
     /// Index of the overworld in the `dimension_type` registry.
@@ -109,7 +113,7 @@ pub struct Shared {
     pub eyes: crate::portal::Eyes,
     pub props: crate::props::Props,
     pub rockets: crate::rockets::Rockets,
-    pub vaults: crate::archaeology::Vaults,
+    pub vaults: crate::vaults::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
     /// Who shows on whose locator bar, in every dimension.
@@ -134,12 +138,14 @@ pub struct Shared {
     pub advancements: Arc<crate::advancements::Advancements>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
-    /// And the End's, if the registry has one.
-    end_clock: Option<i32>,
+    /// And the others' (the End's, and data packs'), with their numbers among [`Self::clocks`].
+    other_clocks: Arc<Vec<(usize, i32)>>,
     /// The world's clocks, which `/time` moves.
     pub clocks: Arc<crate::clock::Clocks>,
     pub players: Players,
     pub drops: crate::drops::Drops,
+    /// The chests somebody has open, and how many do.
+    pub lids: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), u32>>,
     pub mobs: crate::mobs::Mobs,
     world_ticks: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
@@ -183,6 +189,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
+        let conduct = Arc::new(crate::conduct::Conduct::load(config.code_of_conduct, std::path::Path::new("codeofconduct")));
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         crate::genstore::set_limit_mb(config.generated_cache_mb);
         let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
@@ -231,7 +238,7 @@ impl Shared {
         let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
-            players.set_data_dir(config.world_dir.join("playerdata"));
+            players.set_data_dir(config.world_dir.join("players/data"));
             mobs.load(&config.world_dir);
         }
         Ok(Self {
@@ -280,7 +287,7 @@ impl Shared {
             creeping: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
-                let vaults = crate::archaeology::Vaults::default();
+                let vaults = crate::vaults::Vaults::default();
                 if !config.world_dir.as_os_str().is_empty() {
                     vaults.set_folder(&config.world_dir);
                 }
@@ -314,16 +321,18 @@ impl Shared {
             crossings: Default::default(),
             players,
             drops: crate::drops::Drops::default(),
+            lids: std::sync::Mutex::default(),
             mobs,
             config: Arc::new(config),
             config_data: Arc::new(config_data),
+            conduct,
             world,
             timing,
             overworld_type,
             nether_type,
             end_type,
             overworld_clock,
-            end_clock: registry_entry_id("world_clock", "the_end"),
+            other_clocks: Arc::new(crate::clock::names().iter().enumerate().skip(1).filter_map(|(i, name)| Some((i, registry_entry_id("world_clock", crate::script::bare(name))?))).collect()),
             clocks: Arc::new(crate::clock::Clocks::load(world_folder.clone())),
             world_ticks: Arc::default(),
             skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
@@ -348,8 +357,8 @@ impl Shared {
 
     /// The overworld, with the nether and the end made beside it: what the server runs.
     pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
-        let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, "DIM-1", "nether_wastes")?);
-        let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, "DIM1", "the_end")?);
+        let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, crate::layout::NETHER, "nether_wastes")?);
+        let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, crate::layout::END, "the_end")?);
         let mut kept = vec![nether, end];
         for (dim, name) in crate::land::worlds() {
             kept.push(Arc::new(self.sibling(dim, crate::land::kind_of(dim), &pack_folder(name), "plains")?));
@@ -420,7 +429,7 @@ impl Shared {
             creeping: Default::default(),
             raids: Default::default(),
             vaults: {
-                let vaults = crate::archaeology::Vaults::default();
+                let vaults = crate::vaults::Vaults::default();
                 if saved {
                     vaults.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
@@ -442,6 +451,7 @@ impl Shared {
             crossings: Default::default(),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
+            lids: std::sync::Mutex::default(),
             mobs: {
                 // The creatures of fortresses, bastions and end cities, as they were left.
                 let mobs = crate::mobs::Mobs::default();
@@ -452,13 +462,14 @@ impl Shared {
             },
             config: self.config.clone(),
             config_data: self.config_data.clone(),
+            conduct: self.conduct.clone(),
             world,
             timing: self.timing,
             overworld_type: self.overworld_type,
             nether_type: self.nether_type,
             end_type: self.end_type,
             overworld_clock: self.overworld_clock,
-            end_clock: self.end_clock,
+            other_clocks: self.other_clocks.clone(),
             clocks: self.clocks.clone(),
             world_ticks: self.world_ticks.clone(),
             skies: self.skies.clone(),
@@ -726,6 +737,45 @@ impl Shared {
         }
     }
 
+    /// Whether the land up to `reach` blocks from `pos` is in memory. If not, it is asked
+    /// for (`make_wanted`): making it takes far longer than a tick has.
+    pub fn land_round(&self, (x, _, z): (i32, i32, i32), reach: i32) -> bool {
+        // (Tests have no background to make land in.)
+        if cfg!(test) {
+            return true;
+        }
+        let mut there = true;
+        for cx in (x - reach) >> 4..=(x + reach) >> 4 {
+            for cz in (z - reach) >> 4..=(z + reach) >> 4 {
+                if !self.world.is_resident(cx, cz) {
+                    there = false;
+                    self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).wanted.insert((cx, cz));
+                }
+            }
+        }
+        there
+    }
+
+    /// Makes, in the background, the chunks `land_round` asked for; one batch at a time.
+    pub fn make_wanted(self: &Arc<Self>) {
+        let chunks: Vec<(i32, i32)> = {
+            let mut schedule = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
+            if schedule.making || schedule.wanted.is_empty() {
+                return;
+            }
+            schedule.making = true;
+            schedule.wanted.drain().collect()
+        };
+        let there = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            crate::stats::background_thread();
+            for (cx, cz) in chunks {
+                there.world.block_at(cx * 16, 64, cz * 16);
+            }
+            there.scheduled.lock().unwrap_or_else(|e| e.into_inner()).making = false;
+        });
+    }
+
     /// Whether the block at `pos` is waiting to be looked at again.
     pub fn awaits(&self, pos: (i32, i32, i32)) -> bool {
         self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).pending.contains(&pos)
@@ -770,6 +820,11 @@ impl Shared {
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
+            // (A fluid looks for a way down up to four blocks from the next.)
+            if blocks.fluid_of(state).is_some() && !self.land_round(pos, 5) {
+                self.schedule(5, pos);
+                continue;
+            }
             if blocks.liquid_of(state).is_some() {
                 crate::fluid::tick(self, pos, &mut changed);
                 continue;
@@ -842,6 +897,9 @@ impl Shared {
         if !(self.limits().0..=self.limits().1).contains(&pos.1) {
             return Err(EditError::OutOfWorld);
         }
+        if crate::java::heard::grows(self, pos, state) {
+            return Ok(false);
+        }
         // Whether a log is being taken away (leaves may then have nothing to hang on).
         let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
         let mut old = state;
@@ -912,15 +970,22 @@ impl Shared {
     /// The current clock state, ready to broadcast or send to a new player.
     pub fn time_frame(&self) -> Frame {
         let ticks = self.world_ticks();
-        use crate::clock::{END, OVERWORLD};
+        use crate::clock::OVERWORLD;
         // The client runs its own clocks on between updates, at the rate it is told.
         let advance = self.rules.on(crate::gamerules::rule::ADVANCE_TIME);
         let (partial, rate) = self.clocks.shown(OVERWORLD, advance);
-        let second = self.end_clock.map(|clock| {
-            let (partial, rate) = self.clocks.shown(END, advance);
-            (clock, self.clocks.total(END, ticks), partial, rate)
-        });
-        frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, second })
+        let others = self.other_clocks.iter().map(|&(clock, id)| {
+            let (partial, rate) = self.clocks.shown(clock, advance);
+            (id, self.clocks.total(clock, ticks), partial, rate)
+        }).collect();
+        frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, others })
+    }
+
+    /// The time as one player is shown it, whatever it is: so many ticks, standing still or going on.
+    pub fn time_frame_of(&self, clock_ticks: i64, still: bool) -> Frame {
+        let advance = !still && self.rules.on(crate::gamerules::rule::ADVANCE_TIME);
+        let (partial, rate) = self.clocks.shown(crate::clock::OVERWORLD, advance);
+        frame(&SetTime { game_time: self.world_ticks(), clock: self.overworld_clock, clock_ticks, rate: if still { 0.0 } else { rate }, partial, others: Vec::new() })
     }
 
     /// The ticks on a clock (`crate::clock::OVERWORLD` or `END`).
@@ -984,12 +1049,17 @@ impl Shared {
         if self.config.world_dir.as_os_str().is_empty() {
             return None;
         }
-        Some(match self.dim {
-            0 => self.config.world_dir.clone(),
-            1 => dimension_dir(&self.config.world_dir, "DIM-1"),
-            2 => dimension_dir(&self.config.world_dir, "DIM1"),
-            n => self.config.world_dir.join(pack_folder(crate::land::name_of(n))),
-        })
+        Some(folder_of(&self.config.world_dir, self.dim))
+    }
+}
+
+/// The folder of a dimension's own files: the world folder for the overworld.
+pub fn folder_of(world: &std::path::Path, dim: u8) -> std::path::PathBuf {
+    match dim {
+        0 => world.to_owned(),
+        1 => dimension_dir(world, crate::layout::NETHER),
+        2 => dimension_dir(world, crate::layout::END),
+        n => world.join(pack_folder(crate::land::name_of(n))),
     }
 }
 
@@ -1001,16 +1071,18 @@ fn pack_folder(name: &str) -> String {
     format!("dimensions/{}/{}", safe(space), safe(path))
 }
 
-/// Where a dimension's folder is: inside the world folder (`DIM-1` for the nether, `DIM1`
-/// for the end), as the game keeps them; or, for a world that came from Paper, which keeps
-/// them in folders beside it (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
+/// Where a dimension's folder is: inside the world folder, as the game keeps them; or, for a
+/// world that came from an older Paper, which kept them in folders beside it
+/// (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
 pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBuf {
     let ours = world.join(folder);
-    if !folder.starts_with("DIM") {
-        return ours;
-    }
+    let (beside, inside) = match folder {
+        crate::layout::NETHER => ("nether", "DIM-1"),
+        crate::layout::END => ("the_end", "DIM1"),
+        _ => return ours,
+    };
     let name = world.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
-    let paper = world.with_file_name(format!("{name}_{}", if folder == "DIM-1" { "nether" } else { "the_end" })).join(folder);
+    let paper = world.with_file_name(format!("{name}_{beside}")).join(inside);
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }
 }
 
@@ -1030,20 +1102,21 @@ fn light_update_chunks(pos: (i32, i32, i32)) -> impl Iterator<Item = (i32, i32)>
 #[cfg(test)]
 mod dimension_tests {
     use super::*;
+    use crate::layout::{END, NETHER};
 
     #[test]
     fn a_papers_nether_and_end_are_found_beside_the_world() {
         let base = std::env::temp_dir().join(format!("titan-dims-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let world = base.join("world");
-        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"), "a new world keeps them inside, as the game does");
+        assert_eq!(dimension_dir(&world, NETHER), world.join(NETHER), "a new world keeps them inside, as the game does");
         std::fs::create_dir_all(base.join("world_nether").join("DIM-1").join("region")).unwrap();
         std::fs::create_dir_all(base.join("world_the_end").join("DIM1").join("region")).unwrap();
-        assert_eq!(dimension_dir(&world, "DIM-1"), base.join("world_nether").join("DIM-1"));
-        assert_eq!(dimension_dir(&world, "DIM1"), base.join("world_the_end").join("DIM1"));
+        assert_eq!(dimension_dir(&world, NETHER), base.join("world_nether").join("DIM-1"));
+        assert_eq!(dimension_dir(&world, END), base.join("world_the_end").join("DIM1"));
         // Once the game's own layout has regions, that is the one used.
-        std::fs::create_dir_all(world.join("DIM-1").join("region")).unwrap();
-        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"));
+        std::fs::create_dir_all(world.join(NETHER).join("region")).unwrap();
+        assert_eq!(dimension_dir(&world, NETHER), world.join(NETHER));
         let _ = std::fs::remove_dir_all(&base);
     }
 

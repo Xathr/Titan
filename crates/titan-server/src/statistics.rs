@@ -98,7 +98,7 @@ pub fn block_id(state: u16) -> Option<i32> {
 
 impl Statistics {
     pub fn set_folder(&self, world: &std::path::Path) {
-        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("stats"));
+        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("players/stats"));
     }
 
     fn sheets(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Sheet>> {

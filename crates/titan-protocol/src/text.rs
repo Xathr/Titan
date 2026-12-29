@@ -58,6 +58,35 @@ pub fn write_translated_nbt(out: &mut Vec<u8>, key: &str, args: &[TextPart]) {
     out.write_u8(TAG_END);
 }
 
+/// Two texts of the game's own with a dash between, the second with a number in it: "Raid -
+/// Raiders Remaining: 2".
+pub fn write_counted_nbt(out: &mut Vec<u8>, first: &str, second: &str, many: u32) {
+    const TAG_COMPOUND: u8 = 10;
+    const TAG_LIST: u8 = 9;
+    const TAG_END: u8 = 0;
+    let mut lead = Vec::new();
+    write_translated_nbt(&mut lead, first, &[]);
+    // (As it stands, but for its end: more comes.)
+    lead.truncate(lead.len() - 1);
+    out.write_bytes(&lead);
+    out.write_u8(TAG_LIST);
+    out.write_u16(5);
+    out.write_bytes(b"extra");
+    out.write_u8(TAG_COMPOUND);
+    out.write_i32(2);
+    out.write_u8(TAG_STRING);
+    out.write_u16(4);
+    out.write_bytes(b"text");
+    out.write_u16(3);
+    out.write_bytes(b" - ");
+    out.write_u8(TAG_END);
+    let mut rest = Vec::new();
+    write_translated_nbt(&mut rest, second, &[TextPart::Plain(many.to_string())]);
+    // (A list's compounds are not marked as such one by one.)
+    out.write_bytes(&rest[1..]);
+    out.write_u8(TAG_END);
+}
+
 /// Appends a text component with an optional colour as a network NBT compound.
 ///
 /// Colours are the vanilla names (`"yellow"`, `"gray"`, ...). Without a colour

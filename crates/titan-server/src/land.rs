@@ -284,7 +284,7 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
                 let _ = if table.is_empty() { writeln!(out, "B {x} {y} {z} {state} n") } else { writeln!(out, "B {x} {y} {z} {state} n {table}") };
                 // What else is kept in a block.
                 let filled = d.get("Items").and_then(Tag::as_list).is_some_and(|l| !l.is_empty());
-                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner") {
+                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner" | "vault") {
                     let _ = writeln!(out, "D {x} {y} {z} {}", line_of(d));
                 }
             }
@@ -410,6 +410,16 @@ pub fn type_id(dim: u8) -> Option<i32> {
         tracing::warn!("{} is of the type {name}, which there is not: it is taken for the overworld's", name_of(dim));
         crate::config_data::registry_entry_id("dimension_type", "overworld")
     })
+}
+
+/// The full name of a world's type.
+pub fn type_named(dim: u8) -> String {
+    type_name(dim).unwrap_or_else(|| format!("minecraft:{}", match dim { 1 => "the_nether", 2 => "the_end", _ => "overworld" }))
+}
+
+/// A world's type as a pack writes it, if one does.
+pub fn type_written(dim: u8) -> Option<&'static Value> {
+    extras::get().land.get("dimension_type")?.get(&type_named(dim))
 }
 
 /// Which of the game's worlds a world is like, by its type: the nether (1) under a roof, the

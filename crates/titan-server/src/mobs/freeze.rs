@@ -110,7 +110,7 @@ mod tests {
         let mut blows = Vec::new();
         let mut cow = make(&shared, Kind::Cow, (8.5, -60.0, 8.5), None, &mut rng);
         cow.gear.clear();
-        cow.view.under.push(crate::effects::Effect { id: crate::effects::id::FREEZING, amplifier: 0, ticks: 1000 });
+        cow.view.under.push(crate::effects::Effect { id: crate::effects::id::FREEZING, amplifier: 0, ticks: 1000, how: 0 });
         for t in 1..=i64::from(THROUGH) {
             assert!(tick(&shared, &mut cow, &mut blows, t).is_none());
             assert_eq!(i64::from(cow.view.frozen), t.min(i64::from(THROUGH)), "tick {t}");

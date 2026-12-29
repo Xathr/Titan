@@ -115,52 +115,19 @@ impl ConfigData {
         }
 
         let tags_start = frames.len();
-        let tag_sections = sections("tags.txt", tags)?;
-        let mut body = Vec::new();
-        body.write_varint(tag_sections.len() as i32);
-        for (name, lines) in &tag_sections {
-            body.write_string(&format!("minecraft:{name}"));
-            let numbers: HashMap<String, i32> = if extras.has_tags(name) { numbers_of(name) } else { HashMap::new() };
-            let mut own: Vec<(String, Vec<i32>)> = extras.tags(name, &|n| numbers.get(n).copied());
-            body.write_varint((lines.len() + own.iter().filter(|(t, _)| !lines.iter().any(|(_, l)| l.split(' ').next() == Some(t.as_str()))).count()) as i32);
-            for (line_no, line) in lines {
-                let mut parts = line.split(' ');
-                let tag = parts.next().unwrap_or_default();
-                let mut ids = parts
-                    .map(|p| {
-                        p.parse::<i32>().map_err(|_| DataError::Parse {
-                            file: "tags.txt",
-                            line: *line_no,
-                            message: format!("bad entry id {p:?}"),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                if let Some(at) = own.iter().position(|(t, _)| t == tag) {
-                    let more = own.swap_remove(at).1;
-                    ids.extend(more.into_iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>());
-                }
-                body.write_string(&format!("minecraft:{tag}"));
-                body.write_varint(ids.len() as i32);
-                for id in ids {
-                    body.write_varint(id);
-                }
-            }
-            for (tag, ids) in own {
-                body.write_string(&full(&tag));
-                body.write_varint(ids.len() as i32);
-                for id in ids {
-                    body.write_varint(id);
-                }
-            }
-        }
-        encode_frame(&mut frames, UPDATE_TAGS_ID, &body)?;
+        encode_frame(&mut frames, UPDATE_TAGS_ID, &tags_body(tags, extras)?)?;
 
         Ok(Self { frames, registry_count: registries.len(), tags_start, full: std::sync::OnceLock::new() })
     }
 
-    /// The Update Tags packet on its own.
+    /// The Update Tags packet on its own: as it was when the server started.
     pub fn tags(&self) -> &[u8] {
         &self.frames[self.tags_start..]
+    }
+
+    /// The Registry Data packets, without the tags after them.
+    pub fn registries(&self) -> &[u8] {
+        &self.frames[..self.tags_start]
     }
 
     /// Registry Data packets that carry every entry in full, for clients that
@@ -185,6 +152,73 @@ impl ConfigData {
             frames
         })
     }
+}
+
+/// The tags the packs have now, once they have been read again: the Update Tags packet for
+/// those who join, where it is not what the server started with.
+static RELOADED: std::sync::RwLock<Option<Vec<u8>>> = std::sync::RwLock::new(None);
+
+/// The tags for a player who joins.
+pub fn tags_now(data: &ConfigData) -> Vec<u8> {
+    RELOADED.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| data.tags().to_vec())
+}
+
+/// The packs were read again: if their tags are not what they were, the packet that tells those
+/// already here (`PlayerList.reloadResources`).
+pub fn tags_again(data: &ConfigData, world: &std::path::Path) -> Option<Vec<u8>> {
+    let body = tags_body(TAGS, &Extras::read(world)).ok()?;
+    let mut joining = Vec::new();
+    encode_frame(&mut joining, UPDATE_TAGS_ID, &body).ok()?;
+    if joining == tags_now(data) {
+        return None;
+    }
+    *RELOADED.write().unwrap_or_else(|e| e.into_inner()) = Some(joining);
+    let mut here = Vec::new();
+    encode_frame(&mut here, titan_protocol::packets::play::UPDATE_TAGS_ID, &body).ok()?;
+    Some(here)
+}
+
+/// The body of Update Tags: the game's tags, with what packs put in them, and the packs' own.
+fn tags_body(tags: &str, extras: &Extras) -> Result<Vec<u8>, DataError> {
+    let tag_sections = sections("tags.txt", tags)?;
+    let mut body = Vec::new();
+    body.write_varint(tag_sections.len() as i32);
+    for (name, lines) in &tag_sections {
+        body.write_string(&format!("minecraft:{name}"));
+        let numbers: HashMap<String, i32> = if extras.has_tags(name) { numbers_of(name) } else { HashMap::new() };
+        let mut own: Vec<(String, Vec<i32>)> = extras.tags(name, &|n| numbers.get(n).copied());
+        body.write_varint((lines.len() + own.iter().filter(|(t, _)| !lines.iter().any(|(_, l)| l.split(' ').next() == Some(t.as_str()))).count()) as i32);
+        for (line_no, line) in lines {
+            let mut parts = line.split(' ');
+            let tag = parts.next().unwrap_or_default();
+            let mut ids = parts
+                .map(|p| {
+                    p.parse::<i32>().map_err(|_| DataError::Parse {
+                        file: "tags.txt",
+                        line: *line_no,
+                        message: format!("bad entry id {p:?}"),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(at) = own.iter().position(|(t, _)| t == tag) {
+                let more = own.swap_remove(at).1;
+                ids.extend(more.into_iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>());
+            }
+            body.write_string(&format!("minecraft:{tag}"));
+            body.write_varint(ids.len() as i32);
+            for id in ids {
+                body.write_varint(id);
+            }
+        }
+        for (tag, ids) in own {
+            body.write_string(&full(&tag));
+            body.write_varint(ids.len() as i32);
+            for id in ids {
+                body.write_varint(id);
+            }
+        }
+    }
+    Ok(body)
 }
 
 /// A registry written out in full, with what packs add to it and change in it.

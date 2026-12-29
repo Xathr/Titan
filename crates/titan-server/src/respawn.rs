@@ -45,10 +45,10 @@ pub fn beside(shared: &Shared, at: (f64, f64, f64), died: bool) -> Option<(f64, 
     let state = shared.world.block_at(pos.0, pos.1, pos.2)?;
     let name = blocks.name_of(state);
     if name.ends_with("_bed") {
-        return Some(at);
+        return crate::environment::bed_rule(shared, name == "straw_bed", pos).set_spawn.then_some(at);
     }
     let charges: i32 = blocks.property(state, "charges").filter(|_| name == "respawn_anchor")?.parse().ok()?;
-    if charges == 0 || shared.like() != 1 {
+    if charges == 0 || !crate::environment::flag_at(shared, "gameplay/respawn_anchor_works", pos) {
         return None;
     }
     // `RespawnAnchorBlock.findStandUpPosition`: round it, then a block down, a block up, and on top.

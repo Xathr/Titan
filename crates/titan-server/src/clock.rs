@@ -13,10 +13,27 @@ use crate::nbt::{self, Tag, compound};
 /// The clocks, by number.
 pub const OVERWORLD: usize = 0;
 pub const END: usize = 1;
-/// The game's names for them.
-pub const NAMES: [&str; 2] = ["minecraft:overworld", "minecraft:the_end"];
-/// A new world wakes at this time on the overworld's clock.
-const FRESH: [i64; 2] = [1000, 0];
+/// The names of the clocks: the game's two, and then those of data packs.
+pub fn names() -> &'static [&'static str] {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = vec!["minecraft:overworld", "minecraft:the_end"];
+        for (name, _) in crate::extras::of("world_clock") {
+            if named_in(&names, name).is_none() {
+                names.push(Box::leak(crate::script::full(name).into_boxed_str()));
+            }
+        }
+        names
+    })
+}
+
+fn named_in(names: &[&str], name: &str) -> Option<usize> {
+    let name = crate::script::bare(name);
+    names.iter().position(|n| crate::script::bare(n) == name)
+}
+
+/// A new world wakes at this time on the overworld's clock (the others start at nothing).
+const FRESH: i64 = 1000;
 const FILE: &str = "data/minecraft/world_clocks.dat";
 
 /// How a clock runs.
@@ -36,8 +53,8 @@ impl Default for Pace {
 
 pub struct Clocks {
     /// How far each clock is ahead of the world's ticks.
-    ahead: [AtomicI64; 2],
-    pace: Mutex<[Pace; 2]>,
+    ahead: Vec<AtomicI64>,
+    pace: Mutex<Vec<Pace>>,
     /// Whether either is paused or runs at another rate (a tick need not look, otherwise).
     odd: AtomicBool,
     file: Option<PathBuf>,
@@ -45,18 +62,22 @@ pub struct Clocks {
 
 impl Default for Clocks {
     fn default() -> Self {
-        Self { ahead: [AtomicI64::new(FRESH[0]), AtomicI64::new(FRESH[1])], pace: Mutex::default(), odd: AtomicBool::new(false), file: None }
+        let count = names().len();
+        Self { ahead: (0..count).map(|i| AtomicI64::new(if i == OVERWORLD { FRESH } else { 0 })).collect(), pace: Mutex::new(vec![Pace::default(); count]), odd: AtomicBool::new(false), file: None }
     }
 }
 
 /// Which clock a name means (`overworld`, `minecraft:the_end`).
 pub fn named(name: &str) -> Option<usize> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    NAMES.iter().position(|n| n.strip_prefix("minecraft:") == Some(name))
+    named_in(names(), name)
 }
 
-/// The clock a dimension goes by, if it has one (the nether has none).
+/// The clock a dimension goes by, if it has one (the nether has none): the one a pack's type
+/// for it names (`default_clock`), or the game's.
 pub fn of_dimension(dim: u8) -> Option<usize> {
+    if let Some(theirs) = crate::land::type_written(dim) {
+        return named(theirs["default_clock"].as_str()?);
+    }
     match dim {
         0 => Some(OVERWORLD),
         2 => Some(END),
@@ -70,8 +91,8 @@ impl Clocks {
         let mut clocks = Self { file: dir.map(|d| d.join(FILE)), ..Self::default() };
         let kept = clocks.file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| nbt::read_root(&nbt::ungzip(&b).ok()?).ok());
         let Some(data) = kept.as_ref().and_then(|tag| tag.get("data")) else { return clocks };
-        let mut pace = [Pace::default(); 2];
-        for (i, name) in NAMES.iter().enumerate() {
+        let mut pace = vec![Pace::default(); names().len()];
+        for (i, name) in names().iter().enumerate() {
             let Some(one) = data.get(name) else { continue };
             if let Some(Tag::Long(total)) = one.get("total_ticks") {
                 clocks.ahead[i] = AtomicI64::new((*total).max(0));
@@ -87,18 +108,17 @@ impl Clocks {
         clocks
     }
 
-    fn paces(&self) -> std::sync::MutexGuard<'_, [Pace; 2]> {
+    fn paces(&self) -> std::sync::MutexGuard<'_, Vec<Pace>> {
         self.pace.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Writes the clocks to the world folder, as the game keeps them.
     pub fn save(&self, world_ticks: i64) {
         let Some(file) = &self.file else { return };
-        let pace = *self.paces();
-        let data = compound(std::array::from_fn::<_, 2, _>(|i| {
-            let p = pace[i];
-            (NAMES[i], compound([("total_ticks", Tag::Long(self.total(i, world_ticks))), ("partial_tick", Tag::Float(p.partial)), ("rate", Tag::Float(p.rate)), ("paused", Tag::Byte(i8::from(p.paused)))]))
-        }));
+        let pace = self.paces().clone();
+        let data = Tag::Compound(pace.iter().enumerate().map(|(i, p)| {
+            (names()[i].to_owned(), compound([("total_ticks", Tag::Long(self.total(i, world_ticks))), ("partial_tick", Tag::Float(p.partial)), ("rate", Tag::Float(p.rate)), ("paused", Tag::Byte(i8::from(p.paused)))]))
+        }).collect());
         let tag = compound([("DataVersion", Tag::Int(crate::anvil::DATA_VERSION)), ("data", data)]);
         let write = || {
             if let Some(dir) = file.parent() {

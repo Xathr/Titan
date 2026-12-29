@@ -550,7 +550,7 @@ impl Advancements {
     }
 
     pub fn set_folder(&self, world: &std::path::Path) {
-        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("advancements"));
+        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("players/advancements"));
     }
 
     fn with_player<R>(&self, player: Uuid, f: impl FnOnce(&mut Progress) -> R) -> R {

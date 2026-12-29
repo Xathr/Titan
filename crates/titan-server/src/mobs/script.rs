@@ -50,14 +50,8 @@ fn whole(m: &Mob) -> Tag {
     put(&mut fields, "Fire", Tag::Short(m.burning as i16));
     put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
     put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
-    if m.size > 0 {
-        put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
-    }
     if m.kind.raider() && m.gear.iter().any(|g| g.0 == 5 && g.1 == CAPTAIN_BANNER) {
         put(&mut fields, "PatrolLeader", Tag::Byte(1));
-    }
-    if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
-        put(&mut fields, "Sitting", Tag::Byte(i8::from(m.sitting)));
     }
     Tag::Compound(fields)
 }
@@ -296,34 +290,10 @@ impl Mobs {
             }
             self.set_nbt(shared, id, &whole);
         }
-        if name == "mannequin" {
-            let shown = self.with(id, |m| {
-                Self::dress_mannequin(m, nbt);
-                crate::mobs::mannequin_data(m)
-            });
-            if let Some(entries) = shown.filter(|e| !e.is_empty()) {
-                shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityData { entity_id: id, entries }));
-            }
-        }
         Some(id)
     }
 
-/// A mannequin's own state, from its NBT (`pose`, `hidden_layers`,
-/// `description`, `immovable`), told to everyone near.
-pub(super) fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
-    let Some(tag) = nbt else { return };
-    let num = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
-    let mm = &mut m.view.mannequin;
-    mm.pose = num("pose").map_or(mm.pose, |n| n as i32);
-    if let Some(Tag::List(layers)) = tag.get("hidden_layers") {
-        let bit = |name: &str, b: u8| if layers.iter().any(|t| t.as_str() == Some(name)) { b } else { 0 };
-        mm.hidden = bit("cape", 1) | bit("jacket", 2) | bit("left_sleeve", 4) | bit("right_sleeve", 8) | bit("left_pants_leg", 16) | bit("right_pants_leg", 32) | bit("hat", 64);
-    }
-    mm.description = tag.get("description").is_some_and(|d| !matches!(d, Tag::String(s) if s.is_empty()));
-    mm.immovable = tag.get("immovable").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
-}
-
-/// Sets a player riding a creature, or one creature another.
+    /// Sets a player riding a creature, or one creature another.
     pub fn seat(&self, shared: &Shared, rider: Option<(Uuid, i32)>, mount_of: Option<i32>, vehicle: i32) -> bool {
         let mut state = self.state();
         if !state.list.iter().any(|m| m.id == vehicle && m.dead == 0) {
@@ -473,6 +443,7 @@ pub(super) fn dress_mannequin(m: &mut Mob, nbt: Option<&Tag>) {
                 "scale" => m.marks.scale = Some(value),
                 "spawn_reinforcements" => m.marks.reinforcements = Some(value),
                 "tempt_range" => m.marks.tempt = Some(value),
+                "jump_strength" => m.marks.jump = Some(value),
                 _ => return,
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);
@@ -543,12 +514,17 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     }
     let before: Vec<u8> = m.gear.iter().map(|g| g.0).collect();
     let was_baby = m.baby > 0;
+    let had = self::whole(m);
     if let Some(k) = Kept::from_game(&whole, &mut Rng(m.id as u64 | 1)) {
         m.marks = Marks::from_game(tag, m.kind).beside(m.kind);
         m.health = k.health.clamp(0.0, m.most_health().max(m.health));
-        m.look = if matches!(m.kind, Kind::ZombieVillager) { m.look } else { k.look };
-        if m.kind == Kind::Villager {
+        m.look = k.look;
+        // (Its trades are left as they are unless they were what changed.)
+        if ["Offers", "VillagerData", "Xp"].iter().any(|key| tag.get(key) != had.get(key)) {
             m.trader = k.trader;
+        }
+        if matches!(m.kind, Kind::CopperGolem | Kind::Mooshroom) {
+            m.carry = k.carry;
         }
         m.pack = k.pack;
         k.mind.put(m);
@@ -561,10 +537,9 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         }
         m.tamed = m.owner.is_some() || tag.get("Tame").and_then(Tag::as_int).is_some_and(|t| t != 0);
     }
-    if let Some(scale) = m.marks.scale {
-        shared.players.broadcast(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]).into());
+    if let Some(own) = breeding::attributes(m) {
+        shared.players.broadcast(own.into());
     }
-    m.sitting = number("Sitting").is_some_and(|s| s != 0.0);
     m.burning = number("Fire").map_or(m.burning, |f| f.clamp(0.0, 32_000.0) as u16);
     if let Some(vel) = triple("Motion") {
         m.vel = vel;
@@ -595,6 +570,13 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         }
     }
     entries.push(DataEntry::Byte(0, flags(m)));
+    if m.kind == Kind::Mannequin {
+        entries.extend(mannequin_data(m));
+    }
+    if m.kind == Kind::Enderman {
+        entries.push(DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried));
+    }
+    entries.extend(quirks::data(m));
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

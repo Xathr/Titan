@@ -6,13 +6,13 @@ use super::*;
 use crate::menu::Stack;
 
 /// How likely a creature's things are to fall, unless it says otherwise.
-const USUAL: f32 = 0.085;
+pub(super) const USUAL: f32 = 0.085;
 /// What it picked up falls for certain, whoever killed it, as it is.
 pub(super) const KEPT: f32 = 2.0;
 
 pub(super) const MAIN: u8 = 0;
 const OFF: u8 = 1;
-const HEAD: u8 = 5;
+pub(super) const HEAD: u8 = 5;
 
 /// One thing a creature has on it: the slot (as [`SLOT_NAMES`] has them), the item's name, and the
 /// rest only where there is something to say, since nearly all of it is plain.
@@ -313,6 +313,18 @@ fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
 fn with_provider(p: &mut Piece, name: &str, hard: f64, rng: &mut Rng) {
     let enchanted = provided(name, &p.stack(), hard, rng);
     *p = Piece::of(p.0, enchanted, p.chance()).unwrap_or_else(|| p.clone());
+}
+
+/// What the rider of a skeleton horse trap holds and wears: a bow and at least an iron helmet, both enchanted.
+pub(super) fn for_trap(m: &mut Mob, hard: f64, rng: &mut Rng) {
+    for (slot, name) in [(0, "bow"), (5, "iron_helmet")] {
+        if !m.gear.iter().any(|g| g.0 == slot) {
+            m.gear.extend(crate::drops::item_named(name).and_then(|i| Piece::of(slot, Stack::new(i, 1), 0.085)));
+        }
+    }
+    for p in m.gear.iter_mut().filter(|g| matches!(g.0, 0 | 5)) {
+        enchant(p, hard, rng);
+    }
 }
 
 /// Whether it is the last of October.

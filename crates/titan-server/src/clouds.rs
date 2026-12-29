@@ -289,7 +289,7 @@ impl Clouds {
     }
 
     fn breath(shared: &Shared, at: Vec3, dragon: i32, amplifier: u8) -> Cloud {
-        Cloud { more: vec![Effect { id: crate::effects::id::INSTANT_DAMAGE, amplifier, ticks: 1 }], scale: 0.25, particle: Some("dragon_breath".to_owned()), owner: (dragon, None), ..Self::at(shared, at) }
+        Cloud { more: vec![Effect { id: crate::effects::id::INSTANT_DAMAGE, amplifier, ticks: 1, how: 0 }], scale: 0.25, particle: Some("dragon_breath".to_owned()), owner: (dragon, None), ..Self::at(shared, at) }
     }
 
     /// Takes one away for all to see.
@@ -357,7 +357,7 @@ mod tests {
         let radius = shared.clouds.list()[0].radius;
         assert!((2.48..2.5).contains(&radius), "{radius}");
         let under = shared.mobs.effects_on(cow);
-        assert_eq!(under, vec![Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 225 }]);
+        assert_eq!(under, vec![Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 225, how: 0 }]);
         // Once a second: four more touches and it is too small.
         for _ in 0..100 {
             shared.clouds.tick(&shared);
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn it_is_saved_and_read_back() {
         let shared = crate::script::tests::flat(None);
-        shared.clouds.leave(&shared, (0.5, -60.0, 1.5), vec![Effect { id: 1, amplifier: 2, ticks: 400 }]);
+        shared.clouds.leave(&shared, (0.5, -60.0, 1.5), vec![Effect { id: 1, amplifier: 2, ticks: 400, how: 0 }]);
         let id = shared.clouds.list()[0].id;
         let tag = things::nbt_of(&shared, id).unwrap();
         let again = things::summon(&shared, "area_effect_cloud", (4.5, -60.0, 1.5), &tag).unwrap();

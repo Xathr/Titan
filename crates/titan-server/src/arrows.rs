@@ -244,11 +244,40 @@ pub fn aim(from: Vec3, at: Vec3, speed: f64) -> Vec3 {
     (dx / length * speed, dy / length * speed, dz / length * speed)
 }
 
+/// What something thrown came upon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Met {
+    Block((i32, i32, i32)),
+    /// An entity, and which player it is if it is one.
+    Body(i32, Option<Uuid>),
+}
+
+/// Everybody and everything something thrown can come upon.
+pub fn everything(shared: &Shared) -> Vec<Body> {
+    let players = shared.players.solid_bodies().into_iter().filter_map(|(uuid, pos, low)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: if low { 1.5 } else { 1.8 }, thing: false }));
+    let body = |thing: bool| move |(id, pos, width, height)| Body { id, player: None, pos, width, height, thing };
+    players.chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().chain(shared.fight.boxes()).map(body(true))).collect()
+}
+
+/// The first thing in the way of something thrown (`ProjectileUtil.getHitResultOnMoveVector`): what
+/// it is, and where it is met. The longer it has flown the wider bodies are taken to be, and
+/// whoever `spared` names is missed.
+pub fn first_met(shared: &Shared, from: Vec3, d: Vec3, age: u32, bodies: &[Body], spared: &[i32]) -> Option<(Met, Vec3)> {
+    let margin = ((f64::from(age) - 2.0) / 20.0).clamp(0.0, 0.3);
+    let block = blocked(shared, from, d).map(|(t, cell, _)| (t, Met::Block(cell)));
+    let body = bodies.iter().filter(|b| !spared.contains(&b.id)).filter_map(|b| Some((b.met(from, d, margin)?, Met::Body(b.id, b.player)))).min_by(|a, b| a.0.total_cmp(&b.0));
+    let (t, what) = match (block, body) {
+        (Some(a), Some(b)) => if b.0 <= a.0 { b } else { a },
+        (a, b) => a.or(b)?,
+    };
+    Some((what, (from.0 + d.0 * t, from.1 + d.1 * t, from.2 + d.2 * t)))
+}
+
 /// Somebody or something an arrow might hit.
-struct Body {
-    id: i32,
-    player: Option<Uuid>,
-    pos: Vec3,
+pub struct Body {
+    pub id: i32,
+    pub player: Option<Uuid>,
+    pub pos: Vec3,
     width: f64,
     height: f64,
     /// A boat, a minecart, or part of the dragon's fight.
@@ -535,6 +564,9 @@ impl Arrow {
 
     /// Hits somebody. `None`: it goes on; else whether it is still there.
     fn hits(&mut self, shared: &Shared, body: &Body) -> Option<bool> {
+        if crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, Some(body.id), None) {
+            return None;
+        }
         let trident = self.kind == Kind::Trident;
         let cause = if trident { "trident" } else { "arrow" };
         let me = self.being(shared);
@@ -580,7 +612,7 @@ impl Arrow {
         }
         effects.extend(self.what.effect);
         if self.kind == Kind::Spectral {
-            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow });
+            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow, how: 0 });
         }
         let hurt = if let Some(who) = body.player {
             let amount = if self.what.by.is_none() && self.owner != 0 { shared.rules.monster_damage(damage as f32) } else { damage as f32 };
@@ -677,6 +709,7 @@ impl Arrow {
 
     /// Lands in a block.
     fn lands(&mut self, shared: &Shared, cell: (i32, i32, i32), state: u16) {
+        crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, None, Some(cell));
         // A target block gives a signal by how well it was hit; a pot goes to pieces.
         crate::building::hit_by_projectile(shared, cell, self.pos, self.what.by.map(|b| b.0));
         let blocks = shared.world.blocks();
@@ -687,13 +720,7 @@ impl Arrow {
             crate::building::smash(shared, cell, state);
         }
         if self.lit > 0 {
-            // One that burns sets off TNT, and lights campfires and candles.
-            if name == "tnt" && !crate::java::block_changed(shared, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), cell, 0) {
-                let _ = shared.edit_block(cell, 0);
-                crate::explosion::prime_by(shared, cell, 80, self.owner);
-            } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
-                let _ = shared.edit_block(cell, blocks.changed(state, &[("lit", "true")]));
-            }
+            crate::building::hit_by_fire(shared, cell, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), self.owner);
         }
         let weapon = self.weapon().clone();
         crate::powers::hit_block(shared, &weapon, (self.owner != 0).then_some(self.owner), &self.being(shared), self.pos, state);
@@ -809,7 +836,7 @@ impl Thing for Arrow {
         self.lit = number("Fire").max(0) as u32;
         self.loyalty = if self.kind == Kind::Trident { crate::enchant::level(&self.what.stack, "loyalty") } else { 0 };
         self.what.effect = t.get("titan_effect").and_then(Tag::as_list).and_then(|l| match l.iter().filter_map(crate::script::snbt::number).map(|n| n as i32).collect::<Vec<_>>()[..] {
-            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks }),
+            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks, how: 0 }),
             _ => None,
         });
         if self.core.rot == (0.0, 0.0) && length(self.core.vel) > 1.0e-6 {

@@ -8,6 +8,9 @@
 //! the libraries it stands on are fetched once into `libraries`, each checked against the
 //! checksum listed in `data/java_libraries.txt`.
 
+#[path = "../../titan-server/src/java/archive.rs"]
+mod archive;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -86,18 +89,15 @@ fn launch(config: &crate::config::Config, dir: &Path) -> Result<Java, String> {
         .option(format!("-Xmx{}m", config.java_memory_mb.max(64)))
         .option("-Djava.awt.headless=true")
         .option("-Dfile.encoding=UTF-8")
-        .option("--enable-native-access=ALL-UNNAMED")
-        // Little memory and a quick start, as on the server (see its `LEAN`).
-        .option("-XX:+UseSerialGC")
-        .option("-XX:TieredStopAtLevel=1")
-        .option("-Xms8m")
-        .option("-XX:MinHeapFreeRatio=5")
-        .option("-XX:MaxHeapFreeRatio=15")
-        .option("-Xss512k")
-        .option("-XX:ReservedCodeCacheSize=48m")
-        .option("-XX:-UsePerfData")
-        .option("-XX:+IgnoreUnrecognizedVMOptions")
-        .option("-XX:+UseCompactObjectHeaders");
+        .option("--enable-native-access=ALL-UNNAMED");
+    // Little memory and a quick start, as on the server.
+    for option in archive::LEAN {
+        args = args.option(*option);
+    }
+    let known = archive::Launch { home: &home, path: &path, jars: &jars, plugins: dir, lean: archive::LEAN, owner: &config.java_options };
+    for option in archive::options(&known, Path::new("libraries"), "velocity-classes") {
+        args = args.option(option);
+    }
     // The owner's own come last, and so win.
     for option in config.java_options.split_whitespace() {
         args = args.option(option);
@@ -147,6 +147,17 @@ fn java_home(named: &str) -> Result<PathBuf, String> {
         return Err(format!("the Java at {home} is version {version}, and Velocity plugins need Java {JAVA_NEEDED} or newer. Install it, or set java_home in titan-proxy.toml"));
     }
     Ok(PathBuf::from(home))
+}
+
+fn say(what: &str) {
+    info!("{what}");
+}
+
+/// How long a file is and when it was written.
+fn stamp(file: &Path) -> Option<String> {
+    let about = std::fs::metadata(file).ok()?;
+    let when = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} {} {}", file.file_name()?.to_string_lossy(), about.len(), when.as_nanos()))
 }
 
 /// The files Java is started with, in `dir`: the bridge (written afresh, since it goes with

@@ -21,6 +21,10 @@ use std::sync::{Mutex, OnceLock};
 use crate::players::frame;
 use crate::state::Shared;
 
+mod wire;
+
+pub use wire::Heading;
+
 type Pos = (i32, i32, i32);
 type Dir = (i32, i32, i32);
 
@@ -60,6 +64,18 @@ pub fn side_name(d: Dir) -> &'static str {
         (0, 1, 0) => "up",
         _ => "down",
     }
+}
+
+thread_local! {
+    /// Whether what this thread changes now is wire coming to its power, all told of elsewhere.
+    static SETTLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Changes wires without the redstone round them looked at again for it.
+fn settling(work: impl FnOnce()) {
+    SETTLING.set(true);
+    work();
+    SETTLING.set(false);
 }
 
 /// What a block is to redstone.
@@ -261,6 +277,13 @@ impl Redstone {
         }
     }
 
+    /// The sculk sensors at the places asked for, and how far each hears.
+    pub fn listeners(&self, shared: &Shared, near: impl Fn(Pos) -> bool) -> Vec<(Pos, i32)> {
+        let sensors: Vec<Pos> = self.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|p| near(*p)).collect();
+        let name = |p: &Pos| shared.world.block_at_resident(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
+        sensors.into_iter().filter_map(|p| Some((p, match name(&p)? { "sculk_sensor" => 8, "calibrated_sculk_sensor" => 16, _ => return None }))).collect()
+    }
+
     /// A block changed at `pos`: the redstone round it is looked at again this tick.
     pub fn changed(&self, pos: Pos) {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
@@ -270,6 +293,10 @@ impl Redstone {
     /// the same way (air to water, leaves to air, dirt to grass), no power can have changed,
     /// so the parts round it are not looked over; observers and sensors still notice.
     pub fn changed_from(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
+        crate::overlays::neighbours(shared, pos);
+        if SETTLING.get() {
+            return;
+        }
         let roles = self.role_table(shared);
         let plain = self.plain.get_or_init(|| {
             let blocks = shared.world.blocks();
@@ -298,7 +325,7 @@ impl Redstone {
         } else {
             11
         };
-        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && !crate::overlays::wanted(crate::overlays::kind::EVENTS) {
             return;
         }
         // (Not the redstone working itself, nor the land growing: only what is built or broken.)
@@ -576,6 +603,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
         observed(&view, pos);
     }
     let mut done = 0;
+    let new_wire = shared.rules.new_wire();
     loop {
         let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
         if batch.is_empty() {
@@ -606,6 +634,9 @@ pub fn tick(shared: &Shared, ticks: i64) {
                         }
                         if role.reacts() && seen.insert(p) {
                             update(&view, p);
+                            if role == Role::Wire && new_wire {
+                                done += wire::run(&view, p, Heading::of(&view, pos, p));
+                            }
                             done += 1;
                         }
                     }
@@ -636,7 +667,11 @@ fn update(v: &View<'_>, p: Pos) {
         Role::Command => crate::script::blocks::power(shared, p, v.input(p) > 0),
         Role::MapMaker => crate::mapmaker::power(shared, p, v.input(p) > 0),
         Role::Wire => {
-            let (power, shape) = v.wire_wanted(p);
+            let (mut power, shape) = v.wire_wanted(p);
+            if shared.rules.new_wire() {
+                // (Its power is worked out with the rest of the run's.)
+                power = v.wire_power(p);
+            }
             let power = power.to_string();
             v.set(p, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])]);
         }
@@ -845,6 +880,7 @@ pub fn add_sensor(shared: &Shared, pos: Pos) {
 /// amethyst side hears only the vibration whose frequency matches that
 /// signal's strength, as in the game.
 fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
+    crate::overlays::heard(v.shared, at, frequency);
     if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return;
     }
@@ -1879,25 +1915,26 @@ fn plates(v: &View<'_>) {
 fn daylight(v: &View<'_>) {
     let shared = v.shared;
     let list: Vec<Pos> = shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    if list.is_empty() || shared.dim != 0 {
+    if list.is_empty() || !crate::environment::place(shared).skylight {
         return;
     }
-    let time = shared.day_time() as f64;
-    // How high the sun is, as the game works out the angle of the sky.
-    let fraction = (time / 24_000.0 - 0.25).rem_euclid(1.0);
-    let angle = fraction + ((1.0 - ((fraction * std::f64::consts::PI).cos() + 1.0) / 2.0) - fraction) / 3.0;
-    let sun = (angle * std::f64::consts::TAU).cos();
-    let dimmed = if shared.raining() { 3 } else { 0 };
+    let darken = i32::from(crate::environment::sky_darken(shared));
     for p in list {
         if v.role(p) != Role::Daylight {
             shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
             continue;
         }
-        let sky = v.shared.world.light_resident(p.0, p.1, p.2).map_or(15, |l| l.0) as i32;
-        let inverted = v.is(p, "inverted", "true");
-        let raw = sky - 11 + (sun * 15.0).round() as i32 - dimmed;
-        let level = if inverted { 15 - raw.clamp(0, 15) } else { raw.clamp(0, 15) };
-        let level = if sky == 0 && !inverted { 0 } else { level };
+        // (`DaylightDetectorBlock.updateSignalStrength`: the sky's light, less the lower the sun is.)
+        let sky = v.shared.world.light_resident(p.0, p.1, p.2).map_or(15, |l| i32::from(l.0)) - darken;
+        let level = if v.is(p, "inverted", "true") {
+            15 - sky
+        } else if sky > 0 {
+            let sun = crate::environment::number(shared, "visual/sun_angle", Some(p)).to_radians();
+            let over = if sun < std::f64::consts::PI { 0.0 } else { std::f64::consts::TAU };
+            (f64::from(sky) * (sun + (over - sun) * 0.2).cos()).round() as i32
+        } else {
+            sky
+        };
         v.set(p, &[("power", &level.clamp(0, 15).to_string())]);
     }
 }
@@ -2079,6 +2116,72 @@ mod tests {
         run(&shared, 30);
         assert!(name(&shared, (8, Y, 0)).contains("power=0"), "{}", name(&shared, (8, Y, 0)));
         assert!(name(&shared, (16, Y, 0)).contains("lit=false"));
+    }
+
+    /// Whatever is built, wire of the redstone experiment comes to the power it always did.
+    #[test]
+    fn the_new_wire_settles_as_the_old() {
+        let (old, new) = (flat(), flat());
+        new.rules.heed_packs(&["minecraft:redstone_experiments".to_owned()]);
+        assert!(new.rules.new_wire() && !old.rules.new_wire());
+        let mut n = 12345u64;
+        let mut any = |below: u64| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) % below
+        };
+        let mut powered = 0;
+        for round in 0..400 {
+            let p = (any(7) as i32, Y + any(3) as i32, any(7) as i32);
+            let floor = old.world.block_at(p.0, p.1 - 1, p.2) == old.world.blocks().parse_state("stone").ok();
+            let spec = match any(14) {
+                0..=3 => "stone",
+                4..=9 if floor || p.1 == Y => "redstone_wire[north=side,south=side,east=side,west=side,power=0]",
+                10 => "redstone_block",
+                11 => "glass",
+                12 => "redstone_lamp[lit=false]",
+                _ => "air",
+            };
+            for shared in [&old, &new] {
+                put(shared, p, spec);
+                run(shared, 8);
+            }
+            for x in -1..8 {
+                for y in Y - 1..Y + 5 {
+                    for z in -1..8 {
+                        let (a, b) = (name(&old, (x, y, z)), name(&new, (x, y, z)));
+                        assert_eq!(a, b, "at {x} {y} {z} after {round}: {spec} at {p:?}");
+                        powered += usize::from(a.contains("redstone_wire") && !a.contains("power=0"));
+                    }
+                }
+            }
+        }
+        assert!(powered > 1000, "there was power to compare: {powered}");
+    }
+
+    #[test]
+    fn a_lever_works_a_lamp_and_a_repeater_through_the_new_wire() {
+        let shared = flat();
+        shared.rules.heed_packs(&["minecraft:redstone_experiments".to_owned()]);
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=false]");
+        for x in 1..=15 {
+            put(&shared, (x, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        }
+        put(&shared, (16, Y, 0), "stone");
+        put(&shared, (17, Y, 0), "redstone_lamp[lit=false]");
+        put(&shared, (16, Y, 1), "repeater[delay=1,facing=north,locked=false,powered=false]");
+        put(&shared, (5, Y, 1), "redstone_lamp[lit=false]");
+        run(&shared, 3);
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=true]");
+        run(&shared, 1);
+        assert!(name(&shared, (1, Y, 0)).contains("power=15") && name(&shared, (15, Y, 0)).contains("power=1,"));
+        assert!(name(&shared, (17, Y, 0)).contains("lit=true"), "through the stone at its end");
+        assert!(name(&shared, (5, Y, 1)).contains("lit=false"), "the line runs past it");
+        run(&shared, 3);
+        assert!(name(&shared, (16, Y, 1)).contains("powered=true"));
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=false]");
+        run(&shared, 8);
+        assert!((1..=15).all(|x| name(&shared, (x, Y, 0)).contains("power=0")));
+        assert!(name(&shared, (17, Y, 0)).contains("lit=false") && name(&shared, (16, Y, 1)).contains("powered=false"));
     }
 
     #[test]

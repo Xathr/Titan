@@ -1,40 +1,61 @@
 //! Fishing, as the game's `FishingHook` does it.
 //!
-//! A cast throws the bobber out on its line; in water it floats, and after a
-//! wait (5 to 30 seconds, less with lure) a fish bites: the bobber dips with a
-//! splash. Reeling in then lands a catch from the game's fishing loot (fish
-//! mostly, sometimes junk or treasure, more treasure with luck of the sea),
-//! flung towards the player with a little experience. Reeling in at any
-//! other time just brings the bobber back.
+//! A cast throws the bobber out on its line, with the rod's lure and luck. In water it bobs
+//! while a fish is lured (5 to 30 seconds, sooner in the rain and slower under a roof), then
+//! swims up to it, leaving a trail, and bites: the bobber dips with a splash. Reeling in then
+//! lands a catch from the game's fishing loot. A bobber that meets a creature, a player or a
+//! dropped item holds on to it, and reeling in pulls it along.
 
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{DataEntry, EntityPositionSync, RemoveEntities, SetEntityData, SpawnObject};
+use titan_protocol::packets::play::{DataEntry, EntityEvent, RemoveEntities, SetEntityData, SpawnObject, sound_source};
 use uuid::Uuid;
 
 use crate::players::frame;
 use crate::state::Shared;
+use crate::things::{Core, V3};
 
 const BOBBER: i32 = 162;
 /// Where the bobber's "a fish is on" flag is in its entity data.
 const BITING: u8 = 9;
 /// Where a bobber's entity data says what it is hooked in (its entity id and one; 0 for nothing).
 const HOOKED: u8 = 8;
+const SIZE: (f64, f64) = (0.25, 0.25);
+/// Ticks it lies on the ground before it goes.
+const LIES: u32 = 1200;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Doing {
+    Flying,
+    Hooked(i32),
+    Bobbing,
+}
 
 struct Bobber {
-    id: i32,
-    owner: Uuid,
-    pos: (f64, f64, f64),
-    vel: (f64, f64, f64),
-    /// Ticks until a fish bites (counting down once it floats), and how long one stays on.
-    wait: i32,
+    core: Core,
+    owner: (Uuid, i32),
+    doing: Doing,
+    age: u32,
+    lying: u32,
+    /// Ticks until a fish is lured, until the one lured gets here, and that it stays on.
+    lured: i32,
+    comes: i32,
     biting: i32,
-    /// How many ticks sooner they bite.
+    /// The way the fish comes from, in degrees.
+    angle: f64,
+    /// Whether it has been in open water all along, and ticks it has been out of the water.
+    open: bool,
+    dry: i32,
+    /// How many ticks sooner they are lured.
     lure: i32,
     luck: f64,
-    age: u32,
-    /// The creature it has caught on, by entity id: it goes where that goes.
-    hooked: Option<i32>,
+}
+
+/// What reeling in did: how much it wears the rod.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Used {
+    Cast,
+    Reeled(u32),
 }
 
 #[derive(Default)]
@@ -42,71 +63,53 @@ pub struct Fishing {
     bobbers: Mutex<Vec<Bobber>>,
 }
 
-fn roll() -> f64 {
-    static SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x2545_F491_4F6C_DD1D);
-    let mut x = SEED.load(std::sync::atomic::Ordering::Relaxed);
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    SEED.store(x, std::sync::atomic::Ordering::Relaxed);
-    (x >> 11) as f64 / (1u64 << 53) as f64
-}
-
 impl Fishing {
     fn list(&self) -> std::sync::MutexGuard<'_, Vec<Bobber>> {
         self.bobbers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The player used a fishing rod: casts if they have no line out, else
-    /// reels in. Returns the experience a catch gave (0 if none) and how much
-    /// the rod was worn (a reel-in wears it by one, a creature on the hook by five).
-    pub fn use_rod(&self, shared: &Shared, owner: (Uuid, i32), eyes: (f64, f64, f64), yaw: f32, pitch: f32, rod: &crate::menu::Stack) -> (u32, u32) {
+    /// The player used a fishing rod: casts if they have no line out, else reels in.
+    pub fn use_rod(&self, shared: &Shared, owner: (Uuid, i32), eyes: V3, (yaw, pitch): (f32, f32), rod: &crate::menu::Stack) -> Used {
         let mut list = self.list();
-        if let Some(i) = list.iter().position(|b| b.owner == owner.0) {
+        let roll = || shared.drops.roll();
+        let pitched = 0.4 / (roll() as f32 * 0.4 + 0.8);
+        if let Some(i) = list.iter().position(|b| b.owner.0 == owner.0) {
             let b = list.remove(i);
             drop(list);
-            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.id] }));
-            sound(shared, "entity.fishing_bobber.retrieve", eyes);
-            // A creature on the hook is jerked towards the fisher (`FishingHook.pullEntity`).
-            if let Some(hooked) = b.hooked {
-                let feet = (eyes.0, eyes.1 - 1.62, eyes.2);
-                shared.mobs.fling(hooked, ((feet.0 - b.pos.0) * 0.1, (feet.1 - b.pos.1) * 0.1, (feet.2 - b.pos.2) * 0.1));
-                crate::advancements::award(shared, owner.0, "fishing_rod_hooked", &Default::default());
-                return (0, 5);
-            }
-            if b.biting > 0 {
-                return (catch(shared, &b, eyes), 1);
-            }
-            return (0, 1);
+            let worn = retrieve(shared, &b, rod);
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.core.id] }));
+            crate::sounds::play(shared, "entity.fishing_bobber.retrieve", sound_source::NEUTRAL, eyes, 1.0, pitched);
+            return Used::Reeled(worn);
         }
-        let (yr, pr) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-        let dir = (-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos());
-        let speed = 0.6 + (roll() - roll()) * 0.01;
-        let vel = (dir.0 * speed, dir.1 * speed, dir.2 * speed);
-        let pos = (eyes.0 - yr.sin() * 0.3, eyes.1 - 0.1, eyes.2 + yr.cos() * 0.3);
-        let id = shared.next_entity_id();
-        shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: Uuid::new_v4(), kind: BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
-        sound(shared, "entity.fishing_bobber.throw", eyes);
+        let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+        let dir = (-yaw.sin(), (-pitch.tan()).clamp(-5.0, 5.0), yaw.cos());
+        let far = (dir.0 * dir.0 + dir.1 * dir.1 + dir.2 * dir.2).sqrt();
+        let speed = || 0.6 / far + 0.5 + (roll() - roll()) * 0.010_336_5;
+        let vel = (dir.0 * speed(), dir.1 * speed(), dir.2 * speed());
+        let pos = (eyes.0 - yaw.sin() * 0.3, eyes.1, eyes.2 + yaw.cos() * 0.3);
+        let core = Core::new(shared, pos, vel);
+        shared.players.broadcast(frame(&SpawnObject { entity_id: core.id, uuid: core.uuid, kind: BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
+        crate::sounds::play(shared, "entity.fishing_bobber.throw", sound_source::NEUTRAL, eyes, 0.5, pitched);
         shared.statistics.item(owner.0, crate::statistics::kind::USED, Some(rod.item), 1);
-        // (Lure is told in seconds, and luck of the sea adds to the player's own luck.)
+        // (Lure is told in seconds.)
         let lure = (crate::powers::of_item(shared, rod, "fishing_time_reduction", 0.0, None) * 20.0).max(0.0) as i32;
-        let luck = crate::powers::of_item(shared, rod, "fishing_luck_bonus", 0.0, None).max(0.0).trunc() + shared.players.attribute(owner.0, "luck");
-        list.push(Bobber { id, owner: owner.0, pos, vel, wait: -1, biting: 0, lure, luck, age: 0, hooked: None });
-        (0, 0)
+        let luck = crate::powers::of_item(shared, rod, "fishing_luck_bonus", 0.0, None).max(0.0).trunc();
+        list.push(Bobber { core, owner, doing: Doing::Flying, age: 0, lying: 0, lured: 0, comes: 0, biting: 0, angle: 0.0, open: true, dry: 0, lure, luck });
+        Used::Cast
     }
 
     /// The bobber of a player who left, died or changed what they hold.
     pub fn reel_away(&self, shared: &Shared, owner: Uuid) {
         let mut list = self.list();
-        if let Some(i) = list.iter().position(|b| b.owner == owner) {
+        if let Some(i) = list.iter().position(|b| b.owner.0 == owner) {
             let b = list.remove(i);
-            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.id] }));
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.core.id] }));
         }
     }
 
     /// Whether this player has a line out.
     pub fn has_line(&self, owner: Uuid) -> bool {
-        self.list().iter().any(|b| b.owner == owner)
+        self.list().iter().any(|b| b.owner.0 == owner)
     }
 
     /// One tick: bobbers fly, float, wait and bite.
@@ -115,82 +118,215 @@ impl Fishing {
         if list.is_empty() {
             return;
         }
-        let blocks = shared.world.blocks();
-        let players = shared.players.targets_all();
+        let players = shared.players.solid_bodies();
+        let bodies = if list.iter().any(|b| b.doing == Doing::Flying) { crate::arrows::everything(shared) } else { Vec::new() };
         let mut gone = Vec::new();
-        for b in list.iter_mut() {
-            b.age += 1;
-            // Too far from its fisher (or the fisher gone): the line snaps.
-            let owner = players.iter().find(|(id, _)| *id == b.owner).map(|p| p.1);
-            if owner.is_none_or(|p| (p.0 - b.pos.0).powi(2) + (p.1 - b.pos.1).powi(2) + (p.2 - b.pos.2).powi(2) > 32.0 * 32.0) || b.age > 6000 {
-                gone.push(b.id);
-                continue;
+        list.retain_mut(|b| {
+            // Too far from its fisher, or the fisher gone or dead: the line snaps.
+            let near = players.iter().find(|p| p.0 == b.owner.0).is_some_and(|p| (p.1.0 - b.core.pos.0).powi(2) + (p.1.1 - b.core.pos.1).powi(2) + (p.1.2 - b.core.pos.2).powi(2) <= 32.0 * 32.0);
+            let stays = near && !b.core.lost(shared) && (!b.core.awake(shared) || b.tick(shared, &bodies));
+            if !stays {
+                gone.push(b.core.id);
             }
-            // Hooked in a creature, it rides on it until that is gone.
-            if let Some(hooked) = b.hooked {
-                match shared.mobs.body_of(hooked) {
-                    Some((at, _, height)) => {
-                        b.pos = (at.0, at.1 + height * 0.8, at.2);
-                        b.vel = (0.0, 0.0, 0.0);
-                        shared.players.broadcast(frame(&EntityPositionSync { entity_id: b.id, x: b.pos.0, y: b.pos.1, z: b.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
-                        continue;
-                    }
-                    None => {
-                        b.hooked = None;
-                        shared.players.broadcast(frame(&SetEntityData { entity_id: b.id, entries: vec![DataEntry::Int(HOOKED, 0)] }));
-                    }
-                }
-            }
-            let cell = (b.pos.0.floor() as i32, b.pos.1.floor() as i32, b.pos.2.floor() as i32);
-            let state = shared.world.block_at_resident(cell.0, cell.1, cell.2);
-            let water = state.and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
-            if water {
-                // Floating: pulled up to the surface and held there.
-                let surface = f64::from(cell.1) + 0.9;
-                b.vel.1 = if b.pos.1 < surface - 0.1 { 0.04 } else { (surface - b.pos.1) * 0.1 };
-                b.vel.0 *= 0.9;
-                b.vel.2 *= 0.9;
-                if b.wait < 0 {
-                    // 5 to 30 seconds, five less for each level of lure.
-                    b.wait = (100.0 + roll() * 500.0) as i32 - b.lure;
-                    b.wait = b.wait.max(20);
-                }
-                if b.biting > 0 {
-                    b.biting -= 1;
-                    if b.biting == 0 {
-                        shared.players.broadcast(frame(&SetEntityData { entity_id: b.id, entries: vec![DataEntry::Bool(BITING, false)] }));
-                        b.wait = (100.0 + roll() * 500.0) as i32 - b.lure;
-                    }
-                } else if b.wait > 0 {
-                    b.wait -= 1;
-                    if b.wait == 0 {
-                        // A bite: the bobber dips and splashes; reel in within a second or so.
-                        b.biting = 20 + (roll() * 20.0) as i32;
-                        b.vel.1 = -0.2;
-                        shared.players.broadcast(frame(&SetEntityData { entity_id: b.id, entries: vec![DataEntry::Bool(BITING, true)] }));
-                        sound(shared, "entity.fishing_bobber.splash", b.pos);
-                    }
-                }
-            } else if state.is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s))) {
-                // Caught on a block: it stays there.
-                b.vel = (0.0, 0.0, 0.0);
-            } else {
-                b.vel.1 -= 0.03;
-                b.vel = (b.vel.0 * 0.92, b.vel.1 * 0.92, b.vel.2 * 0.92);
-                // In flight it catches on the first creature it meets.
-                if let Some((hooked, _)) = shared.mobs.touching((b.pos.0 - 0.25, b.pos.1 - 0.25, b.pos.2 - 0.25), (b.pos.0 + 0.25, b.pos.1 + 0.25, b.pos.2 + 0.25)).first() {
-                    b.hooked = Some(*hooked);
-                    shared.players.broadcast(frame(&SetEntityData { entity_id: b.id, entries: vec![DataEntry::Int(HOOKED, hooked + 1)] }));
-                    continue;
-                }
-            }
-            b.pos = (b.pos.0 + b.vel.0, b.pos.1 + b.vel.1, b.pos.2 + b.vel.2);
-            shared.players.broadcast(frame(&EntityPositionSync { entity_id: b.id, x: b.pos.0, y: b.pos.1, z: b.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
-        }
-        list.retain(|b| !gone.contains(&b.id));
+            stays
+        });
         drop(list);
         if !gone.is_empty() {
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+        }
+    }
+}
+
+/// Where what a bobber hangs on is, and how tall: a creature, a player or a dropped item.
+fn held(shared: &Shared, id: i32) -> Option<(V3, f64)> {
+    if let Some((at, _, height)) = shared.mobs.body_of(id) {
+        return Some((at, height));
+    }
+    if let Some(at) = shared.drops.place(id) {
+        return Some((at, 0.25));
+    }
+    let who = shared.players.uuid_of_entity(id)?;
+    shared.players.solid_bodies().into_iter().find(|p| p.0 == who).map(|p| (p.1, if p.2 { 1.5 } else { 1.8 }))
+}
+
+impl Bobber {
+    fn say(&self, shared: &Shared, entry: DataEntry) {
+        let c = self.core.cell();
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: self.core.id, entries: vec![entry] }), c.0, c.2);
+    }
+
+    /// Whether it is still there (`FishingHook.tick`).
+    fn tick(&mut self, shared: &Shared, bodies: &[crate::arrows::Body]) -> bool {
+        self.age += 1;
+        self.lying = if self.core.on_ground { self.lying + 1 } else { 0 };
+        if self.lying >= LIES {
+            return false;
+        }
+        let blocks = shared.world.blocks();
+        let cell = self.core.cell();
+        let water = |at: (i32, i32, i32)| shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.fluid_of(s)).filter(|f| f.0 == crate::fluid::Fluid::Water).map(|f| f.1);
+        let level = water(cell);
+        // (A source is eight ninths of a block high, flowing water less, and full with more above.)
+        let deep = match level {
+            None => 0.0,
+            Some(_) if water((cell.0, cell.1 + 1, cell.2)).is_some() => 1.0,
+            Some(l) if l == 0 || l >= 8 => 8.0 / 9.0,
+            Some(l) => f64::from(8 - l) / 9.0,
+        };
+        match self.doing {
+            Doing::Hooked(id) => {
+                match held(shared, id) {
+                    // (Their own games keep it on what it holds.)
+                    Some((at, height)) => self.core.pos = (at.0, at.1 + height * 0.8, at.2),
+                    None => {
+                        self.doing = Doing::Flying;
+                        self.say(shared, DataEntry::Int(HOOKED, 0));
+                        self.sync(shared);
+                    }
+                }
+                return true;
+            }
+            Doing::Flying if level.is_some() => {
+                let v = self.core.vel;
+                self.core.vel = (v.0 * 0.3, v.1 * 0.2, v.2 * 0.3);
+                self.doing = Doing::Bobbing;
+                self.sync(shared);
+                return true;
+            }
+            Doing::Flying => {
+                if let Some(id) = self.meets(shared, bodies) {
+                    self.doing = Doing::Hooked(id);
+                    self.core.vel = (0.0, 0.0, 0.0);
+                    self.say(shared, DataEntry::Int(HOOKED, id + 1));
+                    return true;
+                }
+            }
+            Doing::Bobbing => {
+                let v = self.core.vel;
+                let mut force = self.core.pos.1 + v.1 - f64::from(cell.1) - deep;
+                if force.abs() < 0.01 {
+                    force += force.signum() * 0.1;
+                }
+                self.core.vel = (v.0 * 0.9, v.1 - force * shared.drops.roll() * 0.2, v.2 * 0.9);
+                self.open = if self.biting > 0 || self.comes > 0 { self.open && self.dry < 10 && open_water(shared, cell) } else { true };
+                if level.is_some() {
+                    self.dry = (self.dry - 1).max(0);
+                    if self.biting > 0 {
+                        self.core.vel.1 -= 0.1 * shared.drops.roll() * shared.drops.roll();
+                    }
+                    self.wait(shared, cell);
+                } else {
+                    self.dry = (self.dry + 1).min(10);
+                }
+            }
+        }
+        if level.is_none() && !self.core.on_ground {
+            self.core.vel.1 -= 0.03;
+        }
+        self.core.slide_among(shared, SIZE, 0.0, &[]);
+        if let Some((down, _)) = self.core.bubbles(shared) {
+            self.core.vel.1 += if down { -0.03 } else { 0.1 };
+        }
+        if self.doing == Doing::Flying && (self.core.on_ground || self.core.bumped) {
+            self.core.vel = (0.0, 0.0, 0.0);
+        }
+        let v = self.core.vel;
+        self.core.vel = (v.0 * 0.92, v.1 * 0.92, v.2 * 0.92);
+        if self.age % 5 == 0 {
+            self.sync(shared);
+        }
+        true
+    }
+
+    /// Tells players near where it is; their games move it in between.
+    fn sync(&mut self, shared: &Shared) {
+        self.core.tell(shared);
+    }
+
+    /// The first creature, player or dropped item in its way.
+    fn meets(&self, shared: &Shared, bodies: &[crate::arrows::Body]) -> Option<i32> {
+        let mine = self.owner.1;
+        let ridden = shared.mount_of(self.owner.0).map_or(mine, |m| m.0);
+        let (from, d) = (self.core.pos, self.core.vel);
+        let met = crate::arrows::first_met(shared, from, d, self.age, bodies, &[mine, ridden]);
+        let far = |p: V3| (p.0 - from.0).powi(2) + (p.1 - from.1).powi(2) + (p.2 - from.2).powi(2);
+        let reach = met.map_or(f64::INFINITY, |m| far(m.1));
+        let item = shared.drops.crossed(from, d).filter(|i| far(i.1) < reach);
+        match (item, met) {
+            (Some((id, _)), _) => Some(id),
+            // (Boats and the like cannot be told of here; it only stops at them.)
+            (None, Some((crate::arrows::Met::Body(id, _), _))) => held(shared, id).map(|_| id),
+            _ => None,
+        }
+    }
+
+    /// The fish: lured, on its way, and on the hook (`FishingHook.catchingFish`).
+    fn wait(&mut self, shared: &Shared, cell: (i32, i32, i32)) {
+        let roll = || shared.drops.roll();
+        let between = |lo: f64, hi: f64| lo + roll() * (hi - lo);
+        let above = (cell.0, cell.1 + 1, cell.2);
+        let mut speed = 1;
+        if roll() < 0.25 && crate::weather::rain_on(shared, above) {
+            speed += 1;
+        }
+        if roll() < 0.5 && !crate::weather::open_from(shared, above.0, above.2).is_some_and(|top| top <= above.1) {
+            speed -= 1;
+        }
+        let pos = self.core.pos;
+        let surface = pos.1.floor() + 1.0;
+        let blocks = shared.world.blocks();
+        let in_water = |x: f64, z: f64| shared.world.block_at_resident(x.floor() as i32, (surface - 1.0).floor() as i32, z.floor() as i32).is_some_and(|s| blocks.fluid_of(s) == Some((crate::fluid::Fluid::Water, 0)));
+        if self.biting > 0 {
+            self.biting -= 1;
+            if self.biting == 0 {
+                (self.lured, self.comes) = (0, 0);
+                self.say(shared, DataEntry::Bool(BITING, false));
+            }
+        } else if self.comes > 0 {
+            self.comes -= speed;
+            if self.comes > 0 {
+                self.angle += (roll() - roll()) * 9.188;
+                let (sin, cos) = self.angle.to_radians().sin_cos();
+                let (x, z) = (pos.0 + sin * f64::from(self.comes) * 0.1, pos.2 + cos * f64::from(self.comes) * 0.1);
+                if in_water(x, z) {
+                    if roll() < 0.15 {
+                        crate::particles::show(shared, "bubble", (x, surface - 0.1, z), (sin as f32, 0.1, cos as f32), 0.0, 1);
+                    }
+                    let (dx, dz) = (sin as f32 * 0.04, cos as f32 * 0.04);
+                    crate::particles::show(shared, "fishing", (x, surface, z), (dz, 0.01, -dx), 1.0, 0);
+                    crate::particles::show(shared, "fishing", (x, surface, z), (-dz, 0.01, dx), 1.0, 0);
+                }
+            } else {
+                // A bite: the bobber dips with a splash.
+                crate::sounds::play(shared, "entity.fishing_bobber.splash", sound_source::NEUTRAL, pos, 0.25, 1.0 + ((roll() - roll()) * 0.4) as f32);
+                for kind in ["bubble", "fishing"] {
+                    crate::particles::show(shared, kind, (pos.0, pos.1 + 0.5, pos.2), (0.25, 0.0, 0.25), 0.2, 6);
+                }
+                self.biting = between(20.0, 41.0) as i32;
+                self.core.vel.1 = -0.4 * between(0.6, 1.0);
+                self.say(shared, DataEntry::Bool(BITING, true));
+            }
+        } else if self.lured > 0 {
+            self.lured -= speed;
+            let tease = 0.15 + match self.lured {
+                ..20 => f64::from(20 - self.lured) * 0.05,
+                20..40 => f64::from(40 - self.lured) * 0.02,
+                40..60 => f64::from(60 - self.lured) * 0.01,
+                _ => 0.0,
+            };
+            if roll() < tease {
+                let ((sin, cos), far) = (between(0.0, std::f64::consts::TAU).sin_cos(), between(2.5, 6.0));
+                let (x, z) = (pos.0 + sin * far, pos.2 + cos * far);
+                if in_water(x, z) {
+                    crate::particles::show(shared, "splash", (x, surface, z), (0.1, 0.0, 0.1), 0.0, 2 + i32::from(roll() < 0.5));
+                }
+            }
+            if self.lured <= 0 {
+                self.angle = between(0.0, 360.0);
+                self.comes = between(20.0, 81.0) as i32;
+            }
+        } else {
+            self.lured = between(100.0, 601.0) as i32 - self.lure;
         }
     }
 }
@@ -203,7 +339,8 @@ fn open_water(shared: &Shared, at: (i32, i32, i32)) -> bool {
     // 0 air, 1 water, 2 neither or mixed.
     let kind = |x: i32, y: i32, z: i32| match shared.world.block_at_resident(x, y, z) {
         Some(s) if blocks.is_air(s) || blocks.name_of(s) == "lily_pad" => 0,
-        Some(s) if blocks.name_of(s) == "water" && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water && f.1 == 0) => 1,
+        // (Kelp and bubble columns are water too; a waterlogged slab is not.)
+        Some(s) if blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water && f.1 == 0) && crate::physics::boxes_of(s).is_empty() => 1,
         _ => 2,
     };
     let mut below = 2;
@@ -218,31 +355,44 @@ fn open_water(shared: &Shared, at: (i32, i32, i32)) -> bool {
     true
 }
 
-/// A fish (or junk, or treasure) is landed: it flies to the fisher. Returns its experience.
-/// The game's own fishing table decides, with luck of the sea moving the weights
-/// and open water gating the treasure pool, as in the game.
-fn catch(shared: &Shared, b: &Bobber, to: (f64, f64, f64)) -> u32 {
-    let cell = (b.pos.0.floor() as i32, b.pos.1.floor() as i32, b.pos.2.floor() as i32);
-    let mut case = crate::script::loot::Case::at(shared, b.pos);
-    case.luck = b.luck;
-    case.open_water = open_water(shared, cell);
-    let stacks = crate::script::loot::named("gameplay/fishing", &case).unwrap_or_default();
-    let (dx, dy, dz) = (to.0 - b.pos.0, to.1 - b.pos.1, to.2 - b.pos.2);
-    let far = (dx * dx + dy * dy + dz * dz).sqrt();
-    let vel = (dx * 0.1, dy * 0.1 + far.sqrt() * 0.08, dz * 0.1);
-    shared.statistics.one(b.owner, "fish_caught");
-    for stack in stacks {
-        let caught = crate::drops::item_name(crate::menu::Stack::from_raw(&stack).item);
-        crate::advancements::award(shared, b.owner, "fishing_rod_hooked", &crate::advancements::Event { item: caught, ..Default::default() });
-        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), b.pos, vel, stack, 0);
+/// The line is reeled in (`FishingHook.retrieve`): what is on it comes along. Returns how much
+/// that wears the rod: nothing, for an empty line.
+fn retrieve(shared: &Shared, b: &Bobber, rod: &crate::menu::Stack) -> u32 {
+    let Some(to) = shared.players.solid_bodies().into_iter().find(|p| p.0 == b.owner.0).map(|p| p.1) else { return 0 };
+    let pos = b.core.pos;
+    let d = (to.0 - pos.0, to.1 - pos.1, to.2 - pos.2);
+    let mut worn = 0;
+    if let Doing::Hooked(id) = b.doing {
+        let pull = (d.0 * 0.1, d.1 * 0.1, d.2 * 0.1);
+        let item = shared.drops.nudge(&shared.players, id, pull);
+        if !item {
+            shared.mobs.fling(id, pull);
+        }
+        // (A player's own game pulls them.)
+        shared.players.broadcast_near(frame(&EntityEvent { entity_id: b.core.id, event: 31 }), pos.0.floor() as i32, pos.2.floor() as i32);
+        crate::advancements::award(shared, b.owner.0, "fishing_rod_hooked", &Default::default());
+        worn = if item { 3 } else { 5 };
+    } else if b.biting > 0 {
+        // The game's own fishing table decides, with luck of the sea moving the weights and
+        // open water gating the treasure.
+        let mut case = crate::script::loot::Case::at(shared, pos);
+        case.luck = b.luck + shared.players.attribute(b.owner.0, "luck");
+        case.open_water = b.open;
+        case.tool = Some(rod.to_raw());
+        let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+        let vel = (d.0 * 0.1, d.1 * 0.1 + far.sqrt() * 0.08, d.2 * 0.1);
+        for stack in crate::script::loot::named("gameplay/fishing", &case).unwrap_or_default() {
+            let caught = crate::drops::item_name(crate::menu::Stack::from_raw(&stack).item);
+            crate::advancements::award(shared, b.owner.0, "fishing_rod_hooked", &crate::advancements::Event { item: caught, ..Default::default() });
+            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), pos, vel, stack, 0);
+            shared.orbs.drop_xp(shared, (to.0, to.1 + 0.5, to.2 + 0.5), 1 + (shared.drops.roll() * 6.0) as u32);
+            if caught.is_some_and(|n| crate::script::packs::in_tag("item", "fishes", n)) {
+                shared.statistics.one(b.owner.0, "fish_caught");
+            }
+        }
+        worn = 1;
     }
-    1 + (roll() * 6.0) as u32
-}
-
-fn sound(shared: &Shared, name: &str, at: (f64, f64, f64)) {
-    if let Some(sound) = crate::sounds::id(name) {
-        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: at, volume: 0.5, pitch: 0.4 }), at.0.floor() as i32, at.2.floor() as i32);
-    }
+    if b.core.on_ground { 2 } else { worn }
 }
 
 #[cfg(test)]
@@ -270,25 +420,74 @@ mod tests {
 
     #[test]
     fn a_creature_is_hooked_and_pulled_in() {
+        use super::{Doing, Used};
         let shared = crate::mobs::tests::flat_with_a_player();
         let me = (uuid::Uuid::from_u128(1), 99);
-        shared.mobs.summon(&shared, "cow", (12.0, -60.0, 15.5));
+        let feet = shared.players.solid_bodies()[0].1;
+        shared.mobs.summon(&shared, "cow", (feet.0, feet.1, feet.2 + 3.5));
         let cow = shared.mobs.state_ids_for_tests()[0];
         let rod = crate::menu::Stack::new(crate::drops::item_named("fishing_rod").unwrap(), 1);
-        let eyes = (12.0, -60.0 + 1.62, 12.0);
-        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, 0.0, 5.0, &rod), (0, 0));
+        let eyes = (feet.0, feet.1 + 1.62, feet.2);
+        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 5.0), &rod), Used::Cast);
         for _ in 0..20 {
             shared.fishing.tick(&shared);
         }
-        assert_eq!(shared.fishing.list()[0].hooked, Some(cow), "the line is in the cow");
+        assert_eq!(shared.fishing.list()[0].doing, Doing::Hooked(cow), "the line is in the cow");
         // Wherever the cow is, the bobber is on it.
         let at = shared.mobs.body_of(cow).unwrap().0;
-        assert!((shared.fishing.list()[0].pos.0 - at.0).abs() < 0.01 && (shared.fishing.list()[0].pos.2 - at.2).abs() < 0.01);
+        assert!((shared.fishing.list()[0].core.pos.0 - at.0).abs() < 0.01 && (shared.fishing.list()[0].core.pos.2 - at.2).abs() < 0.01);
         // Reeled in: the cow is jerked towards the fisher, and the rod wears by five.
-        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, 0.0, 5.0, &rod), (0, 5));
+        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 5.0), &rod), Used::Reeled(5));
         assert!(!shared.fishing.has_line(me.0));
         let pulled = shared.mobs.velocity_for_tests(cow);
         assert!(pulled.2 < -0.1 && pulled.0.abs() < 0.05, "{pulled:?}");
+    }
+
+    #[test]
+    fn a_fish_bites_and_an_empty_line_wears_nothing() {
+        use super::{Doing, Used};
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let me = (uuid::Uuid::from_u128(1), 99);
+        let feet = shared.players.solid_bodies()[0].1;
+        let rod = crate::menu::Stack::new(crate::drops::item_named("fishing_rod").unwrap(), 1);
+        let eyes = (feet.0, feet.1 + 1.62, feet.2);
+        // Onto dry land: it comes to rest there, and drags on the rod a little.
+        let cast = || assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 0.0), &rod), Used::Cast);
+        cast();
+        let first = shared.fishing.list()[0].core.vel;
+        assert!((first.2 - 1.1).abs() < 0.02, "{first:?}");
+        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 0.0), &rod), Used::Reeled(0), "still in the air");
+        // Into a pond.
+        let water = shared.world.blocks().state_of("water").unwrap();
+        let c = (feet.0.floor() as i32, feet.2.floor() as i32);
+        for x in -6..=6 {
+            for z in 3..=20 {
+                for y in [-62, -61] {
+                    shared.edit_block((c.0 + x, y, c.1 + z), water).unwrap();
+                }
+            }
+        }
+        cast();
+        let mut waited = 0;
+        while shared.fishing.list()[0].biting == 0 {
+            shared.fishing.tick(&shared);
+            waited += 1;
+            assert!(waited < 2000, "no bite: {:?}", shared.fishing.list()[0].core.pos);
+        }
+        let b = shared.fishing.list()[0].core.pos;
+        assert_eq!(shared.fishing.list()[0].doing, Doing::Bobbing);
+        assert!(waited > 120 && (b.1 + 60.1).abs() < 0.6, "{waited} {b:?}");
+        let before = shared.drops.positions().len();
+        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 0.0), &rod), Used::Reeled(1));
+        assert_eq!(shared.drops.positions().len(), before + 1);
+        // A dropped item is hooked too, and wears the rod by three.
+        shared.drops.spawn_moving(&shared.players, 7000, (feet.0, eyes.1 - 0.2, feet.2 + 3.0), (0.0, 0.0, 0.0), crate::drops::stack_of(1, 1), 0);
+        cast();
+        for _ in 0..4 {
+            shared.fishing.tick(&shared);
+        }
+        assert_eq!(shared.fishing.list()[0].doing, Doing::Hooked(7000));
+        assert_eq!(shared.fishing.use_rod(&shared, me, eyes, (0.0, 0.0), &rod), Used::Reeled(3));
     }
 
     #[test]

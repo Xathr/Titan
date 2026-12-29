@@ -200,6 +200,8 @@ pub fn decode_region(
 /// A directory of region files.
 pub struct Storage {
     dir: PathBuf,
+    /// Where the game's folders of the land are (see [`crate::layout`]).
+    land: PathBuf,
 }
 
 /// A chunk to write into a region file: where it is, and its data (`None` to take it out).
@@ -223,7 +225,7 @@ impl Storage {
     /// again from its blocks the next time it loads it (`PoiManager.checkConsistencyWithBlocks`).
     pub fn forget_poi(&self, region: (i32, i32), chunks: &[(i32, i32)]) -> io::Result<()> {
         use std::io::{Read, Seek, SeekFrom, Write};
-        let path = self.dir.join("poi").join(file_name(region));
+        let path = self.land.join("poi").join(file_name(region));
         let mut file = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -250,18 +252,19 @@ impl Storage {
     }
 
     /// Opens (creating if needed) a world directory. Chunks live in
-    /// `region/r.X.Z.mca`, the game's own layout, so the world can be
+    /// `region/r.X.Z.mca` in the dimension's folder, the game's own layout, so the world can be
     /// shared with other servers.
     pub fn open(dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(dir.join("region"))?;
-        Ok(Self { dir: dir.to_owned() })
+        let land = crate::layout::land(dir);
+        fs::create_dir_all(land.join("region"))?;
+        Ok(Self { dir: dir.to_owned(), land })
     }
 
     /// The regions that have a saved file: the game's `.mca` files and Titan's older
     /// `r.X.Z.titan` ones (left-over temporary files are cleared away on the way).
     pub fn regions_on_disk(&self) -> io::Result<HashSet<(i32, i32)>> {
         let mut regions = HashSet::new();
-        for (dir, extension) in [(self.dir.clone(), ".titan"), (self.dir.join("region"), ".mca")] {
+        for (dir, extension) in [(self.dir.clone(), ".titan"), (self.land.join("region"), ".mca")] {
             for entry in fs::read_dir(&dir)? {
                 let path = entry?.path();
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -282,7 +285,7 @@ impl Storage {
     /// empty, so that one bad file never stops the server or gets overwritten by the next save.
     /// What else is saved with the chunks is put in `besides`.
     pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32, besides: &mut crate::anvil::Besides) -> io::Result<Vec<LoadedChunk>> {
-        let mca = self.dir.join("region").join(file_name((rx, rz)));
+        let mca = self.land.join("region").join(file_name((rx, rz)));
         if mca.exists() {
             return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, besides)) {
                 Ok(found) => Ok(found.into_iter().filter(|((x, z), ..)| region_of(*x, *z) == (rx, rz)).collect()),
@@ -330,8 +333,8 @@ impl Storage {
     /// then renamed over the old one, so a crash leaves either the old or the
     /// new file, never half of one.
     pub fn write(&self, region: (i32, i32), bytes: &[u8]) -> io::Result<()> {
-        fs::create_dir_all(self.dir.join("region"))?;
-        let path = self.dir.join("region").join(file_name(region));
+        fs::create_dir_all(self.land.join("region"))?;
+        let path = self.land.join("region").join(file_name(region));
         let tmp = path.with_extension("mca.tmp");
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
@@ -350,7 +353,7 @@ impl Storage {
     /// whole again (which tidies it).
     pub fn update(&self, region: (i32, i32), chunks: &[ChunkWrite]) -> io::Result<bool> {
         const SECTOR: usize = 4096;
-        let path = self.dir.join("region").join(file_name(region));
+        let path = self.land.join("region").join(file_name(region));
         let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(&path) else { return Ok(false) };
         let length = file.metadata()?.len() as usize;
         if length < 2 * SECTOR {
@@ -398,7 +401,7 @@ impl Storage {
 
     /// Deletes a region file, if it exists.
     pub fn remove(&self, region: (i32, i32)) -> io::Result<()> {
-        match fs::remove_file(self.dir.join("region").join(file_name(region))) {
+        match fs::remove_file(self.land.join("region").join(file_name(region))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -429,7 +432,7 @@ mod tests {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&[0, 0, 2, 1]);
         }
         std::fs::write(world.join("poi/r.0.-1.mca"), &bytes).unwrap();
-        let storage = Storage { dir: world.clone() };
+        let storage = Storage { dir: world.clone(), land: world.clone() };
         storage.forget_poi((0, -1), &[(3, -1), (31, -32)]).unwrap();
         let after = std::fs::read(world.join("poi/r.0.-1.mca")).unwrap();
         let place = |cx: i32, cz: i32| after[4 * ((cx & 31) as usize + (cz & 31) as usize * 32)..][..4].to_vec();
@@ -560,13 +563,13 @@ mod tests {
         storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0)])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
         storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0), (3, 4, &sections, &[], &[], 0)])).unwrap();
-        let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = fs::read_dir(crate::layout::land(&dir).join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
-        fs::write(dir.join("region").join("r.0.0.mca.tmp"), b"half a file").unwrap();
+        fs::write(crate::layout::land(&dir).join("region").join("r.0.0.mca.tmp"), b"half a file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 2);
-        assert!(!dir.join("region").join("r.0.0.mca.tmp").exists());
+        assert!(!crate::layout::land(&dir).join("region").join("r.0.0.mca.tmp").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -577,12 +580,12 @@ mod tests {
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
         storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0)])).unwrap();
-        fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
+        fs::write(crate::layout::land(&dir).join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
         assert_eq!(chunks[0].0, (1, 2));
-        assert!(dir.join("region").join("r.1.0.mca.corrupt").exists(), "the damaged file is kept for inspection");
-        assert!(!dir.join("region").join("r.1.0.mca").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.1.0.mca.corrupt").exists(), "the damaged file is kept for inspection");
+        assert!(!crate::layout::land(&dir).join("region").join("r.1.0.mca").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

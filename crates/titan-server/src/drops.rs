@@ -276,7 +276,9 @@ impl Drops {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::DROPPED, crate::container::item_of(&stack), count_of(&stack) as i32);
         shared.statistics.one(slot.uuid(), "drop");
         let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-        let vel = (-yaw.sin() * pitch.cos() * 0.3, -pitch.sin() * 0.3 + 0.1, yaw.cos() * pitch.cos() * 0.3);
+        // (Never quite the same way twice: a little to the side, and up or down.)
+        let (way, off) = (self.roll() * std::f64::consts::TAU, self.roll() * 0.02);
+        let vel = (-yaw.sin() * pitch.cos() * 0.3 + way.cos() * off, -pitch.sin() * 0.3 + 0.1 + (self.roll() - self.roll()) * 0.1, yaw.cos() * pitch.cos() * 0.3 + way.sin() * off);
         self.spawn_moving(&shared.players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
         if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
             d.thrower = Some(slot.uuid());
@@ -358,6 +360,27 @@ impl Drops {
         self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone(), d.thrower)).collect()
     }
 
+    /// Where a dropped item is.
+    pub fn place(&self, id: i32) -> Option<crate::things::V3> {
+        self.list().iter().find(|d| d.id == id).map(|d| d.pos)
+    }
+
+    /// The first dropped item the line from `from` along `d` goes through, and where that is.
+    pub fn crossed(&self, from: crate::things::V3, d: crate::things::V3) -> Option<(i32, crate::things::V3)> {
+        let list = self.list();
+        let met = |p: crate::things::V3| crate::arrows::meets(from, d, (p.0 - 0.125, p.1, p.2 - 0.125), (p.0 + 0.125, p.1 + 0.25, p.2 + 0.125));
+        list.iter().filter_map(|i| Some((met(i.pos)?, i.id))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(t, id)| (id, (from.0 + d.0 * t, from.1 + d.1 * t, from.2 + d.2 * t)))
+    }
+
+    /// Gives a dropped item a push; whether there is one of that id.
+    pub fn nudge(&self, players: &Players, id: i32, by: crate::things::V3) -> bool {
+        let mut list = self.list();
+        let Some(d) = list.iter_mut().find(|d| d.id == id) else { return false };
+        d.vel = (d.vel.0 + by.0, d.vel.1 + by.1, d.vel.2 + by.2);
+        players.broadcast_near(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: id, velocity: d.vel }), d.pos.0.floor() as i32, d.pos.2.floor() as i32);
+        true
+    }
+
     /// Somebody took a dropped stack (one of it, if `one`, and the rest stays).
     pub fn taken_by(&self, players: &Players, id: i32, collector: i32, one: bool) {
         let mut list = self.list();
@@ -409,6 +432,30 @@ impl Drops {
                 gone.push(d.id);
                 return false;
             }
+            true
+        });
+        if !gone.is_empty() {
+            players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+        }
+    }
+
+    /// Offers what lies in a block to `take`, which says how much of each it leaves.
+    pub fn take_part(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(&[u8]) -> u32) {
+        let mut gone = Vec::new();
+        self.list().retain_mut(|d| {
+            if (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32) != cell {
+                return true;
+            }
+            let left = take(&d.stack);
+            if left == count_of(&d.stack) {
+                return true;
+            }
+            let Some(rest) = with_count(&d.stack, left).filter(|_| left > 0) else {
+                gone.push(d.id);
+                return false;
+            };
+            d.stack = rest.clone();
+            players.broadcast(frame(&ItemEntityData { entity_id: d.id, stack: rest }));
             true
         });
         if !gone.is_empty() {
@@ -473,18 +520,25 @@ impl Drops {
             if d.delay != 0 || kept.contains(&d.id) {
                 return true;
             }
-            let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };
-            if d.only.is_none_or(|o| o == uuid) && players.give(uuid, &d.stack) {
-                players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
-                shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
+            // Whoever is near and has room takes it, or as much of it as they have room for.
+            let had = count_of(&d.stack);
+            for (uuid, collector) in players.takers(d.pos, REACH_XZ, REACH_Y) {
+                let Some(left) = (if d.only.is_none_or(|o| o == uuid) { players.take_in(uuid, &d.stack) } else { None }).filter(|left| *left < had) else { continue };
+                players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: (had - left) as i32 }));
+                shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), had as i32);
                 // A thrown item picked up by a player: the picker earns it, as the game gives it.
                 if (d.thrower.is_some() || d.from.is_some())
                     && let Some(name) = crate::container::item_of(&d.stack).and_then(crate::drops::item_name)
                 {
                     crate::advancements::award(shared, uuid, "thrown_item_picked_up_by_player", &crate::advancements::Event { item: Some(name), entity: d.from, ..Default::default() });
                 }
-                gone.push(d.id);
-                return false;
+                let Some(rest) = with_count(&d.stack, left).filter(|_| left > 0) else {
+                    gone.push(d.id);
+                    return false;
+                };
+                d.stack = rest.clone();
+                players.broadcast(frame(&ItemEntityData { entity_id: d.id, stack: rest }));
+                return true;
             }
             true
         });

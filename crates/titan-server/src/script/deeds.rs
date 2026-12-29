@@ -122,7 +122,7 @@ pub fn teleport(src: &Source, r: &mut Reader<'_>) -> Deed {
     if done(r) {
         return Err(USAGE.to_owned());
     }
-    let place = |r: &Reader<'_>| r.rest().trim_start().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '~' | '^' | '-' | '.' | '+')) && super::words(r.rest()).len() >= 3;
+    let place = |r: &Reader<'_>| r.rest().trim_start().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '~' | '^' | '-' | '.' | '+')) && super::words(r.rest()).len() >= 3 && super::words(r.rest())[0].parse::<uuid::Uuid>().is_err();
     let who = if place(r) { vec![src.me()?.clone()] } else {
         let first = beings(src, r)?;
         if done(r) {
@@ -166,7 +166,7 @@ pub fn teleport(src: &Source, r: &mut Reader<'_>) -> Deed {
         end(r)?;
     }
     for b in &who {
-        let rot = face.map(|f| super::facing((to.0, to.1 + b.eye, to.2), f)).or(rot);
+        let rot = face.map(|f| super::facing((to.0, to.1 + if src.eyes { b.eye } else { 0.0 }, to.2), f)).or(rot);
         send(src, b, to, rot);
     }
     Ok(count(&who, format!("Teleported {} to §a{:.1} {:.1} {:.1}", whom(&who), to.0, to.1, to.2)))
@@ -341,7 +341,7 @@ pub fn experience(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok(count(&who, if what == "add" { format!("Gave §a{n}§r experience {unit} to {}", whom(&who)) } else { format!("Set §a{n}§r experience {unit} on {}", whom(&who)) }))
 }
 
-/// `/effect give <targets> <effect> [seconds] [level]`, `/effect clear [targets] [effect]`.
+/// `/effect give <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]`, `/effect clear [targets] [effect]`.
 pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
     let known = |name: &str| crate::effects::effect_id(bare(name)).ok_or_else(|| format!("! No effect called {name}"));
     match word(r, "give or clear")? {
@@ -354,11 +354,20 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             let id = known(word(r, "The effect")?)?;
             let ticks = if take(r, "infinite") { -1 } else {
                 let seconds: i32 = maybe(r, "The seconds", 30)?;
-                if seconds <= 0 { -1 } else { seconds.saturating_mul(20) }
+                if !(1..=1_000_000).contains(&seconds) {
+                    return Err("! The seconds go from 1 to 1000000, or are infinite".to_owned());
+                }
+                seconds * 20
             };
-            let level: u8 = maybe(r, "The level", 1)?;
+            // (As the game counts it: 0 for level I, 1 for level II.)
+            let amplifier: u8 = maybe(r, "The amplifier", 0)?;
+            let how = match done(r) || !maybe(r, "Whether to hide the particles", false)? {
+                true => 0,
+                false => crate::effects::Effect::UNSEEN | crate::effects::Effect::NO_ICON,
+            };
+            end(r)?;
             for b in &who {
-                let effect = crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks };
+                let effect = crate::effects::Effect { id, amplifier, ticks, how };
                 match b.who {
                     Who::Player => {
                         src.shared.players.give_effect(b.uuid, effect);
@@ -366,7 +375,7 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
                     _ => src.shared.dimension(b.dim).mobs.give_effect(&src.shared.dimension(b.dim), b.id, effect),
                 }
             }
-            Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], level.max(1), whom(&who))))
+            Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], u16::from(amplifier) + 1, whom(&who))))
         }
         "clear" => {
             let who: Vec<Being> = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect() };
@@ -374,7 +383,7 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             for b in &who {
                 match b.who {
                     Who::Player => {
-                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0, how: 0 });
                     }
                     _ => src.shared.dimension(b.dim).mobs.clear_effects(b.id, (id != 255).then_some(id)),
                 }
@@ -405,7 +414,9 @@ pub fn game_mode(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     let who = if done(r) { vec![src.me()?.clone()] } else { players(src, r)? };
     end(r)?;
     for b in &who {
-        src.shared.players.set_game_mode(&b.name, mode);
+        if !crate::java::heard::mode(&src.shared, &b.name, mode) {
+            src.shared.players.set_game_mode(&b.name, mode);
+        }
     }
     Ok(count(&who, format!("Set {}'s game mode to §a{label}§r", whom(&who))))
 }
@@ -511,29 +522,52 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
 /// `/rotate <target> <rotation>` or `facing ...`.
 pub fn rotate(src: &Source, r: &mut Reader<'_>) -> Deed {
     let b = one(src, r)?;
+    let mut look = None;
     let rot = if take(r, "facing") {
-        let to = if take(r, "entity") {
+        let (at, entity) = if take(r, "entity") {
             let to = one(src, r)?;
             let eyes = !done(r) && word(r, "eyes or feet")? == "eyes";
-            (to.pos.0, to.pos.1 + if eyes { to.eye } else { 0.0 }, to.pos.2)
+            ((to.pos.0, to.pos.1 + if eyes { to.eye } else { 0.0 }, to.pos.2), Some((to.id, eyes)))
         } else {
-            position(src, r)?
+            (position(src, r)?, None)
         };
-        super::facing((b.pos.0, b.pos.1 + b.eye, b.pos.2), to)
+        look = Some(titan_protocol::packets::play::LookAt { eyes: src.eyes, at, entity });
+        // (From the feet, unless `/execute anchored eyes` says otherwise.)
+        super::facing((b.pos.0, b.pos.1 + if src.eyes { b.eye } else { 0.0 }, b.pos.2), at)
     } else {
         rotation(&Source { rot: b.rot, ..src.clone() }, r)?
     };
     end(r)?;
     let there = Source { shared: b.home(src), ..src.clone() };
-    send(&there, &b, b.pos, Some(rot));
+    if b.who == Who::Player {
+        there.shared.players.turn(b.uuid, rot, look);
+    } else {
+        send(&there, &b, b.pos, Some(rot));
+    }
     Ok((1, format!("Rotated {}", b.name)))
 }
 
-/// `/random <value|roll> <range>`; its sequences (`reset`) are not kept.
+/// `/random <value|roll> <range> [sequence]`, `/random reset <*|sequence> [seed] [with the world's seed] [with its name]`.
 pub fn random(src: &Source, r: &mut Reader<'_>) -> Deed {
     let how = word(r, "value, roll or reset")?;
     if how == "reset" {
-        return Ok((1, "Titan keeps no random sequences: each roll is new".to_owned()));
+        let name = word(r, "* or a sequence")?;
+        let start = if done(r) {
+            None
+        } else {
+            let seed = word(r, "The seed")?;
+            let seed = seed.parse::<i32>().map_err(|_| format!("! {seed} is not a whole number"))?;
+            let mut flag = || if done(r) { Ok(true) } else { match word(r, "true or false")? { "true" => Ok(true), "false" => Ok(false), other => Err(format!("! {other}? Use true or false")) } };
+            Some((seed, flag()?, flag()?))
+        };
+        end(r)?;
+        if name == "*" {
+            let n = src.shared.script.sequences(|s| s.clear(start));
+            return Ok((n as i32, format!("Reset {n} random sequence(s)")));
+        }
+        let name = full(name);
+        src.shared.script.sequences(|s| s.reset(&name, src.shared.world.seed() as i64, start));
+        return Ok((1, format!("Reset random sequence {name}")));
     }
     if !matches!(how, "value" | "roll") {
         return Err(format!("! {how}? Use value, roll or reset"));
@@ -547,7 +581,13 @@ pub fn random(src: &Source, r: &mut Reader<'_>) -> Deed {
     if wide >= i64::from(i32::MAX) {
         return Err("! The range of the random value must be at most 2147483646".to_owned());
     }
-    let n = (lo + i64::from(crate::enchant::chance(wide as u32 + 1))) as i32;
+    let n = if done(r) {
+        (lo + i64::from(crate::enchant::chance(wide as u32 + 1))) as i32
+    } else {
+        let name = full(word(r, "The sequence")?);
+        end(r)?;
+        src.shared.script.sequences(|s| s.between(&name, src.shared.world.seed() as i64, lo as i32, hi as i32))
+    };
     if how == "roll" {
         let line = format!("{} rolled {n} (from {lo} to {hi})", src.name);
         src.shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChat::new(line)));
@@ -875,9 +915,11 @@ pub fn say(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     }
     let line = if used == "me" { format!("* {} {said}", src.name) } else { format!("[{}] {said}", src.name) };
     tracing::info!("{line}");
-    let plain = frame(&titan_protocol::packets::play::SystemChat::new(line));
+    let kind = if used == "me" { "emote_command" } else { "say_command" };
+    let text_of = |s: &str| crate::nbt::write_network(&crate::nbt::Tag::String(s.to_owned()));
+    let plain = frame(&titan_protocol::packets::play::DisguisedChat { message: text_of(&said), chat_type: crate::config_data::registry_entry_id("chat_type", kind).unwrap_or(0), name: text_of(&src.name) });
     // Signed by the game, and nothing in it changed: it goes on signed.
-    match crate::signed::carried(text, &src.name, if used == "me" { "emote_command" } else { "say_command" }, None).filter(|_| said == text) {
+    match crate::signed::carried(text, &src.name, kind, None).filter(|_| said == text) {
         Some(signed) => src.shared.players.broadcast_signed(plain, signed),
         None => src.shared.players.broadcast_everywhere(plain),
     }
@@ -1129,7 +1171,7 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
         }
         return Ok((1, "Summoned new Ender Dragon".to_owned()));
     }
-    match make(src, kind, at, nbt.as_ref()) {
+    match crate::java::heard::because("COMMAND", || make(src, kind, at, nbt.as_ref())) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),
         Err(line) => Err(line),
     }
@@ -1264,7 +1306,7 @@ pub fn stacks_of(src: &Source, b: &Being) -> Stacks {
     out
 }
 
-fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
+pub fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
     let home = b.home(src);
     let empty = crate::drops::count_of(stack) == 0;
     match (b.who, slot) {
@@ -1306,12 +1348,12 @@ fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
 }
 
 /// The stacks of a block that holds things.
-fn block_stacks(src: &Source, at: Cell) -> Res<Vec<Vec<u8>>> {
+pub fn block_stacks(src: &Source, at: Cell) -> Res<Vec<Vec<u8>>> {
     let kept = src.shared.world.entities();
     kept.chest(at).or_else(|| kept.furnace(at).map(|f| f.items.to_vec())).ok_or_else(|| "! The block there holds no items".to_owned())
 }
 
-fn put_block_stack(src: &Source, at: Cell, slot: usize, stack: &[u8]) -> bool {
+pub fn put_block_stack(src: &Source, at: Cell, slot: usize, stack: &[u8]) -> bool {
     let kept = src.shared.world.entities();
     let stack = if crate::drops::count_of(stack) == 0 { crate::blockentity::EMPTY.to_vec() } else { stack.to_vec() };
     let done = if let Some(mut all) = kept.chest(at) {

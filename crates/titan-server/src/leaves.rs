@@ -97,7 +97,7 @@ pub fn tick(shared: &Shared, now: i64) {
         if !name.ends_with("_leaves") {
             continue;
         }
-        if shared.take_block(pos).is_ok() {
+        if !crate::java::heard::decays(shared, pos) && shared.take_block(pos).is_ok() {
             crate::building::let_fall(shared, pos, state);
         }
     }

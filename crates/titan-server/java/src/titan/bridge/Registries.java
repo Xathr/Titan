@@ -86,10 +86,60 @@ public final class Registries implements RegistryAccess {
             for (String name : known()) {
                 get(NamespacedKey.fromString(name));
             }
+            if (!kind.isEnum()) {
+                whole();
+            }
+        }
+
+        /** The constants the API has of this kind, which are all of the game's own; null until they are all made. */
+        private java.util.Set<NamespacedKey> constants;
+        private List<Field> fields;
+
+        /** Has the constants made, all of them. False while that is still going on (and it is one of them that is asked for). */
+        private boolean whole() {
+            if (constants != null) {
+                return true;
+            }
+            try {
+                Class.forName(kind.getName(), true, kind.getClassLoader());
+                if (fields == null) {
+                    List<Field> found = new ArrayList<>();
+                    for (Field f : kind.getDeclaredFields()) {
+                        if (Modifier.isStatic(f.getModifiers()) && Modifier.isPublic(f.getModifiers()) && kind.isAssignableFrom(f.getType())) found.add(f);
+                    }
+                    fields = found;
+                }
+                // (They are made in order: while the last is not there, each of them comes by here, and there are 1,900 sounds.)
+                if (!fields.isEmpty() && fields.get(fields.size() - 1).get(null) == null) {
+                    return false;
+                }
+                java.util.Set<NamespacedKey> all = new java.util.HashSet<>();
+                for (Field f : fields) {
+                    Object one = f.get(null);
+                    if (one == null) {
+                        return false;
+                    }
+                    all.add(((Keyed) one).getKey());
+                }
+                fields = null;
+                constants = all;
+                return true;
+            } catch (ReflectiveOperationException | LinkageError e) {
+                constants = java.util.Set.of();
+                return true;
+            }
+        }
+
+        /** Whether there is one of this name. (A data pack may add enchantments and biomes.) */
+        private boolean may(NamespacedKey key) {
+            if (kind.isEnum() || kind == org.bukkit.block.BlockType.class || kind == org.bukkit.inventory.ItemType.class || entries.containsKey(key) || !whole() || constants.isEmpty() || constants.contains(key)) {
+                return true;
+            }
+            return kind == org.bukkit.block.Biome.class || kind == org.bukkit.enchantments.Enchantment.class && !Game.ask("enchantment", key.toString(), "").isEmpty();
         }
 
         public Object get(NamespacedKey key) {
-            if (key == null) {
+            if (key == null || !may(key)) {
                 return null;
             }
             if (!known().isEmpty() && !known.contains(key.toString())) {
@@ -196,13 +246,65 @@ public final class Registries implements RegistryAccess {
         public String name() { return key.getKey().toUpperCase(java.util.Locale.ROOT).replace('.', '_').replace('/', '_'); }
         public String getName() { return name(); }
         public int ordinal() { return order; }
-        public String translationKey() { return kind.getSimpleName().toLowerCase(java.util.Locale.ROOT) + "." + key.getNamespace() + "." + key.getKey().replace('/', '.'); }
+        public String translationKey() { return (kind == org.bukkit.potion.PotionEffectType.class ? "effect" : kind == org.bukkit.attribute.Attribute.class ? "attribute.name" : kind == org.bukkit.inventory.ItemType.class ? "item" : kind == org.bukkit.block.BlockType.class ? "block" : kind.getSimpleName().toLowerCase(java.util.Locale.ROOT)) + "." + key.getNamespace() + "." + key.getKey().replace('/', '.'); }
         public String getTranslationKey() { return translationKey(); }
         // An item's kind makes stacks of itself; a block's or item's kind knows its old name.
         public org.bukkit.inventory.ItemStack createItemStack() { return Items.stack(asMaterial(), 1); }
         public org.bukkit.inventory.ItemStack createItemStack(int amount) { return Items.stack(asMaterial(), amount); }
         public org.bukkit.Material asMaterial() { return org.bukkit.Material.matchMaterial(key.toString()); }
-        public int getMaxStackSize() { return 64; }
+        private int fact(int which) { return Items.facts(asMaterial())[which]; }
+        public int getMaxStackSize() { return Math.max(1, fact(0)); }
+        public short getMaxDurability() { return (short) fact(1); }
+        public boolean isEdible() { return fact(2) > 0; }
+        public boolean isFuel() { return fact(3) > 0; }
+        public int getBurnDuration() { return fact(3); }
+        public boolean isRecord() { return key.getKey().startsWith("music_disc_"); }
+        public org.bukkit.inventory.ItemType getCraftingRemainingItem() {
+            String left = switch (key.getKey()) { case "water_bucket", "lava_bucket", "milk_bucket" -> "bucket"; case "dragon_breath", "honey_bottle" -> "glass_bottle"; default -> null; };
+            return left == null ? null : org.bukkit.Registry.ITEM.get(org.bukkit.NamespacedKey.minecraft(left));
+        }
+        public boolean isBurnable() { return false; }
+
+        // ---- Enchantments ----
+
+        private String[] enchantment;
+        /** Its highest level, what it costs an anvil, how often it comes, and what it does not go with. */
+        private String[] enchantment() {
+            if (enchantment == null) {
+                String[] got = Game.ask("enchantment", key.toString(), "").split(" ");
+                enchantment = got.length >= 3 ? got : new String[] {"1", "1", "1"};
+            }
+            return enchantment;
+        }
+        private static final java.util.Set<String> TREASURE = java.util.Set.of("binding_curse", "vanishing_curse", "frost_walker", "mending", "soul_speed", "swift_sneak", "wind_burst");
+        public int getMaxLevel() { return Integer.parseInt(enchantment()[0]); }
+        public int getStartLevel() { return 1; }
+        public int getAnvilCost() { return Integer.parseInt(enchantment()[1]); }
+        public int getWeight() { return Integer.parseInt(enchantment()[2]); }
+        public boolean isTreasure() { return TREASURE.contains(key.getKey()); }
+        public boolean isCursed() { return key.getKey().endsWith("_curse"); }
+        public boolean isTradeable() { return !java.util.Set.of("soul_speed", "swift_sneak", "wind_burst").contains(key.getKey()); }
+        public boolean isDiscoverable() { return !isTreasure() || isTradeable(); }
+        public boolean conflictsWith(org.bukkit.enchantments.Enchantment other) { return other.getKey().equals(key) || enchantment().length > 3 && java.util.Arrays.asList(enchantment()[3].split(",")).contains(other.getKey().getKey()); }
+        public boolean canEnchantItem(org.bukkit.inventory.ItemStack stack) { return stack != null && Game.ask("enchants", key.toString(), stack.getType().getKey().toString()).equals("1"); }
+        public net.kyori.adventure.text.Component description() { return net.kyori.adventure.text.Component.translatable(translationKey()); }
+        public net.kyori.adventure.text.Component displayName(int level) {
+            net.kyori.adventure.text.Component name = description().color(isCursed() ? net.kyori.adventure.text.format.NamedTextColor.RED : net.kyori.adventure.text.format.NamedTextColor.GRAY);
+            return level == 1 && getMaxLevel() == 1 ? name : name.append(net.kyori.adventure.text.Component.text(" ")).append(net.kyori.adventure.text.Component.translatable("enchantment.level." + level));
+        }
+        public org.bukkit.enchantments.EnchantmentTarget getItemTarget() { return org.bukkit.enchantments.EnchantmentTarget.ALL; }
+
+        // ---- Effects ----
+
+        private static final java.util.Set<String> INSTANT = java.util.Set.of("instant_health", "instant_damage", "saturation");
+        private static final java.util.Set<String> HARMFUL = java.util.Set.of("slowness", "mining_fatigue", "instant_damage", "nausea", "blindness", "hunger", "weakness", "poison", "wither", "levitation", "unluck", "darkness", "wind_charged", "weaving", "oozing", "infested");
+        private static final java.util.Set<String> NEITHER = java.util.Set.of("glowing", "bad_omen", "trial_omen", "raid_omen");
+        public boolean isInstant() { return INSTANT.contains(key.getKey()); }
+        public double getDurationModifier() { return 1; }
+        public int getId() { return order + 1; }
+        public org.bukkit.potion.PotionEffect createEffect(int ticks, int level) { return new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.getByKey(key), isInstant() ? 1 : ticks, level); }
+        public org.bukkit.potion.PotionEffectTypeCategory getCategory() { return HARMFUL.contains(key.getKey()) ? org.bukkit.potion.PotionEffectTypeCategory.HARMFUL : NEITHER.contains(key.getKey()) ? org.bukkit.potion.PotionEffectTypeCategory.NEUTRAL : org.bukkit.potion.PotionEffectTypeCategory.BENEFICIAL; }
+        public org.bukkit.potion.PotionEffectType.Category getEffectCategory() { return org.bukkit.potion.PotionEffectType.Category.valueOf(getCategory().name()); }
         /** What the kind of block is like, from the server: solid, air, replaceable (see `block_is` on the other side). */
         private boolean is(int which) {
             String got = Host.backend.ask("block_is", key.toString(), "");

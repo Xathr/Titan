@@ -107,8 +107,8 @@ pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
             if !changes.is_empty() {
                 here.set(p, here.with(s, &changes));
             }
-        } else if name == "wet_sponge" && shared.like() == 1 {
-            // A wet sponge dries out in the Nether (any block update by it sets it off).
+        } else if name == "wet_sponge" && crate::environment::flag_at(shared, "gameplay/water_evaporates", p) {
+            // A wet sponge dries out where water boils away, as in the Nether (any block update by it sets it off).
             here.set(p, here.plain("sponge"));
             crate::particles::show(shared, "cloud", (f64::from(p.0) + 0.5, f64::from(p.1) + 1.0, f64::from(p.2) + 0.5), (0.3, 0.1, 0.3), 0.05, 8);
         } else if name == "potent_sulfur" {
@@ -161,7 +161,7 @@ pub fn due(shared: &Shared, pos: Pos, state: u16) -> bool {
             }
             sound(shared, "block.sniffer_egg.hatch", pos, 0.7, pitch());
             shatter(shared, pos, state);
-            shared.mobs.summon_baby(shared, "sniffer", (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            shared.mobs.summon_baby(shared, "sniffer", (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), None);
         }
         "big_dripleaf" => {
             let tilt = blocks.property(state, "tilt").unwrap_or("none");
@@ -246,13 +246,29 @@ pub fn stood_on(shared: &Shared, at: (f64, f64, f64), who: Option<&str>) {
     }
 }
 
+/// Something came down on a place: turtle eggs there break one time in three (not under a
+/// zombie, which has its own way with them, nor a turtle or a bat). `who`: as for `stood_on`.
+pub fn fell_on(shared: &Shared, at: Pos, who: Option<&str>) {
+    let Some(state) = (Here { shared }).state(at).filter(|s| shared.world.blocks().name_of(*s) == "turtle_egg") else { return };
+    let may = match who {
+        None => true,
+        Some(kind) => !matches!(kind, "turtle" | "bat" | "zombie" | "husk" | "drowned" | "zombie_villager" | "zombified_piglin" | "frostbite") && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING),
+    };
+    if may && chance(3) == 0 {
+        break_egg(shared, at, state);
+    }
+}
+
 /// One of the turtle eggs of a clutch breaks.
 pub fn break_egg(shared: &Shared, pos: Pos, state: u16) {
     let here = Here { shared };
     sound(shared, "entity.turtle.egg_break", pos, 0.7, pitch());
     let eggs = here.number(state, "eggs");
     if eggs <= 1 {
-        shatter(shared, pos, state);
+        // (By hand, it is gone already.)
+        if here.state(pos) == Some(state) {
+            shatter(shared, pos, state);
+        }
     } else {
         here.set(pos, here.with(state, &[("eggs", &(eggs - 1).to_string())]));
         event(shared, titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, i32::from(state));
@@ -339,7 +355,7 @@ impl Geysers {
 /// The gas over still potent sulfur makes those in it feel sick.
 fn gas(shared: &Shared, here: &Here<'_>, top: Pos) {
     let Some(id) = crate::effects::effect_id("nausea") else { return };
-    let sick = crate::effects::Effect { id, amplifier: 0, ticks: 80 };
+    let sick = crate::effects::Effect { id, amplifier: 0, ticks: 80, how: 0 };
     let middle = (f64::from(top.0) + 0.5, f64::from(top.1) + 0.5, f64::from(top.2) + 0.5);
     let reached = |feet: (f64, f64, f64), eyes: f64| {
         let eye = (feet.0, feet.1 + eyes, feet.2);
@@ -476,5 +492,28 @@ mod tests {
         shared.mobs.summon(&shared, "pig", (9.5, -59.0, 9.5));
         shared.geysers.tick(&shared, 1);
         assert_eq!(shared.mobs.speed_for_tests("pig").map(|v| v > 0.1), Some(true));
+    }
+
+    #[test]
+    fn eggs_break_one_at_a_time() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        let at = (4, -60, 4);
+        let four = blocks.changed(blocks.state_of("turtle_egg").unwrap(), &[("eggs", "4")]);
+        shared.edit_block(at, four).unwrap();
+        for _ in 0..60 {
+            fell_on(&shared, at, Some("zombie"));
+            fell_on(&shared, at, Some("turtle"));
+        }
+        assert_eq!(shared.world.block_at(at.0, at.1, at.2), Some(four));
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            fell_on(&shared, at, None);
+            let left = shared.world.block_at(at.0, at.1, at.2).unwrap();
+            seen.push(blocks.property(left, "eggs").map(str::to_owned));
+        }
+        seen.dedup();
+        assert_eq!(seen.last(), Some(&None));
+        assert!(seen.contains(&Some("3".to_owned())) && seen.contains(&Some("1".to_owned())), "{seen:?}");
     }
 }

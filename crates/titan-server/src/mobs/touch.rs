@@ -142,7 +142,7 @@ fn horse_meal(kind: Kind, food: &str) -> Option<(f32, u32, u8, bool)> {
 }
 
 /// Horses, donkeys, llamas and their dead kin.
-fn horse(kind: Kind) -> bool {
+pub(super) fn horse(kind: Kind) -> bool {
     matches!(kind, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama)
 }
 
@@ -261,7 +261,7 @@ pub(super) fn shed(shared: &Shared, m: &Mob) {
     heard(shared, m, "entity.armadillo.scute_drop");
 }
 
-fn some_of(name: &str, count: i32) -> Stack {
+pub(super) fn some_of(name: &str, count: i32) -> Stack {
     crate::drops::item_named(name).map_or(Stack::EMPTY, |i| Stack::new(i, count))
 }
 
@@ -449,6 +449,9 @@ impl Mobs {
         }
         if name == "shears" && shorn(shared, m, rng) {
             return Some(Took::Wear(1));
+        }
+        if lure::trusts(shared, m, by.who, name, rng) {
+            return Some(Took::One);
         }
         if m.kind == Kind::SulfurCube && (m.view.cube.fuse.is_some() || grown) {
             if m.view.cube.fuse.is_some() {
@@ -807,6 +810,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
         }
         if m.health < m.most_health() {
             m.health = (m.health + heal).min(m.most_health());
+            show(shared, m, vec![DataEntry::Float(9, m.health)]);
             used = true;
         }
         if !grown && seconds > 0 && !m.marks.has(AGE_LOCKED) && m.baby != ALWAYS_A_BABY {
@@ -830,6 +834,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
     }
     if !m.tamed {
         // It rears up at anything else held out to it.
+        habits::rears(shared, m);
         let who = m.kind.name();
         if !matches!(m.kind, Kind::SkeletonHorse | Kind::ZombieHorse) {
             heard(shared, m, &format!("entity.{}.angry", if who == "trader_llama" { "llama" } else { who }));

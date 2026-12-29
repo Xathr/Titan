@@ -755,6 +755,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("trial_spawners.txt"), &trial_spawners(&data.join("trial_spawner"))?)?;
     write(output.join("advancements.json"), &advancements(&data.join("advancement"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
+    write(output.join("trade_rebalance.txt"), &built_in_pack(&data.join("datapacks/trade_rebalance/data"))?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("item_attributes.txt"), &item_attributes(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("enchantment_effects.txt"), &enchantment_effects(&data.join("enchantment"))?)?;
@@ -1165,6 +1166,26 @@ fn enchantments(data: &Path, components: &Path, ids: &HashMap<String, i32>, item
         let _ = writeln!(out, "V {item} {value}");
     }
     Ok(out)
+}
+
+/// The villager trade experiment, which the game has as a data pack of its own: each file on a line,
+/// its path and its JSON.
+fn built_in_pack(dir: &Path) -> Result<String> {
+    let mut lines = Vec::new();
+    let mut left = vec![dir.to_owned()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).map_err(|e| format!("{}: {e}", at.display()))?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                let inside = path.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                lines.push(format!("data/{inside} {}\n", read_json(&path)?));
+            }
+        }
+    }
+    lines.sort_unstable();
+    Ok(format!("# The trade_rebalance experiment: the game's built-in data pack, a file a line.\n{}", lines.concat()))
 }
 
 /// The villagers' trades: for each profession and level how many offers a

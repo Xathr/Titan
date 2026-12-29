@@ -568,16 +568,22 @@ pub fn changed(shared: &Shared, pos: Pos, state: u16) {
 /// Looks at every block something changed beside, and at those that changes in turn.
 pub fn settle(shared: &Shared) {
     let blocks = shared.world.blocks();
+    // Those with something beside them that is not in memory, which are looked at when it is.
+    let mut later = Vec::new();
     for _ in 0..MOST {
         let mut now = std::mem::take(&mut *shared.loose.list());
         if now.is_empty() {
-            return;
+            break;
         }
         now.sort_unstable();
         now.dedup();
         for pos in now {
             let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
             if rule(state) == Rule::Free {
+                continue;
+            }
+            if !shared.land_round(pos, 1) {
+                later.push(pos);
                 continue;
             }
             let spot = Spot { shared, blocks, pos, state };
@@ -598,6 +604,9 @@ pub fn settle(shared: &Shared) {
                 Some(_) => {}
             }
         }
+    }
+    if !later.is_empty() {
+        shared.loose.list().extend(later);
     }
 }
 

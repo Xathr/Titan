@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn what_a_death_leaves_goes_by_the_effects_on_the_dead() {
         let shared = crate::mobs::tests::flat_with_a_player();
-        let under = |name: &str| [crate::effects::Effect { id: crate::effects::effect_id(name).unwrap(), amplifier: 0, ticks: 100 }];
+        let under = |name: &str| [crate::effects::Effect { id: crate::effects::effect_id(name).unwrap(), amplifier: 0, ticks: 100, how: 0 }];
         let at = (5.5, -60.0, 5.5);
         died(&shared, &under("oozing"), at, 1.0, false);
         assert_eq!(shared.mobs.nearby(at, 2.0).iter().filter(|m| m.1 == "slime").count(), 2);

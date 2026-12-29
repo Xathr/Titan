@@ -106,6 +106,15 @@ pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32), overworld: &
     write_new(&dir.join(SETTINGS), &settings_tag(seed as i64, overworld))
 }
 
+/// The features a world was made with (its experiments), as `level.dat` has them.
+pub fn experiments(dir: &Path) -> Vec<String> {
+    let read = || {
+        let root = nbt::read_root(&nbt::ungzip(&std::fs::read(dir.join("level.dat")).ok()?).ok()?).ok()?;
+        Some(root.get("Data")?.get("enabled_features")?.as_list()?.iter().filter_map(|f| f.as_str().map(crate::script::full)).collect())
+    };
+    read().unwrap_or_default()
+}
+
 /// Records a new spawn point in `level.dat`, keeping everything else in it.
 pub fn write_spawn(dir: &Path, spawn: (i32, i32, i32)) -> io::Result<()> {
     let path = dir.join("level.dat");

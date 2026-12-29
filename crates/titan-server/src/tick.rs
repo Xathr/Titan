@@ -67,7 +67,7 @@ async fn run(shared: Arc<Shared>) {
                 dim.world.unload_far(&[], 0);
                 dim.world.trim_caches();
             }
-            if shared.plugins.networked() {
+            if shared.plugins.networked() || shared.config.java_plugins {
                 // Plugins with the network still hear from it while nobody is online.
                 let mut idle = interval(std::time::Duration::from_millis(50));
                 loop {
@@ -154,8 +154,8 @@ async fn run(shared: Arc<Shared>) {
         let took = started.elapsed();
         shared.stats.record(started, took);
         crate::stats::tell_tick(&shared.players, took, shared.timing.tick_interval);
-        if let Some(file) = crate::stats::profile_tick(took, shared.timing.tick_interval) {
-            tracing::info!("The performance profile is done: {file}");
+        if crate::profiler::tick(took) {
+            crate::commands::end_perf(&shared);
         }
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
@@ -206,7 +206,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             crate::script::blocks::wake(shared);
         }
         crate::dwell::tick(shared, ticks);
-        crate::weather::tick(shared, ticks);
+        crate::weather::tick(shared);
         lap.mark("weather");
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");
@@ -302,6 +302,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         }
         // The light and biomes creatures asked about, likewise.
         crate::mobs::Mobs::work_out_wanted(shared);
+        shared.make_wanted();
         // The creatures of new chunks' structures are worked out in the background.
         let wanted = shared.mobs.wanted_creatures();
         if !wanted.is_empty() {
@@ -366,6 +367,6 @@ impl Lap {
             self.worst = (part, took);
         }
         // (For the tick profiler, while one runs.)
-        crate::stats::profile_part(part, took);
+        crate::profiler::part(part, took);
     }
 }

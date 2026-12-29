@@ -62,6 +62,17 @@ pub fn used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) -> bool
             hop(shared, at);
             true
         }
+        // A light block, seen by whoever holds one, is a step brighter with each click of an operator in creative.
+        "light" => {
+            let blocks = shared.world.blocks();
+            if crate::script::blocks::may(slot)
+                && slot.reaches(at)
+                && let Some(level) = shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.property(s, "level")?.parse::<u8>().ok())
+            {
+                set(shared, at, &[("level", &((level + 1) % 16).to_string())]);
+            }
+            true
+        }
         _ => false,
     }
 }

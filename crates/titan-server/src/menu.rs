@@ -313,7 +313,7 @@ impl Menu {
         }
         if let MenuKind::Station(station, n, pick) = self.kind {
             if let Some(r) = self.result_slot() {
-                let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref());
+                let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref(), self.creative);
                 self.cost = cost;
                 self.slots[r] = if self.locked { Stack::EMPTY } else { made };
             }
@@ -408,7 +408,7 @@ impl Menu {
                     let with = self.slots[..n - 1].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect();
                     self.used.push((recipe, with));
                 }
-                crate::station::take(station, &mut self.slots[..n - 1]);
+                crate::station::take(station, &mut self.slots[..n - 1], self.rename.as_deref(), self.creative);
                 self.took_result = true;
             }
             if let Some((range, _)) = self.grid() {

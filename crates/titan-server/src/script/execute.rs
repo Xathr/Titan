@@ -75,7 +75,7 @@ fn ways(first: &Source, r: &mut Reader<'_>) -> Res<Out> {
                         if !src.shared.world.is_resident(x >> 4, z >> 4) {
                             return Err("! That position is not loaded".to_owned());
                         }
-                        let y = height(src, x, z, kind)?;
+                        let y = surface(&src.shared, x, z, kind)?;
                         next.push(and(Source { pos: (src.pos.0, f64::from(y), src.pos.2), ..src.clone() }));
                     } else {
                         let pos = position(src, &mut here)?;
@@ -187,8 +187,9 @@ fn anchor(r: &mut Reader<'_>) -> Res<bool> {
     }
 }
 
-fn height(src: &Source, x: i32, z: i32, kind: &str) -> Res<i32> {
-    let world = &src.shared.world;
+/// The game's height maps: one above the highest block of a column that counts.
+pub fn surface(shared: &crate::state::Shared, x: i32, z: i32, kind: &str) -> Res<i32> {
+    let world = &shared.world;
     let blocks = world.blocks();
     let solid = |s: u16| !crate::physics::boxes_of(s).is_empty();
     let counts = |s: u16| -> bool {

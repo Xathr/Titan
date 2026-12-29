@@ -465,10 +465,15 @@ fn exit_podium(end: &Shared) {
         return;
     }
     let Some(top) = (1..128).rev().find(|&y| !matches!(name((0, y, 0)), "air" | "")) else { return };
-    let origin = (0, top, 0);
+    podium(end, (0, top, 0), end.fight.beaten());
+}
+
+/// The game's `EndPodiumFeature`: the exit portal round its pillar of bedrock, open or closed.
+pub fn podium(end: &Shared, origin: Pos, open: bool) {
+    let blocks = end.world.blocks();
     let id = |spec: &str| blocks.parse_state(spec).unwrap_or(0);
     let (bedrock, stone) = (id("bedrock"), id("end_stone"));
-    let portal = if end.fight.beaten() { id("end_portal") } else { 0 };
+    let portal = if open { id("end_portal") } else { 0 };
     let mut edits = Vec::new();
     for z in -4..=4 {
         for y in origin.1 - 1..=origin.1 + 32 {
@@ -487,15 +492,15 @@ fn exit_podium(end: &Shared) {
                 } else {
                     portal
                 };
-                edits.push(((x, y, z), block));
+                edits.push(((origin.0 + x, y, origin.2 + z), block));
             }
         }
     }
     for y in 0..4 {
-        edits.push(((0, origin.1 + y, 0), bedrock));
+        edits.push(((origin.0, origin.1 + y, origin.2), bedrock));
     }
     for (facing, (dx, dz)) in [("north", (0, -1)), ("east", (1, 0)), ("south", (0, 1)), ("west", (-1, 0))] {
-        edits.push(((dx, origin.1 + 2, dz), id(&format!("wall_torch[facing={facing}]"))));
+        edits.push(((origin.0 + dx, origin.1 + 2, origin.2 + dz), id(&format!("wall_torch[facing={facing}]"))));
     }
     end.edit_many(&edits);
 }
@@ -527,7 +532,7 @@ impl Eyes {
         // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
         let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
         let id = shared.next_entity_id();
-        let pos = (eyes.0, eyes.1 - 0.4, eyes.2);
+        let pos = eyes;
         shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
         if let Some(eye) = crate::drops::item_named("ender_eye") {
             shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));

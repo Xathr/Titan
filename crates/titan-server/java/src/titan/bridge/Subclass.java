@@ -275,6 +275,11 @@ public final class Subclass {
             if (type.isInterface()) {
                 cb.withInterfaceSymbols(type.describeConstable().orElseThrow());
             }
+            // (Kept in a config file, a stack goes by the API's name for one and not by this class's.)
+            if (type == org.bukkit.inventory.ItemStack.class) {
+                cb.with(java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute.of(java.lang.classfile.Annotation.of(ClassDesc.of("org.bukkit.configuration.serialization.DelegateDeserialization"),
+                    java.lang.classfile.AnnotationElement.of("value", java.lang.classfile.AnnotationValue.ofClass(ClassDesc.of("org.bukkit.inventory.ItemStack"))))));
+            }
             cb.withField(FIELD, ConstantDescs.CD_Object, ClassFile.ACC_PUBLIC);
             cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> {
                 code.aload(0).invokespecial(parent, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void);

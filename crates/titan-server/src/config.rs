@@ -49,6 +49,8 @@ pub struct Config {
     pub generation_threads: usize,
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
+    /// Experiments of the game this world has: `minecart_improvements` and the like.
+    pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
@@ -164,6 +166,8 @@ pub struct Config {
     pub update_check: bool,
     /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
     pub bug_report_link: String,
+    /// Whether players accept a code of conduct before they come in (`codeofconduct/<language>.txt`).
+    pub code_of_conduct: bool,
 }
 
 /// Titan's own issue page, where bugs and crashes are reported.
@@ -180,7 +184,7 @@ impl Default for Config {
         Self {
             address: IpAddr::from([0, 0, 0, 0]),
             port: 25565,
-            motd: "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game".to_owned(),
+            motd: "&#9b6bff&lT&#9086fb&lI&#85a0f8&lT&#7abbf4&lA&#6fd6f0&lN &#98a4b5Minecraft server\n&#c9a3ffLight, fast and true to the game".to_owned(),
             max_players: 20,
             worker_threads: 0,
             view_distance: 8,
@@ -189,6 +193,7 @@ impl Default for Config {
             world_type: "vanilla".to_owned(),
             generation_threads: 0,
             seed: 0,
+            experiments: Vec::new(),
             compression_threshold: 256,
             compress_local: false,
             online_mode: true,
@@ -241,10 +246,14 @@ impl Default for Config {
             plugins: true,
             update_check: true,
             bug_report_link: ISSUES.to_owned(),
+            code_of_conduct: false,
             plugin_network: Vec::new(),
         }
     }
 }
+
+/// The server list text files were first written with, in the orange of the logo.
+const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
 
 /// A word of help for the mistakes that are easy to make in the file.
 fn hint(source: &toml::de::Error) -> &'static str {
@@ -273,6 +282,11 @@ impl Config {
         if config.bug_report_link == OLD_ISSUES {
             config.bug_report_link = ISSUES.to_owned();
         }
+        // (One the owner wrote is left alone.)
+        let recoloured = config.motd == OLD_MOTD;
+        if recoloured {
+            config.motd = Self::default().motd;
+        }
         config.validate()?;
         // Settings added in a newer version are written into the file, with the
         // values already there kept, so the file always shows every setting.
@@ -282,6 +296,8 @@ impl Config {
                 Ok(()) => tracing::info!("Added new settings to {shown}: {}", missing.join(", ")),
                 Err(err) => tracing::warn!("could not add new settings to {shown}: {err}"),
             }
+        } else if recoloured && let Err(err) = std::fs::write(path, config.render()) {
+            tracing::warn!("could not write the new server list text to {shown}: {err}");
         }
         Ok(config)
     }
@@ -565,6 +581,12 @@ update_check = {update_check}
 # from 1.21). "" = no button.
 bug_report_link = {bug_report_link}
 
+# true = players are shown a code of conduct they must accept before they come
+# in (games from 1.21.9; those from 1.21.6 see it as a dialog). Put the text in
+# the folder "codeofconduct" beside this file, one file for each language:
+# en_us.txt, de_de.txt and so on. Players whose language has none get en_us.
+code_of_conduct = {code_of_conduct}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -599,6 +621,18 @@ generation_threads = {gen_threads}
 # Number that decides the terrain; the same seed gives the same world.
 # 0 picks a random one when the world is first made.
 seed = {seed}
+
+# Experiments of the game to have on, by name, as a new world's settings offer them
+# (a world made with one in the game has it here too). Titan has:
+#   "minecart_improvements" = minecarts take bends and slopes better, and the game
+#                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
+#                    they go
+#   "redstone_experiments" = redstone dust settles from the source outwards, always in
+#                    the same order
+#   "trade_rebalance" = villagers trade by the biome they are from, for enchanted
+#                    books above all
+# For example: experiments = ["minecart_improvements", "trade_rebalance"]
+experiments = {experiments}
 "#,
             address = self.address,
             port = self.port,
@@ -631,6 +665,7 @@ seed = {seed}
             autosave = self.autosave_seconds,
             world_type = self.world_type,
             seed = self.seed,
+            experiments = toml::Value::Array(self.experiments.iter().cloned().map(toml::Value::String).collect()),
             gen_threads = self.generation_threads,
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
@@ -664,6 +699,7 @@ seed = {seed}
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
             update_check = self.update_check,
             bug_report_link = toml::Value::String(self.bug_report_link.clone()),
+            code_of_conduct = self.code_of_conduct,
         )
     }
 
@@ -774,6 +810,18 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("port = 30001") && text.contains("motd = \"Old\"") && text.contains("public_commands = ["), "{text}");
         assert!(config.missing_from(&text).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_old_server_list_text_takes_the_new_colours() {
+        let dir = tempfile_dir("motd");
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, Config { motd: OLD_MOTD.to_owned(), port: 30002, ..Config::default() }.render()).unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!((config.motd.as_str(), config.port), (Config::default().motd.as_str(), 30002));
+        let written: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((written.motd, written.port), (config.motd, 30002));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -18,6 +18,8 @@ mod session;
 mod state;
 mod text;
 mod translated;
+#[path = "../../titan-server/src/unzip.rs"]
+mod unzip;
 mod updates;
 mod usage;
 #[cfg(test)]

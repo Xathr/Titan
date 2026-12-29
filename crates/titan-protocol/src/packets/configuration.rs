@@ -451,6 +451,29 @@ impl Decode for StoreCookie {
 /// Most a cookie may hold (as vanilla).
 const MAX_COOKIE: i32 = 5120;
 
+/// Clientbound, Configuration state, ID 0x14 (Code of Conduct): text the player has to accept
+/// before they go on. Their game remembers that they did, until the text changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeOfConduct {
+    pub text: String,
+}
+
+impl CodeOfConduct {
+    /// Serverbound, Configuration state (Accept Code of Conduct): their answer.
+    pub const ACCEPTED: i32 = 0x09;
+}
+
+impl Packet for CodeOfConduct {
+    const ID: i32 = 0x14;
+}
+
+impl Encode for CodeOfConduct {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.text);
+    }
+}
+
+
 /// Clientbound, Configuration state, ID 0x07: contents of one registry.
 pub const REGISTRY_DATA_ID: i32 = 0x07;
 /// Clientbound, Configuration state, ID 0x0E: tags for all registries.

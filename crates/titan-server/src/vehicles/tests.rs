@@ -239,3 +239,101 @@ fn a_furnace_minecart_goes_away_from_whoever_stokes_it() {
     let x = first(&shared, |v| v.pos.0);
     assert!(x > 4.0, "{x}");
 }
+
+/// A flat world with the minecart experiment on, and carts let go as fast as `speed`.
+fn experimental(speed: &str) -> Arc<Shared> {
+    let shared = flat();
+    shared.rules.heed_packs(&[crate::gamerules::CARTS.to_owned()]);
+    shared.rules.set("max_minecart_speed", speed).unwrap();
+    shared
+}
+
+#[test]
+fn with_the_experiment_a_cart_takes_many_rails_in_a_tick() {
+    let shared = experimental("100");
+    for x in 0..60 {
+        put(&shared, (x, -60, 0), "rail[shape=east_west,waterlogged=false]");
+    }
+    put(&shared, (30, -60, 0), "detector_rail[powered=false,shape=east_west,waterlogged=false]");
+    put(&shared, (60, -60, 0), "rail[shape=south_west,waterlogged=false]");
+    for z in 1..30 {
+        put(&shared, (60, -60, z), "rail[shape=north_south,waterlogged=false]");
+    }
+    assert!(shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)));
+    assert!(!shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)), "there is one there");
+    first(&shared, |v| v.vel = (20.0, 0.0, 0.0));
+    run(&shared, 1);
+    // Five blocks a tick is the most, less nothing: it slows before it is held to that.
+    let at = first(&shared, |v| v.pos);
+    assert!((at.0 - 5.5).abs() < 0.01 && (at.1 + 59.9).abs() < 1e-6, "{at:?}");
+    let mut seen = false;
+    for _ in 0..40 {
+        run(&shared, 1);
+        seen |= shared.world.blocks().property(shared.world.block_at(30, -60, 0).unwrap(), "powered") == Some("true");
+    }
+    assert!(seen, "the detector rail felt it go over");
+    let at = first(&shared, |v| v.pos);
+    assert!((at.0 - 60.5).abs() < 0.01 && at.2 > 10.0, "round the bend: {at:?}");
+}
+
+#[test]
+fn with_the_experiment_a_cart_climbs_and_comes_down_a_hill() {
+    let shared = experimental("40");
+    put(&shared, (0, -60, 0), "rail[shape=east_west,waterlogged=false]");
+    put(&shared, (1, -60, 0), "rail[shape=ascending_east,waterlogged=false]");
+    put(&shared, (2, -60, 0), "stone");
+    put(&shared, (2, -59, 0), "rail[shape=east_west,waterlogged=false]");
+    put(&shared, (3, -60, 0), "stone");
+    put(&shared, (3, -59, 0), "rail[shape=east_west,waterlogged=false]");
+    put(&shared, (4, -60, 0), "rail[shape=ascending_west,waterlogged=false]");
+    for x in 5..20 {
+        put(&shared, (x, -60, 0), "rail[shape=east_west,waterlogged=false]");
+    }
+    put(&shared, (20, -60, 0), "stone");
+    assert!(shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)));
+    first(&shared, |v| v.vel = (0.7, 0.0, 0.0));
+    let mut highest = f64::MIN;
+    for _ in 0..200 {
+        run(&shared, 1);
+        highest = highest.max(first(&shared, |v| v.pos.1));
+    }
+    assert!((highest + 58.9).abs() < 1e-6, "over the top: {highest}");
+    let at = first(&shared, |v| v.pos);
+    assert!(at.0 > 5.0 && at.0 < 19.6 && (at.1 + 59.9).abs() < 1e-6, "and down again: {at:?}");
+}
+
+#[test]
+fn with_the_experiment_a_powered_rail_sets_a_cart_off_and_one_without_power_holds_it() {
+    let shared = experimental("8");
+    put(&shared, (-1, -60, 0), "stone");
+    put(&shared, (0, -61, 0), "redstone_block");
+    put(&shared, (0, -60, 0), "powered_rail[powered=true,shape=east_west,waterlogged=false]");
+    for x in 1..6 {
+        put(&shared, (x, -60, 0), "rail[shape=east_west,waterlogged=false]");
+    }
+    put(&shared, (6, -60, 0), "powered_rail[powered=false,shape=east_west,waterlogged=false]");
+    assert!(shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)));
+    run(&shared, 1);
+    let v = first(&shared, |v| v.vel);
+    assert!((v.0 - 0.2).abs() < 1e-9, "a firm push away from the stone: {v:?}");
+    run(&shared, 100);
+    let (at, v) = first(&shared, |v| (v.pos, v.vel));
+    assert!(at.0 > 6.0 && at.0 < 7.0 && v.0 == 0.0, "{at:?} {v:?}");
+}
+
+#[test]
+fn with_the_experiment_a_cart_picks_up_a_creature_and_pushes_a_cart_it_runs_into() {
+    let shared = experimental("8");
+    for x in 0..20 {
+        put(&shared, (x, -60, 0), "rail[shape=east_west,waterlogged=false]");
+    }
+    shared.mobs.summon(&shared, "pig", (4.5, -60.0, 0.5));
+    assert!(shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)));
+    assert!(shared.vehicles.place(&shared, "chest_minecart", None, (10, -60, 0)));
+    first(&shared, |v| v.vel = (0.4, 0.0, 0.0));
+    run(&shared, 15);
+    assert_eq!(first(&shared, |v| v.riders.len()), 1, "the pig is in it");
+    run(&shared, 60);
+    let other = shared.vehicles.list()[1].pos;
+    assert!(other.0 > 10.6, "pushed along: {other:?}");
+}

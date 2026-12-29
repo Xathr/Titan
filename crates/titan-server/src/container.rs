@@ -465,15 +465,16 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
-        slot.take_levels(need as u32);
     }
+    // (Levels are spent in creative as well.)
+    slot.take_levels(need as u32);
     hotbar.enchant_seed.set(crate::enchant::chance(u32::MAX) as i32);
     for i in 0..2 {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: window.grid[i].clone() }));
     }
     if let Some(sound) = crate::sounds::id("block.enchantment_table.use") {
         let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
-        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 1.0, pitch: 1.0 }));
+        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 1.0, pitch: shared.drops.roll() as f32 * 0.1 + 0.9 }));
     }
     show_enchanting(shared, slot, hotbar, window);
 }
@@ -485,10 +486,28 @@ const MERCHANT_MENU: i32 = 20;
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
     shared.statistics.one(slot.uuid(), "talked_to_villager");
-    let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
-    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
-    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid(), slot.hero()))));
+    // Its own name, or what it is in the player's language.
+    let title = match shared.mobs.seen_one(villager).and_then(|m| m.name) {
+        Some(name) => Tag::String(name),
+        None if trader.profession == crate::trades::WANDERING => crate::nbt::compound([("translate", Tag::String("entity.minecraft.wandering_trader".to_owned()))]),
+        None => crate::nbt::compound([("translate", Tag::String(format!("entity.minecraft.villager.{job}")))]),
+    };
+    shared.mobs.serve(villager, slot.uuid(), slot.position(), f64::MAX);
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, crate::nbt::write_network(&title));
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
+}
+
+/// While a trading window is open the villager stays with its customer; the window shuts when it
+/// dies or they are out of each other's reach (`AbstractVillager.stillValid`).
+pub fn keep_trading(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let open = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Merchant { villager, .. } = w.kind { Some((w.id, villager)) } else { None });
+    if let Some((window, villager)) = open
+        && !shared.mobs.serve(villager, slot.uuid(), slot.position(), slot.attribute("entity_interaction_range") + 4.0)
+    {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window }));
+        handle_close(shared, slot, hotbar, window);
+    }
 }
 
 /// The player picked an offer in a trading window: what lay in the payment
@@ -498,7 +517,8 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     let mut guard = hotbar.window.borrow_mut();
     let Some(w) = guard.as_mut() else { return };
     let Kind::Merchant { villager, pick } = &mut w.kind else { return };
-    let Some(Some(trader)) = shared.mobs.trader(*villager) else { return };
+    let villager = *villager;
+    let Some(Some(trader)) = shared.mobs.trader(villager) else { return };
     let Some(offer) = usize::try_from(index).ok().and_then(|i| trader.offers.get(i)) else { return };
     *pick = index;
     let returned: Vec<Vec<u8>> = w.grid.drain(..2).collect();
@@ -534,8 +554,11 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     w.grid[0] = payments[0].to_raw();
     w.grid[1] = payments[1].to_raw();
     let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
-    menu.offers = trader.for_player(slot.uuid(), slot.hero()).offers;
+    menu.offers = trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()).offers;
     menu.refresh_result();
+    if !payments.iter().all(Stack::is_empty) {
+        shared.mobs.answer(shared, villager, Some(!menu.slots[2].is_empty()));
+    }
     let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
     let at = player_stacks(slot);
     stacks.extend((9..=35).map(&at));
@@ -624,6 +647,11 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
 }
 
+/// The chests of a dimension somebody has open, and how many do.
+fn lids(shared: &Shared) -> std::sync::MutexGuard<'_, std::collections::HashMap<Pos, u32>> {
+    shared.lids.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Lifts or shuts the lids of a chest for everyone, with the sound.
 pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
     let blocks = shared.world.blocks();
@@ -631,6 +659,15 @@ pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
     if parts.first().and_then(|p| shared.world.block_at(p.0, p.1, p.2)).is_some_and(|s| blocks.name_of(s) == "trapped_chest") {
         shared.redstone.looked_into(parts, open);
     }
+    let mut lids = lids(shared);
+    for part in parts {
+        let lookers = lids.entry(*part).or_insert(0);
+        *lookers = if open { *lookers + 1 } else { lookers.saturating_sub(1) };
+        if *lookers == 0 {
+            lids.remove(part);
+        }
+    }
+    drop(lids);
     for part in parts {
         if let Some(block) = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks, s)) {
             shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
@@ -648,6 +685,11 @@ pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
         let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
         shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 0.5, pitch: 1.0 }));
     }
+}
+
+/// Whether somebody has the chest at a place open.
+pub fn looked_into(shared: &Shared, pos: Pos) -> bool {
+    lids(shared).contains_key(&pos)
 }
 
 /// Opens the chest at `pos` (with its other half, if it is a double chest).
@@ -878,6 +920,9 @@ fn player_slot(kind: MenuKind, index: usize) -> Option<u8> {
 }
 
 /// Whether what the client says a slot holds is what the server worked out.
+/// How many slots a client got wrong are put right one by one; past that it is sent the lot.
+const MOST_CORRECTED: usize = 8;
+
 fn agrees(reported: Option<Hashed>, actual: &Stack) -> bool {
     match reported {
         None => actual.is_empty(),
@@ -1162,13 +1207,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event { amount: Some(slot.position().1), ..Default::default() });
-        if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
-            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid(), slot.hero()))));
+        let mut xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
+        if let Some((trader, levelled)) = shared.mobs.record_trades(shared, slot.uuid(), villager, &menu.trades_made) {
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
+            // (Five more for each level it rose.)
+            xp += 5 * levelled;
         }
-        let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
         // The villager gives the experience as orbs, by it.
         let at = shared.mobs.position_of(villager).unwrap_or_else(|| slot.position());
         shared.orbs.drop_xp(shared, (at.0, at.1 + 0.5, at.2), xp);
+    }
+    // Something else was put down to pay with: yes, or no.
+    if let Some(villager) = villager.filter(|_| menu.trades_made.is_empty() && menu.slots[..2] != before[..2] && !menu.slots[..2].iter().all(Stack::is_empty)) {
+        shared.mobs.answer(shared, villager, Some(!menu.slots[2].is_empty()));
     }
     for (i, stack) in menu.slots.iter().enumerate() {
         if let Some(p) = player_slot(kind, i).filter(|_| *stack != before[i]) {
@@ -1190,20 +1241,30 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     }
     let result = menu.result_slot();
     let reported = |i: usize| click.changed.iter().find(|(s, _)| usize::try_from(*s) == Ok(i)).map(|(_, h)| *h);
-    let wrong = !agrees(click.carried, &menu.carried)
-        || menu.slots.iter().enumerate().any(|(i, stack)| {
-            Some(i) != result
-                && match reported(i) {
+    let wrong: Vec<usize> = menu
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(i, stack)| {
+            Some(*i) != result
+                && match reported(*i) {
                     Some(h) => !agrees(h, stack),
-                    None => *stack != before[i],
+                    None => **stack != before[*i],
                 }
-        });
-    if wrong {
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if wrong.len() > MOST_CORRECTED {
         let stacks = menu.slots.iter().map(Stack::to_raw).collect();
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window, state_id: click.state_id, stacks, carried: menu.carried.to_raw() }));
-    } else if let Some(r) = result {
-        // Only the server knows what the grid makes.
-        shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: r as i16, stack: menu.slots[r].to_raw() }));
+    } else {
+        // (Only the server knows what a grid makes: that is always told.)
+        for i in wrong.into_iter().chain(result) {
+            shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: i as i16, stack: menu.slots[i].to_raw() }));
+        }
+        if !agrees(click.carried, &menu.carried) {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetCursorItem(menu.carried.to_raw())));
+        }
     }
 }
 
@@ -1366,7 +1427,7 @@ fn show_result(shared: &Shared, slot: &PlayerSlot<'_>, window: &Window) {
         return;
     }
     let inputs: Vec<Stack> = window.grid[..slots - 1].iter().map(|s| Stack::from_raw(s)).collect();
-    let (made, cost) = crate::station::result(*station, &inputs, *pick, rename.as_deref());
+    let (made, cost) = crate::station::result(*station, &inputs, *pick, rename.as_deref(), slot.game_mode() == 1);
     let affordable = slot.game_mode() == 1 || cost <= crate::xp::level_of(slot.xp()) as i32;
     let stack = if affordable { made.to_raw() } else { EMPTY.to_vec() };
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: (slots - 1) as i16, stack }));

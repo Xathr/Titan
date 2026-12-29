@@ -23,7 +23,7 @@ import org.bukkit.inventory.ItemStack;
  * holds what is in it; while somebody has it open the server holds a copy, which is what
  * the player's game is shown and what their clicks change.
  */
-public final class Menu {
+public final class Menu extends Slots {
     private static final AtomicLong NEXT = new AtomicLong(1);
     /** The menus somebody has open, by number. */
     static final Map<Long, Menu> OPEN = new ConcurrentHashMap<>();
@@ -33,7 +33,7 @@ public final class Menu {
     final InventoryType type;
     final InventoryHolder holder;
     Component title;
-    final ItemStack[] items;
+    final Items.Stack[] items;
     final List<TitanPlayer> viewers = new ArrayList<>();
     final Inventory api = Stub.of(Inventory.class, this);
 
@@ -42,45 +42,12 @@ public final class Menu {
         this.type = type;
         this.size = size;
         this.title = title;
-        this.items = new ItemStack[size];
-    }
-
-    /** A stack's name, lore and glint as the game keeps them on an item, in JSON ("" for none). */
-    static String components(ItemStack stack) {
-        Items.Meta meta = Items.of(stack) == null ? null : Items.of(stack).meta;
-        if (meta == null || (meta.name == null && meta.lore == null && !meta.glint)) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder("{");
-        if (meta.name != null) {
-            out.append("\"custom_name\":").append(plain(meta.name));
-        }
-        if (meta.lore != null) {
-            out.append(out.length() > 1 ? "," : "").append("\"lore\":[");
-            for (int i = 0; i < meta.lore.size(); i++) {
-                out.append(i > 0 ? "," : "").append(plain(meta.lore.get(i)));
-            }
-            out.append("]");
-        }
-        if (meta.glint) {
-            out.append(out.length() > 1 ? "," : "").append("\"enchantment_glint_override\":true");
-        }
-        return out.append("}").toString();
-    }
-
-    /** (A name or a line a plugin wrote stands upright unless it says otherwise, as on Paper.) */
-    private static String plain(Component text) {
-        return GsonComponentSerializer.gson().serialize(text.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE));
-    }
-
-    private static boolean nothing(ItemStack stack) {
-        return stack == null || stack.getType() == Material.AIR || stack.getAmount() <= 0;
+        this.items = new Items.Stack[size];
     }
 
     private void push(int slot) {
         if (OPEN.containsKey(id)) {
-            ItemStack stack = items[slot];
-            Host.backend.menuSet(id, slot, nothing(stack) ? "" : stack.getType().getKey().toString(), nothing(stack) ? 0 : stack.getAmount(), nothing(stack) ? "" : components(stack));
+            Host.backend.menuSet(id, slot, items[slot] == null ? "" : items[slot].text(), items[slot] == null ? 0 : items[slot].amount, "");
         }
     }
 
@@ -89,7 +56,7 @@ public final class Menu {
         if (OPEN.putIfAbsent(id, this) == null) {
             Host.backend.menuMake(id, size);
             for (int i = 0; i < size; i++) {
-                if (!nothing(items[i])) {
+                if (items[i] != null) {
                     push(i);
                 }
             }
@@ -103,84 +70,75 @@ public final class Menu {
         }
     }
 
-    /** A player's clicks changed a slot: the plugin's own stack follows (keeping its name if it is the same thing). */
-    void changed(int slot, String item, int count) {
-        if (slot < 0 || slot >= size) {
-            return;
-        }
-        Material now = count <= 0 || item.isEmpty() ? null : Material.matchMaterial(item);
-        if (now == null) {
-            items[slot] = null;
-        } else if (items[slot] != null && items[slot].getType() == now) {
-            items[slot].setAmount(count);
-        } else {
-            items[slot] = Items.stack(now, count);
-        }
-    }
-
-    public int getSize() { return size; }
-    public int getMaxStackSize() { return 64; }
-    public void setMaxStackSize(int to) { }
-    public ItemStack getItem(int slot) { return slot < 0 || slot >= size ? null : items[slot]; }
-
-    public void setItem(int slot, ItemStack stack) {
-        if (slot < 0 || slot >= size) {
-            return;
-        }
-        items[slot] = nothing(stack) ? null : stack.clone();
-        push(slot);
-    }
-
-    public HashMap<Integer, ItemStack> addItem(ItemStack... stacks) {
-        HashMap<Integer, ItemStack> left = new HashMap<>();
-        for (int n = 0; n < stacks.length; n++) {
-            if (nothing(stacks[n])) {
-                continue;
-            }
-            int slot = firstEmpty();
-            if (slot < 0) {
-                left.put(n, stacks[n]);
-            } else {
-                setItem(slot, stacks[n]);
+    /** A player's clicks changed a slot: the plugin's own follows. */
+    void changed(int slot, String item) {
+        if (slot >= 0 && slot < size) {
+            items[slot] = item.isEmpty() ? null : Items.read(item);
+            if (mirror != null && slot < mirror.getSize()) {
+                mirror.write(slot, items[slot]);
             }
         }
-        return left;
     }
 
-    public HashMap<Integer, ItemStack> removeItem(ItemStack... stacks) {
-        for (ItemStack gone : stacks) {
-            for (int i = 0; i < size && gone != null; i++) {
-                if (items[i] != null && items[i].isSimilar(gone)) {
-                    setItem(i, null);
-                    break;
+    /** A window on something else's inventory (a chest, a player's things): one for each such, while it is looked into. */
+    static Menu onto(Slots other, Inventory api) {
+        for (Menu open : OPEN.values()) {
+            if (open.mirror != null && open.mirror.equals(other)) {
+                return open;
+            }
+        }
+        int size = other.getSize() == 5 ? 5 : Math.min(54, (other.getSize() + 8) / 9 * 9);
+        Menu out = new Menu(api.getHolder(), other.getType(), size, other.getType().defaultTitle());
+        out.mirror = other;
+        out.follow();
+        return out;
+    }
+
+    /** What changed in the other inventory since is changed here. */
+    private void follow() {
+        Items.Stack[] now = mirror.readAll();
+        for (int i = 0; i < now.length && i < size; i++) {
+            if (now[i] == null ? items[i] != null : items[i] == null || !now[i].text().equals(items[i].text())) {
+                items[i] = now[i];
+                push(i);
+            }
+        }
+    }
+
+    static void tick() {
+        if (!OPEN.isEmpty()) {
+            for (Menu one : OPEN.values()) {
+                if (one.mirror != null) {
+                    one.follow();
                 }
             }
         }
-        return new HashMap<>();
     }
 
-    public ItemStack[] getContents() { return items.clone(); }
-    public ItemStack[] getStorageContents() { return items.clone(); }
-    public void setContents(ItemStack[] to) { for (int i = 0; i < size; i++) setItem(i, i < to.length ? to[i] : null); }
-    public void setStorageContents(ItemStack[] to) { setContents(to); }
-    public boolean contains(Material what) { return first(what) >= 0; }
-    public boolean contains(ItemStack what) { return first(what) >= 0; }
-    public int first(Material what) { for (int i = 0; i < size; i++) if (items[i] != null && items[i].getType() == what) return i; return -1; }
-    public int first(ItemStack what) { for (int i = 0; i < size; i++) if (items[i] != null && items[i].equals(what)) return i; return -1; }
-    public int firstEmpty() { for (int i = 0; i < size; i++) if (nothing(items[i])) return i; return -1; }
-    public boolean isEmpty() { for (ItemStack one : items) if (!nothing(one)) return false; return true; }
-    public void remove(Material what) { for (int i = 0; i < size; i++) if (items[i] != null && items[i].getType() == what) setItem(i, null); }
-    public void remove(ItemStack what) { for (int i = 0; i < size; i++) if (items[i] != null && items[i].equals(what)) setItem(i, null); }
-    public void clear(int slot) { setItem(slot, null); }
-    public void clear() { for (int i = 0; i < size; i++) setItem(i, null); }
+    /** What this shows, for one that is only a window on a chest or the like. */
+    Slots mirror;
+
+    @Override public int getSize() { return size; }
+    @Override Items.Stack read(int slot) { return items[slot]; }
+    @Override Items.Stack[] readAll() { return items.clone(); }
+
+    @Override void write(int slot, Items.Stack stack) {
+        items[slot] = stack;
+        push(slot);
+        if (mirror != null) {
+            mirror.write(slot, stack);
+        }
+    }
+
+    private int most = 99;
+    @Override public int getMaxStackSize() { return most; }
+    @Override public void setMaxStackSize(int to) { most = to; }
+
     public int close() { int n = viewers.size(); for (TitanPlayer one : new ArrayList<>(viewers)) one.closeInventory(); return n; }
     public List<HumanEntity> getViewers() { List<HumanEntity> out = new ArrayList<>(); viewers.forEach(v -> out.add(v.api)); return out; }
     public InventoryType getType() { return type; }
     public InventoryHolder getHolder() { return holder; }
     public InventoryHolder getHolder(boolean snapshot) { return holder; }
-    public org.bukkit.Location getLocation() { return null; }
-    public ListIterator<ItemStack> iterator() { return java.util.Arrays.asList(items).listIterator(); }
-    public ListIterator<ItemStack> iterator(int from) { return java.util.Arrays.asList(items).listIterator(Math.max(0, from)); }
     @Override public boolean equals(Object other) { return other == this; }
     @Override public int hashCode() { return Long.hashCode(id); }
 

@@ -296,6 +296,18 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
         }
         other => return Err(format!("! {other}? Use feature, jigsaw, structure or template")),
     };
+    // Those that the generator never makes: the server puts them there itself.
+    let own = match (what, name.as_str()) {
+        ("feature", "bonus_chest") => Some(crate::building::place_bonus_chest(&src.shared, (at.0, at.2)).is_some()),
+        ("feature", "end_podium_active" | "end_podium_inactive") => {
+            crate::portal::podium(&src.shared, at, name == "end_podium_active");
+            Some(true)
+        }
+        _ => None,
+    };
+    if let Some(done) = own {
+        return if done { Ok((1, format!("Placed {what} \"{name}\" at {}, {}, {}", at.0, at.1, at.2))) } else { Err(format!("! Failed to place the {what}")) };
+    }
     let made = world.placed(&request, at, seed).map_err(unknown)?;
     if made.blocks.is_empty() {
         return Err(format!("! Failed to place the {what}"));

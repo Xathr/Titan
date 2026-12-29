@@ -23,6 +23,7 @@ mod enchant;
 mod explosion;
 mod extras;
 mod container;
+mod conduct;
 mod conduit;
 mod connect;
 mod crafting;
@@ -35,6 +36,7 @@ mod fluid;
 mod gravity;
 mod hands;
 mod hopper;
+mod layout;
 mod leaves;
 mod lang;
 mod leveldat;
@@ -43,6 +45,7 @@ mod locator;
 mod land;
 mod light;
 mod mobs;
+mod mounts;
 mod movement;
 mod multiversion;
 mod wire;
@@ -51,12 +54,15 @@ mod login;
 mod nature;
 mod nbt;
 mod orbs;
+mod overlays;
 mod melee;
 mod menu;
 mod mining;
 mod net;
 #[cfg(feature = "online")]
 mod online;
+mod profiler;
+mod profiles;
 mod play;
 mod plugin_net;
 mod pathfind;
@@ -66,6 +72,7 @@ mod mapmaker;
 mod spectating;
 mod trials;
 mod plugins;
+mod unzip;
 mod updates;
 mod placement;
 mod playerdata;
@@ -98,6 +105,7 @@ mod statistics;
 mod advancements;
 mod spawns;
 mod genstore;
+mod vaults;
 mod vehicles;
 mod portal;
 mod props;
@@ -106,12 +114,14 @@ mod server;
 mod smelting;
 mod sounds;
 mod state;
+mod steps;
 mod signed;
 mod suggest;
 mod support;
 mod store;
 mod station;
 mod trades;
+mod transform;
 mod storage;
 mod stats;
 mod status;
@@ -189,6 +199,7 @@ fn main() -> ExitCode {
     }
 
     if !config.world_dir.as_os_str().is_empty() {
+        script::packs::use_new_trades(gamerules::experiments_of(Some(&config.world_dir), &config).iter().any(|e| e == gamerules::TRADES));
         extras::load(&config.world_dir);
     }
 

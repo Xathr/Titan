@@ -769,6 +769,11 @@ impl Generator {
         self.vanilla().map(Finder)
     }
 
+    /// The boxes of the pieces of each structure that starts in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> Vec<Vec<[i32; 6]>> {
+        self.vanilla().map_or_else(Vec::new, |v| v.overworld.structures_starting_in(cx, cz).iter().filter(|s| !s.pieces.is_empty()).map(|s| s.pieces.iter().map(|p| p.bounds).collect()).collect())
+    }
+
     /// The names of the structures whose boxes touch a chunk.
     pub fn structures_touching(&self, cx: i32, cz: i32) -> Vec<String> {
         self.vanilla().map_or_else(Vec::new, |v| v.overworld.structures_touching(cx, cz))

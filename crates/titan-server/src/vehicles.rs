@@ -9,6 +9,7 @@
 
 mod boat;
 mod cart;
+mod tracks;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -147,6 +148,11 @@ impl Vehicle {
         self.riders.iter().map(|r| r.0).chain(self.props.iter().copied()).collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn seats_for_tests(&self) -> Vec<i32> {
+        self.riders.iter().map(|r| r.0).collect()
+    }
+
     fn tell_riders(&self, shared: &Shared) {
         shared.players.broadcast(frame(&SetPassengers { vehicle: self.id, passengers: self.aboard() }));
     }
@@ -180,6 +186,17 @@ impl Vehicle {
         self.vel.2 += z;
         self.stir();
     }
+}
+
+/// Whether what a player rides may go where their game says: not ten blocks at once, nor into a
+/// block (`ServerGamePacketListenerImpl.handleMoveVehicle`). If not they are told where it is.
+pub fn may_ride_to(shared: &Shared, from: V3, look: f32, to: V3, size: (f64, f64)) -> Option<titan_protocol::packets::play::MoveVehicle> {
+    let world = crate::physics::World { shared, on_lava: false };
+    let body = |at: V3| crate::physics::Aabb::of(at, size.0, size.1);
+    let far = (to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2) > 100.0;
+    // (Lily pads come off as a boat goes through them.)
+    let into = || world.meets_something_new(&body(from), &body(to)) == Some(true) && !world.holds_any(&body(to), &["lily_pad"]);
+    (far || into()).then_some(titan_protocol::packets::play::MoveVehicle { pos: from, yaw: look, pitch: 0.0 })
 }
 
 /// A body a vehicle may bump into or take in.
@@ -281,7 +298,13 @@ impl Vehicles {
         let Some(state) = shared.world.block_at(rail.0, rail.1, rail.2).filter(|s| is_rail(blocks.name_of(*s))) else { return false };
         let slope = blocks.property(state, "shape").is_some_and(|s| s.starts_with("ascending"));
         let at = (f64::from(rail.0) + 0.5, f64::from(rail.1) + 0.0625 + if slope { 0.5 } else { 0.0 }, f64::from(rail.2) + 0.5);
-        self.put(shared, called(Vehicle::new(Core::new(shared, at, (0.0, 0.0, 0.0)), kind), stack));
+        let v = Vehicle::new(Core::new(shared, at, (0.0, 0.0, 0.0)), kind);
+        // With the minecart experiment on, two do not go in one place.
+        let area = v.area(cart::SIZE);
+        if shared.rules.new_carts() && self.list().iter().any(|o| !o.is_boat() && crate::physics::overlaps(&o.area(cart::SIZE), &area)) {
+            return false;
+        }
+        self.put(shared, called(v, stack));
         true
     }
 
@@ -402,7 +425,7 @@ impl Vehicles {
         let (x, y, z) = (f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
         let spot = Aabb { min: [x + 0.2, y, z + 0.2], max: [x + 0.8, y + 0.8, z + 0.8] };
         let list = self.list();
-        let there: Vec<&Vehicle> = list.iter().filter(|v| !v.is_boat() && crate::physics::overlaps(&v.area(v.size()), &spot)).collect();
+        let there: Vec<&Vehicle> = list.iter().filter(|v| !v.is_boat() && (v.cart.crossed.contains(&cell) || crate::physics::overlaps(&v.area(v.size()), &spot))).collect();
         if there.is_empty() {
             return None;
         }
@@ -416,7 +439,8 @@ impl Vehicles {
 
     /// The block each minecart is in.
     pub fn carts(&self) -> Vec<Pos> {
-        self.list().iter().filter(|v| !v.is_boat()).map(|v| v.cell()).collect()
+        // (With the detector rails the fast ones of the experiment went over.)
+        self.list().iter().filter(|v| !v.is_boat()).flat_map(|v| v.cart.crossed.iter().copied().chain([v.cell()])).collect()
     }
 
     pub fn positions(&self) -> Vec<V3> {
@@ -518,6 +542,22 @@ impl Vehicles {
         self.leave(shared, id)
     }
 
+    /// What a leaving player rides, if no other player does, taken out of the world as it is,
+    /// with all in it: as the game saves it.
+    pub fn led_away(&self, shared: &Shared, rider: Uuid) -> Option<(i32, Tag)> {
+        let who = Names::now(shared);
+        let mut list = self.list();
+        let at = list.iter().position(|v| v.riders.iter().any(|r| r.1 == Some(rider)) && v.riders.iter().filter(|r| r.1.is_some()).count() == 1)?;
+        let v = list.remove(at);
+        drop(list);
+        let tag = things::whole(shared, &who, &v);
+        if let Some(n) = v.store {
+            shared.world.entities().remove(store_pos(n));
+        }
+        shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![v.id] }));
+        Some((v.id, tag))
+    }
+
     /// Everybody in it gets out.
     fn eject(&self, shared: &Shared, vehicle: i32) {
         let riders = self.list().iter().find(|v| v.id == vehicle).map(|v| v.riders.clone()).unwrap_or_default();
@@ -572,9 +612,11 @@ impl Vehicles {
     pub fn steer(&self, shared: &Shared, rider: Uuid, pos: V3, yaw: f32) -> bool {
         let mut list = self.list();
         let Some(v) = list.iter_mut().find(|v| v.steered() && v.driver() == Some(rider)) else { return false };
-        let jump = (pos.0 - v.pos.0).powi(2) + (pos.1 - v.pos.1).powi(2) + (pos.2 - v.pos.2).powi(2);
-        // A boat does not jump about; a wild claim is ignored.
-        if jump > 100.0 || !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
+        if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
+            return false;
+        }
+        if let Some(back) = may_ride_to(shared, v.pos, v.rot.0, pos, (1.375, 0.5625)) {
+            shared.players.send_to(v.riders[0].0, frame(&back));
             return false;
         }
         v.pos = pos;
@@ -698,7 +740,7 @@ impl Vehicles {
                 }
             }
         }
-        if now % 20 == 0 {
+        if now % 10 == 0 {
             self.find_awaited(shared);
         }
         let mut near = shared.mobs.near_vehicles();
@@ -734,31 +776,49 @@ impl Vehicles {
                 v.tell_hurt(shared);
             }
         }
+        v.cart.crossed.clear();
+        let new = !v.is_boat() && shared.rules.new_carts();
         let size = v.size();
         let area = v.area(size);
         // Whoever is about it: sorted from west to east, so only those are looked at.
-        let from = near.partition_point(|n| n.pos.0 < v.pos.0 - 4.0);
-        let round: Vec<&Near> = near[from..].iter().take_while(|n| n.pos.0 < v.pos.0 + 4.0).filter(|n| (n.pos.2 - v.pos.2).abs() < 4.0 && (n.pos.1 - v.pos.1).abs() < 6.0 && !v.riders.iter().any(|r| if n.player.is_some() { r.1 == n.player } else { r.0 == n.id })).collect();
+        let reach = 4.0 + if new { v.vel.0.hypot(v.vel.2) } else { 0.0 };
+        let from = near.partition_point(|n| n.pos.0 < v.pos.0 - reach);
+        let round: Vec<&Near> = near[from..].iter().take_while(|n| n.pos.0 < v.pos.0 + reach).filter(|n| (n.pos.2 - v.pos.2).abs() < reach && (n.pos.1 - v.pos.1).abs() < reach + 2.0 && !v.riders.iter().any(|r| if n.player.is_some() { r.1 == n.player } else { r.0 == n.id })).collect();
         // At rest it is only looked at now and then.
         let resting = v.still >= 40 && (now + i64::from(v.id)) % 10 != 0;
         if !resting {
-            let reach = area.swept([v.vel.0, v.vel.1 - 0.1, v.vel.2]).swept([0.0, 0.1, 0.0]);
-            let mut solid: Vec<Aabb> = round.iter().map(|n| Aabb::of(n.pos, n.width, n.height)).filter(|b| crate::physics::overlaps(b, &reach)).collect();
-            solid.extend(list.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| o.area(o.size())).filter(|b| crate::physics::overlaps(b, &reach)));
-            let v = &mut list[i];
-            let before = (v.pos, v.vel);
-            if v.is_boat() {
-                v.float(shared, &solid, after);
+            let before = (list[i].pos, list[i].vel);
+            if new {
+                // (With the experiment on, a cart sees to what it meets rail by rail.)
+                let end = list.len() - 1;
+                list.swap(i, end);
+                if let Some((v, others)) = list.split_last_mut() {
+                    v.run_on(shared, &mut tracks::About { round: &round, others, let_be, now, after });
+                }
+                list.swap(i, end);
             } else {
-                v.run(shared, &solid, now, after);
+                let reach = area.swept([before.1.0, before.1.1 - 0.1, before.1.2]).swept([0.0, 0.1, 0.0]);
+                let mut solid: Vec<Aabb> = round.iter().map(|n| Aabb::of(n.pos, n.width, n.height)).filter(|b| crate::physics::overlaps(b, &reach)).collect();
+                solid.extend(list.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| o.area(o.size())).filter(|b| crate::physics::overlaps(b, &reach)));
+                let v = &mut list[i];
+                if v.is_boat() {
+                    v.float(shared, &solid, after);
+                } else {
+                    v.run(shared, &solid, now, after);
+                }
             }
+            let v = &mut list[i];
             let went = ((v.pos.0 - before.0.0).powi(2) + (v.pos.1 - before.0.1).powi(2) + (v.pos.2 - before.0.2).powi(2)).sqrt();
             v.still = if went < 1.0e-4 && v.vel.0.abs() + v.vel.2.abs() < 1.0e-4 && (v.vel.1 - before.1.1).abs() < 1.0e-3 { (v.still + 1).min(if v.cart.keen { 0 } else { 40 }) } else { 0 };
             if !v.steered() {
                 if let Some(rider) = v.driver() {
                     shared.statistics.add(rider, crate::statistics::kind::CUSTOM, crate::statistics::custom::MINECART_ONE_CM, (went * 100.0).round() as i32);
                 }
-                v.tell(shared);
+                if new {
+                    v.tell_way(shared, now);
+                } else {
+                    v.tell(shared);
+                }
             }
             // Cactus and fire do for it.
             let world = World { shared, on_lava: false };
@@ -775,7 +835,7 @@ impl Vehicles {
         if list[i].is_boat() {
             meet_boat(list, i, &round, let_be, after);
         } else {
-            meet_cart(list, i, &round, let_be, after);
+            meet_cart(list, i, &round, let_be, after, new);
         }
     }
 
@@ -855,8 +915,15 @@ impl Vehicles {
     }
 
     /// Creatures that rode one when the world was saved get back in, once they are about.
-    fn find_awaited(&self, shared: &Shared) {
+    pub(crate) fn find_awaited(&self, shared: &Shared) {
         let wanted: Vec<(i32, Vec<Uuid>)> = self.list().iter().filter(|v| !v.awaited.is_empty()).map(|v| (v.id, v.awaited.clone())).collect();
+        // (Those put away while no player was near know themselves what they sat in.)
+        for (id, uuid) in shared.mobs.awaiting() {
+            let vehicle = self.list().iter().find(|v| v.uuid == uuid).map(|v| v.id);
+            if let Some(vehicle) = vehicle {
+                self.seat(shared, (id, None), vehicle);
+            }
+        }
         if wanted.is_empty() {
             return;
         }
@@ -965,8 +1032,9 @@ fn meet_boat(list: &mut [Vehicle], i: usize, round: &[&Near], let_be: &[i32], af
     }
 }
 
-/// The same for a cart (`OldMinecartBehavior.pushAndPickupEntities`).
-fn meet_cart(list: &mut [Vehicle], i: usize, round: &[&Near], let_be: &[i32], after: &mut After) {
+/// The same for a cart (`OldMinecartBehavior.pushAndPickupEntities`). With the minecart
+/// experiment on (`new`) it is only whoever walks into it that counts here.
+fn meet_cart(list: &mut [Vehicle], i: usize, round: &[&Near], let_be: &[i32], after: &mut After, new: bool) {
     let (area, reach) = {
         let a = list[i].area(cart::SIZE);
         (a, Aabb { min: [a.min[0] - 0.2, a.min[1], a.min[2] - 0.2], max: [a.max[0] + 0.2, a.max[1], a.max[2] + 0.2] })
@@ -977,7 +1045,7 @@ fn meet_cart(list: &mut [Vehicle], i: usize, round: &[&Near], let_be: &[i32], af
             continue;
         }
         let v = &mut list[i];
-        let takes = v.kind == "minecart" && v.vel.0 * v.vel.0 + v.vel.2 * v.vel.2 >= 0.01;
+        let takes = !new && v.kind == "minecart" && v.vel.0 * v.vel.0 + v.vel.2 * v.vel.2 >= 0.01;
         if takes && n.carts && v.riders.is_empty() && !n.riding && !let_be.contains(&n.id) && !after.boarded.iter().any(|b| b.0 == n.id) {
             v.riders.push((n.id, None));
             after.boarded.push((n.id, v.id));
@@ -1004,11 +1072,12 @@ fn meet_cart(list: &mut [Vehicle], i: usize, round: &[&Near], let_be: &[i32], af
     }
     for j in 0..list.len() {
         if j != i
+            && !new
             && !list[j].is_boat()
             && crate::physics::overlaps(&list[j].area(cart::SIZE), &reach)
             && let Some((v, o)) = both(list, i, j)
         {
-            cart::bump(o, v);
+            cart::bump(o, v, false);
         }
     }
 }

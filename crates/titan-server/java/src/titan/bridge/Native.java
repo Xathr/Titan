@@ -24,6 +24,8 @@ final class Native implements Backend {
     @Override public native String[] inventory(String player);
     @Override public native void setSlot(String player, int slot, String item, int count);
     @Override public native String[] names(String kind);
+    @Override public native int stateAt(int dim, int x, int y, int z);
+    @Override public native String stateText(int state);
     @Override public native String defaultState(String block);
     @Override public native String blockState(int dim, int x, int y, int z);
     @Override public native void tellRich(String player, String json);
@@ -51,7 +53,7 @@ final class Native implements Backend {
     @Override public native long time();
     @Override public native void teleport(String player, double x, double y, double z, float yaw, float pitch);
     @Override public native void refreshCommands(String player);
-    @Override public native void listening(int kinds);
+    @Override public native void listening(long kinds);
     @Override public native void registerCommand(String name, String description, String plugin);
     @Override public native String setting(String name);
     @Override public native String ask(String what, String a, String b);

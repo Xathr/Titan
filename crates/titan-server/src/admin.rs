@@ -390,7 +390,7 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
             let size = if how == "add" { border.shape().target + n } else { n };
             let ticks = seconds(3)?;
             let packet = border.resize(size, ticks, now);
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok(if ticks > 0 { format!("Growing the world border to {size:.0} block(s) wide over {} second(s)", ticks / 20) } else { format!("Set the world border to {size:.0} block(s) wide") })
         }
         Some("center") => {
@@ -412,11 +412,11 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
         Some("warning") => {
             let n = number(3)? as i32;
             let packet = match words.get(2).copied() {
-                Some("distance") => border.set_warning(Some(n), None, now),
-                Some("time") => border.set_warning(None, Some(n), now),
+                Some("distance") => border.set_warning(n, false, now),
+                Some("time") => border.set_warning(n, true, now),
                 _ => return Err("! Usage: /worldborder warning <distance|time> <number>".to_owned()),
             };
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok("Set the world border warning".to_owned())
         }
         Some(other) => Err(format!("! {other}? Use get, set, add, center, damage or warning")),
@@ -504,7 +504,7 @@ pub fn bossbar(command: &str, ctx: &Context<'_>) -> Result<String, String> {
                 if let Some((entity, _)) = ctx.players.entity_of(name) {
                     let change = if saw.contains(name) {
                         match field {
-                            "name" => BossChange::Title(bar.name.clone()),
+                            "name" => BossChange::Title(bar.name.clone().into()),
                             "color" | "style" => BossChange::Style { color: bar.color, notches: bar.style },
                             _ => BossChange::Progress(bar.progress()),
                         }
@@ -572,7 +572,7 @@ mod tests {
         run("bossbar set event value 40");
         let bar = shared.bossbars.get("event").unwrap();
         assert_eq!((bar.players.clone(), bar.value, bar.name.clone()), (vec!["Amy".to_owned()], 40, "The §6Event".to_owned()));
-        assert_eq!(shared.bossbars.join_packets("amy").len(), 1);
+        assert_eq!(shared.bossbars.join_packets("amy", uuid::Uuid::from_u128(1)).len(), 1);
         assert!(run("bossbar set event color teal")[0].starts_with('!'));
         run("bossbar remove event");
         assert!(shared.bossbars.get("event").is_none());

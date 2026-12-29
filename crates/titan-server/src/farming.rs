@@ -253,7 +253,8 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return Some(true);
             }
             // Charged, outside the nether, it blows up.
-            if charges > 0 && shared.like() != 1 {
+            let works = crate::environment::flag_at(shared, "gameplay/respawn_anchor_works", click.pos);
+            if charges > 0 && !works {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
                 crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
@@ -392,85 +393,9 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     let above = (x, y + 1, z);
     let air_above = shared.world.block_at(above.0, above.1, above.2).is_some_and(|s| blocks.is_air(s));
-    // An axe strips a log or wood, scrapes a step of rust off copper, or takes its wax off.
-    if held.ends_with("_axe") {
-        let stripped = if name.starts_with("waxed_") {
-            Some((name.trim_start_matches("waxed_").to_owned(), "item.axe.wax_off", 3004))
-        } else if let Some(rest) = name.strip_prefix("exposed_") {
-            Some((rest.to_owned(), "item.axe.scrape", 3005))
-        } else if let Some(rest) = name.strip_prefix("weathered_") {
-            Some((format!("exposed_{rest}"), "item.axe.scrape", 3005))
-        } else if let Some(rest) = name.strip_prefix("oxidized_") {
-            Some((format!("weathered_{rest}"), "item.axe.scrape", 3005))
-        } else if !name.starts_with("stripped_") && (name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") || name == "bamboo_block") {
-            Some((format!("stripped_{name}"), "item.axe.strip", 0))
-        } else {
-            None
-        };
-        if let Some((into, sound, event)) = stripped {
-            if let Some(new) = blocks.state_of(&into) {
-                // Its other properties (which way a log lies, the shape of a copper stair) stay.
-                let mut state_new = new;
-                if let Some(def) = blocks.def_of(state) {
-                    for property in def.properties() {
-                        if let Some(value) = def.get(state, property) {
-                            state_new = blocks.changed(state_new, &[(property, value)]);
-                        }
-                    }
-                }
-                if shared.edit_block(click.pos, state_new).is_ok() {
-                    play(shared, sound, click.pos);
-                    if event != 0 {
-                        shared.players.broadcast(frame(&LevelEvent { event, pos: click.pos, data: 0 }));
-                    }
-                    if slot.spends() {
-                        crate::building::wear_held_tool(shared, slot, |_| 1);
-                    }
-                }
-                return true;
-            }
-        }
-    }
-    // A shovel flattens grass and dirt into a path.
-    if held.ends_with("_shovel") && click.face != 0 && air_above && matches!(name, "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt") {
-        if let Some(path) = blocks.state_of("dirt_path") {
-            if shared.edit_block(click.pos, path).is_ok() {
-                play(shared, "item.shovel.flatten", click.pos);
-                if slot.spends() {
-                    crate::building::wear_held_tool(shared, slot, |_| 1);
-                }
-            }
-            return true;
-        }
-    }
-    if held.ends_with("_hoe") && click.face != 0 && air_above {
-        let tilled = match name {
-            "dirt" | "grass_block" | "dirt_path" => blocks.state_of("farmland").map(|farmland| {
-                // Soil near water is wet from the start.
-                blocks.changed(farmland, &[("moisture", if water_near(shared, click.pos) { "7" } else { "0" })])
-            }),
-            "coarse_dirt" | "rooted_dirt" => blocks.state_of("dirt"),
-            _ => None,
-        };
-        if let Some(tilled) = tilled {
-            if shared.edit_block(click.pos, tilled).is_ok() {
-                // Tilling rooted dirt leaves its hanging roots behind on the ground.
-                // (By the game's table for it, `till/rooted_dirt`; a data pack may say otherwise.)
-                if name == "rooted_dirt" {
-                    let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.0, f64::from(click.pos.2) + 0.5);
-                    let left = crate::script::loot::named("till/rooted_dirt", &crate::script::loot::Case::at(shared, at))
-                        .unwrap_or_else(|| crate::drops::item_named("hanging_roots").map(|roots| crate::drops::stack_of(roots, 1)).into_iter().collect());
-                    for stack in left {
-                        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
-                    }
-                }
-                play(shared, "item.hoe.till", click.pos);
-                if slot.spends() {
-                    crate::building::wear_held_tool(shared, slot, |_| 1);
-                }
-            }
-            return true;
-        }
+    // An axe strips a log, a shovel makes a path, a hoe tills.
+    if crate::transform::use_on(shared, slot, click.pos, i32::from(click.face)) {
+        return true;
     }
     if let Some(crop) = crop_of(held) {
         if name == "farmland" && click.face == 1 && air_above {
@@ -546,18 +471,54 @@ pub fn back_to_dirt(shared: &Shared, pos: Pos) {
     }
 }
 
-/// Sleeping: the bed becomes where the player comes back to, and at night
-/// the night is skipped.
+/// Shows a player a few words over what they hold, by the game's name for them, so that each
+/// game says it in its own language.
+fn say_over(shared: &Shared, slot: &PlayerSlot<'_>, text: &crate::nbt::Tag) {
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(text), overlay: true }));
+}
+
+fn words(key: &str) -> crate::nbt::Tag {
+    crate::nbt::compound([("translate", crate::nbt::Tag::String(key.to_owned()))])
+}
+
+/// Which way a bed's head is from its foot, and whether a state is the head's half.
+fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
+    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
+    (step, blocks.property(state, "part") != Some("foot"))
+}
+
+/// Lying down in a bed (`AbstractBedBlock.useWithoutItem`, `ServerPlayer.startSleepInBed`):
+/// what comes of it goes by the rule for beds where and when this is.
 fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(bed.0, bed.1, bed.2) else { return };
+    let name = blocks.name_of(state);
     // The head of the bed, whichever half was clicked.
-    let facing = blocks.property(state, "facing").unwrap_or("north");
-    let step = match facing { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    let head = if blocks.property(state, "part") == Some("foot") { (bed.0 + step.0, bed.1, bed.2 + step.1) } else { bed };
+    let (step, is_head) = lies(blocks, state);
+    let head = if is_head { bed } else { (bed.0 + step.0, bed.1, bed.2 + step.1) };
     let foot = (head.0 - step.0, head.1, head.2 - step.1);
-    // No bed is safe where there is no day (the nether, the end, and worlds like them).
-    if shared.like() != 0 {
+    let other = if is_head { foot } else { head };
+    if !shared.world.block_at(other.0, other.1, other.2).is_some_and(|s| blocks.name_of(s) == name && lies(blocks, s).1 != is_head) {
+        return;
+    }
+    let straw = name == "straw_bed";
+    let rule = crate::environment::bed_rule(shared, straw, head);
+    let refuse = |rule: &crate::environment::BedRule| {
+        if let Some(text) = &rule.refusal {
+            // (The usual words are the ones in lang.toml, which an operator may have changed.)
+            if text["translate"] == "block.minecraft.bed.no_sleep" {
+                shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat { text: crate::lang::tr("bed_not_night"), color: None, overlay: true }));
+            } else {
+                say_over(shared, slot, &crate::script::packs::from_json(text));
+            }
+        }
+    };
+    if rule.destroy_on_use {
+        refuse(&rule);
+        if straw {
+            fall_apart(shared, head);
+            return;
+        }
         for part in [foot, head] {
             let _ = shared.edit_block(part, 0);
         }
@@ -565,29 +526,82 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
         crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
         return;
     }
-    // The game sets the respawn point on the head, whichever half was clicked.
-    slot.set_bed(Some((f64::from(head.0) + 0.5, f64::from(head.1) + 0.6, f64::from(head.2) + 0.5)), shared.dim);
+    if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
+        if !shared.mobs.out_of_bed(shared, head) {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat { text: crate::lang::tr("bed_occupied"), color: None, overlay: true }));
+        }
+        return;
+    }
     if slot.sleeping().is_some() {
         return;
     }
-    let time = shared.day_time();
-    let night = (12_542..23_460).contains(&time) || shared.weather() == 2;
-    if !night || shared.dim != 0 {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_not_night"))));
-        return;
+    // Close enough to either half, and with room over it.
+    let me = slot.position();
+    let near = |p: Pos| (me.0 - f64::from(p.0) - 0.5).abs() <= 3.0 && (me.1 - f64::from(p.1)).abs() <= 2.0 && (me.2 - f64::from(p.2) - 0.5).abs() <= 3.0;
+    if !near(head) && !near(foot) {
+        return say_over(shared, slot, &words("block.minecraft.bed.too_far_away"));
     }
-    if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_occupied"))));
+    let shut = |p: Pos| shared.world.block_at(p.0, p.1 + 1, p.2).is_some_and(|s| crate::physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]] && blocks.dampening(s) >= 15);
+    if shut(head) || shut(foot) {
+        return say_over(shared, slot, &words("block.minecraft.bed.obstructed"));
+    }
+    if rule.set_spawn {
+        let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.6, f64::from(head.2) + 0.5);
+        let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed() == Some(at);
+        slot.set_bed(Some(at), shared.dim);
+        if !already {
+            shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+        }
+    }
+    if !rule.sleep {
+        return refuse(&rule);
+    }
+    if slot.game_mode() != 1 && shared.mobs.monsters_by_bed(head, slot.uuid()) {
+        return say_over(shared, slot, &words("block.minecraft.bed.not_safe"));
+    }
+    if crate::java::heard::bed(slot.uuid(), true, head) {
         return;
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     // A straw bed counts in its own right, as in the game.
-    let straw = blocks.name_of(state) == "straw_bed";
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, if straw { crate::statistics::custom::SLEEP_IN_STRAW_BED } else { crate::statistics::custom::SLEEP_IN_BED }, 1);
     shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
-    crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
-    shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+    if rule.set_spawn {
+        crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
+    }
+    if shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE) > 100 {
+        say_over(shared, slot, &words("sleep.not_possible"));
+    }
+    tell_sleepers(shared);
+}
+
+/// Tells everybody here how many are in bed and how many it takes (`announceSleepStatus`).
+fn tell_sleepers(shared: &Shared) {
+    let percent = shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE).max(0) as usize;
+    if percent > 100 {
+        return;
+    }
+    let (asleep, total) = shared.players.in_bed();
+    let needed = (total * percent).div_ceil(100).max(1);
+    let text = if asleep >= needed {
+        words("sleep.skipping_night")
+    } else {
+        let number = |n: usize| crate::nbt::Tag::String(n.to_string());
+        crate::nbt::compound([("translate", crate::nbt::Tag::String("sleep.players_sleeping".to_owned())), ("with", crate::nbt::Tag::List(vec![number(asleep), number(needed)]))])
+    };
+    shared.players.broadcast(frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&text), overlay: true }));
+}
+
+/// A straw bed goes to pieces: slept in once, or lain down in where it cannot be.
+fn fall_apart(shared: &Shared, head: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
+    let (step, _) = lies(blocks, state);
+    play(shared, "block.straw_bed.break_leave", head);
+    for part in [head, (head.0 - step.0, head.1, head.2 - step.1)] {
+        let _ = shared.edit_block(part, 0);
+    }
 }
 
 fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
@@ -599,43 +613,77 @@ fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
     }
 }
 
+/// Both halves of the bed whose head is at `head`.
+fn halves(shared: &Shared, head: Pos) -> Option<[Pos; 2]> {
+    let (step, _) = lies(shared.world.blocks(), shared.world.block_at(head.0, head.1, head.2)?);
+    Some([head, (head.0 - step.0, head.1, head.2 - step.1)])
+}
+
 /// The bed at `head` (its head half) is slept in now (by a villager).
 pub fn take_bed(shared: &Shared, head: Pos) {
-    let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
-    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], true);
+    if let Some(parts) = halves(shared, head) {
+        set_occupied(shared, &parts, true);
+    }
 }
 
-/// The bed at `head` (its head half) is no longer slept in.
+/// The bed at `head` (its head half) is no longer slept in: whoever was in it is gone from here.
+pub fn free_bed(shared: &Shared, head: Pos) {
+    if let Some(parts) = halves(shared, head) {
+        set_occupied(shared, &parts, false);
+    }
+}
+
+/// Somebody got up from the bed at `head`. One of straw does not last another night.
 pub fn leave_bed(shared: &Shared, head: Pos) {
-    let blocks = shared.world.blocks();
+    free_bed(shared, head);
     let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
-    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], false);
+    let name = shared.world.blocks().name_of(state);
+    if name.ends_with("_bed") && crate::environment::bed_rule(shared, name == "straw_bed", head).destroy_on_leave {
+        if name == "straw_bed" {
+            fall_apart(shared, head);
+        } else {
+            for part in halves(shared, head).into_iter().flatten() {
+                let _ = shared.edit_block(part, 0);
+            }
+            crate::explosion::explode(shared, (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5), 5.0, crate::explosion::By::Bed);
+        }
+    }
 }
 
-/// Once a second in the overworld: when enough players have slept a while
-/// (the players_sleeping_percentage rule), morning comes, the weather clears
-/// and everyone gets up.
+/// A player got up of their own accord.
+pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
+    if crate::java::heard::bed(slot.uuid(), false, head) {
+        return;
+    }
+    slot.set_sleeping(None);
+    leave_bed(shared, head);
+    tell_sleepers(shared);
+}
+
+/// Once a second: when enough players here have slept a while (the
+/// players_sleeping_percentage rule), morning comes, the weather clears and everyone gets
+/// up; and nobody sleeps on where it is no longer the time for it.
 pub fn pass_night(shared: &Shared) {
-    if shared.dim != 0 {
-        return;
-    }
     let (slept, total) = shared.players.sleepers();
-    if slept == 0 {
-        return;
-    }
     let percent = shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE).max(0) as usize;
-    let needed = (total * percent).div_ceil(100).max(1);
-    if slept < needed {
+    if slept == 0 || slept < (total * percent).div_ceil(100).max(1) {
+        // (A bed says for itself whether it may still be slept in.)
+        let late = |head: &Pos| {
+            let straw = shared.world.block_at(head.0, head.1, head.2).map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("_bed")).map(|n| n == "straw_bed");
+            straw.is_some_and(|straw| !crate::environment::bed_rule(shared, straw, *head).sleep)
+        };
+        for (_, head) in shared.players.wake_where(late) {
+            leave_bed(shared, head);
+        }
         return;
     }
-    shared.set_day_time(0);
-    if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
+    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD) {
+        shared.set_day_time(0);
+    }
+    if crate::environment::weathers(shared) && shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();
     }
-    let woken = shared.players.wake_all();
+    let woken = shared.players.wake_where(|_| true);
     shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
     for (_, head) in woken {
         leave_bed(shared, head);

@@ -5,7 +5,7 @@
 Titan's world is endless and generated on demand from a **seed**. Only the
 chunks players have **edited** are written to disk; everything else is
 generated again when needed, so a world stays tiny however far you explore.
-Players' position, game mode and inventory are saved in `playerdata/`.
+Players' position, game mode and inventory are saved in `players/data/`.
 
 Saved chunks are not read when the server starts. A region file is read the
 first time something in it is needed (a player comes near, a command or a
@@ -103,28 +103,45 @@ changes is lost.
 
 ```text
 world/
-  region/
-    r.0.0.mca          region covering chunks 0..31 in x and z
-    r.-1.0.mca         chunks -32..-1 in x, 0..31 in z
-    r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
-  playerdata/          one <uuid>.dat per player (game NBT format)
+  dimensions/minecraft/overworld/   the overworld's land, where the game keeps it
+    region/
+      r.0.0.mca          region covering chunks 0..31 in x and z
+      r.-1.0.mca         chunks -32..-1 in x, 0..31 in z
+      r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
+    entities/, poi/      creatures and the like; places villagers know
+    data/minecraft/world_border.dat, raids.dat, chunk_tickets.dat   the border, a raid under way, forced chunks
+  dimensions/minecraft/the_nether/  the nether, the same way
+  dimensions/minecraft/the_end/     the end, and data/minecraft/ender_dragon_fight.dat
+  players/data/        one <uuid>.dat per player (game NBT format)
+  players/stats/, players/advancements/   one <uuid>.json per player
   blockentities.json   sign text
   props.dat            item frames, paintings, armor stands and displays
   datapacks/           data packs, as folders or zips
-  dimensions/          the worlds data packs add, a folder each
+  dimensions/<namespace>/<name>/   the worlds data packs add, a folder each
   titan.dimensions     the number each of those worlds has (keep it with the world)
-  commands.dat         tags, forced chunks, scheduled functions and the like
+  commands.dat         tags, storage and the like that the game has no file for
   biomes.dat           chunks whose biomes `/fillbiome` changed
   data/<namespace>/command_storage.dat   what `/data ... storage` keeps (the game's format)
-  data/minecraft/world_border.dat        the world border (the game's format)
+  data/minecraft/scheduled_events.dat    what `/schedule` has waiting (the game's format)
+  data/minecraft/stopwatches.dat         `/stopwatch` (the game's format)
+  data/minecraft/random_sequences.dat    `/random`'s sequences (the game's format)
+  data/minecraft/wandering_trader.dat    when a wandering trader may come (the game's format)
   data/minecraft/scoreboard.dat          objectives, scores and teams (the game's format)
   data/minecraft/game_rules.dat          the game rules, as the game keeps them (Titan reads gamerules.txt)
   data/minecraft/custom_boss_events.dat  `/bossbar` bars, as the game keeps them (Titan reads bossbars.txt)
   data/minecraft/world_clocks.dat        the time of day (the game's format)
   data/minecraft/weather.dat             the weather (the game's format)
   data/minecraft/maps/<number>.dat       one file a map, and last_id.dat (the game's format)
-  DIM1/data/minecraft/ender_dragon_fight.dat   the dragon fight (the game's format)
 ```
+
+Worlds from before Minecraft 26.1 (and from older versions of Titan) kept the
+overworld's land in `region/` at the top, the nether and the end in `DIM-1` and
+`DIM1`, and players' files in `playerdata/`, `stats/` and `advancements/`. Titan
+moves those folders to where they are now when it first opens such a world.
+Nothing is written anew or deleted. If a world has land in both places, the one
+at the top (the one Titan was using) stays in use and the other is kept beside
+it as `region-other-1`. An older version of Titan does not look in the new
+places, so keep a copy of the world if you may want to go back.
 
 ## Data packs
 
@@ -135,7 +152,8 @@ game. Something in a pack Titan can't read is passed over and named in the log.
 
 Some things are read only when the server starts, as in the game, so they need a
 restart rather than `/reload`: enchantments, damage types, paintings and the
-like, and everything about the land.
+like, timelines and world clocks, what dispensers and tools do with a block,
+sulfur cube types, block and animal sounds, and everything about the land.
 
 * **The land.** Biomes, features, structures (with their templates and pools),
   noise, density functions and noise settings, and packs that write over the
@@ -188,8 +206,8 @@ Item frames, paintings, armor stands, displays and interactions are kept in
 `props.dat`, and written to the `entities` files as well. A world with no
 `props.dat` has them read from the `entities` files.
 
-The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
-the game keeps them. A world from Paper, which keeps them beside it
+The nether and the end are kept in `dimensions/minecraft/` inside the world folder,
+as the game keeps them. A world from an older Paper, which keeps them beside it
 (`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
 Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too. Items carry their data (enchantments, damage, names, lore, potions, dyes, banner patterns, trims, books, what is in a shulker box or bundle, and more) in the game's own `components`, so it survives Paper or the game saving the player (or a chest). The little Titan does not know is kept in a field of its own, which they drop.
 

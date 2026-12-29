@@ -44,7 +44,7 @@ pub struct Core {
     /// How far it has fallen.
     pub fall: f64,
     /// Where players were last told it is, and how it was moving.
-    told: (V3, V3),
+    pub told: (V3, V3),
     /// The fields commands gave it that most do without: its name, tags, data and the like.
     pub more: Fields,
 }
@@ -300,8 +300,15 @@ pub trait Thing {
     /// What else a player who comes to see it is sent.
     fn show_more(&self, _out: &mut Vec<u8>) {}
 
-    /// Everything a player who comes to see it is sent.
+    /// Everything a player who comes to see it is sent, taken in at one go.
     fn show(&self, out: &mut Vec<u8>) {
+        let _ = titan_protocol::packets::play::bundled(out, |out| {
+            self.show_all(out);
+            Ok(())
+        });
+    }
+
+    fn show_all(&self, out: &mut Vec<u8>) {
         let c = self.core();
         let _ = titan_protocol::encode_typed(out, &SpawnObject { entity_id: c.id, uuid: c.uuid, kind: type_id(self.kind()), x: c.pos.0, y: c.pos.1, z: c.pos.2, data: self.detail(), velocity: c.vel, yaw: c.rot.0, pitch: c.rot.1 });
         let mut entries = Vec::new();
@@ -424,13 +431,18 @@ fn show(shared: &Shared, t: &mut dyn Thing) {
 
 /// Puts a new one in the world: shown to everybody.
 pub fn born(shared: &Shared, t: &mut dyn Thing) {
+    crate::java::heard::launched(shared, t.core().id);
     show(shared, t);
 }
 
 /// Makes one from its NBT, as `/summon` does. Its entity id, unless it came to nothing.
 pub fn summon(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {
     shared.keep.load(shared);
-    make(shared, kind, at, tag)
+    let made = make(shared, kind, at, tag);
+    if let Some(id) = made {
+        crate::java::heard::launched(shared, id);
+    }
+    made
 }
 
 fn make(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {
@@ -714,7 +726,7 @@ impl Keep {
             }
             let old = std::fs::read_to_string(dir.join("vehicles.txt")).ok();
             shared.vehicles.read_old(shared, old.as_deref().unwrap_or_default());
-            for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
                 if !entry.file_name().to_string_lossy().ends_with(".mca") {
                     continue;
                 }
@@ -772,6 +784,15 @@ fn written(shared: &Shared) -> Vec<((i32, i32), Tag)> {
         });
     }
     out
+}
+
+/// One of them alone, to be put back later: as Titan keeps it, but for who rides it and the
+/// number of its store, which are not to be again.
+pub fn whole(shared: &Shared, who: &Names, t: &dyn Thing) -> Tag {
+    let mut f = t.core().write(t.kind());
+    t.write(shared, who, &mut f);
+    f.retain(|(k, _)| !matches!(k.as_str(), "titan_store" | "titan_riders"));
+    Tag::Compound(f)
 }
 
 /// The same as the game keeps them.

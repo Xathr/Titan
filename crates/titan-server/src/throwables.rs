@@ -48,6 +48,12 @@ impl Kind {
         }
     }
 
+    /// How far off the way its thrower looks it leaves them, and how fast: most at 1.5 blocks a
+    /// tick, a bottle at 0.7 and a little upward.
+    pub fn launch(self) -> (f32, f64) {
+        if self == Kind::Bottle { (-20.0, 0.7) } else { (0.0, 1.5) }
+    }
+
     fn sound(self) -> &'static str {
         match self {
             Kind::Snowball => "entity.snowball.throw",
@@ -59,12 +65,6 @@ impl Kind {
     }
 }
 
-/// The game's speeds: most are thrown at 1.5 blocks a tick, a bottle at 0.7 and a little upward.
-fn launch(kind: Kind, yaw: f32, pitch: f32) -> (f64, f64, f64) {
-    let (speed, lift) = if kind == Kind::Bottle { (0.7, -20.0) } else { (1.5, 0.0) };
-    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch + lift).to_radians());
-    (-yaw.sin() * pitch.cos() * speed, -pitch.sin() * speed, yaw.cos() * pitch.cos() * speed)
-}
 
 struct Thrown {
     core: Core,
@@ -73,6 +73,8 @@ struct Thrown {
     thrower: (Uuid, i32),
     stack: Vec<u8>,
     age: u32,
+    /// Where it was a tick ago.
+    was: (f64, f64, f64),
 }
 
 crate::things::has_core!(Thrown);
@@ -124,7 +126,7 @@ impl Thing for Thrown {
 
 /// What a throw came down on.
 enum Landed {
-    Block,
+    Block((i32, i32, i32)),
     Player(Uuid),
     Creature(i32),
 }
@@ -135,13 +137,11 @@ pub struct Throwables {
 }
 
 impl Throwables {
-    /// A player throws one of `stack` from `eyes`.
-    pub fn throw(&self, shared: &Shared, kind: Kind, thrower: (Uuid, i32), eyes: (f64, f64, f64), (yaw, pitch): (f32, f32), stack: Vec<u8>) {
-        let core = Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), launch(kind, yaw, pitch)).facing((yaw, pitch));
+    /// A player throws one of `stack` from `eyes` at that speed (see [`crate::weapons::thrown_from`]).
+    pub fn throw(&self, shared: &Shared, kind: Kind, thrower: (Uuid, i32), (eyes, vel): ((f64, f64, f64), (f64, f64, f64)), stack: Vec<u8>) {
+        let core = Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), vel);
         self.send(shared, core, kind, thrower, stack);
-        if let Some(sound) = crate::sounds::id(kind.sound()) {
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: eyes, volume: 0.5, pitch: 0.4 }), eyes.0.floor() as i32, eyes.2.floor() as i32);
-        }
+        crate::sounds::play(shared, kind.sound(), titan_protocol::packets::play::sound_source::NEUTRAL, eyes, 0.5, 0.4 / (shared.drops.roll() as f32 * 0.4 + 0.8));
     }
 
     /// A creature (by its entity id, 0 for a dispenser) lets one fly.
@@ -150,7 +150,7 @@ impl Throwables {
     }
 
     fn send(&self, shared: &Shared, core: Core, kind: Kind, thrower: (Uuid, i32), stack: Vec<u8>) {
-        let mut thrown = Thrown { core, kind, thrower, stack, age: 0 };
+        let mut thrown = Thrown { was: core.pos, core, kind, thrower, stack, age: 0 };
         things::born(shared, &mut thrown);
         self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
@@ -162,9 +162,7 @@ impl Throwables {
             return;
         }
         let blocks = shared.world.blocks();
-        let players = shared.players.targets_all();
-        let mut bodies = shared.mobs.bodies();
-        bodies.extend(shared.fight.boxes().into_iter().map(|b| (b.0, b.1, b.3)));
+        let bodies = crate::arrows::everything(shared);
         let mut landed = Vec::new();
         // Pearls go with whoever threw them.
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
@@ -186,44 +184,27 @@ impl Throwables {
                 continue;
             }
             t.age += 1;
-            // Along this tick's path in small steps, so nothing fast flies through a thin target.
-            let steps = ((t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt() / 0.25).ceil().max(1.0) as i32;
-            let mut hit = None;
-            for s in 1..=steps {
-                let f = f64::from(s) / f64::from(steps);
-                let at = (t.pos.0 + t.vel.0 * f, t.pos.1 + t.vel.1 * f, t.pos.2 + t.vel.2 * f);
-                let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-                let solid = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_none_or(|st| !blocks.is_air(st) && blocks.liquid_of(st).is_none() && !crate::mobs::walk_through(blocks.name_of(st)));
-                // A body is a box 0.6 across (more for big creatures); the thrower is missed for the first ticks.
-                let inside = |p: (f64, f64, f64), half: f64, height: f64| (at.0 - p.0).abs() < half + 0.125 && (at.2 - p.2).abs() < half + 0.125 && at.1 > p.1 - 0.125 && at.1 < p.1 + height + 0.125;
-                let nobodys = t.thrower.1 == 0;
-                if let Some((uuid, _)) = players.iter().find(|(uuid, p)| (nobodys || *uuid != t.thrower.0 || t.age > 4) && inside(*p, 0.3, 1.8)) {
-                    hit = Some((Landed::Player(*uuid), at));
-                } else if let Some(b) = bodies.iter().find(|b| (b.0 != t.thrower.1 || t.age > 4) && inside(b.1, (b.2 / 2.0).clamp(0.2, 2.0), b.2)) {
-                    hit = Some((Landed::Creature(b.0), at));
-                } else if solid {
-                    // It stops just short of the block.
-                    let back = (at.0 - t.vel.0 / f64::from(steps), at.1 - t.vel.1 / f64::from(steps), at.2 - t.vel.2 / f64::from(steps));
-                    hit = Some((Landed::Block, back));
-                }
-                if hit.is_some() {
-                    break;
-                }
-            }
-            match hit {
+            let cell = t.cell();
+            let wet = shared.world.block_at_resident(cell.0, cell.1, cell.2).and_then(|st| blocks.fluid_of(st)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+            let drag = if wet { 0.8 } else { 0.99 };
+            // A bottle falls faster than the rest.
+            let gravity = if t.floats() { 0.0 } else if t.kind == Kind::Bottle { 0.07 } else { 0.03 };
+            t.vel = (t.vel.0 * drag, (t.vel.1 - gravity) * drag, t.vel.2 * drag);
+            t.was = t.pos;
+            // (Its thrower, and what they ride, are missed for the first ticks.)
+            let ridden = if t.age > 4 { None } else { shared.mount_of(t.thrower.0).map(|m| m.0) };
+            let spared = [t.thrower.1, ridden.unwrap_or(t.thrower.1)];
+            let spared = if t.age > 4 || t.thrower.1 == 0 { &[][..] } else { &spared[..] };
+            match crate::arrows::first_met(shared, t.pos, t.vel, t.age, &bodies, spared) {
                 Some((what, at)) => {
                     t.pos = at;
-                    landed.push((i, what));
+                    landed.push((i, match what {
+                        crate::arrows::Met::Block(cell) => Landed::Block(cell),
+                        crate::arrows::Met::Body(_, Some(uuid)) => Landed::Player(uuid),
+                        crate::arrows::Met::Body(id, None) => Landed::Creature(id),
+                    }));
                 }
-                None => {
-                    t.pos = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2);
-                    let cell = (t.pos.0.floor() as i32, t.pos.1.floor() as i32, t.pos.2.floor() as i32);
-                    let wet = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_some_and(|st| blocks.fluid_of(st).is_some());
-                    let drag = if wet { 0.8 } else { 0.99 };
-                    // A bottle falls faster than the rest.
-                    let gravity = if t.floats() { 0.0 } else if t.kind == Kind::Bottle { 0.07 } else { 0.03 };
-                    t.vel = (t.vel.0 * drag, t.vel.1 * drag - gravity, t.vel.2 * drag);
-                }
+                None => t.pos = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2),
             }
         }
         let mut done: Vec<(Thrown, Landed)> = Vec::new();
@@ -232,6 +213,15 @@ impl Throwables {
         }
         drop(list);
         for (t, what) in done {
+            let (victim, block) = match what {
+                Landed::Block(cell) => (None, Some(cell)),
+                Landed::Player(uuid) => (shared.players.entity_id_of(uuid), None),
+                Landed::Creature(id) => (Some(id), None),
+            };
+            if crate::java::heard::landed(shared, (t.id, t.kind.name(), t.pos), t.thrower.1, victim, block) {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![t.id] }));
+                continue;
+            }
             land(shared, &t, &what);
         }
     }
@@ -249,7 +239,7 @@ impl Keeper for Throwables {
 
     fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
         let Some(kind) = [Kind::Snowball, Kind::Ice, Kind::Egg, Kind::Pearl, Kind::Bottle].into_iter().find(|k| k.name() == kind) else { return false };
-        let mut t = Thrown { core, kind, thrower: (Uuid::nil(), 0), stack: vec![0], age: 0 };
+        let mut t = Thrown { was: core.pos, core, kind, thrower: (Uuid::nil(), 0), stack: vec![0], age: 0 };
         if set(&mut t) {
             self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
         }
@@ -283,19 +273,16 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
                     if t.thrower.0.is_nil() {
                         shared.mobs.shot_by(shared, *id, t.pos, (t.thrower.1 != 0).then_some(t.thrower.1), damage, what);
                     } else {
-                        shared.mobs.shot(shared, *id, t.pos, Some(t.thrower), damage, what);
+                        shared.mobs.shot(shared, *id, t.pos, (Some(t.thrower), 0), damage, what);
                     }
                 }
-                Landed::Block => {}
+                Landed::Block(_) => {}
             }
         }
         _ => {}
     }
-    if matches!(what, Landed::Block) {
-        // (It stopped just short of what it hit.)
-        let speed = (t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt().max(0.01);
-        let on = |v: f64, d: f64| (v + d / speed * 0.3).floor() as i32;
-        crate::building::hit_by_projectile(shared, (on(t.pos.0, t.vel.0), on(t.pos.1, t.vel.1), on(t.pos.2, t.vel.2)), t.pos, t.owner().1);
+    if let Landed::Block(cell) = what {
+        crate::building::hit_by_projectile(shared, *cell, t.pos, t.owner().1);
     }
     match t.kind {
         // One egg in eight hatches a chick, and one of those in thirty-two four of them.
@@ -303,8 +290,13 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
             let roll = rand_u32(t.id);
             if roll % 8 == 0 {
                 let chicks = if (roll / 8) % 32 == 0 { 4 } else { 1 };
+                // (Blue eggs come from the cold's hens, brown ones from the warm's.)
+                let item = crate::menu::Stack::from_raw(&t.stack);
+                let own = crate::components::own(&item.data, "chicken/variant").flatten().and_then(|v| v.as_str().map(|s| s.trim_start_matches("minecraft:").to_owned()));
+                let variant = own.unwrap_or_else(|| match crate::drops::item_name(item.item) { Some("blue_egg") => "cold", Some("brown_egg") => "warm", _ => "temperate" }.to_owned());
+                let look = crate::config_data::registry_entry_id("chicken_variant", &variant);
                 for _ in 0..chicks {
-                    shared.mobs.summon_baby(shared, "chicken", (t.pos.0, t.pos.1, t.pos.2));
+                    shared.mobs.summon_baby(shared, "chicken", t.pos, look);
                 }
             }
         }
@@ -312,6 +304,7 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
         Kind::Bottle => {
             // It breaks with a sparkle, and gives 3 to 11 experience to the nearest player within eight blocks.
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2002, pos: (x, t.pos.1.floor() as i32, z), data: 0x38_5D_C6 }), x, z);
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1053, pos: (x, t.pos.1.floor() as i32, z), data: 0 }), x, z);
             let roll = rand_u32(t.id);
             let xp = 3 + roll % 5 + (roll / 5) % 5;
             shared.orbs.drop_xp(shared, t.pos, xp);
@@ -330,7 +323,8 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
 /// comes out where they were.
 fn pearl_lands(shared: &Shared, t: &Thrown) {
     let Some((name, was)) = shared.players.name_of(t.thrower.1).and_then(|n| shared.players.position_of(&n)) else { return };
-    let to = t.pos;
+    // (Where it was before it hit, so as not to be in a wall.)
+    let to = t.was;
     for at in [was, to] {
         crate::particles::show(shared, "portal", (at.0, at.1 + 0.5, at.2), (0.5, 1.0, 0.5), 0.3, 32);
     }
@@ -365,17 +359,24 @@ mod tests {
         let _ = slot.announce();
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
         let pearl = crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 1);
-        // Thrown level, due south (+z): it flies about 20 blocks before coming down on the flat ground.
-        shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), pearl);
+        // Thrown level, due south (+z): it comes down after fifteen blocks or so, and its thrower where it was just before.
+        let level = ((0.5, -58.38, 0.5), (0.0, 0.0, 1.5));
+        shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), level, pearl);
         for _ in 0..200 {
             shared.throws.tick(&shared);
         }
         let (x, y, z) = slot.position();
-        assert!(x.abs() < 1.0 && (15.0..35.0).contains(&z) && (-61.0..-59.0).contains(&y), "landed at {x} {y} {z}");
+        assert!(x.abs() < 1.0 && (12.0..16.0).contains(&z) && (-61.0..-59.0).contains(&y), "landed at {x} {y} {z}");
         assert_eq!(slot.take_harm(), Some((5.0, "ender_pearl")));
-        assert!(launch(Kind::Bottle, 0.0, 0.0).1 > 0.2, "a bottle goes up a little");
+        // A bottle goes up a little, as fast altogether as ever; running adds to a throw.
+        let mut me = crate::script::select::player_of(&shared, slot.uuid()).unwrap();
+        let (lift, power) = Kind::Bottle.launch();
+        let (_, v) = crate::weapons::thrown_from(&shared, &me, (0.0, 0.0), lift, power);
+        assert!(v.1 > 0.18 && ((v.0.powi(2) + v.1.powi(2) + v.2.powi(2)).sqrt() - 0.7).abs() < 0.03, "{v:?}");
+        me.goes.speed = (0.0, 0.0, 0.28);
+        assert!(crate::weapons::thrown_from(&shared, &me, (0.0, 0.0), 0.0, 1.5).1.2 > 1.7);
         // A dead player's pearl is gone, unless the rule says otherwise.
-        let throw = || shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), crate::drops::stack_of(1, 1));
+        let throw = || shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), level, crate::drops::stack_of(1, 1));
         let left = || shared.throws.list.lock().unwrap().len();
         slot.set_health(0.0);
         shared.rules.set("ender_pearls_vanish_on_death", "false").unwrap();
@@ -390,7 +391,7 @@ mod tests {
         for (rule, breaks) in [("false", false), ("true", true)] {
             shared.rules.set("projectiles_can_break_blocks", rule).unwrap();
             shared.edit_block((0, -59, 4), blocks.state_of("decorated_pot").unwrap()).unwrap();
-            shared.throws.throw(&shared, Kind::Snowball, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), crate::drops::stack_of(1, 1));
+            shared.throws.throw(&shared, Kind::Snowball, (slot.uuid(), slot.entity_id()), level, crate::drops::stack_of(1, 1));
             for _ in 0..10 {
                 shared.throws.tick(&shared);
             }

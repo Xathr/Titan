@@ -107,8 +107,6 @@ struct Bolt {
 pub struct Skies {
     times: Mutex<Times>,
     bolts: Mutex<Vec<Bolt>>,
-    /// Skeleton horses waiting for someone to come near, and when they give up.
-    traps: Mutex<Vec<(i32, i64)>>,
     file: Option<PathBuf>,
 }
 
@@ -181,6 +179,10 @@ impl Skies {
     /// Turns the weather (0 clear, 1 rain, 2 thunder), for `ticks` or as long as the game
     /// would pick. The sky takes a few seconds to follow.
     pub fn set(&self, weather: u8, ticks: Option<i32>) {
+        let was = *locked(&self.times);
+        if was.raining != (weather > 0) && crate::java::heard::sky(false, weather > 0) || was.thundering != (weather > 1) && crate::java::heard::sky(true, weather > 1) {
+            return;
+        }
         let mut t = locked(&self.times);
         let last = ticks.unwrap_or_else(|| between([RAIN_DELAY, RAIN_DURATION, THUNDER_DURATION][usize::from(weather.min(2))]));
         t.clear = if weather == 0 { last } else { 0 };
@@ -194,6 +196,22 @@ impl Skies {
     pub fn reset(&self) {
         let mut t = locked(&self.times);
         *t = Times { rain_level: t.rain_level, thunder_level: t.thunder_level, ..Times::default() };
+    }
+
+    /// Ticks of clear weather to come, to the rain's next change, and to the thunder's.
+    pub fn left(&self) -> (i32, i32, i32) {
+        let t = locked(&self.times);
+        (t.clear, t.rain, t.thunder)
+    }
+
+    /// Sets one of those (0 clear, 1 rain, 2 thunder).
+    pub fn put_left(&self, which: u8, ticks: i32) {
+        let mut t = locked(&self.times);
+        match which {
+            0 => t.clear = ticks,
+            1 => t.rain = ticks,
+            _ => t.thunder = ticks,
+        }
     }
 
     /// Puts the sky at once where the weather is heading (for tests).
@@ -211,8 +229,6 @@ pub struct Climate {
     falls: bool,
     /// Ice in patches, as in the frozen oceans.
     frozen: bool,
-    /// Whether fire burns out sooner there.
-    pub damp: bool,
 }
 
 /// What comes down at a place while it rains.
@@ -225,16 +241,18 @@ pub enum Falls {
 impl Climate {
     /// A biome's climate, by its name.
     pub fn of(biome: &str) -> Option<&'static Climate> {
+        // (Data packs' biomes, and those of the game's they write over, after the game's.)
         static ALL: OnceLock<std::collections::HashMap<&'static str, Climate>> = OnceLock::new();
+        let theirs = || crate::extras::of("worldgen/biome").map(|(name, v)| (name, Climate { temperature: v["temperature"].as_f64().unwrap_or(0.5) as f32, falls: v["has_precipitation"] == true, frozen: v["temperature_modifier"] == "frozen" }));
         ALL.get_or_init(|| {
             let line = |l: &'static str| {
                 let mut w = l.split(' ');
                 let name = w.next()?;
                 let temperature = w.next()?.parse().ok()?;
                 let mut yes = || w.next() == Some("1");
-                Some((name, Climate { temperature, falls: yes(), frozen: yes(), damp: yes() }))
+                Some((name, Climate { temperature, falls: yes(), frozen: yes() }))
             };
-            include_str!("../data/climate.txt").lines().filter_map(line).collect()
+            include_str!("../data/climate.txt").lines().filter_map(line).chain(theirs()).collect()
         })
         .get(biome)
     }
@@ -290,7 +308,7 @@ pub fn open_from(shared: &Shared, x: i32, z: i32) -> Option<i32> {
 
 /// What is falling on a place just now: nothing under a roof, in fair weather or in a desert.
 pub fn falling_on(shared: &Shared, at: Pos) -> Option<Falls> {
-    if shared.like() != 0 || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
+    if !crate::environment::weathers(shared) || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
         return None;
     }
     climate(shared, at)?.falls(at)
@@ -302,11 +320,11 @@ pub fn rain_on(shared: &Shared, at: Pos) -> bool {
 }
 
 /// One tick of a dimension's sky.
-pub fn tick(shared: &Shared, now: i64) {
+pub fn tick(shared: &Shared) {
     if shared.dim == 0 {
         turn(shared);
-        near_players(shared, now);
-        spring_traps(shared, now);
+        near_players(shared);
+        spring_traps(shared);
     }
     flash(shared);
 }
@@ -320,6 +338,13 @@ fn turn(shared: &Shared) {
         t.tick(runs);
         (before, *t)
     };
+    // (Asked once the lock is let go: a plugin may look at the weather. One it stopped is tried for again later.)
+    if before.raining != after.raining && crate::java::heard::sky(false, after.raining) {
+        locked(&shared.skies.times).raining = before.raining;
+    }
+    if before.thundering != after.thundering && crate::java::heard::sky(true, after.thundering) {
+        locked(&shared.skies.times).thundering = before.thundering;
+    }
     let tell = |event: u8, value: f32| shared.players.broadcast(frame(&GameEvent { event, value }));
     if before.rain_level != after.rain_level {
         tell(GameEvent::RAIN_LEVEL, after.rain_level);
@@ -340,7 +365,7 @@ fn times(n: u32, odds: u32) -> u32 {
 }
 
 /// Snow, ice and lightning in the chunks round each player.
-fn near_players(shared: &Shared, now: i64) {
+fn near_players(shared: &Shared) {
     let speed = shared.rules.number(rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u32;
     let reach = i32::from(shared.config.view_distance).clamp(2, NEAR);
     let wide = (2 * reach + 1) as u32;
@@ -361,7 +386,7 @@ fn near_players(shared: &Shared, now: i64) {
         if thunder {
             for _ in 0..times(wide * wide, 100_000) {
                 if let Some((x, z)) = column() {
-                    thunderclap(shared, x, z, now);
+                    thunderclap(shared, x, z);
                 }
             }
         }
@@ -385,7 +410,7 @@ pub fn settle(shared: &Shared, x: i32, z: i32) {
     if at(below) == water && !climate.warm(below) {
         let open_water = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| at((x + d.0, y - 1, z + d.1)).is_some_and(|s| crate::fluid::holds_water(blocks, s)));
         if !open_water && dark(below) {
-            if let Some(ice) = blocks.state_of("ice") {
+            if let Some(ice) = blocks.state_of("ice").filter(|ice| !crate::java::heard::forms(shared, below, *ice)) {
                 let _ = shared.edit_block(below, ice);
             }
         }
@@ -398,10 +423,11 @@ pub fn settle(shared: &Shared, x: i32, z: i32) {
     if deepest > 0 && climate.falls(top) == Some(Falls::Snow) && dark(top) {
         if blocks.name_of(here) == "snow" {
             let layers: i32 = blocks.property(here, "layers").and_then(|l| l.parse().ok()).unwrap_or(8);
-            if layers < deepest {
-                let _ = shared.edit_block(top, blocks.changed(here, &[("layers", &(layers + 1).to_string())]));
+            let deeper = blocks.changed(here, &[("layers", &(layers + 1).to_string())]);
+            if layers < deepest && !crate::java::heard::forms(shared, top, deeper) {
+                let _ = shared.edit_block(top, deeper);
             }
-        } else if blocks.is_air(here) && at((x, y - 1, z)).is_some_and(|s| bears_snow(shared, s)) {
+        } else if blocks.is_air(here) && at((x, y - 1, z)).is_some_and(|s| bears_snow(shared, s)) && !crate::java::heard::forms(shared, top, snow) {
             let _ = shared.edit_block(top, snow);
         }
     }
@@ -441,7 +467,7 @@ fn fill_cauldron(shared: &Shared, pos: Pos, state: u16, falls: Falls) {
 
 /// Lightning wants to strike a column: a rod nearby draws it, then someone standing
 /// under the open sky, and otherwise it hits the ground.
-fn thunderclap(shared: &Shared, x: i32, z: i32, now: i64) {
+fn thunderclap(shared: &Shared, x: i32, z: i32) {
     let Some(top) = open_from(shared, x, z) else { return };
     let mut at = (x, top, z);
     if let Some(rod) = rod_near(shared, at) {
@@ -464,7 +490,7 @@ fn thunderclap(shared: &Shared, x: i32, z: i32, now: i64) {
     let trap = shared.rules.on(rule::SPAWN_MOBS) && !on_rod && f64::from(chance(1 << 24)) / f64::from(1 << 24) < crate::dwell::hard_at(shared, spot.0, spot.2) * 0.01;
     if trap {
         if let Some(id) = shared.mobs.summon_with(shared, "skeleton_horse", spot, None) {
-            locked(&shared.skies.traps).push((id, now + 18_000));
+            shared.mobs.set_trap(id);
         }
     }
     strike(shared, spot, trap);
@@ -649,34 +675,18 @@ fn clean_copper(shared: &Shared, struck: Pos) {
 
 /// A skeleton horse waiting for someone: once a player is within ten blocks, lightning
 /// brings its rider and three more like it.
-fn spring_traps(shared: &Shared, now: i64) {
-    let traps = std::mem::take(&mut *locked(&shared.skies.traps));
-    if traps.is_empty() {
-        return;
-    }
-    let players = shared.players.lively();
-    let mut left = Vec::new();
-    for (id, until) in traps {
-        let Some(at) = shared.mobs.position_of(id) else { continue };
-        if now >= until {
-            shared.mobs.despawn(shared, id);
-            continue;
-        }
-        if !players.iter().any(|p| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 100.0) {
-            left.push((id, until));
-            continue;
-        }
+fn spring_traps(shared: &Shared) {
+    for (id, at) in shared.mobs.sprung(shared, &shared.players.lively()) {
         strike(shared, at, true);
         for n in 0..4 {
             let horse = if n == 0 { Some(id) } else { shared.mobs.summon_with(shared, "skeleton_horse", at, None) };
-            let gear = compound([("head", compound([("id", Tag::String("minecraft:iron_helmet".into())), ("count", Tag::Int(1))])), ("mainhand", compound([("id", Tag::String("minecraft:bow".into())), ("count", Tag::Int(1))]))]);
-            let rider = shared.mobs.summon_with(shared, "skeleton", at, Some(&compound([("equipment", gear)])));
+            let rider = shared.mobs.summon_with(shared, "skeleton", at, None);
             if let (Some(horse), Some(rider)) = (horse, rider) {
+                shared.mobs.trap_riders(shared, horse, rider);
                 shared.mobs.seat(shared, None, Some(rider), horse);
             }
         }
     }
-    locked(&shared.skies.traps).append(&mut left);
 }
 
 #[cfg(test)]
@@ -719,7 +729,6 @@ mod tests {
         assert_eq!(at("desert", 70), None);
         assert_eq!(at("taiga", 70), Some(Falls::Rain));
         assert_eq!(at("taiga", 250), Some(Falls::Snow), "high up it is colder");
-        assert!(Climate::of("swamp").unwrap().damp && !Climate::of("plains").unwrap().damp);
     }
 
     #[test]
@@ -765,14 +774,14 @@ mod tests {
             shared.mobs.summon(&shared, kind, (x, near.1, near.2));
         }
         strike(&shared, (2.5, -58.0, 2.5), false);
-        tick(&shared, 1);
+        tick(&shared);
         let rod = shared.world.block_at(2, -59, 2).unwrap();
         assert_eq!(blocks.property(rod, "powered"), Some("true"));
         let mut kinds: Vec<&str> = shared.mobs.nearby(near, 8.0).into_iter().map(|m| m.1).collect();
         kinds.sort_unstable();
         assert_eq!(kinds, ["creeper", "witch", "zombified_piglin"]);
-        for now in 1..200 {
-            tick(&shared, now);
+        for _ in 1..200 {
+            tick(&shared);
         }
         assert!(locked(&shared.skies.bolts).is_empty(), "it is over");
         assert_eq!(cleaner(&shared, copper, false).map(|s| blocks.name_of(s)), Some("weathered_copper"));
