@@ -1629,7 +1629,15 @@ impl Props {
             return;
         }
         if itself {
-            if let Some(item) = crate::drops::item_named(p.kind.name()) {
+            // A cushion drops as its own colour's item, not by the bare kind name.
+            let drop_name = if p.kind == Kind::Cushion {
+                let colour = whole(&p.nbt, "color").rem_euclid(16);
+                const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+                format!("{}_cushion", COLOURS[usize::from(colour as u8 & 15)])
+            } else {
+                p.kind.name().to_owned()
+            };
+            if let Some(item) = crate::drops::item_named(&drop_name) {
                 let mut stack = crate::menu::Stack::from_raw(&crate::drops::stack_of(item, 1));
                 if let Some(name) = get(&p.nbt, "CustomName") {
                     stack.data = crate::components::from_nbt(Some(&compound([("minecraft:custom_name", name.clone())])));
