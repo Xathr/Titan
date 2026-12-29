@@ -43,6 +43,9 @@ struct Schedule {
     /// Earliest first.
     queue: std::collections::BinaryHeap<std::cmp::Reverse<Due>>,
     pending: std::collections::HashSet<(i32, i32, i32)>,
+    /// Chunks that something due waits for, to be made away from the tick, and whether some are being made.
+    wanted: std::collections::HashSet<(i32, i32)>,
+    making: bool,
 }
 
 /// The most fluid and button updates run in one tick, so a huge flood spreads
@@ -730,6 +733,45 @@ impl Shared {
         }
     }
 
+    /// Whether the land up to `reach` blocks from `pos` is in memory. If not, it is asked
+    /// for (`make_wanted`): making it takes far longer than a tick has.
+    pub fn land_round(&self, (x, _, z): (i32, i32, i32), reach: i32) -> bool {
+        // (Tests have no background to make land in.)
+        if cfg!(test) {
+            return true;
+        }
+        let mut there = true;
+        for cx in (x - reach) >> 4..=(x + reach) >> 4 {
+            for cz in (z - reach) >> 4..=(z + reach) >> 4 {
+                if !self.world.is_resident(cx, cz) {
+                    there = false;
+                    self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).wanted.insert((cx, cz));
+                }
+            }
+        }
+        there
+    }
+
+    /// Makes, in the background, the chunks `land_round` asked for; one batch at a time.
+    pub fn make_wanted(self: &Arc<Self>) {
+        let chunks: Vec<(i32, i32)> = {
+            let mut schedule = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
+            if schedule.making || schedule.wanted.is_empty() {
+                return;
+            }
+            schedule.making = true;
+            schedule.wanted.drain().collect()
+        };
+        let there = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            crate::stats::background_thread();
+            for (cx, cz) in chunks {
+                there.world.block_at(cx * 16, 64, cz * 16);
+            }
+            there.scheduled.lock().unwrap_or_else(|e| e.into_inner()).making = false;
+        });
+    }
+
     /// Whether the block at `pos` is waiting to be looked at again.
     pub fn awaits(&self, pos: (i32, i32, i32)) -> bool {
         self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).pending.contains(&pos)
@@ -774,6 +816,11 @@ impl Shared {
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
+            // (A fluid looks for a way down up to four blocks from the next.)
+            if blocks.fluid_of(state).is_some() && !self.land_round(pos, 5) {
+                self.schedule(5, pos);
+                continue;
+            }
             if blocks.liquid_of(state).is_some() {
                 crate::fluid::tick(self, pos, &mut changed);
                 continue;

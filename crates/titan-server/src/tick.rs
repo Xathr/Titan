@@ -302,6 +302,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         }
         // The light and biomes creatures asked about, likewise.
         crate::mobs::Mobs::work_out_wanted(shared);
+        shared.make_wanted();
         // The creatures of new chunks' structures are worked out in the background.
         let wanted = shared.mobs.wanted_creatures();
         if !wanted.is_empty() {
