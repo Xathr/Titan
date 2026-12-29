@@ -430,6 +430,10 @@ impl Mobs {
             "max_health" => Some(f64::from(if m.size > 0 { cube_health(m.kind, m.size) } else { m.kind.health() })),
             "spawn_reinforcements" => Some(m.marks.reinforcements.unwrap_or(0.0)),
             "tempt_range" => Some(m.marks.tempt.unwrap_or(10.0)),
+            "follow_range" => Some(m.marks.follow.unwrap_or(m.kind.attr().follow)),
+            "knockback_resistance" => Some(m.marks.resist.unwrap_or(m.kind.attr().resist)),
+            "attack_damage" => Some(m.marks.attack.unwrap_or(0.0)),
+            "armor" => Some(m.marks.armor.unwrap_or(0.0)),
             _ => None,
         }).flatten()
     }
@@ -444,6 +448,10 @@ impl Mobs {
                 "spawn_reinforcements" => m.marks.reinforcements = Some(value),
                 "tempt_range" => m.marks.tempt = Some(value),
                 "jump_strength" => m.marks.jump = Some(value),
+                "follow_range" => m.marks.follow = Some(value),
+                "knockback_resistance" => m.marks.resist = Some(value),
+                "attack_damage" => m.marks.attack = Some(value),
+                "armor" => m.marks.armor = Some(value),
                 _ => return,
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);

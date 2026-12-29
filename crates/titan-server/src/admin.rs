@@ -78,7 +78,9 @@ pub fn clear(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
         Some(w) => targets(w, ctx)?,
         None => targets("@s", ctx)?,
     };
+    // `*` stands for any item, as the game allows.
     let item = match words.get(2) {
+        Some(name) if bare(name) == "*" => None,
         Some(name) => Some(crate::drops::item_named(bare(name)).ok_or_else(|| format!("! There is no item called {name}"))?),
         None => None,
     };

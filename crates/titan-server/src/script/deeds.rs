@@ -1165,6 +1165,19 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
     }
     // The dragon is the end's fight, not a creature: summoning it starts that
     // fight, in the end only (as the egg does).
+    // A crystal and fangs are not creatures but each has its own place: made where they are put.
+    if bare(kind) == "end_crystal" {
+        if !src.shared.fight.summon_crystal(&src.shared, at) {
+            return Err("! The end_crystal could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new End Crystal at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
+    if bare(kind) == "evoker_fangs" {
+        if !crate::mobs::summon_fangs(&src.shared, at) {
+            return Err("! The evoker_fangs could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new Evoker Fangs at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
     if bare(kind) == "ender_dragon" {
         if !src.shared.fight.summon(&src.shared) {
             return Err("! The ender dragon could not be summoned here".to_owned());

@@ -106,7 +106,7 @@ impl TickRate {
 }
 
 /// The attributes `/attribute` can change on a creature. (Players have them all.)
-const OF_CREATURES: [&str; 6] = ["movement_speed", "scale", "max_health", "name_tag_distance", "spawn_reinforcements", "tempt_range"];
+const OF_CREATURES: [&str; 10] = ["movement_speed", "scale", "max_health", "name_tag_distance", "spawn_reinforcements", "tempt_range", "follow_range", "knockback_resistance", "attack_damage", "armor"];
 
 #[derive(Default)]
 struct Kept {
