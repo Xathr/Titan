@@ -1296,13 +1296,16 @@ mod tests {
         shared.mobs.summon(&shared, "axolotl", (30.5, -60.0, 30.5));
         let id = with(&shared, Kind::Axolotl, |m| m.id);
         let who = Uuid::from_u128(1);
+        let mut played = 0;
         for _ in 0..100 {
             with(&shared, Kind::Axolotl, |m| (m.health, m.hurt, m.view.quirk.limp) = (10.0, 0, 0));
             let _ = shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
             assert_eq!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp), 0, "not from the world");
             with(&shared, Kind::Axolotl, |m| m.hurt = 0);
             let _ = shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((who, 99)), None);
+            played += usize::from(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0);
         }
-        assert!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0, "it plays dead when hurt by a player");
+        // (A chance in nine or so each time.)
+        assert!((1..60).contains(&played), "it plays dead when hurt by a player");
     }
 }

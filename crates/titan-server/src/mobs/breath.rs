@@ -54,7 +54,11 @@ pub(super) fn tick(shared: &Shared, m: &mut Mob, ticks: i64, blows: &mut Vec<Blo
     if (ticks + i64::from(m.id)) % 10 == 0 && !matches!(m.kind, Kind::Vex | Kind::Shulker) && !m.asleep {
         let half = m.kind.attr().width * if m.baby > 0 { 0.2 } else { 0.4 };
         let (west, east, north, south) = (cell(at.0 - half), cell(at.0 + half), cell(at.2 - half), cell(at.2 + half));
-        if (west..=east).any(|x| (north..=south).any(|z| smothers(shared, (x, eye.1, z)))) {
+        // (Those that swim and fly are not held off walls by their whole width here, as the game
+        // does: they are in one only when all of them is.)
+        let loose = m.kind.flies() || m.kind.swims() || water_at(shared, eye.0, cell(at.1 + 0.3), eye.2);
+        let walled = if loose { smothers(shared, eye) && smothers(shared, (eye.0, cell(at.1), eye.2)) } else { (west..=east).any(|x| (north..=south).any(|z| smothers(shared, (x, eye.1, z)))) };
+        if walled {
             blows.push((m.id, 1.0, at, ("in_wall", None)));
         }
     }
@@ -123,5 +127,22 @@ mod tests {
         }
         assert!(shared.mobs.with(buried, |m| m.health).unwrap() < 9.0);
         assert_eq!(shared.mobs.with(glazed, |m| m.health), Some(10.0));
+        // What swims about a small pond, and flies about a small room, comes to no harm.
+        fill(&shared, (0, -60, 20), (6, -56, 26), "stone");
+        fill(&shared, (1, -59, 21), (5, -57, 25), "water");
+        fill(&shared, (10, -60, 20), (18, -52, 28), "stone");
+        fill(&shared, (11, -59, 21), (17, -53, 27), "air");
+        let ones: Vec<i32> = [Kind::Cod, Kind::Salmon, Kind::Squid, Kind::Axolotl, Kind::Pufferfish].into_iter().map(|k| put(&shared, k, (3.5, -58.0, 23.5), false))
+            .chain([Kind::Bat, Kind::Parrot, Kind::Bee, Kind::Allay, Kind::Blaze].into_iter().map(|k| put(&shared, k, (14.5, -57.0, 24.5), false))).collect();
+        for tick in 40..1500 {
+            shared.mobs.tick(&shared, tick);
+            for &id in &ones {
+                // (An axolotl goes for fish: only the walls count here.)
+                shared.mobs.with(id, |m| {
+                    let eye = (cell(m.pos.0), cell(m.pos.1 + eyes(m)), cell(m.pos.2));
+                    assert!(!(smothers(&shared, eye) && smothers(&shared, (eye.0, cell(m.pos.1), eye.2))), "{:?} at {:?}", m.kind, m.pos);
+                });
+            }
+        }
     }
 }

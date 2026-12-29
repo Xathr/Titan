@@ -2,6 +2,21 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Creatures drown and suffocate.** With its head under water a creature has fifteen seconds of air, and inside a solid block it is hurt every half second. Those that breathe water, and the undead, are let be.
+- **Breezes fight as they should.** They slide about you, shoot, and leap over you in one long bound. Arrows, snowballs and the like fly back off them.
+- **Sniffers sniff.** They scent the air, sniff out a spot, walk there and dig up a seed, then rest for eight minutes. The timer is gone.
+- **Camels sit, and carry two.** They sit down and get up by themselves, need no saddle to be sat on (only to be steered), take a second rider, and show their dash to everyone.
+- **Pufferfish puff up, squid ink, bats hang.** Fish keep away from you, squid make off in a cloud of ink when hurt, and dolphins keep clear of guardians and come up for air.
+- **Hoglins toss what they hit.** Zoglins too. Hoglins keep away from warped fungus.
+- **Bears guard their cubs, and llamas spit at wolves.** A trader's llamas defend the trader.
+- **Tamed wolves leave alone what they should.** Creepers, ghasts and other people's pets among them.
+- **Drowned mind the daylight.** By day they go only for what is in the water.
+- **Sheep graze whether shorn or not.** Lambs grow sooner for it, and a sheep's colour goes by the climate it comes from.
+- **Riders from the start.** Striders, zombie horses and zombie nautiluses can come with riders, and wild herds with young.
+- **Experience by size, age and gear.** Big slimes give more than small ones, golems give none, and a monster wearing armour gives a little more.
+- **Monsters see you less well** when you are invisible, or wearing their own kind's head.
+- **Shulkers move when their block goes, piglins open doors, and bees help cave vines and torchflowers grow.**
+- **Nothing spawns by itself in trial chambers or ancient cities**, as in the game.
 - **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync keeps its trailing fields.
 - **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
 - **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.

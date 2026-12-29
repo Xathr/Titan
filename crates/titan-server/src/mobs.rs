@@ -8830,6 +8830,10 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         if water_at(shared, nx, ny, nz) || ((!m.kind.swims() || habits::leaping(m)) && passable(shared, nx, ny, nz)) {
             m.pos = next;
             m.vel = (m.vel.0 * 0.9, m.vel.1 * 0.9, m.vel.2 * 0.9);
+            // (Not down into the bottom.)
+            if !passable(shared, nx, cell(next.1), nz) && !water_at(shared, nx, cell(next.1), nz) {
+                (m.pos.1, m.vel.1) = (f64::from(ny), 0.0);
+            }
         } else {
             m.target = None;
             m.view.ways.drive = None;
@@ -13645,6 +13649,7 @@ pub(crate) mod tests {
         let mut rng = Rng(8);
         let mut fastest = |kind: Kind, hunting: bool, goal: Option<f64>| {
             let mut m = make(&shared, kind, (1.5, -58.5, 1.5), Some((0, 0)), &mut rng);
+            m.view.ways.hangs = false;
             let mut top = 0.0f64;
             for _ in 0..60 {
                 if let Some(x) = goal {
