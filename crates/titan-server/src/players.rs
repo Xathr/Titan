@@ -594,8 +594,9 @@ const COLD: &str = "minecraft:powder_snow";
 /// A player with parrots on their shoulders: who, where, how many, and whether those are to take off.
 pub type Perched = (Uuid, (f64, f64, f64), usize, bool);
 
-/// A player with what is in their hands: who, where, and the names of the items in the main hand and the other.
-pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2]);
+/// A player with what is in their hands: who, where, the names of the items in the main hand and the
+/// other, and which way they look (round and up).
+pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2], (f32, f32));
 
 impl Players {
     #[cfg(test)]
@@ -890,7 +891,7 @@ impl Players {
     /// What each player (not the onlookers) holds in their hands.
     pub fn holding(&self) -> Vec<Holding> {
         let name = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
-        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), [name(m, 36 + m.selected), name(m, 45)])).collect()
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), [name(m, 36 + m.selected), name(m, 45)], (m.motion.yaw, m.motion.pitch))).collect()
     }
 
     /// The name of the player with this id, if they are online.

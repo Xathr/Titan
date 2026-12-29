@@ -261,7 +261,7 @@ pub(super) fn shed(shared: &Shared, m: &Mob) {
     heard(shared, m, "entity.armadillo.scute_drop");
 }
 
-fn some_of(name: &str, count: i32) -> Stack {
+pub(super) fn some_of(name: &str, count: i32) -> Stack {
     crate::drops::item_named(name).map_or(Stack::EMPTY, |i| Stack::new(i, count))
 }
 
@@ -449,6 +449,9 @@ impl Mobs {
         }
         if name == "shears" && shorn(shared, m, rng) {
             return Some(Took::Wear(1));
+        }
+        if lure::trusts(shared, m, by.who, name, rng) {
+            return Some(Took::One);
         }
         if m.kind == Kind::SulfurCube && (m.view.cube.fuse.is_some() || grown) {
             if m.view.cube.fuse.is_some() {

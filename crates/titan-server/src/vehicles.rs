@@ -148,6 +148,11 @@ impl Vehicle {
         self.riders.iter().map(|r| r.0).chain(self.props.iter().copied()).collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn seats_for_tests(&self) -> Vec<i32> {
+        self.riders.iter().map(|r| r.0).collect()
+    }
+
     fn tell_riders(&self, shared: &Shared) {
         shared.players.broadcast(frame(&SetPassengers { vehicle: self.id, passengers: self.aboard() }));
     }
@@ -719,7 +724,7 @@ impl Vehicles {
                 }
             }
         }
-        if now % 20 == 0 {
+        if now % 10 == 0 {
             self.find_awaited(shared);
         }
         let mut near = shared.mobs.near_vehicles();
@@ -894,8 +899,15 @@ impl Vehicles {
     }
 
     /// Creatures that rode one when the world was saved get back in, once they are about.
-    fn find_awaited(&self, shared: &Shared) {
+    pub(crate) fn find_awaited(&self, shared: &Shared) {
         let wanted: Vec<(i32, Vec<Uuid>)> = self.list().iter().filter(|v| !v.awaited.is_empty()).map(|v| (v.id, v.awaited.clone())).collect();
+        // (Those put away while no player was near know themselves what they sat in.)
+        for (id, uuid) in shared.mobs.awaiting() {
+            let vehicle = self.list().iter().find(|v| v.uuid == uuid).map(|v| v.id);
+            if let Some(vehicle) = vehicle {
+                self.seat(shared, (id, None), vehicle);
+            }
+        }
         if wanted.is_empty() {
             return;
         }

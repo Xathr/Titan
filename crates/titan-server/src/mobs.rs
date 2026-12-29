@@ -21,6 +21,8 @@ mod gear;
 mod freeze;
 pub mod hive;
 pub mod leads;
+mod lure;
+mod seats;
 pub mod script;
 mod spawner;
 pub(crate) mod touch;
@@ -987,7 +989,7 @@ impl Kind {
         matches!(
             self,
             Kind::Pig | Kind::Cow | Kind::Sheep | Kind::Chicken | Kind::Wolf | Kind::PolarBear | Kind::Rabbit | Kind::Fox | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::Llama | Kind::Goat | Kind::Parrot | Kind::Panda | Kind::Frog | Kind::Turtle | Kind::Mooshroom | Kind::Camel | Kind::Armadillo | Kind::Bee | Kind::Sniffer | Kind::Strider | Kind::HappyGhast
-                | Kind::Villager | Kind::WanderingTrader | Kind::TraderLlama | Kind::IronGolem | Kind::SnowGolem | Kind::CopperGolem | Kind::Shulker | Kind::Allay | Kind::Warden | Kind::ElderGuardian
+                | Kind::Villager | Kind::WanderingTrader | Kind::TraderLlama | Kind::IronGolem | Kind::SnowGolem | Kind::CopperGolem | Kind::Shulker | Kind::Allay | Kind::Warden | Kind::ElderGuardian | Kind::Wither
         )
     }
 
@@ -1803,6 +1805,12 @@ struct View {
     /// Ticks it ignores food held out after losing interest; whether it was following some.
     calm: u16,
     tempted: bool,
+    /// The player holding that food, as it last saw them.
+    lure: lure::Lure,
+    /// What it rides (its entity id, and its id for good); and what it rode when it was put
+    /// away, to be got on again.
+    on: Option<(i32, Uuid)>,
+    awaits: Option<Uuid>,
     /// Ticks it has been going to its mate (they breed after three seconds of it).
     courting: u16,
     /// What it is fleeing, while it is.
@@ -2262,11 +2270,73 @@ struct Mind {
     /// How long a zombie villager's cure has yet to take, and who gave it.
     curing: u32,
     curer: Option<Uuid>,
+    /// Which way it looks, a pet told to sit, how used to riders a horse is, how long it burns
+    /// yet, a villager's food, a cube's size and the block an enderman holds.
+    yaw: Option<f32>,
+    sitting: bool,
+    temper: u8,
+    burning: u16,
+    food: u8,
+    size: Option<u8>,
+    holds: Option<u16>,
+    /// What it counts down or up, where the game keeps that (see `counts`).
+    timer: u32,
+    charge: u16,
+    /// The horns a goat has lost, the side a shulker sits on, and whether an ocelot trusts players.
+    horns: u8,
+    face: u8,
+    trusting: bool,
+    /// The creature, boat or minecart it rode.
+    on: Option<Uuid>,
+}
+
+/// What the game calls a kind's `timer` and its `charge`, for those it keeps.
+fn counts(kind: Kind) -> (Option<&'static str>, Option<&'static str>) {
+    let timer = match kind {
+        Kind::Tadpole => Some("Age"),
+        Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin => Some("TimeInOverworld"),
+        Kind::Endermite => Some("Lifetime"),
+        Kind::Chicken => Some("EggLayTime"),
+        _ => None,
+    };
+    let charge = match kind {
+        Kind::Wither => Some("Invul"),
+        Kind::Armadillo => Some("scute_time"),
+        Kind::Vex => Some("life_ticks"),
+        _ => None,
+    };
+    (timer, charge)
+}
+
+/// Pets that sit when told to.
+fn told_to_sit(kind: Kind) -> bool {
+    matches!(kind, Kind::Wolf | Kind::Cat | Kind::Parrot)
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member, leaves: m.view.leaves, post: m.view.post, curing: m.curing, curer: m.curer }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member, leaves: m.view.leaves, post: m.view.post, curing: m.curing, curer: m.curer, ..Self::body_of(m) }
+    }
+
+    fn body_of(m: &Mob) -> Self {
+        let (timer, charge) = counts(m.kind);
+        let quirk = &m.view.quirk;
+        Self {
+            yaw: Some(m.yaw),
+            sitting: m.sitting && told_to_sit(m.kind),
+            temper: m.temper,
+            burning: m.burning,
+            food: if m.kind == Kind::Villager { m.food } else { 0 },
+            size: Some(m.size).filter(|s| *s > 0),
+            holds: m.carried,
+            timer: timer.map_or(0, |_| m.timer),
+            charge: charge.map_or(0, |_| m.charge),
+            horns: quirk.horns_lost,
+            face: quirk.face,
+            trusting: quirk.trusting,
+            on: m.view.on.filter(|on| m.mount == Some(on.0)).map(|on| on.1).or(m.view.awaits),
+            ..Self::default()
+        }
     }
 
     fn put(self, m: &mut Mob) {
@@ -2284,20 +2354,62 @@ impl Mind {
         if m.kind == Kind::Bee {
             (m.hive, m.view.stay_out, m.charge) = (self.hive, self.out, self.stung);
         }
+        m.view.awaits = self.on;
+        // (Its size is seen to where it is put back, for its health hangs on it.)
+        m.yaw = self.yaw.unwrap_or(m.yaw);
+        if told_to_sit(m.kind) {
+            m.sitting = self.sitting;
+        }
+        (m.temper, m.burning, m.carried) = (self.temper, self.burning, self.holds);
+        if m.kind == Kind::Villager {
+            m.food = self.food;
+        }
+        (m.view.quirk.horns_lost, m.view.quirk.face, m.view.quirk.trusting) = (self.horns, self.face, self.trusting);
+        let (timer, charge) = counts(m.kind);
+        if timer.is_some() {
+            m.timer = self.timer;
+        }
+        if charge.is_some() {
+            m.charge = self.charge;
+        }
     }
 
-    fn to_text(&self) -> String {
+    /// For `creatures.txt`: as the game writes it, and what the game does not keep beside it, in hex.
+    fn to_text(&self, kind: Kind) -> String {
+        use crate::nbt::Tag;
         if *self == Self::default() {
             return "-".to_owned();
         }
-        let under: Vec<String> = self.under.iter().map(|e| format!("{},{},{}", e.id, e.amplifier, e.ticks)).collect();
-        let note = self.note.map_or_else(|| "-".to_owned(), |((x, y, z), left)| format!("{x},{y},{z},{left}"));
-        let hive = self.hive.map_or_else(|| "-".to_owned(), |(x, y, z)| format!("{x},{y},{z}"));
-        let voice = self.voice.map_or_else(|| "-".to_owned(), |v| v.to_string());
-        format!("{}/{note}/{}/{}/{hive}/{}/{}/{voice}", under.join("+"), u8::from(self.fed), self.dry, self.out, self.stung)
+        let mut all = self.to_game(kind);
+        all.push(("id".to_owned(), Tag::String(format!("minecraft:{}", kind.name()))));
+        all.extend(self.yaw.map(|y| ("Rotation".to_owned(), Tag::List(vec![Tag::Float(y), Tag::Float(0.0)]))));
+        all.extend(self.voice.map(|v| ("titan:voice".to_owned(), Tag::Int(i32::from(v)))));
+        all.extend(self.note.map(|((x, y, z), left)| ("titan:note".to_owned(), Tag::IntArray(vec![x, y, z, i32::from(left)]))));
+        all.extend(self.on.map(|u| ("titan:on".to_owned(), crate::script::uuid_tag(u))));
+        if self.stung > 0 {
+            all.push(("titan:stung".to_owned(), Tag::Int(i32::from(self.stung))));
+        }
+        crate::nbt::write_root(&Tag::Compound(all)).iter().fold("n".to_owned(), |text, b| {
+            use std::fmt::Write;
+            let mut text = text;
+            let _ = write!(text, "{b:02x}");
+            text
+        })
     }
 
     fn from_text(text: &str) -> Self {
+        if let Some(hex) = text.strip_prefix('n') {
+            use crate::nbt::Tag;
+            let bytes: Vec<u8> = (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+            let Ok(tag) = crate::nbt::read_root(&bytes) else { return Self::default() };
+            let number = |key: &str| tag.get(key).and_then(Tag::as_int);
+            let note = match tag.get("titan:note") {
+                Some(Tag::IntArray(n)) if n.len() == 4 => Some(((n[0], n[1], n[2]), n[3].clamp(0, 65_535) as u16)),
+                _ => None,
+            };
+            return Self { note, on: tag.get("titan:on").and_then(crate::script::uuid_of), voice: number("titan:voice").and_then(|v| u8::try_from(v).ok()), stung: number("titan:stung").map_or(0, |n| n.clamp(0, 65_535) as u16), ..Self::from_game(&tag) };
+        }
+        // As an older Titan wrote it.
         let mut parts = text.split('/');
         let numbers = |s: &str| s.split(',').filter_map(|v| v.parse::<i32>().ok()).collect::<Vec<_>>();
         let under = parts.next().unwrap_or("").split('+').filter_map(|e| match numbers(e)[..] {
@@ -2362,7 +2474,48 @@ impl Mind {
             out.push(("GotFish".to_owned(), Tag::Byte(i8::from(self.fed))));
             out.push(("Moistness".to_owned(), Tag::Int(2400 - i32::from(self.dry))));
         }
+        self.body_to_game(kind, &mut out);
         out
+    }
+
+    fn body_to_game(&self, kind: Kind, out: &mut Vec<(String, crate::nbt::Tag)>) {
+        use crate::nbt::Tag;
+        let mut put = |key: &str, value: Tag| out.push((key.to_owned(), value));
+        let yes = |on: bool| Tag::Byte(i8::from(on));
+        if told_to_sit(kind) {
+            put("Sitting", yes(self.sitting));
+        }
+        if kind.tamed_by_riding() {
+            put("Temper", Tag::Int(i32::from(self.temper)));
+        }
+        if self.burning > 0 {
+            put("Fire", Tag::Short(self.burning.min(i16::MAX as u16) as i16));
+        }
+        if kind == Kind::Villager {
+            put("FoodLevel", Tag::Byte(self.food.min(127) as i8));
+        }
+        if let Some(size) = self.size {
+            put("Size", Tag::Int(i32::from(size) - 1));
+        }
+        if let Some(block) = self.holds {
+            put("carriedBlockState", crate::anvil::States::get().entry(block));
+        }
+        let (timer, charge) = counts(kind);
+        if let Some(key) = timer {
+            put(key, Tag::Int(self.timer as i32));
+        }
+        if let Some(key) = charge.filter(|_| self.charge > 0 || kind != Kind::Vex) {
+            put(key, Tag::Int(i32::from(self.charge)));
+        }
+        match kind {
+            Kind::Goat => {
+                put("HasLeftHorn", yes(self.horns & 1 == 0));
+                put("HasRightHorn", yes(self.horns & 2 == 0));
+            }
+            Kind::Shulker => put("AttachFace", Tag::Byte(self.face as i8)),
+            Kind::Ocelot => put("Trusting", yes(self.trusting)),
+            _ => {}
+        }
     }
 
     fn from_game(tag: &crate::nbt::Tag) -> Self {
@@ -2373,6 +2526,7 @@ impl Mind {
             Tag::IntArray(p) if p.len() == 3 => Some((p[0], p[1], p[2])),
             _ => None,
         });
+        let kind = tag.get("id").and_then(Tag::as_str).and_then(|id| Kind::of_structure(id.trim_start_matches("minecraft:")));
         let left = memory("minecraft:liked_noteblock_cooldown_ticks").as_ref().and_then(crate::script::snbt::number).map_or(0, |n| n as u16);
         Self {
             under: tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(crate::effects::Effect::from_nbt).collect(),
@@ -2387,9 +2541,9 @@ impl Mind {
             stung: if number("HasStung").is_some_and(|n| n != 0.0) { 600 } else { 0 },
             voice: voice::from_game(tag),
             love: number("InLove").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
-            rest: number("Age").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
+            rest: number("Age").filter(|_| kind != Some(Kind::Tadpole)).map_or(0, |n| n.clamp(0.0, 1e9) as u32),
             beach: match tag.get("home_pos") {
-                Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+                Some(Tag::IntArray(p)) if p.len() == 3 && kind == Some(Kind::Turtle) => Some((p[0], p[1], p[2])),
                 _ => None,
             },
             egg: number("has_egg").is_some_and(|n| n != 0.0) || memory("minecraft:is_pregnant").is_some(),
@@ -2411,6 +2565,40 @@ impl Mind {
                 _ => None,
             },
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
+            ..kind.map(|k| Self::body_from_game(tag, k)).unwrap_or_default()
+        }
+    }
+
+    fn body_from_game(tag: &crate::nbt::Tag, kind: Kind) -> Self {
+        use crate::nbt::Tag;
+        let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
+        let yes = |key: &str| number(key).is_some_and(|n| n != 0.0);
+        let count = |key: Option<&str>, most: f64| key.and_then(number).map_or(0.0, |n| n.clamp(0.0, most));
+        let (timer, charge) = counts(kind);
+        // What a villager has in its pockets counts as Titan counts its food, all in one.
+        let pockets: i32 = tag.get("Inventory").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|i| {
+            let worth = match i.get("id")?.as_str()?.trim_start_matches("minecraft:") {
+                "bread" => 4,
+                "potato" | "carrot" | "beetroot" => 1,
+                _ => return None,
+            };
+            Some(worth * i.get("count").and_then(Tag::as_int).unwrap_or(1).clamp(0, 99))
+        }).sum();
+        let horn = |key: &str| u8::from(kind == Kind::Goat && number(key) == Some(0.0));
+        Self {
+            yaw: tag.get("Rotation").and_then(Tag::as_list).and_then(|r| r.first()).and_then(crate::script::snbt::number).map(|y| y as f32).filter(|y| y.is_finite()),
+            sitting: told_to_sit(kind) && yes("Sitting"),
+            temper: number("Temper").map_or(0, |n| n.clamp(0.0, 100.0) as u8),
+            burning: number("Fire").map_or(0, |n| n.clamp(0.0, 32_000.0) as u16),
+            food: if kind == Kind::Villager { (number("FoodLevel").unwrap_or(0.0) as i32 + pockets).clamp(0, 60) as u8 } else { 0 },
+            size: number("Size").filter(|_| matches!(kind, Kind::Slime | Kind::MagmaCube | Kind::SulfurCube)).map(|n| n.clamp(0.0, 126.0) as u8 + 1),
+            holds: tag.get("carriedBlockState").filter(|_| kind == Kind::Enderman).map(|b| crate::anvil::States::get().lookup(b)).filter(|b| *b != 0),
+            timer: count(timer, 1e9) as u32,
+            charge: count(charge, 65_535.0) as u16,
+            horns: horn("HasLeftHorn") | horn("HasRightHorn") << 1,
+            face: number("AttachFace").filter(|_| kind == Kind::Shulker).map_or(0, |n| n.clamp(0.0, 5.0) as u8),
+            trusting: kind == Kind::Ocelot && yes("Trusting"),
+            ..Self::default()
         }
     }
 }
@@ -2482,7 +2670,7 @@ impl Kept {
             ("id".to_owned(), Tag::String(format!("minecraft:{}", self.kind.name()))),
             ("Pos".to_owned(), Tag::List(vec![Tag::Double(self.pos.0), Tag::Double(self.pos.1), Tag::Double(self.pos.2)])),
             ("Motion".to_owned(), Tag::List(vec![Tag::Double(0.0); 3])),
-            ("Rotation".to_owned(), Tag::List(vec![Tag::Float(0.0), Tag::Float(0.0)])),
+            ("Rotation".to_owned(), Tag::List(vec![Tag::Float(self.mind.yaw.unwrap_or(0.0)), Tag::Float(0.0)])),
             ("UUID".to_owned(), int_uuid(uuid)),
             ("Health".to_owned(), Tag::Float(self.health)),
         ];
@@ -2508,7 +2696,13 @@ impl Kept {
         if let Some(owner) = self.owner.filter(|_| self.tamed) {
             tag.push(("Owner".to_owned(), int_uuid(owner)));
         }
-        if self.kind == Kind::Villager {
+        if self.kind.tamed_by_riding() {
+            tag.push(("Tame".to_owned(), Tag::Byte(i8::from(self.tamed))));
+        }
+        if self.kind == Kind::WanderingTrader {
+            tag.extend(self.trader.as_ref().map(|t| ("Offers".to_owned(), t.offers_to_game())));
+        }
+        if matches!(self.kind, Kind::Villager | Kind::ZombieVillager) {
             let (profession, level) = self.trader.as_ref().map_or((0, 1), |t| (t.profession, t.level));
             let name = |list: &[&str], i: usize| format!("minecraft:{}", list.get(i).copied().unwrap_or("none"));
             tag.push(("VillagerData".to_owned(), crate::nbt::compound([("type", Tag::String(name(&crate::trades::KINDS, self.look.max(0) as usize))), ("profession", Tag::String(name(&crate::trades::PROFESSIONS, usize::from(profession)))), ("level", Tag::Int(i32::from(level)))])));
@@ -2521,7 +2715,14 @@ impl Kept {
         tag.extend(self.mind.to_game(self.kind));
         tag.extend(voice::voice(self.kind, uuid, self.mind.voice).map(|v| ("sound_variant".to_owned(), Tag::String(crate::script::full(v)))));
         // What it holds and wears, and its saddle.
-        tag.extend(gear::to_game(&self.gear, self.saddled));
+        let mut gear = self.gear.clone();
+        match (self.kind, &self.carry) {
+            (Kind::CopperGolem, Some(stack)) => gear.extend(Piece::of(0, crate::menu::Stack::from_raw(stack), gear::USUAL)),
+            // The flower a mooshroom was fed, as what its stew will do.
+            (Kind::Mooshroom, Some(stew)) => tag.extend(crate::components::to_nbt(&crate::menu::Stack::from_raw(stew).data).into_iter().find(|(k, _)| k.trim_start_matches("minecraft:") == "suspicious_stew_effects").map(|(_, v)| ("stew_effects".to_owned(), v))),
+            _ => {}
+        }
+        tag.extend(gear::to_game(&gear, self.saddled));
         if self.kind == Kind::Allay {
             // What it has gathered, and whom it brings it to.
             let items = self.pack.iter().flatten().filter_map(|s| crate::playerdata::item_tag(0, s)).collect();
@@ -2646,13 +2847,14 @@ impl Kept {
             Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
             None => None,
         }.filter(|n| !n.is_empty());
-        if !(kind.kept_when_far() || kind == Kind::Cat || kind == Kind::ZombieVillager && tag.get("ConversionTime").and_then(crate::script::snbt::number).is_some_and(|n| n > 0.0) || owner.is_some() || stays || name.is_some()) {
+        if !(kind.kept_when_far() || matches!(kind, Kind::Cat) || kind == Kind::Ocelot && tag.get("Trusting").and_then(Tag::as_int) == Some(1) || kind == Kind::ZombieVillager && tag.get("ConversionTime").and_then(crate::script::snbt::number).is_some_and(|n| n > 0.0) || owner.is_some() || stays || name.is_some()) {
             return None;
         }
         let data = tag.get("VillagerData");
         let named = |key: &str, list: &[&str]| data.and_then(|d| d.get(key)).and_then(Tag::as_str).and_then(|n| list.iter().position(|x| *x == n.trim_start_matches("minecraft:")));
-        let look = if kind == Kind::Villager { named("type", &crate::trades::KINDS).map_or(2, |i| i as i32) } else { Self::variety_from_game(kind, tag).unwrap_or(0) };
-        let trader = if kind == Kind::Villager {
+        let villager = matches!(kind, Kind::Villager | Kind::ZombieVillager);
+        let look = if villager { named("type", &crate::trades::KINDS).map_or(2, |i| i as i32) } else { Self::variety_from_game(kind, tag).unwrap_or(0) };
+        let trader = if villager {
             named("profession", &crate::trades::PROFESSIONS).filter(|p| *p != 0).map(|profession| {
                 let level = data.and_then(|d| d.get("level")).and_then(Tag::as_int).unwrap_or(1).clamp(1, 5) as u8;
                 let xp = tag.get("Xp").and_then(Tag::as_int).unwrap_or(0).max(0) as u32;
@@ -2660,11 +2862,19 @@ impl Kept {
                 let own = tag.get("Offers").and_then(|o| crate::trades::Trader::from_game_offers(profession as u8, level, xp, o)).filter(|t| t.trades());
                 Box::new(own.unwrap_or_else(|| crate::trades::Trader::at_level(profession as u8, level, &mut |n| (rng.next() % n.max(1) as u64) as usize, &mut crate::trades::Plains)))
             })
+        } else if kind == Kind::WanderingTrader {
+            let own = tag.get("Offers").and_then(|o| crate::trades::Trader::from_game_offers(crate::trades::WANDERING, 1, 0, o)).filter(|t| t.trades());
+            Some(Box::new(own.unwrap_or_else(|| crate::trades::Trader::wandering(&mut |n| (rng.next() % n.max(1) as u64) as usize, &mut crate::trades::Plains))))
         } else {
             None
         };
         // What it holds and wears, and its saddle.
-        let (gear, saddled) = gear::from_game(tag);
+        let (mut gear, saddled) = gear::from_game(tag);
+        let carry = match kind {
+            Kind::CopperGolem => gear.iter().position(|g| g.0 == 0).map(|i| gear.remove(i).stack().to_raw()),
+            Kind::Mooshroom => tag.get("stew_effects").map(|e| crate::menu::Stack { data: crate::components::from_nbt(Some(&crate::nbt::compound([("suspicious_stew_effects", e.clone())]))), ..touch::some_of("suspicious_stew", 1) }.to_raw()),
+            _ => None,
+        };
         let (waxed, weathers) = if kind == Kind::CopperGolem { copper::wait_from_game(tag) } else { (false, None) };
         let flag = |key: &str| tag.get(key).and_then(crate::script::snbt::number).map(|n| n != 0.0);
         let sheared = waxed || flag("Sheared") == Some(true) || flag("sheared") == Some(true) || kind == Kind::Bee && flag("HasNectar") == Some(true) || kind == Kind::SnowGolem && flag("Pumpkin") == Some(false);
@@ -2690,7 +2900,7 @@ impl Kept {
         let (bed, work) = (place("minecraft:home"), place("minecraft:job_site").or(weathers));
         let marks = Marks::from_game(tag, kind);
         let marks = Marks { set: marks.set & !STAYS, ..marks.beside(kind) };
-        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed, work, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks, mind: Mind::from_game(tag) })
+        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay || kind.tamed_by_riding() && flag("Tame") == Some(true), owner, bed, work, gear, carry, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks, mind: Mind::from_game(tag) })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -2703,7 +2913,7 @@ impl Kept {
         let name = self.name.as_ref().map_or_else(|| "-".to_owned(), |n| n.bytes().map(|b| format!("{b:02x}")).collect());
         let pack = self.pack.as_ref().map_or_else(|| "-".to_owned(), |p| format!("p{}", p.iter().map(|s| s.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",")));
         let tags = if self.marks.tags.is_empty() { "-".to_owned() } else { self.marks.tags.iter().map(|t| t.bytes().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",") };
-        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text())
+        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text(self.kind))
     }
 
     fn read_extra(&mut self, words: &[&str]) {
@@ -3215,8 +3425,13 @@ impl Mobs {
             }
             let Ok(bytes) = std::fs::read(entry.path()) else { continue };
             for chunk in crate::anvil::decode_tag_region(&bytes) {
+                let mut found = Vec::new();
                 for entity in chunk.get("Entities").and_then(crate::nbt::Tag::as_list).unwrap_or(&[]) {
-                    if let Some(kept) = Kept::from_game(entity, &mut state.rng) {
+                    seats::unfold(entity, None, &mut found);
+                }
+                for (entity, on) in found {
+                    if let Some(mut kept) = Kept::from_game(entity, &mut state.rng) {
+                        kept.mind.on = on;
                         let home = (cell(kept.pos.0) >> 4, cell(kept.pos.2) >> 4);
                         state.settled.insert(home);
                         state.peopled.insert(home);
@@ -3233,16 +3448,19 @@ impl Mobs {
     /// with them. Only files whose creatures changed are written.
     pub fn save_for_the_game(&self, dir: &std::path::Path, others: Vec<((i32, i32), crate::nbt::Tag)>) -> std::io::Result<()> {
         let mut regions: std::collections::BTreeMap<(i32, i32), EntityChunks> = Default::default();
+        let (mut all, mut rides) = (Vec::new(), Vec::new());
         {
             let state = self.state();
             let living = state.list.iter().filter(|m| m.dead == 0 && m.kept_home().is_some()).map(Kept::of);
             let kept = state.away.values().flatten().cloned();
             for k in living.chain(kept) {
                 let chunk = (cell(k.pos.0) >> 4, cell(k.pos.2) >> 4);
-                regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(k.to_game());
+                all.push((chunk, k.to_game()));
+                rides.extend(k.mind.on.map(|on| (all.len() - 1, on)));
             }
         }
-        for (chunk, tag) in others {
+        all.extend(others);
+        for (chunk, tag) in seats::fold(all, rides) {
             regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(tag);
         }
         let mut written = self.game_files.lock().unwrap_or_else(|e| e.into_inner());
@@ -6489,6 +6707,7 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
+        seats::see(shared, list, ticks);
         part("blows and changes");
         // Monsters come while the rules allow, and never on peaceful.
         let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
@@ -7103,7 +7322,7 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
         Kind::Spider | Kind::CaveSpider => (&[(|k| k == Kind::Armadillo, 6.0, 1.0, 1.2)], None),
         Kind::Rabbit => (&[(|k| k == Kind::Wolf, 10.0, 2.2, 2.2), (|k| k.hostile(), 4.0, 2.2, 2.2)], Some((8.0, 2.2, 2.2))),
         Kind::Fox => (&[(|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 1.6, 1.4)], Some((16.0, 1.6, 1.4))),
-        Kind::Ocelot => (&[], Some((16.0, 0.8, 1.33))),
+        Kind::Ocelot if !m.view.quirk.trusting => (&[], Some((16.0, 0.8, 1.33))),
         // A worried panda keeps away from players and from monsters (`PandaAvoidGoal`).
         Kind::Panda if panda_is(m, "worried") && m.view.pose.is_none() => (&[(|k| k.hostile(), 4.0, 2.0, 2.0)], Some((8.0, 2.0, 2.0))),
         Kind::Cat if !m.tamed => (&[], Some((16.0, 0.8, 1.33))),
@@ -7205,6 +7424,17 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     }
     let pos = m.pos;
     let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
+    // Food held out draws these more than anything frightens them (a wild cat, only while it is
+    // not already running off).
+    let bold = match m.kind {
+        Kind::Ocelot => true,
+        Kind::Cat => !m.tamed && m.view.flee.is_none(),
+        Kind::Rabbit | Kind::Panda => !breeding::ready(m),
+        _ => false,
+    };
+    if bold && lure::drawn(m, around.holding, ticks, rng) {
+        return;
+    }
     if let Some(d) = dread_of(m, around.bodies, around.targets, around.sneaking) {
         flee(shared, m, d, rng);
         return;
@@ -7266,40 +7496,9 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
             return;
         }
     }
-    // Food held out draws it, up to its tempt range (ten blocks by default) off, looking
-    // at whoever holds it (the game's TemptGoal); when they put it away it pays no heed
-    // to food for five seconds.
     let kind = m.kind;
-    let tempt_range = m.marks.tempt.unwrap_or(10.0).max(0.0);
-    let tempter = if m.view.calm > 0 {
-        m.view.calm -= 1;
-        None
-    } else {
-        let grown_cube = kind == Kind::SulfurCube && m.baby == 0;
-        around.holding.iter().filter(|h| d2(h.1) < tempt_range * tempt_range && h.2.iter().flatten().any(|item| if grown_cube { cube::swallows(item) } else { kind.eats(item) })).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))
-    };
-    if let Some((_, at, _)) = tempter {
-        m.view.tempted = true;
-        m.view.gaze = 1;
-        m.view.gaze_player = false;
-        m.view.gaze_at = (at.0, at.1 + 1.62, at.2);
-        if d2(*at) > 6.25 {
-            m.target = Some((at.0, at.2));
-            m.high = at.1;
-            m.hunting = true;
-            m.view.speed_mod = Some(goal_speed(kind, Goal::Tempt));
-        } else {
-            // Near enough: it stands and looks at them.
-            m.target = None;
-            m.path.clear();
-            m.wait = 10;
-        }
+    if !bold && lure::drawn(m, around.holding, ticks, rng) {
         return;
-    }
-    if std::mem::take(&mut m.view.tempted) {
-        m.view.calm = 100;
-        m.target = None;
-        m.path.clear();
     }
     // The young keep by a grown one of their kind.
     if m.baby > 0 && m.baby != ALWAYS_A_BABY && ((ticks + i64::from(m.id)).rem_euclid(10) == 0 || was_going) {
@@ -10078,13 +10277,29 @@ fn back(shared: &Shared, k: Kept, home: Option<(i32, i32)>, rng: &mut Rng) -> Mo
     let m = make(shared, k.kind, k.pos, home, rng);
     let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
     let mut m = m;
+    let size = k.mind.size;
     k.mind.put(&mut m);
+    if let Some(size) = size {
+        let health = m.health;
+        set_size(shared, &mut m, size);
+        m.health = health;
+    }
     m.view.lead = k.lead.map(leads::Lead::kept);
     let made: Vec<u8> = m.gear.iter().map(|p| p.0).collect();
     m.gear = k.gear;
     script::show_gear(shared, &m, &made);
-    if !m.view.under.is_empty() {
-        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(&m))] }));
+    let mut shown = quirks::data(&m);
+    if !m.view.under.is_empty() || m.burning > 0 {
+        shown.push(DataEntry::Byte(0, flags(&m)));
+    }
+    if m.carried.is_some() {
+        shown.push(DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried));
+    }
+    if !shown.is_empty() {
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: shown }));
+    }
+    if m.kind.boss() {
+        shared.players.broadcast(frame(&boss_bar(&m)));
     }
     if m.baby > 0 {
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
@@ -10380,7 +10595,7 @@ impl Mob {
     /// It is to stay however far players go, whatever it is (`isPersistenceRequired`,
     /// `requiresCustomPersistence`): named, led, in a raid, or told to.
     fn stays(&self) -> bool {
-        self.marks.has(STAYS) || self.name.is_some() || self.view.lead.is_some() || self.view.band.member.is_some() || self.carried.is_some()
+        self.marks.has(STAYS) || self.name.is_some() || self.view.lead.is_some() || self.view.band.member.is_some() || self.carried.is_some() || self.view.quirk.trusting
     }
 
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
@@ -10755,6 +10970,9 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     }
     if m.saddled {
         titan_protocol::encode_typed(out, &saddle_packet(m))?;
+    }
+    if m.kind == Kind::CopperGolem && m.carry.is_some() {
+        titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] })?;
     }
     if m.carried.is_some() {
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] })?;
@@ -11259,7 +11477,7 @@ pub(crate) mod tests {
         let wild = make(&shared, Kind::Wolf, (14.5, -60.0, 12.5), None, &mut rng);
         let wild_id = wild.id;
         shared.mobs.state().list.push(wild);
-        let holding = [(player, (12.0, -60.0, 12.0), [Some("bone"), None])];
+        let holding = [(player, (12.0, -60.0, 12.0), [Some("bone"), None], (0.0, 0.0))];
         let mut state = shared.mobs.state();
         let m = state.list.iter_mut().find(|m| m.id == wild_id).unwrap();
         wolf_tick(&shared, m, &holding, &mut rng);
@@ -12995,14 +13213,80 @@ pub(crate) mod tests {
         assert!(fastest > walking * 1.2, "at a run: {fastest} against a walk of {walking}");
     }
 
+    /// All that a creature is and was doing comes back, through a restart and through the game's files.
+    #[test]
+    fn what_a_creature_was_doing_is_kept() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(8);
+        let who = Uuid::from_u128(1);
+        let stack = |n: &str| crate::drops::stack_of(crate::drops::item_named(n).unwrap(), 3);
+        let state = |n: &str| shared.world.blocks().state_of(n).unwrap();
+        type Change<'a> = Box<dyn Fn(&mut Mob) + 'a>;
+        let cases: Vec<(Kind, Change<'_>)> = vec![
+            (Kind::Wolf, Box::new(|m| (m.tamed, m.owner, m.sitting, m.burning) = (true, Some(who), true, 60))),
+            (Kind::Parrot, Box::new(|m| (m.tamed, m.owner, m.sitting) = (true, Some(who), true))),
+            (Kind::Horse, Box::new(|m| m.temper = 35)),
+            (Kind::Horse, Box::new(|m| m.tamed = true)),
+            (Kind::Villager, Box::new(|m| (m.food, m.view.awaits) = (14, Some(who)))),
+            (Kind::Slime, Box::new(|m| (m.size, m.health) = (4, 9.0))),
+            (Kind::Enderman, Box::new(|m| m.carried = Some(state("grass_block")))),
+            (Kind::Tadpole, Box::new(|m| m.timer = 1234)),
+            (Kind::Piglin, Box::new(|m| (m.timer, m.baby) = (99, 0))),
+            (Kind::Chicken, Box::new(|m| (m.timer, m.love, m.baby) = (777, 40, 0))),
+            (Kind::Armadillo, Box::new(|m| (m.charge, m.rest) = (7000, 500))),
+            (Kind::Wither, Box::new(|m| (m.charge, m.health) = (100, 150.0))),
+            (Kind::Goat, Box::new(|m| m.view.quirk.horns_lost = 2)),
+            (Kind::Shulker, Box::new(|m| m.view.quirk.face = 3)),
+            (Kind::Turtle, Box::new(|m| (m.view.quirk.home, m.view.quirk.egg) = (Some((1, 2, 3)), true))),
+            (Kind::Fox, Box::new(|m| m.view.trusts = vec![who])),
+            (Kind::CopperGolem, Box::new(|m| m.carry = Some(stack("iron_ingot")))),
+            (Kind::WanderingTrader, Box::new(|m| {
+                m.trader = Some(Box::new(crate::trades::Trader::wandering(&mut |_| 0, &mut crate::trades::Plains)));
+                (m.view.leaves, m.view.post) = (900, Some(((4, -60, 4), true)));
+            })),
+            (Kind::ZombieVillager, Box::new(|m| {
+                m.trader = Some(Box::new(crate::trades::Trader::at_level(5, 2, &mut |_| 0, &mut crate::trades::Plains)));
+                (m.look, m.curing, m.curer) = (3, 2000, Some(who));
+            })),
+        ];
+        for (kind, change) in cases {
+            let mut m = make(&shared, kind, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+            m.marks.set |= STAYS;
+            change(&mut m);
+            let kept = Kept::of(&m);
+            let (before, after) = (Mobs::default(), Mobs::default());
+            before.state().away.insert((0, 0), vec![kept.clone()]);
+            after.state().read_text(&before.state().to_text());
+            let text = after.state().away[&(0, 0)][0].clone();
+            let game = Kept::from_game(&crate::nbt::read_root(&crate::nbt::write_root(&kept.to_game())).unwrap(), &mut rng).unwrap();
+            for (how, again) in [("creatures.txt", text), ("the game's file", game)] {
+                // (The game writes out the voice it goes by; what it rides is written with that.)
+                let game = how != "creatures.txt";
+                let was = Mind { voice: if game { again.mind.voice } else { None }, on: kept.mind.on.filter(|_| !game), ..kept.mind.clone() };
+                assert_eq!(again.mind, was, "{kind:?} by {how}");
+                assert_eq!((again.carry.clone(), again.tamed, again.health), (kept.carry.clone(), kept.tamed, kept.health), "{kind:?} by {how}");
+                assert!(kind != Kind::ZombieVillager || again.look == 3);
+                let wares = |k: &Kept| k.trader.as_ref().map(|t| (t.profession, t.level, t.offers.iter().map(|o| o.trade.name.clone()).collect::<Vec<_>>()));
+                assert_eq!(wares(&again), wares(&kept), "{kind:?} by {how}");
+                // And it is so again once back in the world.
+                let there = back(&shared, again, Some((0, 0)), &mut rng);
+                assert_eq!(Kept::of(&there).mind, was, "{kind:?} back by {how}");
+                assert_eq!(there.health, kept.health);
+            }
+        }
+        // A wither goes nowhere because the last player left.
+        assert!(make(&shared, Kind::Wither, (0.5, -60.0, 0.5), None, &mut rng).kept_home().is_some());
+    }
+
     #[test]
     fn what_a_creature_has_in_mind_is_kept() {
         let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1, how: 0 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77, how: 0 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None, ..Mind::default() };
-        assert_eq!(Mind::from_text(&mind.to_text()), mind);
-        assert_eq!(Mind::default().to_text(), "-");
+        assert_eq!(Mind::from_text("5,1,-1+9,0,77/4,-60,-9,512/1/40/-/0/0/-"), mind, "as an older Titan wrote it");
+        assert_eq!(Mind::default().to_text(Kind::Pig), "-");
         let shared = flat_with_a_player();
         let mut rng = Rng(4);
         for (kind, mind) in [(Kind::Allay, Mind { fed: false, dry: 0, ..mind.clone() }), (Kind::Dolphin, Mind { note: None, ..mind.clone() }), (Kind::Bee, Mind { fed: false, dry: 0, note: None, hive: Some((3, -58, -7)), out: 33, stung: 600, ..mind })] {
+            let mind = Mind { yaw: Some(90.0), ..mind };
             let mut m = make(&shared, kind, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
             mind.clone().put(&mut m);
             let kept = Kept::of(&m);

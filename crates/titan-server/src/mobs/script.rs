@@ -50,14 +50,8 @@ fn whole(m: &Mob) -> Tag {
     put(&mut fields, "Fire", Tag::Short(m.burning as i16));
     put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
     put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
-    if m.size > 0 {
-        put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
-    }
     if m.kind.raider() && m.gear.iter().any(|g| g.0 == 5 && g.1 == CAPTAIN_BANNER) {
         put(&mut fields, "PatrolLeader", Tag::Byte(1));
-    }
-    if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
-        put(&mut fields, "Sitting", Tag::Byte(i8::from(m.sitting)));
     }
     Tag::Compound(fields)
 }
@@ -520,12 +514,17 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     }
     let before: Vec<u8> = m.gear.iter().map(|g| g.0).collect();
     let was_baby = m.baby > 0;
+    let had = self::whole(m);
     if let Some(k) = Kept::from_game(&whole, &mut Rng(m.id as u64 | 1)) {
         m.marks = Marks::from_game(tag, m.kind).beside(m.kind);
         m.health = k.health.clamp(0.0, m.most_health().max(m.health));
-        m.look = if matches!(m.kind, Kind::ZombieVillager) { m.look } else { k.look };
-        if m.kind == Kind::Villager {
+        m.look = k.look;
+        // (Its trades are left as they are unless they were what changed.)
+        if ["Offers", "VillagerData", "Xp"].iter().any(|key| tag.get(key) != had.get(key)) {
             m.trader = k.trader;
+        }
+        if matches!(m.kind, Kind::CopperGolem | Kind::Mooshroom) {
+            m.carry = k.carry;
         }
         m.pack = k.pack;
         k.mind.put(m);
@@ -541,7 +540,6 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     if let Some(own) = breeding::attributes(m) {
         shared.players.broadcast(own.into());
     }
-    m.sitting = number("Sitting").is_some_and(|s| s != 0.0);
     m.burning = number("Fire").map_or(m.burning, |f| f.clamp(0.0, 32_000.0) as u16);
     if let Some(vel) = triple("Motion") {
         m.vel = vel;
@@ -575,6 +573,10 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     if m.kind == Kind::Mannequin {
         entries.extend(mannequin_data(m));
     }
+    if m.kind == Kind::Enderman {
+        entries.push(DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried));
+    }
+    entries.extend(quirks::data(m));
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

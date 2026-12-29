@@ -479,7 +479,7 @@ impl Trader {
             trader.level += 1;
             trader.add_offers(roll, origin);
         }
-        trader.xp = LEVEL_XP.get(usize::from(trader.level) - 2).copied().unwrap_or(0);
+        trader.xp = usize::from(trader.level).checked_sub(2).and_then(|i| LEVEL_XP.get(i)).copied().unwrap_or(0);
         trader
     }
 
@@ -569,6 +569,8 @@ impl Trader {
 
     /// For `creatures.txt`: `profession:level:xp:name=uses=extra=enchantment.level/...,...`.
     pub fn to_token(&self) -> String {
+        // How often it was taken, and how sought after it is where it is at all.
+        let taken = |o: &Offer| if o.demand == 0 { o.uses.to_string() } else { format!("{}~{}", o.uses, o.demand) };
         let offers: Vec<String> = self
             .offers
             .iter()
@@ -578,11 +580,11 @@ impl Trader {
                 if o.trade.own.is_some() {
                     let whole: String = o.result.to_raw().iter().map(|b| format!("{b:02x}")).collect();
                     let t = &o.trade;
-                    return format!("{}={}={}=={whole}={}/{}/{}/{}/{}", t.name.replace(':', "!"), o.uses, o.extra, t.wants.1, t.also.map_or(0, |a| a.1), t.max_uses, t.xp, t.discount);
+                    return format!("{}={}={}=={whole}={}/{}/{}/{}/{}", t.name.replace(':', "!"), taken(o), o.extra, t.wants.1, t.also.map_or(0, |a| a.1), t.max_uses, t.xp, t.discount);
                 }
                 // What was made with data of its own (dyed, a potion, a map) is kept whole.
                 let made: String = if o.made() { o.result.data.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() };
-                format!("{}={}={}={}={made}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
+                format!("{}={}={}={}={made}", o.trade.name, taken(o), o.extra, enchantments.join("/"))
             })
             .collect();
         format!("{}:{}:{}:{}:", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","))
@@ -613,7 +615,10 @@ impl Trader {
         let offers = parts.next().unwrap_or("").split(',').filter(|s| !s.is_empty()).filter_map(|o| {
             let mut fields = o.split('=');
             let mut trade = find(&fields.next()?.replace('!', ":"))?;
-            let uses = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
+            let (uses, demand) = fields.next().map_or((0, 0), |u| {
+                let (uses, demand) = u.split_once('~').unwrap_or((u, "0"));
+                (uses.parse().unwrap_or(0), demand.parse().unwrap_or(0))
+            });
             let extra = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
             let enchantments: Vec<(i32, i32)> = fields.next().unwrap_or("").split('/').filter_map(|e| {
                 let (id, level) = e.split_once('.')?;
@@ -632,7 +637,7 @@ impl Trader {
             } else {
                 crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments)
             };
-            Some(Offer { trade, uses, demand: 0, special: 0, result, extra })
+            Some(Offer { trade, uses, demand, special: 0, result, extra })
         });
         let offers = offers.collect();
         Some(Self { profession, level, xp, offers })
@@ -921,7 +926,8 @@ mod tests {
         assert_eq!(arrows.result.count, 5);
         assert!(crate::effects::potion_of(&arrows.result.to_raw()).is_some());
         // What was made is kept as it was.
-        let trader = Trader { profession: job("leatherworker"), level: 1, xp: 0, offers: vec![armour.clone(), arrows.clone()] };
+        let mut trader = Trader { profession: job("leatherworker"), level: 1, xp: 0, offers: vec![armour.clone(), arrows.clone()] };
+        trader.offers.iter_mut().for_each(|o| o.demand = -7);
         assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
     }
 

@@ -6,7 +6,7 @@ use super::*;
 use crate::menu::Stack;
 
 /// How likely a creature's things are to fall, unless it says otherwise.
-const USUAL: f32 = 0.085;
+pub(super) const USUAL: f32 = 0.085;
 /// What it picked up falls for certain, whoever killed it, as it is.
 pub(super) const KEPT: f32 = 2.0;
 

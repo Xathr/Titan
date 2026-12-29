@@ -23,7 +23,7 @@ pub(super) struct Quirk {
     /// it is at, and which horns it has lost (1 the left, 2 the right).
     ram_in: u32,
     ram: Option<Ram>,
-    horns_lost: u8,
+    pub(super) horns_lost: u8,
     /// A goat: ticks until its next long jump (0 before it has been given a wait).
     jump_in: u32,
     /// A llama: what hurt it, to be spat at, and in how many ticks.
@@ -43,7 +43,9 @@ pub(super) struct Quirk {
     /// A villager: ticks until it may next throw a hero a gift.
     gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
-    face: u8,
+    pub(super) face: u8,
+    /// An ocelot fed until it trusts players.
+    pub(super) trusting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,6 +75,7 @@ const UNROLLING: u8 = 3;
 const ARMADILLO_STATE: (u8, i32) = (18, 36);
 const SHULKER_FACE: (u8, i32) = (16, 12);
 const GOAT_LEFT_HORN: u8 = 19;
+pub(super) const OCELOT_TRUSTS: u8 = 18;
 /// Where an axolotl's entity data says it is playing dead (after its colour).
 const AXOLOTL_LIMP: u8 = 19;
 
@@ -101,6 +104,7 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
     match m.kind {
         Kind::Armadillo if q.state != IDLE => vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![q.state])],
         Kind::Axolotl if q.limp > 0 => vec![DataEntry::Bool(AXOLOTL_LIMP, true)],
+        Kind::Ocelot if q.trusting => vec![DataEntry::Bool(OCELOT_TRUSTS, true)],
         Kind::Shulker if q.face != 0 => vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![q.face])],
         Kind::Goat if q.horns_lost != 0 => (0..2).filter(|side| q.horns_lost >> side & 1 == 1).map(|side| DataEntry::Bool(GOAT_LEFT_HORN + side, false)).collect(),
         _ => Vec::new(),

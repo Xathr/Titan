@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Creatures remember what they were doing.** After a restart, or once you had walked far off and back, a lot was forgotten. A pet told to sit stood up, a wandering trader stayed for good, a villager lost its opinion of you, its food and how sought after its wares were, and a zombie villager's cure, a turtle's beach, a fox's trust, an animal's love, a goat's lost horns, an enderman's block, a tadpole's age and the side a shulker sits on all went. All of it is kept now, in Titan's own file and in the game's.
+- **Riders keep their seats.** A villager in a parked minecart or boat was standing beside it once you had been 128 blocks away; now it is still in it, and so is a creature riding another. Worlds from the game bring the creatures sitting in things along, and get them back the same way.
+- **The wither does not vanish.** If the last player left or the server stopped in the middle of a wither fight, the wither was gone. It waits for you now, as in the game.
+- **Ocelots learn to trust.** Hold fish still and an ocelot comes to it; feed it and, one time in three, it trusts players for good and stays. Wild cats and ocelots shy away if you move or look about while they are near, and fish, carrots and bamboo now draw cats, ocelots, rabbits and worried pandas in spite of their fear.
+- **Editing a creature with `/data` leaves its trades alone.** Changing anything about a villager could give it new trades; and a zombie villager's look and trades can be set and are saved.
 - **Villagers and golems no longer vanish.** Villagers that were born, cured or hatched from an egg, golems you made, allays and wandering traders were gone for good once everybody was 128 blocks away, or when the server restarted. They're kept now, and a zombie villager you're curing keeps its time too.
 - **Zombie sieges.** One night in ten, up to twenty zombies come for a village somebody is in. They need a dark spot in it, so light still helps.
 - **Cats move in.** A village with five beds slept in draws cats, up to about five, and a witch's hut gets a black one.
