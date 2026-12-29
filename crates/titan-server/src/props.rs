@@ -398,6 +398,9 @@ fn settled(kind: Kind, t: &Tag) -> Fields {
             let states = crate::anvil::States::get();
             put("block_state", states.entry(t.get("block_state").map_or(0, |b| states.lookup(b))));
         }
+        Kind::Cushion => {
+            put("color", int("color", 0));
+        }
         Kind::Interaction => {
             put("width", float("width", 1.0));
             put("height", float("height", 1.0));
