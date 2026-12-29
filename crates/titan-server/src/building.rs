@@ -32,6 +32,8 @@ pub struct Hotbar {
     pub inv_grid: std::cell::RefCell<Vec<Vec<u8>>>,
     /// What the cursor holds in the player's own inventory window.
     pub inv_carried: std::cell::RefCell<Vec<u8>>,
+    /// What a plugin has the grid that is open make instead of what it would.
+    pub made: std::cell::RefCell<Option<crate::windows::Instead>>,
     /// A drag across slots in progress.
     pub drag: std::cell::RefCell<crate::menu::DragState>,
     /// The seed of the player's next enchanting-table offers (the game's `enchantmentSeed`).
@@ -50,13 +52,14 @@ impl Drop for Hotbar {
         items.push(std::mem::take(&mut *self.inv_carried.borrow_mut()));
         if let Some((shared, who)) = &self.whose {
             crate::container::return_items(shared, *who, items);
+            crate::windows::forget(*who);
         }
     }
 }
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32), bundle: Default::default(), whose: None }
+        Self { selected: 0, made: Default::default(), window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32), bundle: Default::default(), whose: None }
     }
 }
 

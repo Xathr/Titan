@@ -699,10 +699,10 @@ pub fn pass_night(shared: &Shared) {
         }
         return;
     }
-    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD) {
-        if !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no() {
-            shared.set_day_time(0);
-        }
+    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD)
+        && !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no()
+    {
+        shared.set_day_time(0);
     }
     if crate::environment::weathers(shared) && shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();

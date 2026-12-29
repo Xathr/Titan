@@ -143,41 +143,18 @@ public final class Menu extends Slots {
     @Override public int hashCode() { return Long.hashCode(id); }
 
     /** One player looking at a menu: the menu above, their own things below. */
-    public static final class View {
+    public static final class View extends Windows.Sight {
         final Menu menu;
-        final TitanPlayer player;
-        final InventoryView api = Stub.of(InventoryView.class, this);
 
         View(Menu menu, TitanPlayer player) {
+            super(player);
             this.menu = menu;
-            this.player = player;
+            this.api = Stub.of(InventoryView.class, this);
         }
 
-        public Inventory getTopInventory() { return menu.api; }
-        public Inventory getBottomInventory() { return player.inventory.api; }
-        public HumanEntity getPlayer() { return player.api; }
-        public InventoryType getType() { return menu.type; }
-        public int countSlots() { return menu.size + 36; }
-        public Inventory getInventory(int raw) { return raw < 0 ? null : raw < menu.size ? menu.api : player.inventory.api; }
-
-        /** Slots are counted through the menu first, then the player's own: three rows, and the hotbar last. */
-        public int convertSlot(int raw) {
-            if (raw < menu.size) {
-                return raw;
-            }
-            int below = raw - menu.size;
-            return below < 27 ? below + 9 : below - 27;
-        }
-
-        public InventoryType.SlotType getSlotType(int raw) { return raw < 0 ? InventoryType.SlotType.OUTSIDE : raw >= menu.size + 27 ? InventoryType.SlotType.QUICKBAR : InventoryType.SlotType.CONTAINER; }
-        public ItemStack getItem(int raw) { return raw < 0 ? null : raw < menu.size ? menu.getItem(raw) : player.inventory.getItem(convertSlot(raw)); }
-        public void setItem(int raw, ItemStack stack) { if (raw >= 0 && raw < menu.size) menu.setItem(raw, stack); else if (raw >= menu.size) player.inventory.setItem(convertSlot(raw), stack); }
-        public ItemStack getCursor() { return Items.stack(Material.AIR, 0); }
-        public void setCursor(ItemStack stack) { }
-        public void close() { player.closeInventory(); }
-        public Component title() { return menu.title; }
-        public String getTitle() { return TitanPlayer.plain(menu.title); }
-        public String getOriginalTitle() { return getTitle(); }
-        public void setTitle(String to) { }
+        @Override int size() { return menu.size; }
+        @Override public Inventory getTopInventory() { return menu.api; }
+        @Override public InventoryType getType() { return menu.type; }
+        @Override public Component title() { return menu.title; }
     }
 }

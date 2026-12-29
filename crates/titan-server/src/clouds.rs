@@ -120,7 +120,7 @@ impl Cloud {
                 }
                 let _ = (width, height);
                 touched.push((*who, age + self.again));
-                out.push(Touch { who: *who, effects: effects.clone(), by: self.owner, at: self.core.pos });
+                out.push(Touch { id: self.id, who: *who, effects: effects.clone(), by: self.owner, at: self.core.pos });
                 self.radius += self.on_use;
                 if self.radius < 0.5 {
                     return false;
@@ -148,6 +148,8 @@ impl Cloud {
 
 /// Somebody a cloud touched.
 struct Touch {
+    /// The cloud's.
+    id: i32,
     who: Who,
     effects: Vec<Effect>,
     by: (i32, Option<Uuid>),
@@ -327,6 +329,23 @@ impl Clouds {
         });
         if !gone.is_empty() {
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+        }
+        if crate::happen::wanted(crate::happen::Of::Cloud) {
+            let mut clouds: Vec<i32> = touches.iter().map(|t| t.id).collect();
+            clouds.dedup();
+            for cloud in clouds {
+                let id = |who: Who| match who {
+                    Who::Player(uuid) => shared.players.entity_id_of(uuid).unwrap_or(-1),
+                    Who::Creature(id) => id,
+                };
+                let within: Vec<String> = touches.iter().filter(|t| t.id == cloud).map(|t| id(t.who).to_string()).collect();
+                match crate::happen::tell(crate::happen::Of::Cloud, || about![shared.dim, cloud, within.join(" ")]) {
+                    crate::happen::Answer::Yes => {}
+                    crate::happen::Answer::No => touches.retain(|t| t.id != cloud),
+                    // (Only these, by their numbers.)
+                    crate::happen::Answer::Instead(to) => touches.retain(|t| t.id != cloud || to.split(' ').any(|k| k == id(t.who).to_string())),
+                }
+            }
         }
         for t in touches {
             for e in t.effects {

@@ -379,7 +379,8 @@ public final class TitanPlayer extends Being {
 
     public org.bukkit.inventory.ItemStack getItemInHand() { return inventory.getItemInMainHand(); }
     public void setItemInHand(org.bukkit.inventory.ItemStack to) { inventory.setItemInMainHand(to); }
-    public org.bukkit.inventory.ItemStack getItemOnCursor() { return Items.stack(org.bukkit.Material.AIR, 0); }
+    public org.bukkit.inventory.ItemStack getItemOnCursor() { return Windows.cursor(this); }
+    public void setItemOnCursor(org.bukkit.inventory.ItemStack to) { Windows.cursor(this, to); }
     public boolean isHandRaised() { return false; }
     public boolean isBlocking() { return false; }
     public org.bukkit.inventory.MainHand getMainHand() { return org.bukkit.inventory.MainHand.RIGHT; }
@@ -557,8 +558,8 @@ public final class TitanPlayer extends Being {
 
     public void openInventory(org.bukkit.inventory.InventoryView what) { if (Stub.behind(what) instanceof Menu.View v) openInventory(v.menu.api); }
     /** (With nothing open it is their own things they look at.) */
-    public org.bukkit.inventory.InventoryView getOpenInventory() { return (view != null ? view : new Menu.View(new Menu(api, org.bukkit.event.inventory.InventoryType.CRAFTING, 5, Component.empty()), this)).api; }
-    public void closeInventory() { if (view != null) Host.backend.menuClose(name); }
+    public org.bukkit.inventory.InventoryView getOpenInventory() { return Windows.of(this).api; }
+    public void closeInventory() { if (view != null || !Game.ask("window", uuid.toString(), "").isEmpty()) Host.backend.menuClose(name); }
     public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason why) { closeInventory(); }
 
     @Override public Location getEyeLocation() { return getLocation().add(0, getEyeHeight(), 0); }

@@ -130,10 +130,16 @@ async fn run(shared: Arc<Shared>) {
             for dim in shared.dimensions() {
                 tick_dimension(&dim, ticks, &mut lap);
             }
+            if ticks % 20 == 0 {
+                shared.plugins.on_second(&shared);
+            }
             ticks
         } else {
             shared.world_ticks()
         };
+        // Plugins have their tick once, whatever the number of worlds, and while the world stands still too.
+        shared.plugins.tick(&shared, ticks);
+        lap.mark("plugins");
         shared.statistics.tell(&shared.scoreboard, &shared.players);
         for (who, function) in shared.script.take_rewards() {
             crate::script::run_for(&shared, &function, Some(who));
@@ -253,11 +259,6 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("sculk");
         shared.raids.tick(shared, ticks);
         lap.mark("raids");
-        shared.plugins.tick(shared, ticks);
-        if ticks % 20 == 0 {
-            shared.plugins.on_second(shared);
-        }
-        lap.mark("plugins");
         crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
         if ticks % 20 == 0 {

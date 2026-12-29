@@ -855,6 +855,9 @@ impl Plugins {
     pub fn on_join(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_join", &[player], &[]);
         crate::java::joined(shared, player);
+        if crate::happen::wanted(crate::happen::Of::CommandsShown) {
+            crate::commands::send_permissions(shared, player);
+        }
     }
 
     pub fn on_leave(&self, shared: &Shared, player: &str) {

@@ -288,7 +288,7 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     if name == "barrel" || name.ends_with("shulker_box") {
         shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     }
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens the store of a chest or hopper minecart or a chest boat (kept at `pos`, a place no
@@ -300,7 +300,7 @@ pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: P
     }
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, self::title(title));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens the window of a horse, donkey, llama, camel or nautilus: its saddle, what it wears and its chest.
@@ -312,7 +312,7 @@ pub fn open_mount(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, entit
     stacks.extend((9..=44).map(&at));
     shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::OpenMountScreen { window: id, columns: mount.columns as i32, entity }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Mount(entity), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Mount(entity), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Whether a player is near enough to a mount to go on looking into it.
@@ -330,7 +330,7 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
     let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, title("Ender Chest"));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens one of a Java plugin's menus: rows of nine like a chest's, or a hopper's five.
@@ -344,7 +344,7 @@ pub fn open_plugin(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, menu
     let mut shown = Vec::new();
     titan_protocol::text::write_styled_nbt(&mut shown, name);
     let id = open_plain(shared, slot, hotbar, stacks, kind, shown);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Plugin(menu), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Plugin(menu), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Closes whatever window the player has open, because a Java plugin said to.
@@ -367,7 +367,7 @@ pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name:
     if name == "beacon" {
         show_beacon(shared, slot, id, at);
     }
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
 }
 
 /// Tells an open beacon window how high its pyramid is and which powers it gives (each as
@@ -504,7 +504,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     shared.mobs.serve(villager, slot.uuid(), slot.position(), f64::MAX);
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, crate::nbt::write_network(&title));
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
 /// While a trading window is open the villager stays with its customer; the window shuts when it
@@ -523,6 +523,11 @@ pub fn keep_trading(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
 /// slots goes back, and what the offer asks for is brought from their
 /// inventory, as `MerchantMenu.tryMoveItems` does.
 pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, index: i32) {
+    let whose = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Merchant { villager, .. } = w.kind { Some(villager) } else { None });
+    let Some(whose) = whose else { return };
+    if crate::happen::tell(crate::happen::Of::TradePick, || about![slot.uuid(), whose, index]).no() {
+        return;
+    }
     let mut guard = hotbar.window.borrow_mut();
     let Some(w) = guard.as_mut() else { return };
     let Kind::Merchant { villager, pick } = &mut w.kind else { return };
@@ -728,7 +733,7 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     lid(shared, &parts, true);
     // Piglins who see it guard chests.
     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Whether a whole block lies on a chest.
@@ -745,7 +750,7 @@ pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     stacks.extend((36..=44).map(&at));
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: title("Crafting") }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None, stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None, stand: None });
 }
 
 /// What lies in the store an open window shows.
@@ -797,7 +802,7 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
     for (property, value) in data.iter().enumerate() {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: property as i16, value: *value }));
     }
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)), stand: None });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)), stand: None });
 }
 
 /// The slots switched off in the crafter a window looks into, by bit.
@@ -942,26 +947,21 @@ fn agrees(reported: Option<Hashed>, actual: &Stack) -> bool {
 /// Works out a click in the player's window, a chest, a crafting table or a
 /// furnace, by the game's rules, and corrects the client if it guessed otherwise.
 pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, click: &ContainerClick) {
-    let mut guard = hotbar.window.borrow_mut();
-    if guard.as_ref().map_or(click.window != 0, |w| w.id != click.window) {
+    if hotbar.window.borrow().as_ref().map_or(click.window != 0, |w| w.id != click.window) {
         return; // a window the server did not open
     }
     // Spectators only look, and a lectern's book goes by its buttons alone.
-    if slot.game_mode() == 3 || guard.as_ref().is_some_and(|w| matches!(w.kind, Kind::Lectern(_))) {
-        drop(guard);
+    if slot.game_mode() == 3 || hotbar.window.borrow().as_ref().is_some_and(|w| matches!(w.kind, Kind::Lectern(_))) {
         show_again(shared, slot, hotbar);
         return;
     }
-    // A Java plugin's menu: the plugin hears of the click first, and may have it come to nothing
-    // (a menu of buttons does, for every click).
-    if let Some(Kind::Plugin(menu)) = guard.as_ref().map(|w| &w.kind) {
-        let menu = *menu;
-        if crate::java::menu_click(slot.name(), menu, i32::from(click.slot), i32::from(click.button), click.mode) {
-            drop(guard);
-            show_again(shared, slot, hotbar);
-            return;
-        }
+    // Plugins hear of the click first, and may have it come to nothing (a menu of buttons does,
+    // for every click).
+    if crate::windows::clicked(shared, slot, hotbar, i32::from(click.slot), i32::from(click.button), click.mode) {
+        show_again(shared, slot, hotbar);
+        return;
     }
+    let mut guard = hotbar.window.borrow_mut();
     let close = |guard: &mut Option<Window>| {
         *guard = None;
         shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window: click.window }));
@@ -1025,6 +1025,11 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
     crafting_rules(shared, slot, &mut menu);
     menu.chosen = hotbar.bundle.take();
+    // (What a plugin has the grid make instead.)
+    menu.instead.clone_from(&hotbar.made.borrow());
+    if menu.instead.is_some() {
+        menu.refresh_result();
+    }
     if let Some(rules) = mounted {
         menu.rules = rules;
     }
@@ -1277,6 +1282,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetCursorItem(menu.carried.to_raw())));
         }
     }
+    if result.is_some_and(|r| if r == 0 { menu.slots[1..].iter().zip(&before[1..]).take(9).any(|(a, b)| a != b) } else { menu.slots[..r] != before[..r] }) {
+        crate::windows::remade(shared, slot, hotbar);
+    }
+    crate::windows::note(shared, slot.uuid(), hotbar);
 }
 
 /// Shows the open window again as it is, with nothing on the cursor changed.
@@ -1301,7 +1310,7 @@ fn show_again(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
 
 /// What a menu that crafts goes by: the maps in it that can show no more, and
 /// the only recipes there are for the player, where `limited_crafting` says so.
-fn crafting_rules(shared: &Shared, slot: &PlayerSlot<'_>, menu: &mut Menu) {
+pub fn crafting_rules(shared: &Shared, slot: &PlayerSlot<'_>, menu: &mut Menu) {
     if !matches!(menu.kind, MenuKind::Inventory | MenuKind::Crafting) {
         return;
     }
@@ -1355,8 +1364,7 @@ pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64), by: Op
 
 /// A recipe was clicked in the recipe book: what it needs goes in the grid.
 pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, shown: i32, most: bool) {
-    let mut guard = hotbar.window.borrow_mut();
-    if slot.game_mode() == 3 || guard.as_ref().map_or(window != 0, |w| w.id != window) {
+    if slot.game_mode() == 3 || hotbar.window.borrow().as_ref().map_or(window != 0, |w| w.id != window) {
         return;
     }
     let table = crate::crafting::table();
@@ -1365,6 +1373,10 @@ pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     if !shared.players.with_book(slot.uuid(), |book| book.known.contains(&recipe.id)).unwrap_or(false) {
         return;
     }
+    if crate::happen::tell(crate::happen::Of::RecipeClick, || about![slot.uuid(), recipe.id, most]).no() {
+        return;
+    }
+    let mut guard = hotbar.window.borrow_mut();
     let furnace = match guard.as_ref().map(|w| &w.kind) {
         Some(Kind::Furnace(pos)) if slot.reaches(*pos) => match shared.world.entities().furnace(*pos) {
             Some(f) => Some((*pos, f)),
@@ -1433,6 +1445,7 @@ pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     if ghost {
         shared.players.send_to(slot.entity_id(), crate::recipebook::ghost(window, recipe, n));
     }
+    crate::windows::remade(shared, slot, hotbar);
 }
 
 /// The result slot of the open workstation, sent to the player along with
@@ -1463,12 +1476,16 @@ pub fn handle_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, wi
     if let Kind::Bench { station: crate::station::Station::Stonecutter, pick, .. } = &mut w.kind {
         *pick = button;
         show_result(shared, slot, w);
+        drop(guard);
+        crate::windows::remade(shared, slot, hotbar);
     } else if let Kind::Bench { station: crate::station::Station::Loom, pick, .. } = &mut w.kind {
         let [banner, dye, pattern] = [0, 1, 2].map(|i| Stack::from_raw(&w.grid[i]));
         if !banner.is_empty() && !dye.is_empty() && usize::try_from(button).is_ok_and(|b| b < crate::station::patterns_for(&pattern).len()) {
             *pick = button;
             shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: 0, value: button as i16 }));
             show_result(shared, slot, w);
+            drop(guard);
+            crate::windows::remade(shared, slot, hotbar);
         }
     } else {
         enchant_button(shared, slot, hotbar, w, button);
@@ -1482,6 +1499,8 @@ pub fn handle_rename(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, te
     if let Kind::Bench { station: crate::station::Station::Anvil, rename, .. } = &mut w.kind {
         *rename = Some(text.chars().filter(|c| !c.is_control()).take(50).collect());
         show_result(shared, slot, w);
+        drop(guard);
+        crate::windows::remade(shared, slot, hotbar);
     }
 }
 
@@ -1497,7 +1516,8 @@ pub fn return_items(shared: &Shared, who: uuid::Uuid, items: Vec<Vec<u8>>) {
 
 /// A window is no longer looked into: lids fall shut, and what lay in a crafting grid or on
 /// the cursor goes back to the player.
-pub fn shut(shared: &Shared, who: uuid::Uuid, window: Window) {
+pub fn shut(shared: &Shared, who: uuid::Uuid, mut window: Window) {
+    crate::windows::shut(shared, who, &mut window);
     match &window.kind {
         Kind::Chest(parts) => lid(shared, parts, false),
         Kind::Box(pos) | Kind::Ender(pos) => opened(shared, *pos, false),
@@ -1525,6 +1545,9 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
             }
             Some(_) => return,
             None if window == 0 => {
+                drop(guard);
+                crate::windows::shut_own(slot.uuid());
+                crate::windows::take_put(shared, slot, hotbar);
                 let mut items = std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]);
                 items.push(std::mem::replace(&mut *hotbar.inv_carried.borrow_mut(), EMPTY.to_vec()));
                 items
@@ -1532,6 +1555,7 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
             None => return,
         }
     };
+    crate::windows::forget(slot.uuid());
     return_items(shared, slot.uuid(), leftovers);
 }
 

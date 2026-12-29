@@ -6,12 +6,19 @@
   plugins or the running time for more about each, and click to open the website, the docs, the
   list of changes, the source or a new bug report, or to copy the version for one. It says when a
   newer release is out. The console, which has no links, prints the addresses.
+- **Java plugins see every window, not only their own menus.** They are told of clicks, drags,
+  opening and closing in chests, workstations, villagers' trades and a player's own inventory, can
+  stop them, and can put something on the cursor or in the grid. They can also have a crafting
+  grid, anvil, smithing table or grindstone make something else, or nothing.
+- **Plugin timers keep the right time.** Java plugins' timers ran three times too fast while
+  somebody was online, once for each dimension, and so did `on_second` in WebAssembly plugins.
 - **Plugins hear far more of the game.** There is now one list of what happens on the server, and
-  both kinds of plugin listen to it. It has over 100 new events: fishing, wear and breaking of
+  both kinds of plugin listen to it. It has over 120 new events: fishing, wear and breaking of
   items, experience, levels, portals, shearing, leads, books, armour, bows, healing, effects,
   potions, taming, breeding, riding, lightning, dispensers, furnaces, brewing, hoppers, note
   blocks, trees, cauldrons, campfires, crafters, beacons, boats and minecarts moving, game rules,
-  the world border, creatures going after a player and more. Most can be stopped, and some
+  the world border, creatures going after a player, chests and other windows being opened, clicked
+  in, dragged across and closed, what a grid or anvil is about to make, and more. Most can be stopped, and some
   changed. Lecterns, jukeboxes, pots and chiseled bookshelves now also give Java plugins their own
   kind of inventory.
   WebAssembly plugins use `listen` and `on_event!`, and get what only Java plugins heard before

@@ -85,6 +85,8 @@ final class News {
             case "born": {
                 Entity it = Being.of(w[0]);
                 if (it == null) return null;
+                if (w.length > 1 && !w[1].isEmpty() && More.HEARD.contains("com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent") && it instanceof org.bukkit.entity.LivingEntity
+                    && out(new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(it.getLocation(), it.getType(), org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.valueOf(w[1]))) != null) return "no";
                 if (w.length > 1 && !w[1].isEmpty() && it instanceof org.bukkit.entity.LivingEntity living && out(new org.bukkit.event.entity.CreatureSpawnEvent(living, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.valueOf(w[1]))) != null) return "no";
                 return out(new com.destroystokyo.paper.event.entity.EntityAddToWorldEvent(it, it.getWorld()));
             }
@@ -114,6 +116,8 @@ final class News {
                 for (int i = 0; i + 2 < w.length; i += 3) {
                     org.bukkit.Chunk chunk = world(w[i]).api.getChunkAt(Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2]));
                     Host.plugins.callEvent(what.equals("chunks_in") ? new org.bukkit.event.world.ChunkLoadEvent(chunk, false) : new org.bukkit.event.world.ChunkUnloadEvent(chunk));
+                    if (what.equals("chunks_in") && More.HEARD.contains("org.bukkit.event.world.EntitiesLoadEvent")) Host.plugins.callEvent(new org.bukkit.event.world.EntitiesLoadEvent(chunk, List.of(chunk.getEntities())));
+                    if (what.equals("chunks_out") && More.HEARD.contains("org.bukkit.event.world.EntitiesUnloadEvent")) Host.plugins.callEvent(new org.bukkit.event.world.EntitiesUnloadEvent(chunk, List.of(chunk.getEntities())));
                 }
                 return null;
             }

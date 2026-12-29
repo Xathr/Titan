@@ -508,7 +508,14 @@ pub fn come_to(shared: &Shared, effects: &Value, on: &Being) {
 fn put(provider: &Value, case: &Case<'_>, pos: (i32, i32, i32)) {
     let shared = case.shared;
     let Some(state) = provided(provider, shared, pos, &|| case.unit()) else { return };
-    if shared.edit_block(pos, state).unwrap_or(false) && shared.world.blocks().name_of(state) == "frosted_ice" {
+    let frost = shared.world.blocks().name_of(state) == "frosted_ice";
+    if frost
+        && let Some(me) = &case.me
+        && crate::happen::tell(crate::happen::Of::Frost, || about![shared.dim, me.id, pos.0, pos.1, pos.2, shared.world.blocks().describe(state)]).no()
+    {
+        return;
+    }
+    if shared.edit_block(pos, state).unwrap_or(false) && frost {
         shared.schedule(60 + i64::from(crate::enchant::chance(61)), pos);
     }
 }

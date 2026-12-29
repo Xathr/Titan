@@ -351,6 +351,11 @@ public final class Host {
                 }
                 // And the newer event of the same thing, which Paper plugins listen for instead.
                 net.kyori.adventure.text.Component words = net.kyori.adventure.text.Component.text(event.getMessage());
+                if (More.HEARD.contains("io.papermc.paper.event.player.AsyncChatDecorateEvent")) {
+                    var dressed = new io.papermc.paper.event.player.AsyncChatDecorateEvent(player.api, words);
+                    plugins.callEvent(dressed);
+                    if (!dressed.isCancelled()) words = dressed.result();
+                }
                 java.util.Set<net.kyori.adventure.audience.Audience> viewers = new java.util.HashSet<>(server.getOnlinePlayers());
                 viewers.add(console.api);
                 int everybody = viewers.size();
@@ -439,7 +444,7 @@ public final class Host {
             | (heard(org.bukkit.event.block.BlockBreakEvent.class) ? 2 : 0)
             | (heard(org.bukkit.event.block.BlockPlaceEvent.class) ? 4 : 0)
             | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 8 : 0)
-            | (heard(AsyncPlayerChatEvent.class) || heard(io.papermc.paper.event.player.AsyncChatEvent.class) ? 16 : 0)
+            | (heard(AsyncPlayerChatEvent.class) || heard(io.papermc.paper.event.player.AsyncChatEvent.class) || More.HEARD.contains("io.papermc.paper.event.player.AsyncChatDecorateEvent") ? 16 : 0)
             | (heard(org.bukkit.event.entity.PlayerDeathEvent.class) ? 32 : 0)
             | (heard(org.bukkit.event.player.PlayerRespawnEvent.class) ? 64 : 0)
             | (heard(PlayerJoinEvent.class) ? 128 : 0)
@@ -451,7 +456,7 @@ public final class Host {
             | (heard(org.bukkit.event.player.PlayerChangedWorldEvent.class) ? 16384 : 0)
             | (heard(org.bukkit.event.player.PlayerAdvancementDoneEvent.class) ? 32768 : 0)
             | (heard(org.bukkit.event.player.PlayerInteractEntityEvent.class) || heard(org.bukkit.event.player.PlayerInteractAtEntityEvent.class) || heard(org.bukkit.event.entity.EntityDamageByEntityEvent.class)
-                || heard(org.bukkit.event.hanging.HangingBreakEvent.class) || heard(org.bukkit.event.vehicle.VehicleDamageEvent.class) ? 65536 : 0)
+                || More.HEARD.contains("io.papermc.paper.event.player.PrePlayerAttackEntityEvent") || heard(org.bukkit.event.hanging.HangingBreakEvent.class) || heard(org.bukkit.event.vehicle.VehicleDamageEvent.class) ? 65536 : 0)
             | (heard(org.bukkit.event.player.PlayerBucketEmptyEvent.class) || heard(org.bukkit.event.player.PlayerBucketFillEvent.class)
                 || heard(org.bukkit.event.hanging.HangingPlaceEvent.class) ? 131072 : 0)
             | (heard(org.bukkit.event.entity.EntityExplodeEvent.class) || heard(org.bukkit.event.block.BlockExplodeEvent.class) ? 262144 : 0)
@@ -468,13 +473,13 @@ public final class Host {
             {org.bukkit.event.player.PlayerGameModeChangeEvent.class}, {org.bukkit.event.player.PlayerItemConsumeEvent.class}, {org.bukkit.event.entity.FoodLevelChangeEvent.class},
             {org.bukkit.event.server.ServerCommandEvent.class}, {org.bukkit.event.server.ServerListPingEvent.class},
             {org.bukkit.event.weather.WeatherChangeEvent.class, org.bukkit.event.weather.ThunderChangeEvent.class},
-            {org.bukkit.event.entity.EntitySpawnEvent.class, org.bukkit.event.entity.CreatureSpawnEvent.class, com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.class},
+            {org.bukkit.event.entity.EntitySpawnEvent.class, org.bukkit.event.entity.CreatureSpawnEvent.class, com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.class, com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.class},
             {org.bukkit.event.player.PlayerSwapHandItemsEvent.class}, {org.bukkit.event.player.PlayerKickEvent.class},
             {org.bukkit.event.player.PlayerBedEnterEvent.class, org.bukkit.event.player.PlayerBedLeaveEvent.class},
             {org.bukkit.event.entity.ProjectileLaunchEvent.class, org.bukkit.event.entity.EntitySpawnEvent.class}, {org.bukkit.event.entity.ProjectileHitEvent.class},
             {org.bukkit.event.block.LeavesDecayEvent.class},
             {org.bukkit.event.block.BlockGrowEvent.class, org.bukkit.event.block.BlockSpreadEvent.class, org.bukkit.event.block.BlockFadeEvent.class},
-            {org.bukkit.event.block.BlockFormEvent.class}, {org.bukkit.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class},
+            {org.bukkit.event.block.BlockFormEvent.class}, {org.bukkit.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class, org.bukkit.event.world.EntitiesLoadEvent.class, org.bukkit.event.world.EntitiesUnloadEvent.class},
             {org.bukkit.event.block.BlockDamageEvent.class}};
         for (int i = 0; i < more.length; i++) {
             for (Class<?> one : more[i]) {
@@ -581,32 +586,22 @@ public final class Host {
             if (view == null || view.menu.id != id) {
                 return true;
             }
-            boolean outside = slot < 0;
-            org.bukkit.event.inventory.ClickType how = switch (mode) {
-                case 0 -> outside ? (button == 0 ? org.bukkit.event.inventory.ClickType.WINDOW_BORDER_LEFT : org.bukkit.event.inventory.ClickType.WINDOW_BORDER_RIGHT) : button == 0 ? org.bukkit.event.inventory.ClickType.LEFT : org.bukkit.event.inventory.ClickType.RIGHT;
-                case 1 -> button == 0 ? org.bukkit.event.inventory.ClickType.SHIFT_LEFT : org.bukkit.event.inventory.ClickType.SHIFT_RIGHT;
-                case 2 -> button == 40 ? org.bukkit.event.inventory.ClickType.SWAP_OFFHAND : org.bukkit.event.inventory.ClickType.NUMBER_KEY;
-                case 3 -> org.bukkit.event.inventory.ClickType.MIDDLE;
-                case 4 -> button == 0 ? org.bukkit.event.inventory.ClickType.DROP : org.bukkit.event.inventory.ClickType.CONTROL_DROP;
-                case 6 -> org.bukkit.event.inventory.ClickType.DOUBLE_CLICK;
-                default -> org.bukkit.event.inventory.ClickType.LEFT;
-            };
-            org.bukkit.inventory.ItemStack there = view.getItem(slot);
-            boolean empty = there == null || there.getType() == org.bukkit.Material.AIR;
-            org.bukkit.event.inventory.InventoryAction does = empty && mode != 0 ? org.bukkit.event.inventory.InventoryAction.NOTHING : switch (mode) {
-                case 0 -> empty ? org.bukkit.event.inventory.InventoryAction.PLACE_ALL : button == 0 ? org.bukkit.event.inventory.InventoryAction.PICKUP_ALL : org.bukkit.event.inventory.InventoryAction.PICKUP_HALF;
-                case 1 -> org.bukkit.event.inventory.InventoryAction.MOVE_TO_OTHER_INVENTORY;
-                case 2 -> org.bukkit.event.inventory.InventoryAction.HOTBAR_SWAP;
-                case 3 -> org.bukkit.event.inventory.InventoryAction.CLONE_STACK;
-                case 4 -> button == 0 ? org.bukkit.event.inventory.InventoryAction.DROP_ONE_SLOT : org.bukkit.event.inventory.InventoryAction.DROP_ALL_SLOT;
-                case 6 -> org.bukkit.event.inventory.InventoryAction.COLLECT_TO_CURSOR;
-                default -> org.bukkit.event.inventory.InventoryAction.PLACE_SOME;
-            };
-            org.bukkit.event.inventory.InventoryClickEvent event = mode == 2 && button < 9
-                ? new org.bukkit.event.inventory.InventoryClickEvent(view.api, view.getSlotType(slot), slot, how, does, button)
-                : new org.bukkit.event.inventory.InventoryClickEvent(view.api, view.getSlotType(slot), slot, how, does);
+            var event = Windows.click(view, slot, button, mode);
             plugins.callEvent(event);
             return event.isCancelled() || event.getResult() == org.bukkit.event.Event.Result.DENY;
+        });
+    }
+
+    /** The same of a drag over several of its slots. */
+    public static boolean menuDragged(String uuid, long id, boolean oneEach, String slots) {
+        return tell(uuid, player -> {
+            Menu.View view = player.view;
+            if (view == null || view.menu.id != id) {
+                return true;
+            }
+            var event = Windows.drag(view, oneEach, slots);
+            plugins.callEvent(event);
+            return event.isCancelled();
         });
     }
 
@@ -733,6 +728,11 @@ public final class Host {
             } else if (it.api instanceof org.bukkit.entity.Vehicle vehicle && !(it.api instanceof org.bukkit.entity.LivingEntity)) {
                 event = new org.bukkit.event.vehicle.VehicleDamageEvent(vehicle, source, player.api, 1.0);
             } else {
+                if (More.HEARD.contains("io.papermc.paper.event.player.PrePlayerAttackEntityEvent")) {
+                    var first = new io.papermc.paper.event.player.PrePlayerAttackEntityEvent(player.api, it.api, it.api instanceof org.bukkit.entity.LivingEntity);
+                    plugins.callEvent(first);
+                    if (first.isCancelled()) return true;
+                }
                 event = new org.bukkit.event.entity.EntityDamageByEntityEvent(player.api, it.api, org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK, source, 1.0);
             }
             plugins.callEvent(event);

@@ -87,6 +87,15 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
             };
             u8::from(done).to_string()
         }
+        // The window a player has open, what lies in its grid and on the cursor (first), and
+        // something put there.
+        "window" => crate::windows::asked(uuid::Uuid::parse_str(a).ok()?)?,
+        "window_in" => crate::windows::inside(uuid::Uuid::parse_str(a).ok()?)?.iter().map(|s| stack_text(s).unwrap_or_default() + "\n").collect(),
+        "window_put" => {
+            let (slot, stack) = b.split_once(' ')?;
+            crate::windows::put(uuid::Uuid::parse_str(a).ok()?, slot.parse().ok()?, stack_of(stack));
+            String::new()
+        }
         // How many of a stack there was no room for with a player.
         "give" => {
             let (uuid, _) = s.players.uuid_of(a)?;

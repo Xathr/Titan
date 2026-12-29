@@ -544,6 +544,7 @@ where
     let mut last_attack = Instant::now();
     // Whether they were last said to crouch, and how full they were last known to be.
     let mut crouching = false;
+    let mut keys = 0u8;
     let mut last_food = vitals.food();
     let mut last_level = crate::xp::level_of(slot.xp());
     let mut scorch = false;
@@ -743,7 +744,11 @@ where
                     }
                     // It has taken a batch of chunks in, and says how many it can do with.
                     serverbound::CHUNK_BATCH_RECEIVED => pace.taken(titan_protocol::Reader::new(&packet.body).read_f32()?),
-                    serverbound::PLAYER_LOADED => vitals.loading = None,
+                    serverbound::PLAYER_LOADED => {
+                        if vitals.loading.take().is_some() {
+                            crate::happen::tell(crate::happen::Of::Loaded, || about![slot.uuid()]);
+                        }
+                    }
                     // The debug screen's ping graph: the number it sent comes straight back.
                     serverbound::PING_REQUEST => {
                         let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
@@ -1416,10 +1421,13 @@ where
                         let wanted = if packet.id == serverbound::PICK_ITEM_FROM_BLOCK {
                             let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
                             let all = r.read_bool()? && slot.game_mode() == 1;
-                            slot.reaches(pos).then(|| crate::pick::block(&shared, pos, all)).flatten()
+                            let picks = slot.reaches(pos) && !crate::happen::tell(crate::happen::Of::PickBlock, || about![slot.uuid(), pos.0, pos.1, pos.2, all]).no();
+                            picks.then(|| crate::pick::block(&shared, pos, all)).flatten()
                         } else {
                             let entity = r.read_varint()?;
-                            crate::pick::entity(&shared, entity)
+                            let all = r.read_bool().unwrap_or(false);
+                            let picks = !crate::happen::tell(crate::happen::Of::PickEntity, || about![slot.uuid(), entity, all]).no();
+                            picks.then(|| crate::pick::entity(&shared, entity)).flatten()
                         };
                         if let Some(item) = wanted {
                             for (index, stack) in slot.pick_item(&item) {
@@ -1613,7 +1621,7 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
                             }
-                        } else if slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, slot.uuid(), item)) {
+                        } else if slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && !undyed(&shared, slot, entity, item) && shared.mobs.dye(&shared, entity, slot.uuid(), item)) {
                             // The dye is used up.
                             if slot.spends() {
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -1769,6 +1777,9 @@ where
                     }
                     serverbound::PLAYER_INPUT => {
                         let input: PlayerInput = packet.decode()?;
+                        if std::mem::replace(&mut keys, input.flags) != input.flags {
+                            crate::happen::tell(crate::happen::Of::Input, || about![slot.uuid(), input.flags]);
+                        }
                         if std::mem::replace(&mut crouching, input.sneaking()) != input.sneaking() {
                             crate::java::heard::crouched(slot.uuid(), input.sneaking());
                         }
@@ -1776,7 +1787,9 @@ where
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
                             // (And a spectator back to their own eyes.)
-                            if slot.camera().is_some() {
+                            if let Some(id) = slot.camera()
+                                && !crate::happen::tell(crate::happen::Of::SpectateEnd, || about![slot.uuid(), id]).no()
+                            {
                                 shared.players.look_through(slot.uuid(), None);
                             }
                             if crate::happen::wanted(crate::happen::Of::Dismount)
@@ -2310,6 +2323,7 @@ where
                     Some(None) => container::close_for_plugin(&shared, slot, &hotbar),
                     None => {}
                 }
+                crate::windows::take_put(&shared, slot, &hotbar);
                 for order in slot.take_orders() {
                     match order {
                         crate::players::Order::Vital(crate::players::Vital::Air, to) => air = to as i32,
@@ -3636,6 +3650,13 @@ async fn kick<W: AsyncWrite + Unpin>(
     info!("§c! §f{name}§r was kicked: §c{reason}");
     write_typed(w, &PlayDisconnect { reason: reason.to_owned() }).await?;
     Ok(())
+}
+
+/// Whether a plugin would not have a player dye a sheep's wool.
+fn undyed(shared: &Shared, slot: &PlayerSlot<'_>, entity: i32, dye: &str) -> bool {
+    crate::happen::wanted(crate::happen::Of::WoolDye)
+        && shared.mobs.seen_one(entity).is_some_and(|m| m.kind == "sheep")
+        && crate::happen::tell(crate::happen::Of::WoolDye, || about![slot.uuid(), entity, dye.trim_end_matches("_dye")]).no()
 }
 
 #[cfg(test)]
