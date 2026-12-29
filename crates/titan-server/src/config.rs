@@ -184,7 +184,7 @@ impl Default for Config {
         Self {
             address: IpAddr::from([0, 0, 0, 0]),
             port: 25565,
-            motd: "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game".to_owned(),
+            motd: "&#9b6bff&lT&#9086fb&lI&#85a0f8&lT&#7abbf4&lA&#6fd6f0&lN &#98a4b5Minecraft server\n&#c9a3ffLight, fast and true to the game".to_owned(),
             max_players: 20,
             worker_threads: 0,
             view_distance: 8,
@@ -252,6 +252,9 @@ impl Default for Config {
     }
 }
 
+/// The server list text files were first written with, in the orange of the logo.
+const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
+
 /// A word of help for the mistakes that are easy to make in the file.
 fn hint(source: &toml::de::Error) -> &'static str {
     if source.to_string().contains("invalid escape sequence") {
@@ -279,6 +282,11 @@ impl Config {
         if config.bug_report_link == OLD_ISSUES {
             config.bug_report_link = ISSUES.to_owned();
         }
+        // (One the owner wrote is left alone.)
+        let recoloured = config.motd == OLD_MOTD;
+        if recoloured {
+            config.motd = Self::default().motd;
+        }
         config.validate()?;
         // Settings added in a newer version are written into the file, with the
         // values already there kept, so the file always shows every setting.
@@ -288,6 +296,8 @@ impl Config {
                 Ok(()) => tracing::info!("Added new settings to {shown}: {}", missing.join(", ")),
                 Err(err) => tracing::warn!("could not add new settings to {shown}: {err}"),
             }
+        } else if recoloured && let Err(err) = std::fs::write(path, config.render()) {
+            tracing::warn!("could not write the new server list text to {shown}: {err}");
         }
         Ok(config)
     }
@@ -800,6 +810,18 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("port = 30001") && text.contains("motd = \"Old\"") && text.contains("public_commands = ["), "{text}");
         assert!(config.missing_from(&text).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_old_server_list_text_takes_the_new_colours() {
+        let dir = tempfile_dir("motd");
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, Config { motd: OLD_MOTD.to_owned(), port: 30002, ..Config::default() }.render()).unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!((config.motd.as_str(), config.port), (Config::default().motd.as_str(), 30002));
+        let written: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((written.motd, written.port), (config.motd, 30002));
         let _ = std::fs::remove_dir_all(dir);
     }
 
