@@ -198,12 +198,13 @@ fn campfire_used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos) -> bool {
     }
     if let Some(recipe) = crate::crafting::table().cook(held.item, 3).cloned() {
         let fire = shared.world.entities().campfire(at).unwrap_or_default();
-        if fire.items.iter().any(|s| item_of(s).is_none()) {
-            let one = spend_one(shared, slot);
-            shared.world.entities().lay_on_campfire(at, one.to_raw(), recipe.cook_ticks() as i32);
-            shared.statistics.one(slot.uuid(), "interact_with_campfire");
-            crate::script::blocks::show(shared, at);
+        if !fire.items.iter().any(|s| item_of(s).is_none()) {
+            return false;
         }
+        let one = spend_one(shared, slot);
+        shared.world.entities().lay_on_campfire(at, one.to_raw(), recipe.cook_ticks() as i32);
+        shared.statistics.one(slot.uuid(), "interact_with_campfire");
+        crate::script::blocks::show(shared, at);
         return true;
     }
     let lit = shared.world.block_at(at.0, at.1, at.2).and_then(|s| shared.world.blocks().property(s, "lit")) == Some("true");
@@ -517,6 +518,26 @@ mod tests {
             assert_eq!(kept.lay_on_campfire(at, crate::drops::stack_of(item("beef"), 1), 600), i < 4);
         }
         assert_eq!(kept.contents(at).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn food_goes_on_a_campfire_only_while_a_slot_is_free() {
+        let shared = shared();
+        let at = (1, -60, 1);
+        put(&shared, at, "campfire[lit=true]");
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(9), "Cook", 0).unwrap();
+        slot.record_stack(36, &crate::drops::stack_of(item("beef"), 4));
+        let kept = shared.world.entities();
+        for _ in 0..2 {
+            assert!(kept.lay_on_campfire(at, crate::drops::stack_of(item("beef"), 1), 600));
+        }
+        assert!(used(&shared, &slot, at, "campfire"));
+        assert_eq!(slot.held_stack().count, 3);
+        assert!(used(&shared, &slot, at, "campfire"));
+        assert_eq!(slot.held_stack().count, 2);
+        assert!(!used(&shared, &slot, at, "campfire"), "all four slots are full");
+        assert_eq!(slot.held_stack().count, 2);
+        std::mem::forget(slot);
     }
 
     #[test]

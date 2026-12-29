@@ -39,6 +39,7 @@ pub enum Kind {
     Item,
     Block,
     Interaction,
+    Cushion,
 }
 
 /// The names of every kind of thing that stands or hangs.
@@ -47,7 +48,7 @@ pub fn kind_names() -> Vec<&'static str> {
 }
 
 /// Each kind's name and its number among the game's entity types.
-const KINDS: [(Kind, &str, i32); 8] = [
+const KINDS: [(Kind, &str, i32); 9] = [
     (Kind::Frame, "item_frame", 76),
     (Kind::GlowFrame, "glow_item_frame", 62),
     (Kind::Painting, "painting", 96),
@@ -56,6 +57,7 @@ const KINDS: [(Kind, &str, i32); 8] = [
     (Kind::Item, "item_display", 75),
     (Kind::Block, "block_display", 15),
     (Kind::Interaction, "interaction", 72),
+    (Kind::Cushion, "cushion", 33),
 ];
 
 impl Kind {
@@ -396,6 +398,9 @@ fn settled(kind: Kind, t: &Tag) -> Fields {
             let states = crate::anvil::States::get();
             put("block_state", states.entry(t.get("block_state").map_or(0, |b| states.lookup(b))));
         }
+        Kind::Cushion => {
+            put("color", int("color", 0));
+        }
         Kind::Interaction => {
             put("width", float("width", 1.0));
             put("height", float("height", 1.0));
@@ -569,6 +574,7 @@ mod serial {
     pub const DIRECTION: i32 = 12;
     pub const BLOCK: i32 = 14;
     pub const PAINTING: i32 = 34;
+    pub const DYE: i32 = 43;
     pub const VECTOR: i32 = 39;
     pub const QUATERNION: i32 = 40;
 }
@@ -615,6 +621,9 @@ fn shown(kind: Kind, f: &Fields, facing: u8, burning: bool) -> Vec<Shown> {
             put(8, FLOAT, floats(&[fraction(f, "width")]));
             put(9, FLOAT, floats(&[fraction(f, "height")]));
             put(10, BOOL, vec![u8::from(is(f, "response"))]);
+        }
+        Kind::Cushion => {
+            put(8, DYE, var(whole(f, "color").rem_euclid(16)));
         }
         Kind::Text | Kind::Item | Kind::Block => {
             for (at, k) in [(START, "start_interpolation"), (9, "interpolation_duration"), (10, "teleport_duration"), (22, "glow_color_override")] {
@@ -708,6 +717,7 @@ impl Prop {
             Kind::Stand => (0.5, 1.975),
             Kind::Interaction => (f64::from(fraction(&self.nbt, "width")).max(0.0), f64::from(fraction(&self.nbt, "height")).max(0.0)),
             Kind::Text | Kind::Item | Kind::Block => (0.0, 0.0),
+            Kind::Cushion => (0.999, 0.249),
             _ => (0.5, 0.5),
         }
     }
@@ -1348,7 +1358,10 @@ impl Props {
 
     /// Where the player who rides one is.
     pub fn ridden_by(&self, rider: Uuid) -> Option<V3> {
-        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2))
+        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| {
+            // A seated rider sits on top of the cushion; on a stand they stand on its base.
+            if p.kind == Kind::Cushion { (p.pos.0, p.pos.1 + p.size().1, p.pos.2) } else { (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2) }
+        })
     }
 
     /// The player gets off. Returns where they should stand.
@@ -1368,10 +1381,25 @@ impl Props {
     /// A frame, painting or armor stand item used on a block's face. True if it was put up.
     pub fn place(&self, shared: &Shared, stack: &[u8], beside: Pos, face: u8, yaw: f32) -> bool {
         let Some(name) = crate::container::item_of(stack).and_then(crate::drops::item_name) else { return false };
-        let Some(kind) = Kind::named(name).filter(|k| k.hangs() || *k == Kind::Stand) else { return false };
+        let cushion = name.ends_with("_cushion");
+        let Some(kind) = Kind::named(name).or_else(|| cushion.then_some(Kind::Cushion)).filter(|k| k.hangs() || *k == Kind::Stand || *k == Kind::Cushion) else { return false };
         self.load(shared);
         let mut tag = own_data(stack);
         let Some(at) = room(beside) else { return false };
+        if kind == Kind::Cushion {
+            // A cushion sits on the block clicked, one pixel above it; its colour is the item's.
+            let spot = (f64::from(beside.0) + 0.5, f64::from(beside.1), f64::from(beside.2) + 0.5);
+            let mut ctag = tag.clone();
+            if let Tag::Compound(f) = &mut ctag {
+                let colour = cushion_colour(name);
+                f.retain(|(k, _)| k != "color");
+                f.push(("color".to_owned(), Tag::Int(colour)));
+            }
+            let p = Prop::new(shared, kind, spot, (0.0, 0.0), &ctag);
+            p.sound(shared, "entity.cushion.place", 1.0, 1.0);
+            self.put_up(shared, p);
+            return true;
+        }
         if kind == Kind::Stand {
             let area = Aabb::of(at, 0.5, 1.975);
             if face == 0 || (World { shared, on_lava: false }).collides(&area) || self.in_the_way(shared, &area) {
@@ -1490,6 +1518,12 @@ impl Props {
                 Used::Kept
             }
             Kind::Stand => p.dress(held, spot, creative),
+            Kind::Cushion => {
+                // A player sits on a cushion: they ride it until they sneak off.
+                p.rider = Some((who, 0));
+                p.sound(shared, "entity.cushion.sit", 1.0, 1.0);
+                Used::Kept
+            }
             _ => Used::Pass,
         });
         let framed = p.kind.frame().then_some(p.cell);
@@ -1508,6 +1542,12 @@ impl Props {
         let mut list = self.list();
         let p = list.all.get_mut(&id)?;
         if far(feet, p.pos) {
+            return Some(false);
+        }
+        if p.kind == Kind::Cushion {
+            // A cushion breaks as soon as it is hit (by a player or anything else).
+            drop(list);
+            self.fell(shared, id, true, false);
             return Some(false);
         }
         if p.kind == Kind::Interaction {
@@ -1592,7 +1632,15 @@ impl Props {
             return;
         }
         if itself {
-            if let Some(item) = crate::drops::item_named(p.kind.name()) {
+            // A cushion drops as its own colour's item, not by the bare kind name.
+            let drop_name = if p.kind == Kind::Cushion {
+                let colour = whole(&p.nbt, "color").rem_euclid(16);
+                const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+                format!("{}_cushion", COLOURS[usize::from(colour as u8 & 15)])
+            } else {
+                p.kind.name().to_owned()
+            };
+            if let Some(item) = crate::drops::item_named(&drop_name) {
                 let mut stack = crate::menu::Stack::from_raw(&crate::drops::stack_of(item, 1));
                 if let Some(name) = get(&p.nbt, "CustomName") {
                     stack.data = crate::components::from_nbt(Some(&compound([("minecraft:custom_name", name.clone())])));
@@ -1716,6 +1764,18 @@ impl Props {
                 if p.kind.hangs() {
                     if turn % HANG_CHECK == 0 && !is(&p.nbt, "Fixed") {
                         hanging.push(p.id);
+                    }
+                } else if p.kind == Kind::Cushion && turn % 100 == 0 && shared.world.is_resident(chunk(p.pos).0, chunk(p.pos).1) {
+                    // A cushion with nothing solid under it breaks (checked every five seconds).
+                    let at = cell(p.pos);
+                    let under = (at.0, (p.pos.1 - 0.01).floor() as i32, at.2);
+                    let held = shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| {
+                        let b = &shared.world.blocks();
+                        let name = b.name_of(s);
+                        !b.is_air(s) && !b.liquid_of(s).is_some() && !matches!(name, "air" | "cave_air" | "void_air" | "light" | "barrier" | "structure_void")
+                    });
+                    if !held {
+                        broken.push(p.id);
                     }
                 } else if p.kind == Kind::Stand && (!p.resting || p.fire > 0 || turn % STAND_CHECK == 0) && p.mount.is_none() && shared.world.is_resident(chunk(p.pos).0, chunk(p.pos).1) {
                     match stand(shared, p, turn) {
@@ -1930,6 +1990,12 @@ fn notice(shared: &Shared, framed: Option<Pos>) {
     if let Some(at) = framed {
         shared.redstone.changed(at);
     }
+}
+
+/// The dye colour of a cushion item, by its name (`black_cushion` is 15, `white_cushion` 0).
+fn cushion_colour(name: &str) -> i32 {
+    const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+    COLOURS.iter().position(|c| name.strip_suffix("_cushion") == Some(*c)).unwrap_or(0) as i32
 }
 
 fn far(feet: V3, at: V3) -> bool {

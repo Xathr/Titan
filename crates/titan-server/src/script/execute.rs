@@ -377,7 +377,8 @@ pub fn item_test(src: &Source, r: &mut Reader<'_>) -> Res<ItemTest> {
         crate::container::item_of(stack).is_some_and(|i| any || items.contains(&i))
             && (with.is_empty() || {
                 let have = crate::playerdata::item_tag(0, stack).and_then(|t| t.get("components").cloned()).unwrap_or_else(|| Tag::Compound(Vec::new()));
-                with.iter().all(|(k, v)| have.get(k).is_some_and(|h| super::snbt::covers(v, h) || super::snbt::number(v).is_some_and(|n| super::snbt::number(h) == Some(n))))
+                // A bare name (an empty compound) only asks that the component is there at all.
+                with.iter().all(|(k, v)| have.get(k).is_some_and(|h| matches!(v, Tag::Compound(c) if c.is_empty()) || super::snbt::covers(v, h) || super::snbt::number(v).is_some_and(|n| super::snbt::number(h) == Some(n))))
             })
     }))
 }
