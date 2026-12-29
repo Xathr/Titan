@@ -800,6 +800,30 @@ impl Encode for PlayerInfoUpdate {
     }
 }
 
+/// The same packet, for what the list of players calls somebody (`§` codes and all; `None` for their own name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerListName {
+    pub player: Uuid,
+    pub name: Option<String>,
+}
+
+impl Packet for PlayerListName {
+    const ID: i32 = PlayerInfoUpdate::ID;
+}
+
+impl Encode for PlayerListName {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // UPDATE_DISPLAY_NAME (5) alone.
+        out.write_u8(1 << 5);
+        out.write_varint(1);
+        out.write_uuid(self.player);
+        out.write_bool(self.name.is_some());
+        if let Some(name) = &self.name {
+            text::write_styled_nbt(out, name);
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x46 (Player Info Remove).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInfoRemove {

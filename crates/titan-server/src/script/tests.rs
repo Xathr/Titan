@@ -292,6 +292,8 @@ fn players_and_creatures_are_moved_marked_and_changed() {
     assert_eq!(say(&shared, "tp @a[tag=vip] 8.0 -60 8.0"), Ok(1));
     assert_eq!(shared.players.position_of("Amy").unwrap().1, (8.0, -60.0, 8.0));
     say(&shared, "tp @e[tag=c] 20 -60 20 facing 20.5 -60 30").unwrap();
+    // (An id that begins with a digit is no place.)
+    assert_eq!(say(&shared, "tp 1c2e8a90-0000-4000-8000-000000000001 20 -60 20"), Err("! No entity was found".to_owned()));
     assert_eq!(say(&shared, "execute if entity @e[tag=c,x=20.5,y=-60,z=20.5,distance=..0.1,y_rotation=-1..1]"), Ok(1));
     say(&shared, "execute in the_nether run tp @e[tag=p] 1 70 1").unwrap();
     assert_eq!(say(&shared, "execute in the_nether if entity @e[tag=p,distance=0..]"), Ok(1), "its tag went with it");

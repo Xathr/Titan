@@ -994,7 +994,14 @@ pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
         }
         Action::SetBlock { pos, state } => match shared.world.blocks().parse_state(state.trim_start_matches("minecraft:")) {
             Ok(id) => {
-                let _ = shared.edit_block(pos, id);
+                // What a block of another kind held goes with it; a chest turned round keeps it.
+                let blocks = shared.world.blocks();
+                if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|was| blocks.name_of(was) != blocks.name_of(id)) {
+                    shared.world.entities().remove(pos);
+                }
+                if shared.edit_block(pos, id).is_ok() {
+                    crate::building::furnish(shared, pos, id);
+                }
             }
             Err(err) => warn!("plugin {plugin} asked for a block that does not exist ({state}): {err}"),
         },
@@ -1002,7 +1009,9 @@ pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
             shared.players.teleport(&player, to);
         }
         Action::GameMode { player, mode } => {
-            shared.players.set_game_mode(&player, mode);
+            if !crate::java::heard::mode(shared, &player, mode) {
+                shared.players.set_game_mode(&player, mode);
+            }
         }
         Action::Give { player, item, count } => {
             let name = item.trim_start_matches("minecraft:");

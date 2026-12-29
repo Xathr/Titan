@@ -542,6 +542,9 @@ where
     let mut steps = crate::steps::Stride::default();
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
+    // Whether they were last said to crouch, and how full they were last known to be.
+    let mut crouching = false;
+    let mut last_food = vitals.food();
     let mut scorch = false;
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
     let mut raid_omen: Option<(f64, f64, f64)> = None;
@@ -1431,7 +1434,13 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_hotbar")).await;
                         }
                         let before = slot.held_item();
-                        slot.select_hotbar(selected.slot as u8);
+                        let was = slot.selected_hotbar();
+                        if crate::java::heard::turned_to(slot.uuid(), was, selected.slot as u8) {
+                            hotbar.select(i16::from(was));
+                            write_typed(w, &titan_protocol::packets::play::SetHeldSlot { slot: i32::from(was) }).await?;
+                        } else {
+                            slot.select_hotbar(selected.slot as u8);
+                        }
                         // Another weapon has yet to be raised.
                         if slot.held_item() != before {
                             last_attack = Instant::now();
@@ -1706,6 +1715,9 @@ where
                     }
                     serverbound::PLAYER_INPUT => {
                         let input: PlayerInput = packet.decode()?;
+                        if std::mem::replace(&mut crouching, input.sneaking()) != input.sneaking() {
+                            crate::java::heard::crouched(slot.uuid(), input.sneaking());
+                        }
                         slot.set_sneaking(input.sneaking());
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
@@ -1753,8 +1765,11 @@ where
                         let command: PlayerCommand = packet.decode()?;
                         if command.entity_id == slot.entity_id() {
                             match command.action {
-                                CommandAction::StartSprinting => slot.set_sprinting(true),
-                                CommandAction::StopSprinting => slot.set_sprinting(false),
+                                CommandAction::StartSprinting | CommandAction::StopSprinting => {
+                                    let on = command.action == CommandAction::StartSprinting;
+                                    crate::java::heard::ran(slot.uuid(), on);
+                                    slot.set_sprinting(on);
+                                }
                                 // The key that opens their own inventory, pressed while riding.
                                 CommandAction::Other(5) => {
                                     if let Some((mount, _)) = shared.mobs.mount_id(slot.uuid()) {
@@ -2229,6 +2244,24 @@ where
                     Some(None) => container::close_for_plugin(&shared, slot, &hotbar),
                     None => {}
                 }
+                for order in slot.take_orders() {
+                    match order {
+                        crate::players::Order::Vital(crate::players::Vital::Air, to) => air = to as i32,
+                        crate::players::Order::Vital(which, to) => {
+                            vitals.set(which, to);
+                            changed = true;
+                        }
+                        crate::players::Order::Hold(to) => {
+                            hotbar.select(i16::from(to));
+                            slot.select_hotbar(to);
+                            write_typed(w, &titan_protocol::packets::play::SetHeldSlot { slot: i32::from(to) }).await?;
+                        }
+                        crate::players::Order::Open(kind, at) => {
+                            container::close_for_plugin(&shared, slot, &hotbar);
+                            crate::building::open_window(&shared, slot, &hotbar, at, &kind);
+                        }
+                    }
+                }
                 let (nutrition, saturation) = slot.take_fed();
                 if nutrition > 0 {
                     vitals.eat(nutrition, saturation);
@@ -2421,7 +2454,12 @@ where
                         // (As many as there are by now.)
                         let mut meal = meal;
                         meal.stack = slot.held_stack();
-                        let given = meal.finish(&shared, slot, &mut vitals);
+                        let kept = crate::java::heard::consumed(slot.uuid(), &meal.stack, meal.hand == crate::players::OFF_HAND);
+                        if kept {
+                            // (Their game has eaten it already.)
+                            shared.players.set_slot(slot.uuid(), 36 + meal.hand, meal.stack.to_raw());
+                        }
+                        let given = if kept { Vec::new() } else { meal.finish(&shared, slot, &mut vitals) };
                         if let Some(rest) = resting.used(&meal.stack) {
                             write_typed(w, &rest).await?;
                         }
@@ -2448,6 +2486,14 @@ where
                     if vitals.take_starving() {
                         suffer(w, &shared, slot, &mut vitals, 1.0, "starve").await?;
                     }
+                }
+                if vitals.food() != last_food {
+                    let to = if crate::java::listens(crate::java::heard::FOOD) { crate::java::heard::fed(slot.uuid(), last_food, vitals.food()) } else { vitals.food() };
+                    if to != vitals.food() {
+                        vitals.set(crate::players::Vital::Food, to as f32);
+                        changed = true;
+                    }
+                    last_food = vitals.food();
                 }
                 if changed {
                     send_health(w, &shared, slot, &vitals).await?;

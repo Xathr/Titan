@@ -212,6 +212,8 @@ pub enum By {
     Tnt,
     /// A TNT minecart, which leaves the rails whole.
     Cart,
+    /// One that hurts and throws, and leaves the blocks alone (a plugin's).
+    Air,
 }
 
 /// An explosion: blocks go (dropping what they drop), TNT caught in it is
@@ -228,6 +230,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         By::Monster => "creeper",
         By::Tnt => "tnt",
         By::Cart => "tnt_minecart",
+        By::Air => "",
     };
     explode_as(shared, center, power, by, who.map_or(Setter::Nobody, Setter::Player), kind);
 }
@@ -252,10 +255,10 @@ pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: b
     use crate::gamerules::rule;
     let by_monster = by == By::Monster;
     let who = if let Setter::Player(p) = setter { Some(p) } else { None };
-    let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
+    let breaks_blocks = by != By::Air && (!by_monster || shared.rules.on(rule::MOB_GRIEFING));
     // With decay, only one item in `power` is left.
     let decays = shared.rules.on(match by {
-        By::Block | By::Bed => rule::BLOCK_EXPLOSION_DROP_DECAY,
+        By::Block | By::Bed | By::Air => rule::BLOCK_EXPLOSION_DROP_DECAY,
         By::Monster => rule::MOB_EXPLOSION_DROP_DECAY,
         By::Tnt | By::Cart => rule::TNT_EXPLOSION_DROP_DECAY,
     });

@@ -179,6 +179,10 @@ impl Skies {
     /// Turns the weather (0 clear, 1 rain, 2 thunder), for `ticks` or as long as the game
     /// would pick. The sky takes a few seconds to follow.
     pub fn set(&self, weather: u8, ticks: Option<i32>) {
+        let was = *locked(&self.times);
+        if was.raining != (weather > 0) && crate::java::heard::sky(false, weather > 0) || was.thundering != (weather > 1) && crate::java::heard::sky(true, weather > 1) {
+            return;
+        }
         let mut t = locked(&self.times);
         let last = ticks.unwrap_or_else(|| between([RAIN_DELAY, RAIN_DURATION, THUNDER_DURATION][usize::from(weather.min(2))]));
         t.clear = if weather == 0 { last } else { 0 };
@@ -192,6 +196,22 @@ impl Skies {
     pub fn reset(&self) {
         let mut t = locked(&self.times);
         *t = Times { rain_level: t.rain_level, thunder_level: t.thunder_level, ..Times::default() };
+    }
+
+    /// Ticks of clear weather to come, to the rain's next change, and to the thunder's.
+    pub fn left(&self) -> (i32, i32, i32) {
+        let t = locked(&self.times);
+        (t.clear, t.rain, t.thunder)
+    }
+
+    /// Sets one of those (0 clear, 1 rain, 2 thunder).
+    pub fn put_left(&self, which: u8, ticks: i32) {
+        let mut t = locked(&self.times);
+        match which {
+            0 => t.clear = ticks,
+            1 => t.rain = ticks,
+            _ => t.thunder = ticks,
+        }
     }
 
     /// Puts the sky at once where the weather is heading (for tests).
@@ -318,6 +338,13 @@ fn turn(shared: &Shared) {
         t.tick(runs);
         (before, *t)
     };
+    // (Asked once the lock is let go: a plugin may look at the weather. One it stopped is tried for again later.)
+    if before.raining != after.raining && crate::java::heard::sky(false, after.raining) {
+        locked(&shared.skies.times).raining = before.raining;
+    }
+    if before.thundering != after.thundering && crate::java::heard::sky(true, after.thundering) {
+        locked(&shared.skies.times).thundering = before.thundering;
+    }
     let tell = |event: u8, value: f32| shared.players.broadcast(frame(&GameEvent { event, value }));
     if before.rain_level != after.rain_level {
         tell(GameEvent::RAIN_LEVEL, after.rain_level);
@@ -383,7 +410,7 @@ pub fn settle(shared: &Shared, x: i32, z: i32) {
     if at(below) == water && !climate.warm(below) {
         let open_water = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| at((x + d.0, y - 1, z + d.1)).is_some_and(|s| crate::fluid::holds_water(blocks, s)));
         if !open_water && dark(below) {
-            if let Some(ice) = blocks.state_of("ice") {
+            if let Some(ice) = blocks.state_of("ice").filter(|ice| !crate::java::heard::forms(shared, below, *ice)) {
                 let _ = shared.edit_block(below, ice);
             }
         }
@@ -396,10 +423,11 @@ pub fn settle(shared: &Shared, x: i32, z: i32) {
     if deepest > 0 && climate.falls(top) == Some(Falls::Snow) && dark(top) {
         if blocks.name_of(here) == "snow" {
             let layers: i32 = blocks.property(here, "layers").and_then(|l| l.parse().ok()).unwrap_or(8);
-            if layers < deepest {
-                let _ = shared.edit_block(top, blocks.changed(here, &[("layers", &(layers + 1).to_string())]));
+            let deeper = blocks.changed(here, &[("layers", &(layers + 1).to_string())]);
+            if layers < deepest && !crate::java::heard::forms(shared, top, deeper) {
+                let _ = shared.edit_block(top, deeper);
             }
-        } else if blocks.is_air(here) && at((x, y - 1, z)).is_some_and(|s| bears_snow(shared, s)) {
+        } else if blocks.is_air(here) && at((x, y - 1, z)).is_some_and(|s| bears_snow(shared, s)) && !crate::java::heard::forms(shared, top, snow) {
             let _ = shared.edit_block(top, snow);
         }
     }

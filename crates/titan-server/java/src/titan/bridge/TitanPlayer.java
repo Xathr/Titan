@@ -10,7 +10,7 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 
 /** A player in the world, as plugins see one. */
-public final class TitanPlayer {
+public final class TitanPlayer extends Being {
     final String name;
     final UUID uuid;
     final Player api;
@@ -21,6 +21,7 @@ public final class TitanPlayer {
     TitanPlayer(String name, UUID uuid) {
         this.name = name;
         this.uuid = uuid;
+        this.before = Known.here(uuid);
         // Titan's own word on permissions, until a plugin (LuckPerms, say) puts its own in its place.
         this.api = Subclass.player(this, new org.bukkit.permissions.PermissibleBase(new Operator()));
     }
@@ -54,26 +55,14 @@ public final class TitanPlayer {
     public Handles.ServerPlayer getHandle() { return new Handles.ServerPlayer(Wire.of(getAddress())); }
     public void addChannel(String channel) { channels.add(channel); }
     public void removeChannel(String channel) { channels.remove(channel); }
-    public Location getRespawnLocation() { return null; }
-    public Location getRespawnLocation(boolean load) { return null; }
-    public Location getPotentialRespawnLocation() { return null; }
-    // Nobody rides a player here, and breath is the game's usual fifteen seconds.
-    public boolean isEmpty() { return true; }
-    public boolean eject() { return false; }
-    public int getMaximumAir() { return 300; }
-    public Location getBedSpawnLocation() { return null; }
-    public String getPlayerListName() { return name; }
     public Component name() { return Component.text(name); }
     public Component displayName() { return shown == null ? Component.text(name) : shown; }
     public Component teamDisplayName() { return Component.text(name); }
-    public Server getServer() { return Host.server; }
     public EntityType getType() { return EntityType.PLAYER; }
     public Player getPlayer() { return api; }
     public boolean isOnline() { return Host.players.containsKey(uuid); }
     public boolean isValid() { return isOnline(); }
-    public boolean isDead() { return false; }
     public boolean isConnected() { return isOnline(); }
-    public boolean hasPlayedBefore() { return true; }
 
     public void sendMessage(String text) { Host.backend.tell(name, text == null ? "" : text); }
     public void sendMessage(String... lines) { for (String l : lines) sendMessage(l); }
@@ -143,7 +132,7 @@ public final class TitanPlayer {
         return at == null ? Host.world : Host.worlds[Math.max(0, Math.min(2, (int) at[8]))];
     }
 
-    public World getWorld() { return world().api; }
+    @Override public World getWorld() { return world().api; }
 
     public Location getLocation() {
         double[] at = Host.backend.state(name);
@@ -158,35 +147,34 @@ public final class TitanPlayer {
     public boolean isFlying() { return flying; }
     public void setFlying(boolean now) { flying = now && getAllowFlight(); Host.backend.flight(name, mayFly, flying); }
 
-    // Potion effects are given and taken by the game's own command; which a player has is not read back yet.
-    public boolean addPotionEffect(org.bukkit.potion.PotionEffect effect) {
-        String seconds = effect.isInfinite() ? "infinite" : String.valueOf(Math.max(1, effect.getDuration() / 20));
-        Host.backend.command("effect give " + name + " " + effect.getType().getKey() + " " + seconds + " " + Math.max(0, effect.getAmplifier()) + " " + !effect.hasParticles());
-        return true;
-    }
-
-    public boolean addPotionEffect(org.bukkit.potion.PotionEffect effect, boolean force) { return addPotionEffect(effect); }
-    public boolean addPotionEffects(java.util.Collection<org.bukkit.potion.PotionEffect> effects) { effects.forEach(this::addPotionEffect); return true; }
-    public void removePotionEffect(org.bukkit.potion.PotionEffectType type) { Host.backend.command("effect clear " + name + " " + type.getKey()); }
-    public boolean clearActivePotionEffects() { Host.backend.command("effect clear " + name); return true; }
-    public java.util.Collection<org.bukkit.potion.PotionEffect> getActivePotionEffects() { return new java.util.ArrayList<>(); }
-    public boolean hasPotionEffect(org.bukkit.potion.PotionEffectType type) { return false; }
-    public org.bukkit.potion.PotionEffect getPotionEffect(org.bukkit.potion.PotionEffectType type) { return null; }
-
     private double state(int which, double otherwise) {
         double[] all = Host.backend.state(name);
         return all == null ? otherwise : all[which];
     }
 
     public double getHealth() { return state(5, 20); }
-    public double getMaxHealth() { return 20; }
+    /** How full they are, 0 to 20. */
     public int getFoodLevel() { return (int) state(6, 20); }
-    /** Fuller, that is: Titan has no way to make a player hungrier from here. */
-    public void setFoodLevel(int to) { int more = to - getFoodLevel(); if (more > 0) Host.backend.feed(name, more); }
-    public void setFireTicks(int ticks) { if (ticks > 0) Host.backend.ignite(name, (ticks + 19) / 20); }
+    private void vital(String what, double to) { ask("vital", what + " " + Game.n(to)); }
+    public void setFoodLevel(int to) { vital("food", to); }
+    public float getSaturation() { return (float) number("foodSaturationLevel", 5); }
+    public void setSaturation(float to) { vital("saturation", to); }
+    public float getExhaustion() { return (float) number("foodExhaustionLevel", 0); }
+    public void setExhaustion(float to) { vital("exhaustion", to); }
+    @Override public void setAbsorptionAmount(double to) { vital("absorption", to); }
+    @Override public void setRemainingAir(int to) { vital("air", to); }
+    @Override public void setFireTicks(int ticks) { if (ticks > 0) Host.backend.ignite(name, (ticks + 19) / 20); else ask("douse", ""); }
+    @Override public void setVelocity(org.bukkit.util.Vector to) { ask("shove", to.getX() + " " + to.getY() + " " + to.getZ()); }
+    public boolean isDead() { return getHealth() <= 0; }
     public boolean isBanned() { return java.util.Arrays.asList(Host.backend.listed("banned")).contains(name); }
     public boolean isWhitelisted() { return java.util.Arrays.asList(Host.backend.listed("whitelist")).contains(name); }
-    public void setHealth(double to) { Host.backend.command("damage " + name + " " + Math.max(0, getHealth() - to)); }
+
+    @Override public void setHealth(double to) {
+        if (to < 0 || to > getMaxHealth()) {
+            throw new IllegalArgumentException("Health value (" + to + ") must be between 0 and " + getMaxHealth());
+        }
+        if (to == 0) kill(); else vital("health", to);
+    }
 
     public org.bukkit.GameMode getGameMode() {
         return switch ((int) state(7, 0)) {
@@ -207,7 +195,7 @@ public final class TitanPlayer {
     }
 
     public void setOp(boolean op) { Host.backend.command((op ? "op " : "deop ") + name); }
-    private String ask(String what, String more) { String got = Host.backend.ask(what, name, more); return got == null ? "" : got; }
+    String ask(String what, String more) { String got = Host.backend.ask(what, name, more); return got == null ? "" : got; }
 
     /** More of the player from the server, a number of a row: see `plugin_more` on the other side. */
     private double more(int which, double otherwise) {
@@ -221,74 +209,196 @@ public final class TitanPlayer {
     public int getTotalExperience() { return (int) more(2, 0); }
     public int calculateTotalExperiencePoints() { return getTotalExperience(); }
     public void setLevel(int level) { Host.backend.command("xp set " + name + " " + Math.max(0, level) + " levels"); }
+    public void setExp(float part) { if (part < 0 || part > 1) throw new IllegalArgumentException("Experience progress must be between 0.0 and 1.0 (" + part + ")"); Host.backend.command("xp set " + name + " " + Math.min(getExpToLevel() - 1, Math.round(part * getExpToLevel())) + " points"); }
+    public int getExpToLevel() { int l = getLevel(); return l >= 30 ? 112 + (l - 30) * 9 : l >= 15 ? 37 + (l - 15) * 5 : 7 + l * 2; }
+    public int getExperiencePointsNeededForNextLevel() { return getExpToLevel(); }
+    public void setExperienceLevelAndProgress(int points) { setTotalExperience(points); }
+    public void giveExp(int points, boolean mend) { giveExp(points); }
     public void giveExpLevels(int levels) { Host.backend.command("xp add " + name + " " + levels + " levels"); }
     public void giveExp(int points) { Host.backend.command("xp add " + name + " " + points + " points"); }
     public void setTotalExperience(int points) { Host.backend.command("xp set " + name + " 0 levels"); Host.backend.command("xp set " + name + " 0 points"); giveExp(Math.max(0, points)); }
     public boolean isSneaking() { return more(3, 0) == 1; }
     public boolean isSprinting() { return more(4, 0) == 1; }
-    public boolean isGliding() { return more(5, 0) == 1; }
+    @Override public boolean isGliding() { return more(5, 0) == 1; }
     public boolean isSwimming() { return more(6, 0) == 1; }
-    public int getFireTicks() { return more(8, 0) == 1 ? 20 : 0; }
+    @Override public int getFireTicks() { return more(8, 0) == 1 ? 20 : 0; }
     public int getPing() { return (int) more(9, 0); }
-    public float getFallDistance() { return (float) more(12, 0); }
-    public void setFallDistance(float fallen) { ask("fell", String.valueOf(fallen)); }
-    public boolean isInWater() { return getLocation().getBlock().getType() == org.bukkit.Material.WATER; }
+    @Override public float getFallDistance() { return (float) more(12, 0); }
+    @Override public void setFallDistance(float fallen) { ask("fell", String.valueOf(fallen)); }
     // (Whether the night may pass without them. Titan counts every sleeper, so this is only remembered.)
     private boolean sleepingIgnored;
     public void setSleepingIgnored(boolean ignored) { sleepingIgnored = ignored; }
     public boolean isSleepingIgnored() { return sleepingIgnored; }
     public boolean getAffectsSpawning() { return true; }
-    // (Every player has the world's own time and weather: Titan shows nobody another.)
-    public long getPlayerTimeOffset() { return 0; }
-    public boolean isPlayerTimeRelative() { return true; }
-    public long getPlayerTime() { return world().getTime(); }
-    public org.bukkit.WeatherType getPlayerWeather() { return null; }
+    private static float speed(float to) { if (to < -1 || to > 1) throw new IllegalArgumentException(to + " is too " + (to < 0 ? "low" : "high")); return to; }
+    public float getWalkSpeed() { return (float) more(10, 1) * 0.2f; }
+    public void setWalkSpeed(float to) { ask("pace", "walk " + speed(to) / 0.2f); }
+    public float getFlySpeed() { return (float) more(11, 1) * 0.1f; }
+    public void setFlySpeed(float to) { ask("pace", "fly " + speed(to) / 0.1f); }
 
-    /** One of the player's numbers (their most health, their speed), as plugins hold it. */
-    public final class Trait {
-        final org.bukkit.attribute.Attribute of;
-        final double usual;
-        double base;
-        final org.bukkit.attribute.AttributeInstance api = Stub.of(org.bukkit.attribute.AttributeInstance.class, this);
-        Trait(org.bukkit.attribute.Attribute of, double usual) { this.of = of; this.usual = usual; this.base = usual; }
-        public org.bukkit.attribute.Attribute getAttribute() { return of; }
-        public double getBaseValue() { return base; }
-        public double getValue() { return base; }
-        public double getDefaultValue() { return usual; }
-        public void setBaseValue(double to) { base = to; Host.backend.command("attribute " + name + " " + of.getKey() + " base set " + to); }
-        public java.util.Collection<org.bukkit.attribute.AttributeModifier> getModifiers() { return new java.util.ArrayList<>(); }
-        public org.bukkit.attribute.AttributeModifier getModifier(net.kyori.adventure.key.Key key) { return null; }
-        public org.bukkit.attribute.AttributeModifier getModifier(java.util.UUID id) { return null; }
+    // A time and a weather of their own: only their game is told.
+    private Long time;
+    private boolean relative = true;
+    private org.bukkit.WeatherType weather;
+    public void setPlayerTime(long to, boolean with) { time = to; relative = with; showTime(); }
+    public void resetPlayerTime() { time = null; relative = true; showTime(); }
+    void showTime() { if (time != null || shownTime) { shownTime = time != null; ask("own_time", time == null ? "" : (relative ? "+" : "=") + time); } }
+    private boolean shownTime;
+    public long getPlayerTimeOffset() { return time == null ? 0 : time; }
+    public boolean isPlayerTimeRelative() { return relative; }
+    public long getPlayerTime() { return time == null ? world().getTime() : relative ? world().getTime() + time : time; }
+    public void setPlayerWeather(org.bukkit.WeatherType to) { weather = to; ask("own_weather", to == org.bukkit.WeatherType.DOWNFALL ? "1" : "0"); }
+    public void resetPlayerWeather() { weather = null; ask("own_weather", ""); }
+    public org.bukkit.WeatherType getPlayerWeather() { return weather; }
+
+    // ---- Who they do not see ----
+
+    private final java.util.Map<UUID, java.util.Set<Object>> hidden = new java.util.concurrent.ConcurrentHashMap<>();
+    // (The older calls name no plugin.)
+    public void hidePlayer(Player other) { hide(this, other); }
+    public void showPlayer(Player other) { show(this, other); }
+    public void hidePlayer(org.bukkit.plugin.Plugin by, Player other) { hide(by, other); }
+    public void showPlayer(org.bukkit.plugin.Plugin by, Player other) { show(by, other); }
+    public void hideEntity(org.bukkit.plugin.Plugin by, org.bukkit.entity.Entity other) { hide(by, other); }
+    public void showEntity(org.bukkit.plugin.Plugin by, org.bukkit.entity.Entity other) { show(by, other); }
+
+    private void hide(Object by, org.bukkit.entity.Entity other) {
+        if (other.getUniqueId().equals(uuid)) {
+            return;
+        }
+        hidden.computeIfAbsent(other.getUniqueId(), u -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(by);
+        ask("hide", Being.who(other));
     }
 
-    /** What the game gives a player of each, before anything changes it. */
-    private static final java.util.Map<String, Double> USUAL = java.util.Map.ofEntries(
-        java.util.Map.entry("max_health", 20.0), java.util.Map.entry("movement_speed", 0.1), java.util.Map.entry("attack_damage", 1.0),
-        java.util.Map.entry("attack_speed", 4.0), java.util.Map.entry("armor", 0.0), java.util.Map.entry("armor_toughness", 0.0),
-        java.util.Map.entry("luck", 0.0), java.util.Map.entry("knockback_resistance", 0.0), java.util.Map.entry("scale", 1.0),
-        java.util.Map.entry("step_height", 0.6), java.util.Map.entry("gravity", 0.08), java.util.Map.entry("safe_fall_distance", 3.0),
-        java.util.Map.entry("fall_damage_multiplier", 1.0), java.util.Map.entry("jump_strength", 0.42), java.util.Map.entry("block_interaction_range", 4.5),
-        java.util.Map.entry("entity_interaction_range", 3.0), java.util.Map.entry("block_break_speed", 1.0), java.util.Map.entry("max_absorption", 0.0),
-        java.util.Map.entry("mining_efficiency", 0.0), java.util.Map.entry("sneaking_speed", 0.3), java.util.Map.entry("oxygen_bonus", 0.0),
-        java.util.Map.entry("water_movement_efficiency", 0.0), java.util.Map.entry("submerged_mining_speed", 0.2), java.util.Map.entry("sweeping_damage_ratio", 0.0),
-        java.util.Map.entry("burning_time", 1.0), java.util.Map.entry("explosion_knockback_resistance", 0.0), java.util.Map.entry("movement_efficiency", 0.0),
-        java.util.Map.entry("attack_knockback", 0.0));
-    private final java.util.Map<String, Trait> traits = new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** Nothing for a number players do not have. What a plugin sets is kept; what else changes it (a potion, armour) is not seen from here. */
-    public org.bukkit.attribute.AttributeInstance getAttribute(org.bukkit.attribute.Attribute wanted) {
-        String key = wanted.getKey().getKey();
-        Double usual = USUAL.get(key);
-        return usual == null ? null : traits.computeIfAbsent(key, k -> new Trait(wanted, usual)).api;
+    private void show(Object by, org.bukkit.entity.Entity other) {
+        java.util.Set<Object> all = hidden.get(other.getUniqueId());
+        if (all != null && all.remove(by) && all.isEmpty()) {
+            hidden.remove(other.getUniqueId());
+            ask("unhide", Being.who(other));
+        }
     }
+
+    public boolean canSee(Player other) { return !hidden.containsKey(other.getUniqueId()); }
+    public boolean canSee(org.bukkit.entity.Entity other) { return !hidden.containsKey(other.getUniqueId()); }
+
+    /** Somebody came in or went to another dimension, and with that would be seen again. */
+    static void hideAgain(TitanPlayer came) {
+        for (TitanPlayer one : Host.players.values()) {
+            if (one == came) {
+                one.hidden.keySet().forEach(other -> one.ask("hide", other.toString()));
+            } else if (one.hidden.containsKey(came.uuid)) {
+                one.ask("hide", came.uuid.toString());
+            }
+        }
+    }
+
+    // ---- What the game's data does not let be changed of a player ----
+
+    private void effect(org.bukkit.potion.PotionEffectType type, int level, boolean on) { run(on ? "effect give " + uuid + " " + type.getKey() + " infinite " + level + " true" : "effect clear " + uuid + " " + type.getKey()); }
+    @Override public boolean isGlowing() { return hasPotionEffect(org.bukkit.potion.PotionEffectType.GLOWING); }
+    @Override public void setGlowing(boolean to) { effect(org.bukkit.potion.PotionEffectType.GLOWING, 0, to); }
+    @Override public void setInvisible(boolean to) { effect(org.bukkit.potion.PotionEffectType.INVISIBILITY, 0, to); }
+    @Override public boolean isInvulnerable() { return flag("Invulnerable") || getGameMode() == org.bukkit.GameMode.CREATIVE || getGameMode() == org.bukkit.GameMode.SPECTATOR; }
+    private Component custom;
+    private boolean customShown;
+    @Override public Component customName() { return custom; }
+    @Override public void customName(Component to) { custom = to; }
+    @Override public boolean isCustomNameVisible() { return customShown; }
+    @Override public void setCustomNameVisible(boolean to) { customShown = to; }
+    @Override public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() { return Pdc.stored(uuid.toString()); }
+
+    // ---- When they were here, and where they come back to ----
+
+    private final boolean before;
+    public boolean hasPlayedBefore() { return before; }
+    public long getFirstPlayed() { return Known.of(uuid).first; }
+    public long getLastPlayed() { return Known.of(uuid).last; }
+    public long getLastLogin() { return Known.of(uuid).last; }
+    public long getLastSeen() { return System.currentTimeMillis(); }
+
+    private Location kept(String what) {
+        java.util.Map<String, Object> m = Nbt.map(look(what));
+        TitanWorld in = m.get("dimension") == null ? null : switch (String.valueOf(m.get("dimension")).replace("minecraft:", "")) { case "the_nether" -> Host.worlds[1]; case "the_end" -> Host.worlds[2]; default -> Host.worlds[0]; };
+        return in != null && m.get("pos") instanceof int[] at && at.length == 3 ? new Location(in.api, at[0], at[1], at[2], (float) Nbt.number(m.get("yaw"), 0), (float) Nbt.number(m.get("pitch"), 0)) : null;
+    }
+    public Location getRespawnLocation() { return kept("respawn"); }
+    public Location getRespawnLocation(boolean load) { return getRespawnLocation(); }
+    public Location getPotentialRespawnLocation() { return getRespawnLocation(); }
+    public Location getBedSpawnLocation() { return getRespawnLocation(); }
+    public Location getPotentialBedLocation() { return getRespawnLocation(); }
+    public Location getLastDeathLocation() { return kept("LastDeathLocation"); }
+    public void setRespawnLocation(Location at) { if (at != null) Game.run(Game.world(at.getWorld()).dim, "spawnpoint " + uuid + " " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " " + Game.n(at.getYaw())); }
+    public void setRespawnLocation(Location at, boolean force) { setRespawnLocation(at); }
+    public void setBedSpawnLocation(Location at) { setRespawnLocation(at); }
+    public void setBedSpawnLocation(Location at, boolean force) { setRespawnLocation(at); }
+
+    // ---- What only their game is shown ----
+
+    private static String where(Location at) { return at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ(); }
+    public void sendBlockChange(Location at, org.bukkit.block.data.BlockData to) { ask("show_block", where(at) + "|" + to.getAsString()); }
+    public void sendBlockChange(Location at, org.bukkit.Material to, byte data) { sendBlockChange(at, to.createBlockData()); }
+    public void sendBlockChanges(java.util.Collection<org.bukkit.block.BlockState> all) { all.forEach(b -> sendBlockChange(b.getLocation(), b.getBlockData())); }
+    public void sendBlockChanges(java.util.Collection<org.bukkit.block.BlockState> all, boolean light) { sendBlockChanges(all); }
+    public void sendMultiBlockChange(java.util.Map<? extends io.papermc.paper.math.Position, org.bukkit.block.data.BlockData> all) { all.forEach((at, to) -> sendBlockChange(new Location(null, at.x(), at.y(), at.z()), to)); }
+    public void openBook(org.bukkit.inventory.ItemStack book) { if (!Slots.nothing(book)) ask("book", Items.of(book).text()); }
+    public void openBook(net.kyori.adventure.inventory.Book book) {
+        org.bukkit.inventory.ItemStack made = Items.stack(org.bukkit.Material.WRITTEN_BOOK, 1);
+        made.editMeta(org.bukkit.inventory.meta.BookMeta.class, m -> { m.title(book.title()); m.author(book.author()); m.pages(book.pages()); });
+        openBook(made);
+    }
+
+    public <T> void spawnParticle(org.bukkit.Particle particle, Location at, int count) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, 0, 0, 0, 0, null, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count) { TitanWorld.particle(name, particle, x, y, z, count, 0, 0, 0, 0, null, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, Location at, int count, T data) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, 0, 0, 0, 0, data, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, T data) { TitanWorld.particle(name, particle, x, y, z, count, 0, 0, 0, 0, data, false); }
+    public void spawnParticle(org.bukkit.Particle particle, Location at, int count, double dx, double dy, double dz) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, dx, dy, dz, 1, null, false); }
+    public void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz) { TitanWorld.particle(name, particle, x, y, z, count, dx, dy, dz, 1, null, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, Location at, int count, double dx, double dy, double dz, T data) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, dx, dy, dz, 1, data, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, T data) { TitanWorld.particle(name, particle, x, y, z, count, dx, dy, dz, 1, data, false); }
+    public void spawnParticle(org.bukkit.Particle particle, Location at, int count, double dx, double dy, double dz, double extra) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, dx, dy, dz, extra, null, false); }
+    public void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra) { TitanWorld.particle(name, particle, x, y, z, count, dx, dy, dz, extra, null, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, Location at, int count, double dx, double dy, double dz, double extra, T data) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, dx, dy, dz, extra, data, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data) { TitanWorld.particle(name, particle, x, y, z, count, dx, dy, dz, extra, data, false); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, Location at, int count, double dx, double dy, double dz, double extra, T data, boolean force) { TitanWorld.particle(name, particle, at.getX(), at.getY(), at.getZ(), count, dx, dy, dz, extra, data, force); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data, boolean force) { TitanWorld.particle(name, particle, x, y, z, count, dx, dy, dz, extra, data, force); }
+
+    // ---- Windows ----
+
+    private org.bukkit.inventory.InventoryView window(String kind, Location at) { ask("open", where(at == null ? getLocation() : at) + " " + kind); return null; }
+    public org.bukkit.inventory.InventoryView openWorkbench(Location at, boolean force) { return window("crafting_table", at); }
+    public org.bukkit.inventory.InventoryView openAnvil(Location at, boolean force) { return window("anvil", at); }
+    public org.bukkit.inventory.InventoryView openEnchanting(Location at, boolean force) { return window("enchanting_table", at); }
+    public org.bukkit.inventory.InventoryView openCartographyTable(Location at, boolean force) { return window("cartography_table", at); }
+    public org.bukkit.inventory.InventoryView openGrindstone(Location at, boolean force) { return window("grindstone", at); }
+    public org.bukkit.inventory.InventoryView openLoom(Location at, boolean force) { return window("loom", at); }
+    public org.bukkit.inventory.InventoryView openSmithingTable(Location at, boolean force) { return window("smithing_table", at); }
+    public org.bukkit.inventory.InventoryView openStonecutter(Location at, boolean force) { return window("stonecutter", at); }
+    public org.bukkit.inventory.Inventory getEnderChest() { return new Slots.Held(uuid.toString(), 200, 27, org.bukkit.event.inventory.InventoryType.ENDER_CHEST, api, null).api; }
+
+    public org.bukkit.inventory.ItemStack getItemInHand() { return inventory.getItemInMainHand(); }
+    public void setItemInHand(org.bukkit.inventory.ItemStack to) { inventory.setItemInMainHand(to); }
+    public org.bukkit.inventory.ItemStack getItemOnCursor() { return Items.stack(org.bukkit.Material.AIR, 0); }
+    public boolean isHandRaised() { return false; }
+    public boolean isBlocking() { return false; }
+    public org.bukkit.inventory.MainHand getMainHand() { return org.bukkit.inventory.MainHand.RIGHT; }
+    public int getSleepTicks() { return isSleeping() ? 1 : 0; }
+    public int getClientViewDistance() { return Host.serverImpl.getViewDistance(); }
+    public int getViewDistance() { return Host.serverImpl.getViewDistance(); }
+    public String getClientBrandName() { return null; }
+    public boolean isTransferred() { return false; }
+    public boolean dropItem(boolean all) { return false; }
+    public java.util.Map<String, Object> serialize() { return new java.util.LinkedHashMap<>(java.util.Map.of("name", name)); }
+    @Override public void swingMainHand() { super.swingMainHand(); }
+
+    /** The place of a sound, for one that is not at the player. */
+    @Override Player self() { return api; }
+    @Override String who() { return uuid.toString(); }
+
     public double getX() { return state(0, 0); }
     public double getY() { return state(1, 0); }
     public double getZ() { return state(2, 0); }
     public float getYaw() { return (float) state(3, 0); }
     public float getPitch() { return (float) state(4, 0); }
-    // (Nobody is hidden from anybody: Titan has no way to yet.)
-    public boolean canSee(Player other) { return true; }
-    public boolean canSee(org.bukkit.entity.Entity other) { return true; }
 
     // The words over and under the list of players.
     private String header = "", footer = "";
@@ -334,7 +444,7 @@ public final class TitanPlayer {
     public java.util.List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { return pinned.get(key); }
     public boolean hasMetadata(String key) { return pinned.has(key); }
     public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { pinned.remove(key, plugin); }
-    public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return TitanServer.profile(uuid, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return Profile.of(uuid, name); }
     public java.util.Locale locale() { return java.util.Locale.ENGLISH; }
     public String getLocale() { return "en_us"; }
 
@@ -349,7 +459,6 @@ public final class TitanPlayer {
         Host.backend.title(name, plain(title.title()), plain(title.subtitle()), in, stay, out);
     }
 
-    public java.util.List<org.bukkit.entity.Entity> getPassengers() { return java.util.List.of(); }
     public void playEffect(Location at, org.bukkit.Effect effect, int data) { shown(at, effect, String.valueOf(data)); }
     public <T> void playEffect(Location at, org.bukkit.Effect effect, T data) { shown(at, effect, said(data)); }
 
@@ -372,15 +481,8 @@ public final class TitanPlayer {
 
     void shown(Location at, org.bukkit.Effect effect, String data) { ask("effect", effect.getId() + " " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " " + data); }
 
-    public void playSound(Location at, org.bukkit.Sound sound, float volume, float pitch) { Host.backend.sound(name, sound.getKey().toString(), volume, pitch); }
-    public void playSound(Location at, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound, volume, pitch); }
-    public void playSound(Location at, String sound, float volume, float pitch) { Host.backend.sound(name, sound, volume, pitch); }
-    public void playSound(Location at, String sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound, volume, pitch); }
-    public void playSound(org.bukkit.entity.Entity at, org.bukkit.Sound sound, float volume, float pitch) { Host.backend.sound(name, sound.getKey().toString(), volume, pitch); }
-    public void playSound(net.kyori.adventure.sound.Sound sound) { Host.backend.sound(name, sound.name().asString(), sound.volume(), sound.pitch()); }
 
     public org.bukkit.inventory.PlayerInventory getInventory() { return inventory.api; }
-    public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
     private final Player.Spigot spigot = new Player.Spigot() {
         // (Where a message is to show: in chat, or above the hotbar.)
         @Override public void sendMessage(net.md_5.bungee.api.ChatMessageType where, net.md_5.bungee.api.chat.BaseComponent... components) {
@@ -428,7 +530,9 @@ public final class TitanPlayer {
     final java.util.ArrayDeque<Menu.View> closing = new java.util.ArrayDeque<>();
 
     public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory what) {
-        if (!(Stub.behind(what) instanceof Menu menu)) {
+        Object behind = Stub.behind(what);
+        Menu menu = behind instanceof Menu one ? one : behind instanceof Slots other ? Menu.onto(other, what) : null;
+        if (menu == null) {
             return null;
         }
         Menu.View next = new Menu.View(menu, this);
@@ -450,15 +554,19 @@ public final class TitanPlayer {
     }
 
     public void openInventory(org.bukkit.inventory.InventoryView what) { if (Stub.behind(what) instanceof Menu.View v) openInventory(v.menu.api); }
-    public org.bukkit.inventory.InventoryView getOpenInventory() { return view == null ? null : view.api; }
+    /** (With nothing open it is their own things they look at.) */
+    public org.bukkit.inventory.InventoryView getOpenInventory() { return (view != null ? view : new Menu.View(new Menu(api, org.bukkit.event.inventory.InventoryType.CRAFTING, 5, Component.empty()), this)).api; }
     public void closeInventory() { if (view != null) Host.backend.menuClose(name); }
     public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason why) { closeInventory(); }
 
-    public Location getEyeLocation() { return getLocation().add(0, 1.62, 0); }
+    @Override public Location getEyeLocation() { return getLocation().add(0, getEyeHeight(), 0); }
+    @Override public double getEyeHeight() { return isGliding() || isSwimming() ? 0.4 : isSneaking() ? 1.27 : 1.62; }
+    public double getEyeHeight(boolean ignorePose) { return ignorePose ? 1.62 : getEyeHeight(); }
 
-    public boolean teleport(Location to) {
+    @Override public boolean teleport(Location to) { return teleport(to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN); }
+    @Override public boolean teleport(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) {
         // Plugins hear of it first, and may send them elsewhere or nowhere.
-        org.bukkit.event.player.PlayerTeleportEvent event = new org.bukkit.event.player.PlayerTeleportEvent(api, getLocation(), to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN);
+        org.bukkit.event.player.PlayerTeleportEvent event = new org.bukkit.event.player.PlayerTeleportEvent(api, getLocation(), to, cause);
         Host.plugins.callEvent(event);
         if (event.isCancelled() || event.getTo() == null) {
             return false;
@@ -473,10 +581,104 @@ public final class TitanPlayer {
         return true;
     }
 
-    public java.util.concurrent.CompletableFuture<Boolean> teleportAsync(Location to) { return java.util.concurrent.CompletableFuture.completedFuture(teleport(to)); }
-    public java.util.concurrent.CompletableFuture<Boolean> teleportAsync(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleportAsync(to); }
 
-    public boolean teleport(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleport(to); }
+    // ---- What the game counts ----
+    public int getStatistic(org.bukkit.Statistic what) { return Stats.get(uuid, what, null); }
+    public void setStatistic(org.bukkit.Statistic what, int to) { Stats.set(uuid, what, null, to); }
+    public void incrementStatistic(org.bukkit.Statistic what) { incrementStatistic(what, 1); }
+    public void incrementStatistic(org.bukkit.Statistic what, int by) { setStatistic(what, getStatistic(what) + by); }
+    public void decrementStatistic(org.bukkit.Statistic what) { incrementStatistic(what, -1); }
+    public void decrementStatistic(org.bukkit.Statistic what, int by) { incrementStatistic(what, -by); }
+    public int getStatistic(org.bukkit.Statistic what, org.bukkit.Material of) { return Stats.get(uuid, what, of); }
+    public void setStatistic(org.bukkit.Statistic what, org.bukkit.Material of, int to) { Stats.set(uuid, what, of, to); }
+    public void incrementStatistic(org.bukkit.Statistic what, org.bukkit.Material of) { incrementStatistic(what, of, 1); }
+    public void incrementStatistic(org.bukkit.Statistic what, org.bukkit.Material of, int by) { setStatistic(what, of, getStatistic(what, of) + by); }
+    public void decrementStatistic(org.bukkit.Statistic what, org.bukkit.Material of) { incrementStatistic(what, of, -1); }
+    public void decrementStatistic(org.bukkit.Statistic what, org.bukkit.Material of, int by) { incrementStatistic(what, of, -by); }
+    public int getStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of) { return Stats.get(uuid, what, of); }
+    public void setStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of, int to) { Stats.set(uuid, what, of, to); }
+    public void incrementStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of) { incrementStatistic(what, of, 1); }
+    public void incrementStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of, int by) { setStatistic(what, of, getStatistic(what, of) + by); }
+    public void decrementStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of) { incrementStatistic(what, of, -1); }
+    public void decrementStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of, int by) { incrementStatistic(what, of, -by); }
+
+    // ---- Items left alone for a while ----
+    private final java.util.Map<String, Long> resting = new java.util.concurrent.ConcurrentHashMap<>();
+    private void rest(net.kyori.adventure.key.Key what, int ticks) { if (ticks < 0) throw new IllegalArgumentException("Cooldown cannot be negative"); if (ticks == 0) resting.remove(what.asString()); else resting.put(what.asString(), Host.ticks + (long) ticks); ask("cooldown", what.asString() + " " + ticks); }
+    private int rests(net.kyori.adventure.key.Key what) { Long until = resting.get(what.asString()); return until == null ? 0 : (int) Math.max(0, until - Host.ticks); }
+    public void setCooldown(org.bukkit.Material what, int ticks) { rest(what.getKey(), ticks); }
+    public int getCooldown(org.bukkit.Material what) { return rests(what.getKey()); }
+    public boolean hasCooldown(org.bukkit.Material what) { return getCooldown(what) > 0; }
+    public void setCooldown(org.bukkit.inventory.ItemStack what, int ticks) { setCooldown(what.getType(), ticks); }
+    public int getCooldown(org.bukkit.inventory.ItemStack what) { return getCooldown(what.getType()); }
+    public boolean hasCooldown(org.bukkit.inventory.ItemStack what) { return hasCooldown(what.getType()); }
+    public void setCooldown(net.kyori.adventure.key.Key what, int ticks) { rest(what, ticks); }
+    public int getCooldown(net.kyori.adventure.key.Key what) { return rests(what); }
+
+    // ---- Recipes in the book ----
+    public boolean discoverRecipe(org.bukkit.NamespacedKey one) { return Game.run("recipe give " + name + " " + one); }
+    public int discoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> all) { int n = 0; for (org.bukkit.NamespacedKey one : all) if (discoverRecipe(one)) n++; return n; }
+    public boolean undiscoverRecipe(org.bukkit.NamespacedKey one) { return Game.run("recipe take " + name + " " + one); }
+    public int undiscoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> all) { int n = 0; for (org.bukkit.NamespacedKey one : all) if (undiscoverRecipe(one)) n++; return n; }
+    public java.util.Set<org.bukkit.NamespacedKey> getDiscoveredRecipes() { java.util.Set<org.bukkit.NamespacedKey> out = new java.util.HashSet<>(); if (look("recipeBook.recipes") instanceof java.util.List<?> all) all.forEach(n -> out.add(org.bukkit.NamespacedKey.fromString(String.valueOf(n)))); return out; }
+    public boolean hasDiscoveredRecipe(org.bukkit.NamespacedKey one) { return getDiscoveredRecipes().contains(one); }
+
+    // ---- A border of one's own ----
+    private org.bukkit.WorldBorder border;
+    public org.bukkit.WorldBorder getWorldBorder() { return border; }
+    public void setWorldBorder(org.bukkit.WorldBorder to) {
+        if (border != null && Stub.behind(border) instanceof TitanServer.Border had) had.shown.remove(this);
+        border = to;
+        if (to != null && Stub.behind(to) instanceof TitanServer.Border own) { own.shown.add(this); ask("own_border", own.text()); } else { ask("own_border", ""); }
+    }
+
+    // ---- The rest ----
+    String listed;
+    public String getPlayerListName() { return listed != null ? listed : name; }
+    public Component playerListName() { return listed != null ? WORDS.deserialize(listed) : name(); }
+    public void setPlayerListName(String to) { listed = to; ask("list_name", to == null ? "" : to); }
+    /** Somebody has come on, and is told what the others are called. */
+    static void listed() { for (TitanPlayer one : Host.players.values()) if (one.listed != null) one.ask("list_name", one.listed); }
+    public void playerListName(Component to) { setPlayerListName(to == null ? null : plain(to)); }
+    private double hearts = 20;
+    private boolean scaled;
+    public double getHealthScale() { return hearts; }
+    public void setHealthScale(double to) { hearts = to; scaled = true; }
+    public boolean isHealthScaled() { return scaled; }
+    public void setHealthScaled(boolean to) { scaled = to; }
+    public void sendHealthUpdate() { }
+    public org.bukkit.entity.Entity getSpectatorTarget() { return null; }
+    public void setSpectatorTarget(org.bukkit.entity.Entity to) { if (getGameMode() != org.bukkit.GameMode.SPECTATOR) throw new IllegalStateException("Player must be in spectator mode"); Game.run(to == null ? "execute as " + name + " run spectate" : "spectate " + who(to) + " " + name); }
+    public void setCompassTarget(Location to) { compass = to; }
+    private Location compass;
+    public Location getCompassTarget() { return compass != null ? compass : Host.world.getSpawnLocation(); }
+    public org.bukkit.inventory.EquipmentSlot getActiveItemHand() { return org.bukkit.inventory.EquipmentSlot.HAND; }
+    public void sendRawMessage(java.util.UUID from, String text) { sendMessage(text); }
+    public void setWhitelisted(boolean to) { Host.backend.command("whitelist " + (to ? "add " : "remove ") + name); }
+    public void transfer(String host, int port) { Game.run("transfer " + host + " " + port + " " + name); }
+
+    // Sounds, where they are and as loud as they are there.
+    private void heard(double x, double y, double z, String sound, org.bukkit.SoundCategory category, float volume, float pitch) {
+        Game.run(Game.world(getWorld()).dim, "playsound " + sound + " " + TitanWorld.source(category) + " " + name + " " + Game.n(x) + " " + Game.n(y) + " " + Game.n(z) + " " + Game.n(Math.max(0, volume)) + " " + Game.n(Math.max(0, Math.min(2, pitch))));
+    }
+    public void playSound(Location at, org.bukkit.Sound sound, float volume, float pitch) { playSound(at, sound, org.bukkit.SoundCategory.MASTER, volume, pitch); }
+    public void playSound(Location at, String sound, float volume, float pitch) { playSound(at, sound, org.bukkit.SoundCategory.MASTER, volume, pitch); }
+    public void playSound(Location at, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(at, sound.getKey().toString(), category, volume, pitch); }
+    public void playSound(Location at, String sound, org.bukkit.SoundCategory category, float volume, float pitch) { if (at != null) heard(at.getX(), at.getY(), at.getZ(), sound, category, volume, pitch); }
+    public void playSound(Location at, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch, long seed) { playSound(at, sound, category, volume, pitch); }
+    public void playSound(Location at, String sound, org.bukkit.SoundCategory category, float volume, float pitch, long seed) { playSound(at, sound, category, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, org.bukkit.Sound sound, float volume, float pitch) { playSound(by.getLocation(), sound, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, String sound, float volume, float pitch) { playSound(by.getLocation(), sound, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(by.getLocation(), sound, category, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, String sound, org.bukkit.SoundCategory category, float volume, float pitch) { playSound(by.getLocation(), sound, category, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, org.bukkit.Sound sound, org.bukkit.SoundCategory category, float volume, float pitch, long seed) { playSound(by, sound, category, volume, pitch); }
+    public void playSound(org.bukkit.entity.Entity by, String sound, org.bukkit.SoundCategory category, float volume, float pitch, long seed) { playSound(by, sound, category, volume, pitch); }
+    public void playSound(net.kyori.adventure.sound.Sound sound, double x, double y, double z) { heard(x, y, z, sound.name().asString(), org.bukkit.SoundCategory.valueOf(java.util.Map.of("record", "RECORDS", "block", "BLOCKS", "player", "PLAYERS").getOrDefault(TitanWorld.source(sound.source()), TitanWorld.source(sound.source()).toUpperCase(java.util.Locale.ROOT))), sound.volume(), sound.pitch()); }
+    public void playSound(net.kyori.adventure.sound.Sound sound) { Location at = getLocation(); playSound(sound, at.getX(), at.getY(), at.getZ()); }
+    public void playSound(net.kyori.adventure.sound.Sound sound, net.kyori.adventure.sound.Sound.Emitter by) { Location at = by instanceof org.bukkit.entity.Entity one ? one.getLocation() : getLocation(); playSound(sound, at.getX(), at.getY(), at.getZ()); }
+    public void playNote(Location at, org.bukkit.Instrument instrument, org.bukkit.Note note) { if (instrument.getSound() != null) playSound(at, instrument.getSound(), org.bukkit.SoundCategory.RECORDS, 3, note.getPitch()); }
+    public void playNote(Location at, byte instrument, byte note) { playNote(at, org.bukkit.Instrument.getByType(instrument), new org.bukkit.Note(note)); }
+    public void stopSound(org.bukkit.SoundCategory category) { Game.run("stopsound " + name + " " + TitanWorld.source(category)); }
 
     @Override public boolean equals(Object other) { return other instanceof TitanPlayer p && p.uuid.equals(uuid); }
     @Override public int hashCode() { return uuid.hashCode(); }

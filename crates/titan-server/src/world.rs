@@ -1497,7 +1497,7 @@ impl World {
     }
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.
-    fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
+    pub(crate) fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
         use crate::nbt::Tag;
         let mut out = self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)));
         // What the land was made with and nobody has touched is not kept anywhere: the game

@@ -564,6 +564,9 @@ impl Arrow {
 
     /// Hits somebody. `None`: it goes on; else whether it is still there.
     fn hits(&mut self, shared: &Shared, body: &Body) -> Option<bool> {
+        if crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, Some(body.id), None) {
+            return None;
+        }
         let trident = self.kind == Kind::Trident;
         let cause = if trident { "trident" } else { "arrow" };
         let me = self.being(shared);
@@ -706,6 +709,7 @@ impl Arrow {
 
     /// Lands in a block.
     fn lands(&mut self, shared: &Shared, cell: (i32, i32, i32), state: u16) {
+        crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, None, Some(cell));
         // A target block gives a signal by how well it was hit; a pot goes to pieces.
         crate::building::hit_by_projectile(shared, cell, self.pos, self.what.by.map(|b| b.0));
         let blocks = shared.world.blocks();

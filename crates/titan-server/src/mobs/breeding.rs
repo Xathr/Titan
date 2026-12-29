@@ -245,7 +245,7 @@ pub(super) fn run(shared: &Shared, list: &mut Vec<Mob>, lovers: &mut std::collec
         }
     }
     for y in born {
-        let mut m = make(shared, y.kind, y.at, None, rng);
+        let mut m = crate::java::heard::because("BREEDING", || make(shared, y.kind, y.at, None, rng));
         // (Nothing it might have had, had it come by itself: these are not dealt anything.)
         let had: Vec<u8> = m.gear.drain(..).map(|p| p.0).collect();
         if !had.is_empty() {

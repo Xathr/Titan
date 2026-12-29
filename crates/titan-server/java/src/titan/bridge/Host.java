@@ -180,6 +180,8 @@ public final class Host {
             };
             plugins = new Plugins();
             Bukkit.setServer(server);
+            // Items in configs written by Paper, their meta apart from them.
+            org.bukkit.configuration.serialization.ConfigurationSerialization.registerClass(OldMeta.class, "ItemMeta");
             for (String line : backend.online()) {
                 String[] parts = line.split(" ");
                 UUID id = UUID.fromString(parts[1]);
@@ -189,6 +191,10 @@ public final class Host {
             }
             plugins.loadAll(folder);
             plugins.enableAll();
+            for (TitanWorld world : worlds) {
+                plugins.callEvent(new org.bukkit.event.world.WorldInitEvent(world.api));
+                plugins.callEvent(new org.bukkit.event.world.WorldLoadEvent(world.api));
+            }
             plugins.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
             holder = null;
         }
@@ -226,6 +232,10 @@ public final class Host {
             holder = Thread.currentThread();
             ticks++;
             scheduler.tick();
+            Menu.tick();
+            if (ticks % 20 == 0) {
+                players.values().forEach(TitanPlayer::showTime);
+            }
             holder = null;
         }
     }
@@ -248,7 +258,7 @@ public final class Host {
             // Coming in is told of in three steps, as on Paper: plugins load what they keep on
             // the player at the first, may turn them away at the first two, and greet them at the third.
             java.net.InetAddress from = java.net.InetAddress.getLoopbackAddress();
-            org.bukkit.event.player.AsyncPlayerPreLoginEvent before = new org.bukkit.event.player.AsyncPlayerPreLoginEvent(name, from, from, id, false, TitanServer.profile(id, name));
+            org.bukkit.event.player.AsyncPlayerPreLoginEvent before = new org.bukkit.event.player.AsyncPlayerPreLoginEvent(name, from, from, id, false, Profile.of(id, name));
             plugins.callEvent(before);
             if (before.getLoginResult() != org.bukkit.event.player.AsyncPlayerPreLoginEvent.Result.ALLOWED) {
                 backend.kick(name, TitanPlayer.plain(before.kickMessage()));
@@ -256,6 +266,8 @@ public final class Host {
                 return;
             }
             players.put(id, player);
+            Known.seen(player, false);
+            TitanPlayer.listed();
             // (They start on the scoreboard everybody shares, with whatever plugins have put on it.)
             Board.MAIN.show(player);
             org.bukkit.event.player.PlayerLoginEvent login = new org.bukkit.event.player.PlayerLoginEvent(player.api, "", from);
@@ -269,6 +281,7 @@ public final class Host {
             // What is said in chat of their coming is the plugins' to change or to leave unsaid.
             PlayerJoinEvent came = new PlayerJoinEvent(player.api, net.kyori.adventure.text.Component.text(backend.setting("joined:" + name), net.kyori.adventure.text.format.NamedTextColor.YELLOW));
             plugins.callEvent(came);
+            TitanPlayer.hideAgain(player);
             if (came.joinMessage() != null && heard(PlayerJoinEvent.class)) {
                 // (The server's log has its own line of it already.)
                 for (TitanPlayer one : players.values()) {
@@ -289,6 +302,7 @@ public final class Host {
             holder = Thread.currentThread();
             TitanPlayer player = players.get(UUID.fromString(uuid));
             if (player != null) {
+                Known.seen(player, true);
                 PlayerQuitEvent went = new PlayerQuitEvent(player.api, net.kyori.adventure.text.Component.text(backend.setting("left:" + player.name), net.kyori.adventure.text.format.NamedTextColor.YELLOW), PlayerQuitEvent.QuitReason.DISCONNECTED);
                 plugins.callEvent(went);
                 if (went.quitMessage() != null && heard(PlayerQuitEvent.class)) {
@@ -419,7 +433,7 @@ public final class Host {
         if (backend == null) {
             return;
         }
-        int kinds = (heard(org.bukkit.event.player.PlayerMoveEvent.class) ? 1 : 0)
+        long kinds = (heard(org.bukkit.event.player.PlayerMoveEvent.class) ? 1 : 0)
             | (heard(org.bukkit.event.block.BlockBreakEvent.class) ? 2 : 0)
             | (heard(org.bukkit.event.block.BlockPlaceEvent.class) ? 4 : 0)
             | (heard(org.bukkit.event.player.PlayerInteractEvent.class) ? 8 : 0)
@@ -434,7 +448,7 @@ public final class Host {
             | (heard(org.bukkit.event.player.PlayerDropItemEvent.class) ? 8192 : 0)
             | (heard(org.bukkit.event.player.PlayerChangedWorldEvent.class) ? 16384 : 0)
             | (heard(org.bukkit.event.player.PlayerAdvancementDoneEvent.class) ? 32768 : 0)
-            | (heard(org.bukkit.event.player.PlayerInteractEntityEvent.class) || heard(org.bukkit.event.entity.EntityDamageByEntityEvent.class)
+            | (heard(org.bukkit.event.player.PlayerInteractEntityEvent.class) || heard(org.bukkit.event.player.PlayerInteractAtEntityEvent.class) || heard(org.bukkit.event.entity.EntityDamageByEntityEvent.class)
                 || heard(org.bukkit.event.hanging.HangingBreakEvent.class) || heard(org.bukkit.event.vehicle.VehicleDamageEvent.class) ? 65536 : 0)
             | (heard(org.bukkit.event.player.PlayerBucketEmptyEvent.class) || heard(org.bukkit.event.player.PlayerBucketFillEvent.class)
                 || heard(org.bukkit.event.hanging.HangingPlaceEvent.class) ? 131072 : 0)
@@ -447,6 +461,26 @@ public final class Host {
             | (heard(org.bukkit.event.block.SignChangeEvent.class) ? 1 << 23 : 0)
             | (heard(org.bukkit.event.entity.EntityPickupItemEvent.class) || heard(org.bukkit.event.player.PlayerAttemptPickupItemEvent.class)
                 || heard(org.bukkit.event.player.PlayerPickupItemEvent.class) || heard(org.bukkit.event.player.PlayerPickupArrowEvent.class) ? 1 << 24 : 0);
+        Class<?>[][] more = {
+            {org.bukkit.event.player.PlayerItemHeldEvent.class}, {org.bukkit.event.player.PlayerToggleSneakEvent.class}, {org.bukkit.event.player.PlayerToggleSprintEvent.class},
+            {org.bukkit.event.player.PlayerGameModeChangeEvent.class}, {org.bukkit.event.player.PlayerItemConsumeEvent.class}, {org.bukkit.event.entity.FoodLevelChangeEvent.class},
+            {org.bukkit.event.server.ServerCommandEvent.class}, {org.bukkit.event.server.ServerListPingEvent.class},
+            {org.bukkit.event.weather.WeatherChangeEvent.class, org.bukkit.event.weather.ThunderChangeEvent.class},
+            {org.bukkit.event.entity.EntitySpawnEvent.class, org.bukkit.event.entity.CreatureSpawnEvent.class, com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.class},
+            {org.bukkit.event.player.PlayerSwapHandItemsEvent.class}, {org.bukkit.event.player.PlayerKickEvent.class},
+            {org.bukkit.event.player.PlayerBedEnterEvent.class, org.bukkit.event.player.PlayerBedLeaveEvent.class},
+            {org.bukkit.event.entity.ProjectileLaunchEvent.class, org.bukkit.event.entity.EntitySpawnEvent.class}, {org.bukkit.event.entity.ProjectileHitEvent.class},
+            {org.bukkit.event.block.LeavesDecayEvent.class},
+            {org.bukkit.event.block.BlockGrowEvent.class, org.bukkit.event.block.BlockSpreadEvent.class, org.bukkit.event.block.BlockFadeEvent.class},
+            {org.bukkit.event.block.BlockFormEvent.class}, {org.bukkit.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class},
+            {org.bukkit.event.block.BlockDamageEvent.class}};
+        for (int i = 0; i < more.length; i++) {
+            for (Class<?> one : more[i]) {
+                if (heard(one.asSubclass(org.bukkit.event.Event.class))) {
+                    kinds |= 1L << 25 + i;
+                }
+            }
+        }
         backend.listening(kinds);
     }
 
@@ -523,6 +557,7 @@ public final class Host {
                 case "world" -> {
                     TitanWorld from = player.was;
                     player.was = player.world();
+                    TitanPlayer.hideAgain(player);
                     plugins.callEvent(new org.bukkit.event.player.PlayerChangedWorldEvent(player.api, from.api));
                 }
                 case "advance" -> plugins.callEvent(new org.bukkit.event.player.PlayerAdvancementDoneEvent(player.api, Stub.of(org.bukkit.advancement.Advancement.class, new Creature.Done(first))));
@@ -572,7 +607,7 @@ public final class Host {
     public static void menuChanged(long id, int slot, int count, String item) {
         Menu menu = Menu.OPEN.get(id);
         if (menu != null) {
-            menu.changed(slot, item, count);
+            menu.changed(slot, count > 0 ? item : "");
         }
     }
 
@@ -612,7 +647,15 @@ public final class Host {
         return tell(uuid, player -> {
             org.bukkit.event.player.PlayerInteractEvent event = new org.bukkit.event.player.PlayerInteractEvent(player.api, org.bukkit.event.block.Action.LEFT_CLICK_BLOCK, player.inventory.getItemInMainHand(), new TitanBlock(player.world(), x, y, z).api, org.bukkit.block.BlockFace.UP);
             plugins.callEvent(event);
-            return event.isCancelled() || event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY;
+            if (event.isCancelled() || event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY) {
+                return true;
+            }
+            if (!heard(org.bukkit.event.block.BlockDamageEvent.class)) {
+                return false;
+            }
+            org.bukkit.event.block.BlockDamageEvent dug = new org.bukkit.event.block.BlockDamageEvent(player.api, event.getClickedBlock(), event.getBlockFace(), player.inventory.getItemInMainHand(), player.api.getGameMode() == org.bukkit.GameMode.CREATIVE);
+            plugins.callEvent(dug);
+            return dug.isCancelled();
         });
     }
 
@@ -670,6 +713,13 @@ public final class Host {
             org.bukkit.damage.DamageSource source = new TitanServer.Damage(null).build();
             org.bukkit.event.Event event;
             if (!struck) {
+                // (One click is told of twice: where on the creature it was, and that it was.)
+                org.bukkit.inventory.EquipmentSlot hand = offHand ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND;
+                org.bukkit.event.player.PlayerInteractAtEntityEvent spot = new org.bukkit.event.player.PlayerInteractAtEntityEvent(player.api, it.api, new org.bukkit.util.Vector(0, it.api.getHeight() / 2, 0), hand);
+                if (heard(org.bukkit.event.player.PlayerInteractAtEntityEvent.class)) {
+                    plugins.callEvent(spot);
+                    if (spot.isCancelled()) return true;
+                }
                 event = new org.bukkit.event.player.PlayerInteractEntityEvent(player.api, it.api, offHand ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND);
             } else if (it.api instanceof org.bukkit.entity.Hanging hanging) {
                 event = new org.bukkit.event.hanging.HangingBreakByEntityEvent(hanging, player.api, source);
@@ -752,6 +802,13 @@ public final class Host {
                     it.shooter = server.getPlayer(UUID.fromString(w[6]));
                 }
                 return heardOut(new org.bukkit.event.entity.EntityChangeBlockEvent(it.api, blockOf(in, w, 7).api, new TitanBlockData(w[10]).api));
+            }
+            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[0]));
+                return player == null ? null : News.of(player, what, w, about);
+            }
+            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out" -> {
+                return News.of(what, w, about);
             }
             case "trod" -> {
                 TitanPlayer player = players.get(UUID.fromString(w[0]));
@@ -1025,6 +1082,13 @@ public final class Host {
                         return new String[0];
                     }
                     sender = player.api;
+                }
+                if (heard(com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.class)) {
+                    var event = new com.destroystokyo.paper.event.server.AsyncTabCompleteEvent(sender, "/" + line, true, null);
+                    plugins.callEvent(event);
+                    if (event.isCancelled() || event.isHandled()) {
+                        return event.isCancelled() ? new String[0] : event.getCompletions().toArray(new String[0]);
+                    }
                 }
                 java.util.List<String> found = commands.tabComplete(sender, line);
                 return found == null ? new String[0] : found.toArray(new String[0]);

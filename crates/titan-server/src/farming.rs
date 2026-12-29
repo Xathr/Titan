@@ -559,6 +559,9 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     if slot.game_mode() != 1 && shared.mobs.monsters_by_bed(head, slot.uuid()) {
         return say_over(shared, slot, &words("block.minecraft.bed.not_safe"));
     }
+    if crate::java::heard::bed(slot.uuid(), true, head) {
+        return;
+    }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     // A straw bed counts in its own right, as in the game.
@@ -649,6 +652,9 @@ pub fn leave_bed(shared: &Shared, head: Pos) {
 
 /// A player got up of their own accord.
 pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
+    if crate::java::heard::bed(slot.uuid(), false, head) {
+        return;
+    }
     slot.set_sleeping(None);
     leave_bed(shared, head);
     tell_sleepers(shared);

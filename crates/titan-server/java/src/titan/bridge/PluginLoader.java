@@ -175,7 +175,7 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
         }
         int end = name.lastIndexOf('.');
         String inside = end < 0 ? "" : name.substring(0, end);
-        if (PACKAGES.contains(inside) || inside.startsWith("java.")) {
+        if (PACKAGES.contains(inside) || inside.startsWith("java.") || name.equals("titan.bridge.Old")) {
             return true;
         }
         for (String java : new String[] {"javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.", "org.ietf.", "netscape."}) {
@@ -220,7 +220,53 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
         if (mark != null) {
             return mark;
         }
+        if (aged == null) {
+            aged = Old.before(description.getAPIVersion());
+        }
+        if (aged) {
+            Class<?> made = renewed(name);
+            if (made != null) {
+                return made;
+            }
+        }
         return super.findClass(name);
+    }
+
+    private final java.util.Map<URL, java.security.CodeSource> sources = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether the plugin says it is made for an API older than this. */
+    private Boolean aged;
+
+    /** A class of a plugin made for an older API, with what has been renamed since brought up to date; null if it is not here. */
+    private Class<?> renewed(String name) {
+        URL at = findResource(name.replace('.', '/') + ".class");
+        if (at == null) {
+            return null;
+        }
+        try {
+            java.net.URLConnection there = at.openConnection();
+            byte[] bytes;
+            try (java.io.InputStream in = there.getInputStream()) {
+                bytes = in.readAllBytes();
+            }
+            // (One that has none of it is made of what was just read, rather than have it read again.)
+            if (Old.holds(bytes)) {
+                bytes = Old.renewed(bytes, this);
+            }
+            java.security.CodeSource from = sources.computeIfAbsent(there instanceof java.net.JarURLConnection j ? j.getJarFileURL() : at, u -> new java.security.CodeSource(u, (java.security.cert.Certificate[]) null));
+            int end = name.lastIndexOf('.');
+            if (end > 0 && getDefinedPackage(name.substring(0, end)) == null) {
+                java.util.jar.Manifest says = there instanceof java.net.JarURLConnection j ? j.getManifest() : null;
+                try {
+                    if (says == null) definePackage(name.substring(0, end), null, null, null, null, null, null, null); else definePackage(name.substring(0, end), says, from.getLocation());
+                } catch (IllegalArgumentException e) {
+                    // another thread was first
+                }
+            }
+            return defineClass(name, bytes, 0, bytes.length, from);
+        } catch (java.io.IOException | RuntimeException e) {
+            return null; // (then it is taken as it is)
+        }
     }
 
     @Override

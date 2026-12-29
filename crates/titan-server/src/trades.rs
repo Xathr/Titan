@@ -682,7 +682,7 @@ impl Trader {
     }
 
     /// A villager's offers as the game saved them, each matched to the trade of its job that
-    /// costs and gives the same; `None` if any cannot be (then they are made afresh).
+    /// costs and gives the same, or taken as told; `None` if any names what there is not (then they are made afresh).
     pub fn from_game_offers(profession: u8, level: u8, xp: u32, offers: &crate::nbt::Tag) -> Option<Self> {
         use crate::nbt::Tag;
         let item = |t: &Tag| -> Option<(i32, i32)> {
@@ -696,11 +696,16 @@ impl Trader {
             let also = recipe.get("buyB").and_then(item);
             let sell = recipe.get("sell")?;
             let gives = item(sell)?;
-            let trade = pool.iter().find(|t| t.wants.0 == buy.0 && t.gives.0 == gives.0 && t.also.map(|a| a.0) == also.map(|a| a.0) && !made.iter().any(|o: &Offer| o.trade.name == t.name))?;
+            let trade = pool.iter().find(|t| t.wants.0 == buy.0 && t.gives.0 == gives.0 && t.also.map(|a| a.0) == also.map(|a| a.0) && !made.iter().any(|o: &Offer| o.trade.name == t.name));
             let result = crate::playerdata::item_from_tag(sell).map_or_else(|| Stack::new(gives.0, gives.1), |raw| Stack::from_raw(&raw));
-            let mut trade = (*trade).clone();
-            if trade.own.is_some() {
-                let int = |k: &str, usual: i32| recipe.get(k).and_then(Tag::as_int).unwrap_or(usual);
+            // One that is none of its job's, as commands and plugins make them, is taken as it is told.
+            let told = trade.is_none();
+            let mut trade = trade.map_or_else(|| Trade { name: "told".to_owned(), gives, needs: [recipe.get("buy"), recipe.get("buyB")].map(|b| b.and_then(|b| b.get("components")).map(|c| crate::components::from_nbt(Some(c))).unwrap_or_default()), ..Trade::default() }, |t| (*t).clone());
+            let int = |k: &str, usual: i32| recipe.get(k).and_then(Tag::as_int).unwrap_or(usual);
+            if !told && trade.own.is_none() {
+                (trade.also, trade.max_uses, trade.xp) = (also, int("maxUses", trade.max_uses), int("xp", trade.xp));
+            }
+            if told || trade.own.is_some() {
                 (trade.wants, trade.also, trade.max_uses, trade.xp) = (buy, also, int("maxUses", 4), int("xp", 1));
                 trade.discount = recipe.get("priceMultiplier").and_then(crate::script::snbt::number).unwrap_or(0.0) as f32;
             }
@@ -750,6 +755,15 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trade_a_plugin_makes_up_is_taken_as_told() {
+        let offers = crate::script::snbt::parse("{Recipes:[{buy:{id:'minecraft:dirt',count:3},sell:{id:'minecraft:diamond',count:2},maxUses:7,uses:1,xp:0}]}").unwrap();
+        let trader = Trader::from_game_offers(0, 1, 0, &offers).unwrap();
+        let o = &trader.offers[0];
+        assert_eq!((o.trade.wants, o.trade.max_uses, o.trade.xp, o.uses), ((crate::drops::item_named("dirt").unwrap(), 3), 7, 0, 1));
+        assert_eq!((o.result.item, o.result.count), (crate::drops::item_named("diamond").unwrap(), 2));
+    }
 
     #[test]
     fn every_job_has_trades_from_the_game() {

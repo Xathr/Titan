@@ -213,6 +213,15 @@ impl Throwables {
         }
         drop(list);
         for (t, what) in done {
+            let (victim, block) = match what {
+                Landed::Block(cell) => (None, Some(cell)),
+                Landed::Player(uuid) => (shared.players.entity_id_of(uuid), None),
+                Landed::Creature(id) => (Some(id), None),
+            };
+            if crate::java::heard::landed(shared, (t.id, t.kind.name(), t.pos), t.thrower.1, victim, block) {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![t.id] }));
+                continue;
+            }
             land(shared, &t, &what);
         }
     }

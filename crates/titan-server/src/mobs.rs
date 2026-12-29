@@ -2873,11 +2873,13 @@ impl Kept {
         let villager = matches!(kind, Kind::Villager | Kind::ZombieVillager);
         let look = if villager { named("type", &crate::trades::KINDS).map_or(2, |i| i as i32) } else { Self::variety_from_game(kind, tag).unwrap_or(0) };
         let trader = if villager {
-            named("profession", &crate::trades::PROFESSIONS).filter(|p| *p != 0).map(|profession| {
+            // (One without a job may have been told what to offer.)
+            let told = tag.get("Offers").and_then(|o| o.get("Recipes")).and_then(Tag::as_list).is_some_and(|r| !r.is_empty());
+            named("profession", &crate::trades::PROFESSIONS).filter(|p| *p != 0 || told).map(|profession| {
                 let level = data.and_then(|d| d.get("level")).and_then(Tag::as_int).unwrap_or(1).clamp(1, 5) as u8;
                 let xp = tag.get("Xp").and_then(Tag::as_int).unwrap_or(0).max(0) as u32;
                 // Its own offers where each is one of its job's; else made afresh for its level.
-                let own = tag.get("Offers").and_then(|o| crate::trades::Trader::from_game_offers(profession as u8, level, xp, o)).filter(|t| t.trades());
+                let own = tag.get("Offers").and_then(|o| crate::trades::Trader::from_game_offers(profession as u8, level, xp, o));
                 Box::new(own.unwrap_or_else(|| crate::trades::Trader::at_level(profession as u8, level, &mut |n| (rng.next() % n.max(1) as u64) as usize, &mut crate::trades::Plains)))
             })
         } else if kind == Kind::WanderingTrader {
@@ -3615,7 +3617,7 @@ impl Mobs {
         }
         let at = (f64::from(beside.0) + 0.5, f64::from(beside.1), f64::from(beside.2) + 0.5);
         let state = &mut *state;
-        let m = make(shared, kind, at, None, &mut state.rng);
+        let m = crate::java::heard::because("SPAWNER_EGG", || make(shared, kind, at, None, &mut state.rng));
         if kind == Kind::Villager {
             show_villager(shared, &m);
         }
@@ -5273,9 +5275,11 @@ impl Mobs {
         }
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) {
             let light = Light::now(shared);
-            spawner::run_blocks(shared, &players, &light, list, rng, spawners);
-            spawner::run_carts(shared, &players, &light, list, rng);
-            spawner::run_cages(shared, &players, &light, list, rng);
+            crate::java::heard::because("SPAWNER", || {
+                spawner::run_blocks(shared, &players, &light, list, rng, spawners);
+                spawner::run_carts(shared, &players, &light, list, rng);
+                spawner::run_cages(shared, &players, &light, list, rng);
+            });
             // Trial spawners found among the spawners (from before they were told apart).
             let trial: Vec<_> = spawners.iter().filter(|(p, _)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "trial_spawner")).map(|(p, (k, _))| (*p, *k)).collect();
             for (p, kind) in trial {
@@ -10350,7 +10354,7 @@ fn pricked(shared: &Shared, m: &mut Mob, (x, y, z): (i32, i32, i32), fireproof: 
 
 /// A creature that was put away, among the others again.
 fn back(shared: &Shared, k: Kept, home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = make(shared, k.kind, k.pos, home, rng);
+    let m = crate::java::heard::because("", || make(shared, k.kind, k.pos, home, rng));
     let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
     let mut m = m;
     let size = k.mind.size;
@@ -10789,6 +10793,7 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         let size = 1 << (scale + u64::from(scale < 2 && rng.unit() < 0.5 * hard));
         set_size(shared, &mut m, size);
     }
+    crate::java::heard::born(shared, m.id);
     m
 }
 

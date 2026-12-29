@@ -92,22 +92,37 @@ public final class TitanServer {
     public static final class Away {
         final java.util.UUID id;
         final String name;
-        Away(java.util.UUID id, String name) { this.id = id; this.name = name; }
+        Away(java.util.UUID id, String name) { this.id = id; this.name = name != null ? name : Known.of(id).name; }
         private TitanPlayer on() { return Host.players.get(id); }
         public java.util.UUID getUniqueId() { return id; }
         public String getName() { return name; }
         public boolean isOnline() { return on() != null; }
         public boolean isConnected() { return on() != null; }
         public org.bukkit.entity.Player getPlayer() { TitanPlayer on = on(); return on == null ? null : on.api; }
-        public boolean hasPlayedBefore() { return on() != null; }
+        public boolean hasPlayedBefore() { return Known.of(id).before; }
         public boolean isOp() { return name != null && Host.backend.isOp(name); }
         public boolean isBanned() { return name != null && java.util.Arrays.asList(Host.backend.listed("banned")).contains(name); }
         public boolean isWhitelisted() { return name != null && java.util.Arrays.asList(Host.backend.listed("whitelist")).contains(name); }
-        public long getFirstPlayed() { return 0; }
-        public long getLastPlayed() { return 0; }
-        public long getLastSeen() { return 0; }
-        public long getLastLogin() { return 0; }
-        public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return profile(id, name); }
+        public long getFirstPlayed() { return Known.of(id).first; }
+        public long getLastPlayed() { return Known.of(id).last; }
+        public long getLastSeen() { return Known.of(id).last; }
+        public long getLastLogin() { return Known.of(id).last; }
+        public com.destroystokyo.paper.profile.PlayerProfile getPlayerProfile() { return Profile.of(id, name); }
+        public void setOp(boolean to) { Host.backend.command((to ? "op " : "deop ") + name); }
+        public void setWhitelisted(boolean to) { Host.backend.command("whitelist " + (to ? "add " : "remove ") + name); }
+        public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() { return Pdc.stored(id.toString()); }
+        public int getStatistic(org.bukkit.Statistic what) { return Stats.get(id, what, null); }
+        public int getStatistic(org.bukkit.Statistic what, org.bukkit.Material of) { return Stats.get(id, what, of); }
+        public int getStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of) { return Stats.get(id, what, of); }
+        public void setStatistic(org.bukkit.Statistic what, int to) { Stats.set(id, what, null, to); }
+        public void setStatistic(org.bukkit.Statistic what, org.bukkit.Material of, int to) { Stats.set(id, what, of, to); }
+        public void setStatistic(org.bukkit.Statistic what, org.bukkit.entity.EntityType of, int to) { Stats.set(id, what, of, to); }
+        public java.util.Map<String, Object> serialize() { return new java.util.LinkedHashMap<>(java.util.Map.of("UUID", id.toString())); }
+        public org.bukkit.Location getBedSpawnLocation() { return null; }
+        public org.bukkit.Location getRespawnLocation() { return null; }
+        public org.bukkit.Location getRespawnLocation(boolean load) { return null; }
+        public org.bukkit.Location getLastDeathLocation() { return null; }
+        public org.bukkit.Location getLocation() { return null; }
         @Override public boolean equals(Object other) { return other instanceof Away a && a.id.equals(id); }
         @Override public int hashCode() { return id.hashCode(); }
     }
@@ -119,7 +134,8 @@ public final class TitanServer {
                 return on.api;
             }
         }
-        return Stub.of(org.bukkit.OfflinePlayer.class, new Away(java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8)), name));
+        java.util.UUID known = Known.id(name);
+        return Stub.of(org.bukkit.OfflinePlayer.class, new Away(known != null ? known : java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8)), name));
     }
 
     public org.bukkit.OfflinePlayer getOfflinePlayer(java.util.UUID id) {
@@ -127,39 +143,25 @@ public final class TitanServer {
         return on != null ? on.api : Stub.of(org.bukkit.OfflinePlayer.class, new Away(id, null));
     }
 
+    /** Somebody of whom both are known. */
+    org.bukkit.OfflinePlayer known(java.util.UUID id, String name) { TitanPlayer on = Host.players.get(id); return on != null ? on.api : Stub.of(org.bukkit.OfflinePlayer.class, new Away(id, name)); }
+
     public org.bukkit.OfflinePlayer getOfflinePlayerIfCached(String name) {
         for (TitanPlayer on : Host.players.values()) {
             if (on.name.equalsIgnoreCase(name)) {
                 return on.api;
             }
         }
-        return null;
+        java.util.UUID known = Known.id(name);
+        return known == null ? null : getOfflinePlayer(known);
     }
 
-    public org.bukkit.OfflinePlayer[] getOfflinePlayers() { return new org.bukkit.OfflinePlayer[0]; }
+    public org.bukkit.OfflinePlayer[] getOfflinePlayers() { return Known.all().stream().map(this::getOfflinePlayer).toArray(org.bukkit.OfflinePlayer[]::new); }
 
-    /** Who a player is: their id and name. */
-    public static final class Profile {
-        final java.util.UUID id;
-        final String name;
-        Profile(java.util.UUID id, String name) { this.id = id; this.name = name; }
-        public java.util.UUID getId() { return id; }
-        public java.util.UUID getUniqueId() { return id; }
-        public String getName() { return name; }
-        public java.util.Set<com.destroystokyo.paper.profile.ProfileProperty> getProperties() { return new java.util.HashSet<>(); }
-        public boolean hasTextures() { return false; }
-        public boolean isComplete() { return id != null && name != null; }
-        public boolean complete() { return isComplete(); }
-        public boolean complete(boolean textures) { return isComplete(); }
-        @Override public boolean equals(Object other) { return other instanceof Profile p && java.util.Objects.equals(p.id, id) && java.util.Objects.equals(p.name, name); }
-        @Override public int hashCode() { return java.util.Objects.hash(id, name); }
-    }
-
-    static com.destroystokyo.paper.profile.PlayerProfile profile(java.util.UUID id, String name) { return Stub.of(com.destroystokyo.paper.profile.PlayerProfile.class, new Profile(id, name)); }
-    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id) { return profile(id, null); }
-    public com.destroystokyo.paper.profile.PlayerProfile createProfile(String name) { return profile(null, name); }
-    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id, String name) { return profile(id, name); }
-    public com.destroystokyo.paper.profile.PlayerProfile createProfileExact(java.util.UUID id, String name) { return profile(id, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id) { return Profile.of(id, null); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(String name) { return Profile.of(null, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfile(java.util.UUID id, String name) { return Profile.of(id, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createProfileExact(java.util.UUID id, String name) { return Profile.of(id, name); }
 
     /** The help the game's own /help would show, which Titan has its own of: what plugins add to it is taken and left. */
     public static final class Help {
@@ -225,22 +227,47 @@ public final class TitanServer {
         return all;
     }
 
+    /** One who is banned; what is changed of it counts once it is saved. */
+    public static final class Banned {
+        final boolean address;
+        final String target;
+        private String reason;
+        Banned(boolean address, String target, String reason) { this.address = address; this.target = target; this.reason = reason; }
+        public String getTarget() { return target; }
+        public Object getBanTarget() { try { return address ? java.net.InetAddress.getByName(target) : Profile.of(Known.id(target), target); } catch (java.net.UnknownHostException e) { return null; } }
+        public String getReason() { return reason != null ? reason : "Banned by an operator."; }
+        public void setReason(String to) { reason = to; }
+        public String getSource() { return "Server"; }
+        public java.util.Date getCreated() { return new java.util.Date(0); }
+        public java.util.Date getExpiration() { return null; }
+        public void save() { Host.backend.command((address ? "ban-ip " : "ban ") + target + " " + getReason()); }
+        public void remove() { Host.backend.command((address ? "pardon-ip " : "pardon ") + target); }
+        @Override public boolean equals(Object other) { return other instanceof Banned b && b.address == address && b.target.equals(target); }
+        @Override public int hashCode() { return target.hashCode(); }
+    }
+
     /** The server's list of who is banned, by name or by address: read from Titan's, and changed by its own commands. */
     public static final class Bans {
         final boolean addresses;
         Bans(boolean addresses) { this.addresses = addresses; }
-        private List<String> now() { return java.util.Arrays.asList(Host.backend.listed(addresses ? "banned-ips" : "banned")); }
+        /** Who is on it, and why where that was said. */
+        private java.util.Map<String, String> now() {
+            java.util.Map<String, String> out = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            for (String line : Host.backend.listed(addresses ? "banned-ips" : "banned")) { String[] w = line.split(" ", 2); out.put(w[0], w.length > 1 ? w[1] : ""); }
+            return out;
+        }
         private static String said(Object target) { return target instanceof com.destroystokyo.paper.profile.PlayerProfile p ? p.getName() : target instanceof java.net.InetAddress a ? a.getHostAddress() : String.valueOf(target); }
-        public boolean isBanned(String target) { return now().stream().anyMatch(n -> n.equalsIgnoreCase(target)); }
+        public boolean isBanned(String target) { return target != null && now().containsKey(target); }
         public boolean isBanned(Object target) { return isBanned(said(target)); }
-        public org.bukkit.BanEntry<?> getBanEntry(String target) { return null; }
-        public org.bukkit.BanEntry<?> getBanEntry(Object target) { return null; }
-        public org.bukkit.BanEntry<?> addBan(String target, String reason, java.util.Date until, String source) { Host.backend.command((addresses ? "ban-ip " : "ban ") + target + (reason == null ? "" : " " + reason)); return null; }
+        public org.bukkit.BanEntry<?> getBanEntry(String target) { return isBanned(target) ? entry(target) : null; }
+        public org.bukkit.BanEntry<?> getBanEntry(Object target) { return getBanEntry(said(target)); }
+        private org.bukkit.BanEntry<?> entry(String target) { return Stub.of(org.bukkit.BanEntry.class, new Banned(addresses, target, java.util.Objects.requireNonNullElse(now().get(target), "").isEmpty() ? null : now().get(target))); }
+        public org.bukkit.BanEntry<?> addBan(String target, String reason, java.util.Date until, String source) { Host.backend.command((addresses ? "ban-ip " : "ban ") + target + (reason == null ? "" : " " + reason)); return entry(target); }
         public org.bukkit.BanEntry<?> addBan(Object target, String reason, java.util.Date until, String source) { return addBan(said(target), reason, until, source); }
         public void pardon(String target) { Host.backend.command((addresses ? "pardon-ip " : "pardon ") + target); }
         public void pardon(Object target) { pardon(said(target)); }
-        public java.util.Set<org.bukkit.BanEntry<?>> getBanEntries() { return new java.util.HashSet<>(); }
-        public java.util.Set<org.bukkit.BanEntry<?>> getEntries() { return new java.util.HashSet<>(); }
+        public java.util.Set<org.bukkit.BanEntry<?>> getBanEntries() { java.util.Set<org.bukkit.BanEntry<?>> out = new java.util.HashSet<>(); now().keySet().forEach(n -> out.add(entry(n))); return out; }
+        public java.util.Set<org.bukkit.BanEntry<?>> getEntries() { return getBanEntries(); }
     }
 
     @SuppressWarnings("unchecked")
@@ -302,25 +329,27 @@ public final class TitanServer {
         };
     }
 
-    /** A player, or a creature near one, by its id. */
-    public org.bukkit.entity.Entity getEntity(java.util.UUID id) {
-        TitanPlayer player = Host.players.get(id);
-        if (player != null) {
-            return player.api;
+    public org.bukkit.entity.Entity getEntity(java.util.UUID id) { return Being.of(id.toString()); }
+
+    /** Whoever a selector ({@code @e[type=cow]}) finds, as somebody. */
+    public List<org.bukkit.entity.Entity> selectEntities(CommandSender by, String selector) {
+        String got = Game.ask("select", selector, by instanceof org.bukkit.entity.Entity one ? Being.who(one) : "");
+        if (got.startsWith("!")) {
+            throw new IllegalArgumentException("Could not parse selector: " + selector);
         }
-        for (TitanWorld world : Host.worlds) {
-            for (org.bukkit.entity.Entity one : world.getEntities()) {
-                if (one.getUniqueId().equals(id)) {
-                    return one;
-                }
+        List<org.bukkit.entity.Entity> out = new ArrayList<>();
+        for (String line : got.split("\n")) {
+            Being.Told told = Being.Told.read(line);
+            if (told != null) {
+                out.add(Being.of(told));
             }
         }
-        return null;
+        return out;
     }
 
-    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id) { return profile(id, null); }
-    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(String name) { return profile(null, name); }
-    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id, String name) { return profile(id, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id) { return Profile.of(id, null); }
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(String name) { return Profile.of(null, name); }
+    public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id, String name) { return Profile.of(id, name); }
 
     public String getMotd() { return Host.backend.setting("motd"); }
     public Component motd() { return Component.text(getMotd()); }
@@ -462,6 +491,8 @@ public final class TitanServer {
 
     /** What the API calls unsafe: the odds and ends plugins ask of a server to find out what it is. */
     public static final class Unsafe {
+        public String get(Class<?> of, String name) { return Old.now(name, of.getName().replace('.', '/')); }
+        public <B extends org.bukkit.Keyed> B get(io.papermc.paper.registry.RegistryKey<B> of, org.bukkit.NamespacedKey key) { return io.papermc.paper.registry.RegistryAccess.registryAccess().getRegistry(of).get(key); }
         public int getDataVersion() { return Integer.parseInt(Host.backend.setting("data_version")); }
         public int getProtocolVersion() { return Integer.parseInt(Host.backend.setting("protocol")); }
         public String getMainLevelName() { return "world"; }
@@ -481,6 +512,13 @@ public final class TitanServer {
         public org.bukkit.Material fromLegacy(org.bukkit.material.MaterialData old, boolean item) { return fromLegacy(old.getItemType()); }
         public org.bukkit.block.data.BlockData fromLegacy(org.bukkit.Material old, byte data) { return Host.server.createBlockData(fromLegacy(old)); }
         public org.bukkit.Material toLegacy(org.bukkit.Material now) { return now; }
+        public org.bukkit.Material getMaterial(String name, int version) { return org.bukkit.Material.matchMaterial(name); }
+        public org.bukkit.inventory.ItemStack deserializeStack(java.util.Map<String, Object> from) { return Items.deserialize(from); }
+        public com.google.gson.JsonObject serializeItemAsJson(org.bukkit.inventory.ItemStack stack) { com.google.gson.JsonObject out = new com.google.gson.JsonObject(); out.addProperty("item", Items.of(stack).text()); return out; }
+        public org.bukkit.inventory.ItemStack deserializeItemFromJson(com.google.gson.JsonObject from) { org.bukkit.inventory.ItemStack out = Items.api(Items.read(from.get("item").getAsString())); if (out == null) throw new IllegalArgumentException("Not an item"); return out; }
+        /** (The part after the item's name, as /give takes it.) */
+        public org.bukkit.inventory.ItemStack modifyItemStack(org.bukkit.inventory.ItemStack stack, String with) { Items.Stack made = Items.read(Game.ask("item_text", stack.getType().getKey() + with, "")); if (made != null) Items.of(stack).parts = made.parts; return stack; }
+        public byte[] processClass(org.bukkit.plugin.PluginDescriptionFile of, String path, byte[] bytes) { return bytes; }
 
     }
 
@@ -506,6 +544,150 @@ public final class TitanServer {
         public boolean isIndirect() { return direct != null && direct != causing; }
         public float getFoodExhaustion() { return 0.1f; }
         public boolean scalesWithDifficulty() { return false; }
+    }
+
+    // Recipes (see Recipes).
+    public boolean addRecipe(org.bukkit.inventory.Recipe recipe) { return Recipes.add(recipe); }
+    public boolean addRecipe(org.bukkit.inventory.Recipe recipe, boolean tell) { return Recipes.add(recipe); }
+    public org.bukkit.inventory.Recipe getRecipe(org.bukkit.NamespacedKey key) { return Recipes.named(key); }
+    public boolean removeRecipe(org.bukkit.NamespacedKey key) { return Recipes.remove(key); }
+    public boolean removeRecipe(org.bukkit.NamespacedKey key, boolean tell) { return Recipes.remove(key); }
+    public java.util.Iterator<org.bukkit.inventory.Recipe> recipeIterator() { return Recipes.all(); }
+    public List<org.bukkit.inventory.Recipe> getRecipesFor(org.bukkit.inventory.ItemStack of) { return Recipes.of(of); }
+    public org.bukkit.inventory.Recipe getCraftingRecipe(org.bukkit.inventory.ItemStack[] grid, World world) { return Recipes.crafting(grid); }
+    /** A picture for the server list, kept as the list is sent it. */
+    public static final class Icon {
+        private final String data;
+        Icon(byte[] png) { data = png == null || png.length == 0 ? null : "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(png); }
+        public String getData() { return data; }
+        public boolean isEmpty() { return data == null; }
+    }
+    private org.bukkit.util.CachedServerIcon icon;
+    public org.bukkit.util.CachedServerIcon getServerIcon() {
+        if (icon == null) icon = Stub.of(org.bukkit.util.CachedServerIcon.class, new Icon(null));
+        return icon;
+    }
+    public org.bukkit.util.CachedServerIcon loadServerIcon(java.io.File file) throws Exception { return Stub.of(org.bukkit.util.CachedServerIcon.class, new Icon(java.nio.file.Files.readAllBytes(file.toPath()))); }
+    public org.bukkit.util.CachedServerIcon loadServerIcon(java.awt.image.BufferedImage image) throws Exception {
+        if (image.getWidth() != 64 || image.getHeight() != 64) throw new IllegalArgumentException("Must be 64 pixels wide and high");
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "PNG", out);
+        return Stub.of(org.bukkit.util.CachedServerIcon.class, new Icon(out.toByteArray()));
+    }
+
+    /** What a grid makes and what is left lying in it: a bucket of the milk, one less of all else. */
+    public static final class Crafted {
+        private final org.bukkit.inventory.ItemStack[] grid = new org.bukkit.inventory.ItemStack[9];
+        private final org.bukkit.inventory.ItemStack made;
+        Crafted(org.bukkit.inventory.ItemStack[] from) {
+            made = Recipes.craft(from);
+            for (int i = 0; i < 9; i++) {
+                org.bukkit.inventory.ItemStack one = i < from.length ? from[i] : null;
+                if (Slots.nothing(one)) { grid[i] = Items.stack(org.bukkit.Material.AIR, 0); continue; }
+                grid[i] = one.clone();
+                if (made.isEmpty()) continue;
+                org.bukkit.Material left = one.getType().getCraftingRemainingItem();
+                if (one.getAmount() > 1) grid[i].setAmount(one.getAmount() - 1); else grid[i] = left == null ? Items.stack(org.bukkit.Material.AIR, 0) : Items.stack(left, 1);
+            }
+        }
+        public org.bukkit.inventory.ItemStack getResult() { return made; }
+        public org.bukkit.inventory.ItemStack[] getResultingMatrix() { return grid; }
+        public List<org.bukkit.inventory.ItemStack> getOverflowItems() { return new ArrayList<>(); }
+    }
+    public org.bukkit.inventory.ItemCraftResult craftItemResult(org.bukkit.inventory.ItemStack[] grid, World world) { return Stub.of(org.bukkit.inventory.ItemCraftResult.class, new Crafted(grid)); }
+    public org.bukkit.inventory.ItemCraftResult craftItemResult(org.bukkit.inventory.ItemStack[] grid, World world, Player by) { return craftItemResult(grid, world); }
+    public org.bukkit.inventory.ItemStack craftItem(org.bukkit.inventory.ItemStack[] grid, World world) { return Recipes.craft(grid); }
+    public org.bukkit.inventory.ItemStack craftItem(org.bukkit.inventory.ItemStack[] grid, World world, Player by) { return Recipes.craft(grid); }
+    public void clearRecipes() { Recipes.clear(); }
+    public void updateRecipes() { }
+    public void updateResources() { }
+
+    @SuppressWarnings("unchecked")
+    public <T extends org.bukkit.Keyed> org.bukkit.Registry<T> getRegistry(Class<T> kind) { return io.papermc.paper.registry.RegistryAccess.registryAccess().getRegistry(kind); }
+
+    private final Server.Spigot spigot = new Server.Spigot() {
+        @Override public void broadcast(net.md_5.bungee.api.chat.BaseComponent one) { Host.players.values().forEach(p -> p.spigot().sendMessage(one)); }
+        @Override public void broadcast(net.md_5.bungee.api.chat.BaseComponent... all) { Host.players.values().forEach(p -> p.spigot().sendMessage(all)); }
+        @Override public void restart() { shutdown(); }
+    };
+    public Server.Spigot spigot() { return spigot; }
+    public void restart() { shutdown(); }
+
+    /** Whether there is a proxy in front, and whether it asks Mojang who players are. */
+    public static final class Setup {
+        public boolean isProxyEnabled() { String f = Host.backend.setting("forwarding"); return f != null && !f.isEmpty() && !f.equals("none"); }
+        public boolean isProxyOnlineMode() { return isProxyEnabled() || "true".equals(Host.backend.setting("online_mode")); }
+    }
+    public io.papermc.paper.configuration.ServerConfiguration getServerConfig() { return Stub.of(io.papermc.paper.configuration.ServerConfiguration.class, new Setup()); }
+
+    public boolean isOwnedByCurrentRegion(org.bukkit.block.Block block) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.Location at, int chunks) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.World world, int cx, int cz, int chunks) { return Host.onMain(); }
+    public boolean isTickingWorlds() { return false; }
+    public boolean isPaused() { return false; }
+    public String getWorldType() { return "minecraft:normal"; }
+    public org.bukkit.Warning.WarningState getWarningState() { return org.bukkit.Warning.WarningState.DEFAULT; }
+    public String getShutdownMessage() { return "Server closed"; }
+    public Component shutdownMessage() { return Component.text(getShutdownMessage()); }
+    public long getConnectionThrottle() { return -1; }
+    public boolean getHideOnlinePlayers() { return "true".equals(Host.backend.setting("hide_online_players")); }
+    public boolean isLoggingIPs() { return true; }
+    public boolean isAcceptingTransfers() { return "true".equals(Host.backend.setting("accepts_transfers")); }
+    public boolean isEnforcingSecureProfiles() { return "true".equals(Host.backend.setting("signed_chat")); }
+    public boolean isResourcePackRequired() { return false; }
+    public String getResourcePack() { return ""; }
+    public String getResourcePackHash() { return ""; }
+    public String getResourcePackPrompt() { return ""; }
+    public java.util.Map<String, String[]> getCommandAliases() { return new java.util.HashMap<>(); }
+    public java.util.UUID getPlayerUniqueId(String name) { return getOfflinePlayer(name).getUniqueId(); }
+    public World getRespawnWorld() { return Host.world.api; }
+    // (Titan has its three worlds, and takes none away.)
+    public boolean unloadWorld(String name, boolean save) { return false; }
+    public boolean unloadWorld(World world, boolean save) { return false; }
+    public void setWhitelist(boolean to) { Host.backend.command(to ? "whitelist on" : "whitelist off"); }
+    public void reloadWhitelist() { Host.backend.command("whitelist reload"); }
+    public void setDefaultGameMode(org.bukkit.GameMode to) { Host.backend.command("defaultgamemode " + to.name().toLowerCase(java.util.Locale.ROOT)); }
+    public void sendPluginMessage(org.bukkit.plugin.Plugin source, String channel, byte[] message) { Host.players.values().forEach(p -> p.sendPluginMessage(source, channel, message)); }
+    public java.util.Set<String> getListeningPluginChannels() { java.util.Set<String> all = new java.util.HashSet<>(); Host.players.values().forEach(p -> all.addAll(p.getListeningPluginChannels())); return all; }
+    public Iterable<? extends net.kyori.adventure.audience.Audience> audiences() { List<net.kyori.adventure.audience.Audience> all = new ArrayList<>(getOnlinePlayers()); all.add(Host.console.api); return all; }
+    /** A border of a plugin's own, to show one player. */
+    public org.bukkit.WorldBorder createWorldBorder() { return new Border().api; }
+
+    public static final class Border {
+        final org.bukkit.WorldBorder api = Stub.of(org.bukkit.WorldBorder.class, this);
+        double x, z, size = 59999968, target = 59999968, damage = 0.2, buffer = 5;
+        /** When it is as big as it is to be, in milliseconds. */
+        long since, ends;
+        int blocks = 5, time = 15;
+        /** Who is shown it, to be told when it changes. */
+        final java.util.Set<TitanPlayer> shown = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private double now() { long at = System.currentTimeMillis(); return at >= ends ? target : size + (target - size) * (at - since) / (ends - since); }
+        String text() { return Game.n(x) + " " + Game.n(z) + " " + Game.n(now()) + " " + Game.n(target) + " " + Math.max(0, (ends - System.currentTimeMillis()) / 50) + " " + blocks + " " + time; }
+        private void tell() { shown.removeIf(p -> !p.isOnline()); shown.forEach(p -> p.ask("own_border", text())); }
+        public World getWorld() { return null; }
+        public org.bukkit.Location getCenter() { return new org.bukkit.Location(null, x, 0, z); }
+        public void setCenter(double x, double z) { this.x = x; this.z = z; tell(); }
+        public void setCenter(org.bukkit.Location at) { setCenter(at.getX(), at.getZ()); }
+        public double getSize() { return now(); }
+        private void to(double to, long millis) { size = now(); target = to; since = System.currentTimeMillis(); ends = since + millis; tell(); }
+        public void setSize(double to) { to(to, 0); }
+        public void setSize(double to, long seconds) { to(to, seconds * 1000); }
+        public void setSize(double to, java.util.concurrent.TimeUnit unit, long time) { to(to, unit.toMillis(time)); }
+        public void changeSize(double to, long ticks) { to(to, ticks * 50); }
+        public void reset() { x = z = 0; blocks = 5; time = 15; to(getMaxSize(), 0); }
+        public double getMaxSize() { return 59999968; }
+        public double getMaxCenterCoordinate() { return 29999984; }
+        public boolean isInside(org.bukkit.Location at) { double half = now() / 2; return Math.abs(at.getX() - x) < half && Math.abs(at.getZ() - z) < half; }
+        public double getDamageAmount() { return damage; }
+        public void setDamageAmount(double to) { damage = to; }
+        public double getDamageBuffer() { return buffer; }
+        public void setDamageBuffer(double to) { buffer = to; }
+        public int getWarningDistance() { return blocks; }
+        public void setWarningDistance(int to) { blocks = to; tell(); }
+        public int getWarningTime() { return time; }
+        public void setWarningTime(int to) { time = to; tell(); }
+        public int getWarningTimeTicks() { return time * 20; }
+        public void setWarningTimeTicks(int to) { setWarningTime(to / 20); }
     }
 
     public void shutdown() { Host.backend.command("stop"); }

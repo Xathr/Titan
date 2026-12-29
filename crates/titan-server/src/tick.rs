@@ -67,7 +67,7 @@ async fn run(shared: Arc<Shared>) {
                 dim.world.unload_far(&[], 0);
                 dim.world.trim_caches();
             }
-            if shared.plugins.networked() {
+            if shared.plugins.networked() || shared.config.java_plugins {
                 // Plugins with the network still hear from it while nobody is online.
                 let mut idle = interval(std::time::Duration::from_millis(50));
                 loop {

@@ -79,7 +79,7 @@ public final class ApiBridge implements InternalAPIBridge {
 
     @Override
     public org.bukkit.inventory.ItemStack deserializeItem(byte[] a0) {
-        return null;
+        return Items.unpack(a0);
     }
 
     @Override
@@ -105,7 +105,7 @@ public final class ApiBridge implements InternalAPIBridge {
 
     @Override
     public org.bukkit.inventory.ItemStack createEmptyStack() {
-        return null;
+        return Items.stack(org.bukkit.Material.AIR, 0);
     }
 
     @Override

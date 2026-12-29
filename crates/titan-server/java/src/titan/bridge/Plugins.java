@@ -239,6 +239,7 @@ public final class Plugins {
         if (!plugin.isEnabled() || !(plugin instanceof JavaPlugin java)) {
             return;
         }
+        callEvent(new org.bukkit.event.server.PluginDisableEvent(plugin));
         try {
             Method set = JavaPlugin.class.getDeclaredMethod("setEnabled", boolean.class);
             set.setAccessible(true);

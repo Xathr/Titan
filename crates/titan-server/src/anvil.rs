@@ -115,6 +115,11 @@ impl States {
         self.blocks.get(index).map(|b| b.name.as_str())
     }
 
+    /// The names of the properties of a state's block.
+    pub fn keys(&self, state: u16) -> impl Iterator<Item = &str> {
+        self.block_of(state).into_iter().flat_map(|b| b.props.iter().map(|(key, _)| key.as_str()))
+    }
+
     /// What a property of a state's block can be, if it has it.
     pub fn values(&self, state: u16, key: &str) -> Option<&[String]> {
         self.block_of(state)?.props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())

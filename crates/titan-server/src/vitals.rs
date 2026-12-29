@@ -214,6 +214,23 @@ impl Vitals {
         self.saturation = (self.saturation + saturation).min(self.food as f32);
     }
 
+    /// One of these set outright, as a Java plugin does.
+    pub fn set(&mut self, which: crate::players::Vital, to: f32) {
+        use crate::players::Vital;
+        if self.dead {
+            return;
+        }
+        match which {
+            // (Never to nothing: that is a death, which comes of being hurt.)
+            Vital::Health if to > 0.0 => self.health = to.min(self.most),
+            Vital::Food => self.food = (to as i32).clamp(0, 20),
+            Vital::Saturation => self.saturation = to.max(0.0),
+            Vital::Exhaustion => self.exhaustion = to.clamp(0.0, 40.0),
+            Vital::Absorption => self.set_absorption(to),
+            Vital::Health | Vital::Air => {}
+        }
+    }
+
     /// Whether starving should hurt the player now (once per time it does).
     pub fn take_starving(&mut self) -> bool {
         std::mem::take(&mut self.starving)

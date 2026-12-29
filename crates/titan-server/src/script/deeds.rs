@@ -122,7 +122,7 @@ pub fn teleport(src: &Source, r: &mut Reader<'_>) -> Deed {
     if done(r) {
         return Err(USAGE.to_owned());
     }
-    let place = |r: &Reader<'_>| r.rest().trim_start().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '~' | '^' | '-' | '.' | '+')) && super::words(r.rest()).len() >= 3;
+    let place = |r: &Reader<'_>| r.rest().trim_start().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '~' | '^' | '-' | '.' | '+')) && super::words(r.rest()).len() >= 3 && super::words(r.rest())[0].parse::<uuid::Uuid>().is_err();
     let who = if place(r) { vec![src.me()?.clone()] } else {
         let first = beings(src, r)?;
         if done(r) {
@@ -414,7 +414,9 @@ pub fn game_mode(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     let who = if done(r) { vec![src.me()?.clone()] } else { players(src, r)? };
     end(r)?;
     for b in &who {
-        src.shared.players.set_game_mode(&b.name, mode);
+        if !crate::java::heard::mode(&src.shared, &b.name, mode) {
+            src.shared.players.set_game_mode(&b.name, mode);
+        }
     }
     Ok(count(&who, format!("Set {}'s game mode to §a{label}§r", whom(&who))))
 }
@@ -1169,7 +1171,7 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
         }
         return Ok((1, "Summoned new Ender Dragon".to_owned()));
     }
-    match make(src, kind, at, nbt.as_ref()) {
+    match crate::java::heard::because("COMMAND", || make(src, kind, at, nbt.as_ref())) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),
         Err(line) => Err(line),
     }
@@ -1304,7 +1306,7 @@ pub fn stacks_of(src: &Source, b: &Being) -> Stacks {
     out
 }
 
-fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
+pub fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
     let home = b.home(src);
     let empty = crate::drops::count_of(stack) == 0;
     match (b.who, slot) {
@@ -1346,12 +1348,12 @@ fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
 }
 
 /// The stacks of a block that holds things.
-fn block_stacks(src: &Source, at: Cell) -> Res<Vec<Vec<u8>>> {
+pub fn block_stacks(src: &Source, at: Cell) -> Res<Vec<Vec<u8>>> {
     let kept = src.shared.world.entities();
     kept.chest(at).or_else(|| kept.furnace(at).map(|f| f.items.to_vec())).ok_or_else(|| "! The block there holds no items".to_owned())
 }
 
-fn put_block_stack(src: &Source, at: Cell, slot: usize, stack: &[u8]) -> bool {
+pub fn put_block_stack(src: &Source, at: Cell, slot: usize, stack: &[u8]) -> bool {
     let kept = src.shared.world.entities();
     let stack = if crate::drops::count_of(stack) == 0 { crate::blockentity::EMPTY.to_vec() } else { stack.to_vec() };
     let done = if let Some(mut all) = kept.chest(at) {

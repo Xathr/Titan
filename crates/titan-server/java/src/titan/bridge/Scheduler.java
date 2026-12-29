@@ -271,6 +271,18 @@ public final class Scheduler {
         }
     }
 
+    public <T> java.util.concurrent.Future<T> callSyncMethod(Plugin p, java.util.concurrent.Callable<T> what) {
+        java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(what);
+        runTask(p, (Runnable) task);
+        return task;
+    }
+
+    public java.util.concurrent.Executor getMainThreadExecutor(Plugin p) { return r -> runTask(p, r); }
+    public List<org.bukkit.scheduler.BukkitWorker> getActiveWorkers() { return new ArrayList<>(); }
+    public int scheduleSyncDelayedTask(Plugin p, BukkitRunnable r, long delay) { return runTaskLater(p, r, delay).getTaskId(); }
+    public int scheduleSyncDelayedTask(Plugin p, BukkitRunnable r) { return runTask(p, r).getTaskId(); }
+    public int scheduleSyncRepeatingTask(Plugin p, BukkitRunnable r, long delay, long period) { return runTaskTimer(p, r, delay, period).getTaskId(); }
+
     public boolean isQueued(int id) {
         return tasks.containsKey(id);
     }

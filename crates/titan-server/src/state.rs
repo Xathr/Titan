@@ -897,6 +897,9 @@ impl Shared {
         if !(self.limits().0..=self.limits().1).contains(&pos.1) {
             return Err(EditError::OutOfWorld);
         }
+        if crate::java::heard::grows(self, pos, state) {
+            return Ok(false);
+        }
         // Whether a log is being taken away (leaves may then have nothing to hang on).
         let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
         let mut old = state;
@@ -976,6 +979,13 @@ impl Shared {
             (id, self.clocks.total(clock, ticks), partial, rate)
         }).collect();
         frame(&SetTime { game_time: ticks, clock: self.overworld_clock, clock_ticks: self.clocks.total(OVERWORLD, ticks), rate, partial, others })
+    }
+
+    /// The time as one player is shown it, whatever it is: so many ticks, standing still or going on.
+    pub fn time_frame_of(&self, clock_ticks: i64, still: bool) -> Frame {
+        let advance = !still && self.rules.on(crate::gamerules::rule::ADVANCE_TIME);
+        let (partial, rate) = self.clocks.shown(crate::clock::OVERWORLD, advance);
+        frame(&SetTime { game_time: self.world_ticks(), clock: self.overworld_clock, clock_ticks, rate: if still { 0.0 } else { rate }, partial, others: Vec::new() })
     }
 
     /// The ticks on a clock (`crate::clock::OVERWORLD` or `END`).

@@ -320,6 +320,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         }
         // F swaps the hand and the off hand.
         BlockAction::Other(8) if mode != 3 => {
+            if crate::java::heard::swapped(slot.uuid()) {
+                for key in [36 + slot.selected_hotbar(), 45] {
+                    shared.players.set_slot(slot.uuid(), key, shared.players.slot_of(slot.uuid(), key).unwrap_or_else(|| vec![0]));
+                }
+                return;
+            }
             slot.swap_hands();
             return;
         }
@@ -1331,7 +1337,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
 
 /// Opens the window of a block that has one. A chest or furnace that has no contents recorded
 /// yet (made by the terrain, or by an older version) gets an empty one.
-fn open_window(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: (i32, i32, i32), name: &str) -> bool {
+pub(crate) fn open_window(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: (i32, i32, i32), name: &str) -> bool {
     let has_window = matches!(name, "crafting_table" | "ender_chest") || crate::container::is_chest(name) || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
     if has_window && slot.reaches(pos) {
         if let Some(stat) = statistic_of(name) {

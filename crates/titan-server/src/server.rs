@@ -106,7 +106,11 @@ impl Server {
                     info!("Saved the game");
                 }
                 line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {
-                    Some(line) => run_console_command(&self.shared, &line),
+                    Some(line) => {
+                        if let Some(line) = crate::java::heard::typed(&line) {
+                            run_console_command(&self.shared, &line);
+                        }
+                    }
                     // The console was closed (the server runs without one): carry on without it.
                     None => console = None,
                 },

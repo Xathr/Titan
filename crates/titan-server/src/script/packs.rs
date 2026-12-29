@@ -423,7 +423,7 @@ impl Packs {
     /// An ingredient, with its tag if that is one the client knows as it is.
     fn takes(&self, v: &Value) -> crate::crafting::Takes {
         let tag = v.as_str().and_then(|s| s.strip_prefix('#')).map(full).filter(|t| !self.tags.contains_key(&("item", t.clone())));
-        crate::crafting::Takes { items: self.ingredient(v), tag }
+        crate::crafting::Takes { items: self.ingredient(v), tag, ..Default::default() }
     }
 
     fn advancement(&mut self, id: &str, json: &Value) {

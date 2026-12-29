@@ -155,12 +155,12 @@ where
     }
 
     match handshake.intent {
-        Intent::Status => serve_status(r, w, shared).await,
+        Intent::Status => serve_status(r, w, shared, peer).await,
         Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer, trusted).await,
     }
 }
 
-async fn serve_status<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve_status<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared, peer: SocketAddr) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -173,6 +173,7 @@ where
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
                 let json = status_json(&shared.config, shared.players.online(), &shared.players.sample(12));
+                let Some(json) = crate::java::heard::asked_after(json, peer) else { return Ok(()) };
                 write_typed(w, &StatusResponse { json }).await?;
             }
             PingRequest::ID => {

@@ -367,7 +367,7 @@ pub fn tick(shared: &Shared) {
     for (pos, was) in found {
         // (One before it may have changed it.)
         if let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| *s == was) {
-            crate::world::as_growth(|| growing::visit(shared, pos, state));
+            crate::java::heard::turn_of(pos, || crate::world::as_growth(|| growing::visit(shared, pos, state)));
         }
     }
 }

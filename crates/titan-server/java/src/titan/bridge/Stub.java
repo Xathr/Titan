@@ -18,7 +18,13 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class Stub implements InvocationHandler {
     private static final Set<String> SAID = ConcurrentHashMap.newKeySet();
-    private static final Object NONE = new Object();
+    static final Object NONE = new Object();
+
+    /** One that answers calls it has no method for by what they are called; {@link #NONE} for those it does not know. */
+    interface Any {
+        Object any(Method call, Object[] args);
+    }
+
     private final Object target;
     private final String name;
     /** Where each call goes, worked out once for each kind of object stood in for. */
@@ -104,6 +110,12 @@ public final class Stub implements InvocationHandler {
                 return mine.invoke(target, args);
             } catch (InvocationTargetException e) {
                 throw e.getCause();
+            }
+        }
+        if (target instanceof Any loose && !method.isDefault()) {
+            Object got = loose.any(method, args == null ? new Object[0] : args);
+            if (got != NONE) {
+                return got;
             }
         }
         switch (method.getName()) {

@@ -205,8 +205,23 @@ fn sign_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u
     if click.off_hand {
         return false;
     }
+    // What its lines run is run as whoever clicked, from where the sign is, as a command block would.
+    let commands = sign.commands(front);
+    if !commands.is_empty()
+        && let Some(here) = shared.arc()
+        && let Some(being) = crate::script::select::everyone(&here).into_iter().find(|b| b.uuid == slot.uuid())
+    {
+        let mut src = crate::script::Source::server(&here, slot.name());
+        (src.being, src.pos, src.rot, src.level) = (Some(being), (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5), (0.0, 0.0), 2);
+        for command in &commands {
+            crate::script::run(&src, command.trim_start_matches('/'));
+        }
+    }
     if sign.waxed {
         play(shared, if sign.hanging { "block.hanging_sign.waxed_interact_fail" } else { "block.sign.waxed_interact_fail" }, at);
+        return true;
+    }
+    if !commands.is_empty() {
         return true;
     }
     if slot.game_mode() >= 2 {

@@ -431,13 +431,18 @@ fn show(shared: &Shared, t: &mut dyn Thing) {
 
 /// Puts a new one in the world: shown to everybody.
 pub fn born(shared: &Shared, t: &mut dyn Thing) {
+    crate::java::heard::launched(shared, t.core().id);
     show(shared, t);
 }
 
 /// Makes one from its NBT, as `/summon` does. Its entity id, unless it came to nothing.
 pub fn summon(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {
     shared.keep.load(shared);
-    make(shared, kind, at, tag)
+    let made = make(shared, kind, at, tag);
+    if let Some(id) = made {
+        crate::java::heard::launched(shared, id);
+    }
+    made
 }
 
 fn make(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {

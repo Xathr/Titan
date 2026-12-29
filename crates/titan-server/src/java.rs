@@ -13,6 +13,9 @@
 //! does not have yet is told nothing (and the log says what it asked for, once).
 
 mod archive;
+mod looks;
+pub mod heard;
+pub use looks::stack_of;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -340,6 +343,11 @@ fn uuid_of(name: &str) -> Option<Uuid> {
 /// One tick of the server: the plugins' tasks that are due are run.
 pub fn tick() {
     with(|env, host| env.call_static_method(host, "tick", "()V", &[]).map(|_| ()));
+    if LISTENS.load(std::sync::atomic::Ordering::Relaxed) >> 25 != 0
+        && let Some(shared) = shared()
+    {
+        heard::tick(&shared);
+    }
 }
 
 pub fn stop() {
@@ -445,42 +453,45 @@ pub fn chat(name: &str, said: &str) -> Option<String> {
 /// plugin took it or stopped it, so that the server is to do nothing more with it.
 /// Which of the things players do some Java plugin listens for, as the bridge last said: Titan
 /// does not call into Java at all for what nobody there wants to hear of.
-static LISTENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-pub const MOVE: u32 = 1;
-const BREAK: u32 = 2;
-const PLACE: u32 = 4;
-const INTERACT: u32 = 8;
-const CHAT: u32 = 16;
-const DEATH: u32 = 32;
-const RESPAWN: u32 = 64;
+static LISTENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub const MOVE: u64 = 1;
+const BREAK: u64 = 2;
+const PLACE: u64 = 4;
+const INTERACT: u64 = 8;
+const CHAT: u64 = 16;
+const DEATH: u64 = 32;
+const RESPAWN: u64 = 64;
 /// A plugin listens for players coming in, or going: what is said of it in chat is then the plugin's to say.
-pub const JOIN: u32 = 128;
-pub const QUIT: u32 = 256;
+pub const JOIN: u64 = 128;
+pub const QUIT: u64 = 256;
 /// Being hurt, hitting another player, killing a creature, using what is in hand, dropping it,
 /// going to another dimension, and finishing an advancement.
-pub const DAMAGE: u32 = 512;
-pub const ATTACK: u32 = 1024;
-pub const KILL: u32 = 2048;
-pub const USE: u32 = 4096;
-pub const DROP: u32 = 8192;
-pub const WORLD: u32 = 16384;
-pub const ADVANCE: u32 = 32768;
+pub const DAMAGE: u64 = 512;
+pub const ATTACK: u64 = 1024;
+pub const KILL: u64 = 2048;
+pub const USE: u64 = 4096;
+pub const DROP: u64 = 8192;
+pub const WORLD: u64 = 16384;
+pub const ADVANCE: u64 = 32768;
 /// Striking or using what is no player: a creature, a frame, a boat.
-const TOUCH: u32 = 65536;
+const TOUCH: u64 = 65536;
 /// Buckets emptied and filled, and frames and paintings hung.
-const POUR: u32 = 131072;
-const EXPLODE: u32 = 262144;
+const POUR: u64 = 131072;
+const EXPLODE: u64 = 262144;
 /// Fire lit, spreading and eating blocks.
-const FIRE: u32 = 524288;
-pub const PISTON: u32 = 1 << 20;
-const FLOW: u32 = 1 << 21;
+const FIRE: u64 = 524288;
+pub const PISTON: u64 = 1 << 20;
+const FLOW: u64 = 1 << 21;
 /// Creatures (and arrows) changing blocks.
-pub const CHANGE: u32 = 1 << 22;
-const SIGN: u32 = 1 << 23;
-pub const PICKUP: u32 = 1 << 24;
+pub const CHANGE: u64 = 1 << 22;
+const SIGN: u64 = 1 << 23;
+pub const PICKUP: u64 = 1 << 24;
+// (25 to 43 are in `heard`.)
+/// Starting to break a block.
+const DIG: u64 = 1 << 44;
 
 /// The kind of thing a plugin may listen for that goes with one of the server's own plugin events.
-pub fn kind_of(export: &str) -> Option<u32> {
+pub fn kind_of(export: &str) -> Option<u64> {
     Some(match export {
         "on_move" => MOVE,
         "on_damage" => DAMAGE,
@@ -497,7 +508,7 @@ pub fn kind_of(export: &str) -> Option<u32> {
 /// Tells the plugins of something a player did or had done to them: what (`damage`, `attack`,
 /// `kill`, `use`, `drop`, `world`, `advance`), two words about it and a number. True if a plugin
 /// would have it not happen.
-pub fn told_of(kind: u32, what: &str, name: &str, first: &str, second: &str, number: f64) -> bool {
+pub fn told_of(kind: u64, what: &str, name: &str, first: &str, second: &str, number: f64) -> bool {
     if !listens(kind) {
         return false;
     }
@@ -510,12 +521,12 @@ pub fn told_of(kind: u32, what: &str, name: &str, first: &str, second: &str, num
 }
 
 /// Whether Java runs and a plugin there listens for a kind of thing.
-pub fn listens(kind: u32) -> bool {
+pub fn listens(kind: u64) -> bool {
     LISTENS.load(std::sync::atomic::Ordering::Relaxed) & kind != 0 && running()
 }
 
-extern "system" fn native_listening<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, kinds: jni::sys::jint) {
-    LISTENS.store(kinds as u32, std::sync::atomic::Ordering::Relaxed);
+extern "system" fn native_listening<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, kinds: jni::sys::jlong) {
+    LISTENS.store(kinds as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether a command is one a Java plugin added.
@@ -607,7 +618,7 @@ pub fn block_placed(name: &str, pos: (i32, i32, i32), block: &str) -> bool {
 
 /// A player hit a block (the first of breaking it); true if a plugin took the hit for itself.
 pub fn hit(name: &str, pos: (i32, i32, i32)) -> bool {
-    listens(INTERACT) && at_block(name, "hit", pos, None)
+    listens(INTERACT | DIG) && at_block(name, "hit", pos, None)
 }
 
 /// A block was clicked. Whether a plugin would have the block not used, and what is in the hand not.
@@ -674,7 +685,7 @@ pub fn touched(shared: &Shared, who: Uuid, entity: i32, struck: bool, off_hand: 
 
 /// Tells plugins of something that has no call of its own: `what` it is and, in words, what it is
 /// about. Their answer: nothing to let it be, `no` to stop it, or what they made of it.
-fn happening(kind: u32, what: &str, about: impl FnOnce() -> String) -> String {
+fn happening(kind: u64, what: &str, about: impl FnOnce() -> String) -> String {
     if !listens(kind) {
         return String::new();
     }
@@ -1275,8 +1286,8 @@ extern "system" fn native_inventory<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>,
     if let Some((shared, (uuid, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|id| (s, id))) {
         for index in 0..=40 {
             let Some(raw) = crate::players::window_key(index).and_then(|key| shared.players.slot_of(uuid, key)) else { continue };
-            if let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name) {
-                lines.push(format!("{index} minecraft:{item} {}", crate::drops::count_of(&raw)));
+            if let Some(stack) = looks::stack_text(&raw) {
+                lines.push(format!("{index} {stack}"));
             }
         }
     }
@@ -1291,6 +1302,13 @@ extern "system" fn native_inventory<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>,
 
 extern "system" fn native_set_slot<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, slot: jint, item: JString<'l>, count: jint) {
     let (player, item) = (said(&mut env, &player), said(&mut env, &item));
+    // (A stack in full, or an item's name.)
+    if item.starts_with('{') {
+        if let (Some((shared, (uuid, _))), Some(key)) = (shared().and_then(|s| s.players.uuid_of(&player).map(|found| (s, found))), crate::players::window_key(slot)) {
+            shared.players.set_slot(uuid, key, looks::stack_of(&item));
+        }
+        return;
+    }
     act(Action::SetSlot { player, index: slot, item, count });
 }
 
@@ -1335,8 +1353,8 @@ pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
         changed
     });
     for (slot, raw) in changed {
-        let item = crate::container::item_of(&raw).and_then(crate::drops::item_name).map(|n| format!("minecraft:{n}")).unwrap_or_default();
-        let count = if item.is_empty() { 0 } else { crate::drops::count_of(&raw) as i32 };
+        let item = looks::stack_text(&raw).unwrap_or_default();
+        let count = crate::drops::count_of(&raw) as i32;
         with(|env, host| {
             let item = text(env, &item)?;
             env.call_static_method(host, "menuChanged", "(JIILjava/lang/String;)V", &[JValue::Long(menu), JValue::Int(slot as i32), JValue::Int(count), JValue::Object(&item)]).map(|_| ())
@@ -1379,7 +1397,7 @@ extern "system" fn native_menu_make<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, me
 
 extern "system" fn native_menu_set<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, menu: jni::sys::jlong, slot: jni::sys::jint, item: JString<'l>, count: jni::sys::jint, components: JString<'l>) {
     let (item, components) = (said(&mut env, &item), said(&mut env, &components));
-    let stack = stack_from(&item, count, &components);
+    let stack = if item.starts_with('{') { looks::stack_of(&item) } else { stack_from(&item, count, &components) };
     menus(|all| {
         if let Some(place) = all.get_mut(&menu).and_then(|m| usize::try_from(slot).ok().and_then(|i| m.get_mut(i))) {
             *place = stack;
@@ -1700,7 +1718,7 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
             send(a, &titan_protocol::packets::play::PluginMessage { channel: channel.to_owned(), data });
             String::new()
         }
-        _ => return None,
+        _ => return looks::asked(s, what, a, b),
     })
 }
 
@@ -1737,7 +1755,7 @@ fn natives() -> Vec<NativeMethod> {
         one("team", &format!("({S}{S}I{S}{S})V"), native_team as *mut _),
         one("bossBar", &format!("({S}{S}I{S}FIII)V"), native_boss_bar as *mut _),
         one("chatCompletions", &format!("({S}I{S})V"), native_chat_completions as *mut _),
-        one("listening", "(I)V", native_listening as *mut _),
+        one("listening", "(J)V", native_listening as *mut _),
         one("refreshCommands", &format!("({S})V"), native_refresh as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
         one("commandAs", &format!("({S}{S})V"), native_command_as as *mut _),

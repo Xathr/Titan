@@ -85,7 +85,51 @@ public final class TitanBlock {
     public java.util.List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { Kept kept = PINNED.at(world.dim, x, y, z, false); return kept == null ? new java.util.ArrayList<>() : kept.get(key); }
     public boolean hasMetadata(String key) { Kept kept = PINNED.at(world.dim, x, y, z, false); return kept != null && kept.has(key); }
     public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { Kept kept = PINNED.at(world.dim, x, y, z, false); if (kept != null) kept.remove(key, plugin); }
-    public boolean breakNaturally() { Host.backend.command("setblock " + x + " " + y + " " + z + " minecraft:air destroy"); return true; }
+    private String place() { return Game.place(world.dim, x, y, z); }
+    public java.util.Collection<org.bukkit.inventory.ItemStack> getDrops() { return getDrops(null, null); }
+    public java.util.Collection<org.bukkit.inventory.ItemStack> getDrops(org.bukkit.inventory.ItemStack tool) { return getDrops(tool, null); }
+    public java.util.Collection<org.bukkit.inventory.ItemStack> getDrops(org.bukkit.inventory.ItemStack tool, org.bukkit.entity.Entity by) {
+        java.util.List<org.bukkit.inventory.ItemStack> out = new java.util.ArrayList<>();
+        for (String line : Game.ask("drops", place(), Slots.nothing(tool) ? "" : Items.of(tool).text()).split("\n")) {
+            org.bukkit.inventory.ItemStack one = line.isEmpty() ? null : Items.api(Items.read(line));
+            if (one != null) out.add(one);
+        }
+        return out;
+    }
+    public boolean breakNaturally() { return Game.run(world.dim, "setblock " + x + " " + y + " " + z + " minecraft:air destroy").worked(); }
+    public boolean breakNaturally(org.bukkit.inventory.ItemStack tool) { return breakNaturally(tool, true); }
+    public boolean breakNaturally(boolean effect) { return breakNaturally(); }
+    public boolean breakNaturally(boolean effect, boolean xp) { return breakNaturally(); }
+    public boolean breakNaturally(org.bukkit.inventory.ItemStack tool, boolean effect) {
+        if (isEmpty()) return false;
+        java.util.Collection<org.bukkit.inventory.ItemStack> drops = getDrops(tool);
+        setType(Material.AIR);
+        drops.forEach(one -> world.dropItemNaturally(getLocation(), one));
+        return true;
+    }
+    public boolean breakNaturally(org.bukkit.inventory.ItemStack tool, boolean effect, boolean xp) { return breakNaturally(tool, effect); }
+    public boolean isPreferredTool(org.bukkit.inventory.ItemStack tool) { return !getDrops(tool).isEmpty(); }
+    public boolean isValidTool(org.bukkit.inventory.ItemStack tool) { return !getDrops(tool).isEmpty(); }
+    public boolean isBlockPowered() { return "1".equals(Game.ask("powered", place(), "")); }
+    public boolean isBlockIndirectlyPowered() { return isBlockPowered(); }
+    public int getBlockPower() { return isBlockPowered() ? 15 : 0; }
+    public int getBlockPower(BlockFace face) { return getBlockPower(); }
+    public Location getLocation(Location into) { if (into != null) { into.set(x, y, z); into.setWorld(world.api); } return into; }
+    public void setBiome(org.bukkit.block.Biome to) { world.setBiome(x, y, z, to); }
+    public boolean isBurnable() { return getType().isBurnable(); }
+    public boolean isBuildable() { return getType().isSolid(); }
+    public boolean isReplaceable() { return new TitanServer.GameTag("block", org.bukkit.NamespacedKey.minecraft("replaceable")).isTagged(getType()); }
+    public boolean isCollidable() { return getType().isCollidable(); }
+    public boolean isSuffocating() { return getType().isOccluding(); }
+    public boolean isPassable() { return !getType().isCollidable(); }
+    public boolean canPlace(org.bukkit.block.data.BlockData what) { return isReplaceable(); }
+    public boolean applyBoneMeal(BlockFace face) { return false; }
+    public String getTranslationKey() { return translationKey(); }
+    public org.bukkit.SoundGroup getBlockSoundGroup() { return getBlockData().getSoundGroup(); }
+    public org.bukkit.util.BoundingBox getBoundingBox() { return isPassable() ? new org.bukkit.util.BoundingBox() : new org.bukkit.util.BoundingBox(x, y, z, x + 1, y + 1, z + 1); }
+    public org.bukkit.util.RayTraceResult rayTrace(Location from, org.bukkit.util.Vector way, double far, org.bukkit.FluidCollisionMode fluids) { org.bukkit.util.RayTraceResult hit = world.rayTraceBlocks(from, way, far, fluids, false); return hit != null && api.equals(hit.getHitBlock()) ? hit : null; }
+    public double getTemperature() { return 0.8; }
+    public double getHumidity() { return 0.4; }
     public String translationKey() { return "block.minecraft." + getType().getKey().getKey(); }
     @Override public boolean equals(Object other) { return other instanceof TitanBlock b && b.world == world && b.x == x && b.y == y && b.z == z; }
     @Override public int hashCode() { return (x * 31 + y) * 31 + z; }

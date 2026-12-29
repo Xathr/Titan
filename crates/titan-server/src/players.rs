@@ -59,6 +59,26 @@ pub fn frame<P: Packet + Encode>(packet: &P) -> Frame {
     out.into()
 }
 
+/// What a Java plugin would have of a player, done by their own connection.
+pub enum Order {
+    /// Health, food, saturation, exhaustion, golden hearts or breath set to a number.
+    Vital(Vital, f32),
+    /// A hotbar slot taken in hand.
+    Hold(u8),
+    /// The window of a kind of block opened, at a place.
+    Open(String, (i32, i32, i32)),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Vital {
+    Health,
+    Food,
+    Saturation,
+    Exhaustion,
+    Absorption,
+    Air,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum JoinError {
     Full(usize),
@@ -395,6 +415,8 @@ struct Member {
     /// to them by a block (a slice of cake) for their connection to take.
     food: i32,
     fed: (i32, f32),
+    /// What a Java plugin would have of them, for their connection to do.
+    orders: Vec<Order>,
     /// A window a Java plugin asked for: one of its menus to open (its number, slots and title), or whatever is open to close.
     menu: Option<Option<(i64, usize, String)>>,
     /// A Java plugin lets this player fly, whatever their game mode.
@@ -834,12 +856,6 @@ impl Players {
         self.members().values().filter(|m| m.ip == Some(ip)).map(|m| m.name.clone()).collect()
     }
 
-    /// The effects given to a player that their connection has not taken on yet.
-    #[cfg(test)]
-    pub fn effects_waiting(&self, uuid: Uuid) -> Vec<crate::effects::Effect> {
-        self.members().get(&uuid).map(|m| m.effects_in.clone()).unwrap_or_default()
-    }
-
     /// How many are in bed here, of how many who count.
     pub fn in_bed(&self) -> (usize, usize) {
         let members = self.members();
@@ -1173,7 +1189,13 @@ impl Players {
 
     /// The window number of the slot a player holds.
     pub fn held_key(&self, uuid: Uuid) -> Option<u8> {
-        self.members().get(&uuid).map(|m| 36 + m.selected)
+        // (One a plugin has just chosen for them counts already.)
+        self.members().get(&uuid).map(|m| 36 + m.orders.iter().rev().find_map(|o| if let Order::Hold(n) = o { Some(*n) } else { None }).unwrap_or(m.selected))
+    }
+
+    /// The effects given to a player that their connection has yet to take on.
+    pub fn effects_waiting(&self, uuid: Uuid) -> Vec<crate::effects::Effect> {
+        self.members().get(&uuid).map(|m| m.effects_in.clone()).unwrap_or_default()
     }
 
     /// Puts a stack in one of a player's slots (an empty one, `[0]`, clears it), and tells them and those who see them.
@@ -1428,6 +1450,36 @@ impl Players {
         }
     }
 
+    /// Has a player move this way from now on, however they were moving.
+    pub fn launch(&self, uuid: Uuid, velocity: (f64, f64, f64)) {
+        let entity_id = self.members().get_mut(&uuid).map(|m| {
+            m.flung = Some((velocity, std::time::Instant::now()));
+            m.entity_id
+        });
+        if let Some(entity_id) = entity_id {
+            self.send_to(entity_id, frame(&titan_protocol::packets::play::SetEntityMotion { entity_id, velocity }));
+        }
+    }
+
+    /// Has one player's game see another, or forget that they are there.
+    pub fn show_to(&self, viewer: i32, uuid: Uuid, seen: bool) {
+        let frames = {
+            let members = self.members();
+            let Some(m) = members.get(&uuid) else { return };
+            if seen {
+                let entry = PlayerListEntry { uuid, name: m.name.clone(), game_mode: m.game_mode, properties: m.properties.clone() };
+                let spawn = SpawnPlayer { entity_id: m.entity_id, uuid, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch };
+                let here = members.values().any(|v| v.entity_id == viewer && v.dim == m.dim);
+                [Some(frame(&PlayerInfoUpdate { players: vec![entry] })), here.then(|| arrival(&spawn, m))]
+            } else {
+                [Some(frame(&RemoveEntities { entity_ids: vec![m.entity_id] })), Some(frame(&titan_protocol::packets::play::PlayerInfoRemove { players: vec![uuid] }))]
+            }
+        };
+        for one in frames.into_iter().flatten() {
+            self.send_to(viewer, one);
+        }
+    }
+
     /// The hotbar slot (0 to 8) a player has selected.
     pub fn selected_of(&self, uuid: Uuid) -> u8 {
         self.members().get(&uuid).map_or(0, |m| m.selected)
@@ -1509,6 +1561,13 @@ impl Players {
         self.send_abilities(entity);
     }
 
+    /// Something a Java plugin would have of a player.
+    pub fn order(&self, uuid: Uuid, what: Order) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.orders.push(what);
+        }
+    }
+
     /// Has a player's connection open one of a Java plugin's menus, or close what is open.
     pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, usize, String)>) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1581,6 +1640,7 @@ impl Players {
         let (entity_id, spelt) = self.entity_of(name)?;
         // A reason typed by an operator may use & codes, as the language file does.
         let reason = titan_protocol::text::ampersand(reason);
+        let Some(reason) = self.uuid_of(name).map_or(Some(reason.clone()), |who| crate::java::heard::kicked(who.0, reason)) else { return Some(spelt) };
         tracing::info!("§c! §f{spelt}§r was kicked: §c{}", titan_protocol::text::strip_codes(&reason).replace('\n', " "));
         self.send_to(entity_id, frame(&titan_protocol::packets::play::PlayDisconnect { reason }));
         Some(spelt)
@@ -1927,6 +1987,7 @@ impl Players {
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
+                orders: Vec::new(),
                 menu: None,
                 granted_flight: false,
                 health: 20.0,
@@ -2106,6 +2167,10 @@ impl PlayerSlot<'_> {
 
     pub fn take_fed(&self) -> (i32, f32) {
         self.players.members().get_mut(&self.uuid).map_or((0, 0.0), |m| std::mem::take(&mut m.fed))
+    }
+
+    pub fn take_orders(&self) -> Vec<Order> {
+        self.players.members().get_mut(&self.uuid).map(|m| std::mem::take(&mut m.orders)).unwrap_or_default()
     }
 
     pub fn take_ignite(&self) -> u32 {

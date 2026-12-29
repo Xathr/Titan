@@ -402,15 +402,23 @@ with `java_home`.
 Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`
 off, or no `.jar` files, Titan never loads it. When it does run, it takes memory of its
 own (up to `java_memory_mb`), so a server with Java plugins is not the small server one
-without them is. Titan starts Java set for little memory and a quick start: with WorldEdit
-loaded Java takes about 100 MB, and next to nothing of the processor once it has started.
+without them is. Titan starts Java set for little memory and a quick start, and it takes next
+to nothing of the processor once it has started.
 Plugins that do heavy work (very large WorldEdit edits) run faster, for more memory, with
 `java_options = "-XX:TieredStopAtLevel=4"`.
 
 Most of that is Java itself and what each plugin keeps, so the way to less is fewer or
-lighter plugins. Measured on Linux with one player on: Titan alone 28 MB, with LuckPerms
-and WorldEdit about 183 MB. LuckPerms' usual database (H2) is some 25 MB of it, and a small
-server does not need it. To keep its data in files instead:
+lighter plugins. Measured on Linux just after starting, the server with LuckPerms, WorldEdit
+and Strings takes about 110 MB of its own.
+
+Titan keeps what Java learnt of the plugins' classes in `libraries/java-classes.jsa` (about
+100 MB of disk) and has Java read it from there from then on, which is what makes it start
+sooner and take less. The first start after adding or updating plugins notes what they use,
+the second takes a few seconds longer to make the file, and it is in use from then on. You can
+delete it; it is made again.
+
+LuckPerms' usual database (H2) is some 25 MB, and a small server does not need it. To keep its
+data in files instead:
 
 1. Run `/lp export before`, then stop the server.
 2. In `plugins/LuckPerms/config.yml`, set `storage-method: json`.
@@ -429,8 +437,10 @@ server does not need it. To keep its data in files instead:
   a plugin may stop), moving, dying and coming back.
 - The three dimensions as worlds (`world`, `world_nether`, `world_the_end`): which one a
   player is in, blocks read and set in each, and teleporting between them.
-- Creatures: those about are listed, each as the kind it is; a plugin can make one and
-  take one away. Not yet: their health, what they wear, and moving them.
+- Creatures: those about are listed, each as the kind it is; a plugin can make one, move it,
+  take it away, and read and change its health, gear, effects, attributes and the settings of
+  its kind (a sheep's colour, a villager's job and trades, a display's text). Not yet: whom it
+  is after.
 - More events: a player being hurt (which a plugin may stop), hitting another player,
   killing a creature, using what is in hand, dropping it, being teleported by a plugin,
   changing dimension and finishing an advancement; buckets emptied and filled; frames and
@@ -445,6 +455,17 @@ server does not need it. To keep its data in files instead:
   under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
   A line may have words of its own, and its number hidden or replaced. Not yet: scores
   the server counts itself (health, kills) on a plugin's board.
+- Chests, barrels, furnaces and the like in the world as inventories, and signs, skulls,
+  spawners and banners read and changed.
+- Recipes: the game's looked up, a plugin's own added and any taken out.
+- Statistics, bans, the whitelist, players who are away, chunks kept loaded, and the server's
+  icon and words in the server list.
+- Creatures appearing; sneaking, sprinting, eating, hunger, the held slot, swapping hands, beds,
+  game mode and kicks; weather; crops growing, leaves decaying, snow and ice forming; arrows and
+  the like thrown; chunks coming and going; console commands. Not yet: potions splashing,
+  fishing, redstone, dispensers, trees growing, and dragging in a menu.
+- Plugins made for older versions of the API. What has been renamed since goes by its new name,
+  as on Paper.
 - Menus: inventories a plugin makes and opens for a player, with named items, clicks the
   plugin may stop, and opening and closing told of. Not yet: anvils, workbenches and the
   other special windows, what the cursor holds, and enchantments on a plugin's items
@@ -467,10 +488,9 @@ server does not need it. To keep its data in files instead:
 
 Anything that reaches into the game's own code (often called NMS), which Titan does not
 have at all: a plugin, or a library it brings, that looks for the server's internal
-classes stops there. Short of that, some of what plugins ask for is still missing: chests
-and furnaces in the world as inventories, the special windows (anvils, workbenches),
-creatures' health and gear, which potion effects somebody has, players who are away, and
-the rarer events. A plugin that asks for one of these is given nothing back, and the log
+classes stops there. Short of that, some of what plugins ask for is still missing: the
+special windows (anvils, workbenches), worlds beyond the three, maps, whom a creature is
+after, and the rarer events. A plugin that asks for one of these is given nothing back, and the log
 says what it asked for, once:
 
     A Java plugin used Player.getInventory, which Titan does not have yet
@@ -518,6 +538,6 @@ With no such plugin, connections never go near Java.
 | DiscordSRV | 1.30.6 starts, and stops at asking for a bot token. It has not been tried with one. |
 | AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |
 
-The 45 most downloaded Paper plugins were each started on Titan with a player joining. 29 load and start without error (ViaBackwards and ViaRewind beside the ViaVersion they need). Most of the others cannot, as they reach into the game's own code (packetevents, dynmap, FancyNpcs, Emotecraft and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
+The 45 most downloaded Paper plugins were each started on Titan with a player joining. 30 load and start without error (ViaBackwards and ViaRewind beside the ViaVersion they need). Most of the others cannot, as they reach into the game's own code (packetevents, dynmap, FancyNpcs, Emotecraft and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
 
 Those lines are the list of what to add next, so they are worth sending in with a report.

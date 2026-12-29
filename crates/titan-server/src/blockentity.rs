@@ -46,12 +46,50 @@ pub struct Sign {
     pub glowing: [bool; 2],
 }
 
+/// Goes before a line of a sign that is more than plain words (coloured, or run when clicked):
+/// the text component then follows as SNBT.
+const RICH: char = '\u{1}';
+
+/// A line of a sign from what the game or a command has for it.
+fn line_of(tag: &Tag) -> String {
+    match tag {
+        Tag::String(s) => s.trim_start_matches(RICH).to_owned(),
+        // (Plain words said the long way.)
+        Tag::Compound(f) if f.len() == 1 && f[0].0 == "text" => f[0].1.as_str().unwrap_or("").trim_start_matches(RICH).to_owned(),
+        Tag::Compound(_) | Tag::List(_) => crate::script::rich::sound(tag).map_or_else(String::new, |t| format!("{RICH}{}", crate::script::snbt::print(&t))),
+        _ => String::new(),
+    }
+}
+
+/// The same back again.
+fn line_tag(line: &str) -> Tag {
+    line.strip_prefix(RICH).and_then(|l| crate::script::snbt::parse(l).ok()).unwrap_or_else(|| Tag::String(line.to_owned()))
+}
+
+/// A line written over by hand: new words, in the old line's style.
+fn rewritten(old: &str, new: String) -> String {
+    match line_tag(old) {
+        Tag::Compound(mut f) => {
+            f.retain(|(k, _)| !matches!(k.as_str(), "extra" | "translate" | "with" | "fallback" | "keybind" | "score" | "selector" | "nbt" | "text" | "type"));
+            f.insert(0, ("text".to_owned(), Tag::String(new)));
+            line_of(&Tag::Compound(f))
+        }
+        _ => new,
+    }
+}
+
 /// The colour of a side of a sign, by the game's name of it.
 fn dye_name(dye: Option<u8>) -> &'static str {
     dye.and_then(|d| crate::components::DYES.get(usize::from(d)).copied()).unwrap_or("black")
 }
 
 impl Sign {
+    /// The commands run when a side of it is clicked.
+    pub fn commands(&self, front: bool) -> Vec<String> {
+        let lines = if front { &self.front } else { &self.back };
+        lines.iter().filter(|l| l.starts_with(RICH)).filter_map(|l| line_tag(l).get("click_event").filter(|e| e.get("action").and_then(Tag::as_str).is_some_and(|a| a.trim_start_matches("minecraft:") == "run_command"))?.get("command")?.as_str().map(str::to_owned)).collect()
+    }
+
     /// The block entity type the client knows this sign by.
     pub fn kind(&self) -> i32 {
         if self.hanging { HANGING_SIGN_TYPE } else { SIGN_TYPE }
@@ -66,13 +104,10 @@ impl Sign {
         }
         fn side(out: &mut Vec<u8>, key: &str, lines: &[String; 4], dye: Option<u8>, glowing: bool) {
             name(out, 10, key);
-            name(out, 9, "messages");
-            out.push(8);
-            out.extend_from_slice(&4i32.to_be_bytes());
-            for line in lines {
-                out.extend_from_slice(&(line.len() as u16).to_be_bytes());
-                out.extend_from_slice(line.as_bytes());
-            }
+            // (After its number, which `name` has written before the key.)
+            let list = crate::nbt::write_network(&Tag::List(lines.iter().map(|l| line_tag(l)).collect()));
+            name(out, list[0], "messages");
+            out.extend_from_slice(&list[1..]);
             name(out, 8, "color");
             let dye = dye_name(dye);
             out.extend_from_slice(&(dye.len() as u16).to_be_bytes());
@@ -931,10 +966,14 @@ impl BlockEntities {
     pub fn edit(&self, pos: Pos, front: bool, lines: [String; 4]) -> bool {
         let mut signs = self.signs();
         let Some(sign) = signs.get_mut(&pos).filter(|s| !s.waxed) else { return false };
+        let over = |old: &[String; 4], new: [String; 4]| {
+            let mut new = new.into_iter();
+            std::array::from_fn(|i| rewritten(&old[i], new.next().unwrap_or_default()))
+        };
         if front {
-            sign.front = lines;
+            sign.front = over(&sign.front, lines);
         } else {
-            sign.back = lines;
+            sign.back = over(&sign.back, lines);
         }
         self.changed(pos);
         true
@@ -951,7 +990,7 @@ impl BlockEntities {
         let items = |stacks: &[Vec<u8>]| Tag::List(stacks.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
         let mut out = Vec::new();
         for (pos, sign) in self.signs().iter().filter(|(p, _)| inside(p)) {
-            let side = |lines: &[String; 4], i: usize| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String(dye_name(sign.dye[i]).into())), ("has_glowing_text", Tag::Byte(i8::from(sign.glowing[i])))]);
+            let side = |lines: &[String; 4], i: usize| compound([("messages", Tag::List(lines.iter().map(|l| line_tag(l)).collect())), ("color", Tag::String(dye_name(sign.dye[i]).into())), ("has_glowing_text", Tag::Byte(i8::from(sign.glowing[i])))]);
             let mut tag = head(if sign.hanging { "hanging_sign" } else { "sign" }, *pos);
             tag.extend([("front_text".to_owned(), side(&sign.front, 0)), ("back_text".to_owned(), side(&sign.back, 1)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
             out.push(Tag::Compound(tag));
@@ -1094,11 +1133,7 @@ impl BlockEntities {
                     // A line is plain text, or a text component (its text taken).
                     let lines = |side: &str| -> [String; 4] {
                         let list = tag.get(side).and_then(|s| s.get("messages")).and_then(Tag::as_list).unwrap_or(&[]);
-                        std::array::from_fn(|i| match list.get(i) {
-                            Some(Tag::String(s)) => s.clone(),
-                            Some(other) => other.get("text").and_then(Tag::as_str).unwrap_or("").to_owned(),
-                            None => String::new(),
-                        })
+                        std::array::from_fn(|i| list.get(i).map_or_else(String::new, line_of))
                     };
                     let look = |side: &str, key: &str| tag.get(side).and_then(|s| s.get(key)).cloned();
                     let glows = |side: &str| look(side, "has_glowing_text").and_then(|g| g.as_int()).is_some_and(|n| n != 0);
@@ -1389,6 +1424,24 @@ mod tests {
         let again = BlockEntities::load(&path);
         assert_eq!(again.get((1, 2, 3)).unwrap().back, text(["a", "b", "c", "d"]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sign_keeps_the_look_of_its_lines_and_what_a_click_runs() {
+        let be = BlockEntities::default();
+        let tag = crate::script::snbt::parse("{id:'minecraft:sign',x:1,y:2,z:3,front_text:{messages:['a',{text:'b',color:'green'},{text:'c',click_event:{action:'run_command',command:'say hi'}},{text:'d'}]}}").unwrap();
+        be.take_in_from_game(std::slice::from_ref(&tag));
+        let sign = be.get((1, 2, 3)).unwrap();
+        assert_eq!((sign.front[0].as_str(), sign.front[3].as_str()), ("a", "d"));
+        assert_eq!((sign.commands(true), sign.commands(false)), (vec!["say hi".to_owned()], Vec::new()));
+        let shown = crate::nbt::read_network(&sign.nbt()).unwrap().0;
+        assert_eq!(shown.get("front_text").and_then(|s| s.get("messages")).and_then(Tag::as_list).unwrap()[1].get("color").and_then(Tag::as_str), Some("green"));
+        // Written over by hand, it stays green.
+        assert!(be.edit((1, 2, 3), true, text(["1", "2", "3", "4"])));
+        let lines = be.get((1, 2, 3)).unwrap().front;
+        assert_eq!(line_tag(&lines[1]).get("text").and_then(Tag::as_str), Some("2"));
+        assert_eq!(line_tag(&lines[1]).get("color").and_then(Tag::as_str), Some("green"));
+        assert_eq!(lines[0], "1");
     }
 
     #[test]
