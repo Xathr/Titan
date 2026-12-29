@@ -1163,7 +1163,7 @@ pub fn replaceable(name: &str) -> bool {
 
 /// An item frame or painting put against a block's face, or an armor stand put on the ground.
 fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
-    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "item_frame" | "glow_item_frame" | "painting" | "armor_stand")) else { return false };
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "item_frame" | "glow_item_frame" | "painting" | "armor_stand") || n.ends_with("_cushion")) else { return false };
     let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
     // (An armor stand takes the place of grass, as a block does.)
     let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
