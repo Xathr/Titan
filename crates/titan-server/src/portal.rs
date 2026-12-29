@@ -543,6 +543,29 @@ impl Eyes {
         true
     }
 
+    /// `/summon eye_of_ender`: an eye at a spot, flying towards the nearest stronghold
+    /// (as a thrown one does), or straight up where the world has none.
+    pub fn summon(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
+        if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
+            return false;
+        }
+        let target = match shared.world.nearest_stronghold(at.0.floor() as i32, at.2.floor() as i32) {
+            Some((sx, sz)) => {
+                let (dx, dz) = (f64::from(sx) - at.0, f64::from(sz) - at.2);
+                let far = dx.hypot(dz);
+                if far > 12.0 { (at.0 + dx / far * 12.0, at.1 + 8.0, at.2 + dz / far * 12.0) } else { (f64::from(sx), at.1, f64::from(sz)) }
+            }
+            None => (at.0, at.1 + 12.0, at.2),
+        };
+        let id = shared.next_entity_id();
+        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
+        if let Some(eye) = crate::drops::item_named("ender_eye") {
+            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
+        }
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos: at, target, vel: (0.0, 0.0, 0.0), age: 0, survives: true });
+        true
+    }
+
     /// One tick: eyes drift towards their mark, rising, and come down at the end.
     pub fn tick(&self, shared: &Shared) {
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());

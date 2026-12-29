@@ -3238,6 +3238,12 @@ fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) -> Option<(i32,
     None
 }
 
+/// `/summon leash_knot`: a knot at a spot, tied to nothing.
+pub fn summon_knot(shared: &Shared, at: (f64, f64, f64)) -> bool {
+    let mut state = shared.mobs.state();
+    state.knots.summon(shared, at)
+}
+
 /// `/summon evoker_fangs`: fangs at a spot, made by nobody (owner 0), that snap up at once.
 pub fn summon_fangs(shared: &Shared, pos: (f64, f64, f64)) -> bool {
     if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {

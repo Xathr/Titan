@@ -1178,6 +1178,18 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
         }
         return Ok((1, format!("Summoned new Evoker Fangs at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
     }
+    if bare(kind) == "eye_of_ender" {
+        if !src.shared.eyes.summon(&src.shared, at) {
+            return Err("! The eye_of_ender could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new Eye of Ender at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
+    if bare(kind) == "leash_knot" {
+        if !crate::mobs::summon_knot(&src.shared, at) {
+            return Err("! The leash_knot could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new Leash Knot at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
     if bare(kind) == "ender_dragon" {
         if !src.shared.fight.summon(&src.shared) {
             return Err("! The ender dragon could not be summoned here".to_owned());
