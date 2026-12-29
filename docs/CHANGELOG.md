@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Older 26.2 clients keep their footing after a teleport.** The teleport answer forwarded x, y, z, yaw and pitch but dropped the trailing on-ground byte; all of it is now passed on, as in the game.
 - **Repeater locking takes only diodes.** A redstone wire or block beside a repeater no longer locks it; as in the game, only a repeater or comparator pointing into its side does.
 - **Axolotls play dead only when something hits them.** Lava, cacti, fire and drowning no longer made an axolotl go limp in water; as in the game, only damage from a player or another creature does.
 - **Nether stems hold up leaves.** Leaves near crimson or warped stems and hyphae no longer decay when a log is broken nearby, matching the game's logs tag.
