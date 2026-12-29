@@ -85,6 +85,13 @@ struct Host {
     net: Option<std::sync::Arc<crate::plugin_net::Net>>,
     /// Whether it has been told off once already for reaching for a network it may not use.
     warned_net: bool,
+    /// What it listens for by name (see `happen.rs`), and whether that changed.
+    hears: Vec<String>,
+    hears_changed: bool,
+    /// What it would have come of the thing it is being told of.
+    answer: Option<String>,
+    /// What came of the last thing it asked, until it takes it.
+    told: String,
 }
 
 /// Returned by the network calls to a plugin not allowed to use the network.
@@ -241,6 +248,36 @@ fn linker(engine: &Engine) -> Linker<Host> {
     let _ = linker.func_wrap("titan", "register_command", move |mut c: Caller<'_, Host>, np: i32, nl: i32, hp: i32, hl: i32, op_only: i32| {
         let a = read_text(&c, np, nl).zip(read_text(&c, hp, hl)).map(|(name, help)| Action::Register { name: name.trim_start_matches('/').to_ascii_lowercase(), help, op_only: op_only != 0 });
         push(&mut c, a);
+    });
+    let _ = linker.func_wrap("titan", "listen", |mut c: Caller<'_, Host>, p: i32, l: i32| -> i32 {
+        let Some(name) = read_text(&c, p, l) else { return 0 };
+        if !crate::happen::known(&name) {
+            warn!("plugin {} listens for \"{name}\", which there is nothing of", c.data().name);
+            return 0;
+        }
+        let host = c.data_mut();
+        if !host.hears.contains(&name) {
+            host.hears.push(name);
+            host.hears_changed = true;
+        }
+        1
+    });
+    let _ = linker.func_wrap("titan", "answer", |mut c: Caller<'_, Host>, p: i32, l: i32| {
+        let answer = read_text(&c, p, l);
+        c.data_mut().answer = answer;
+    });
+    // Asks something of the server, or has it do something, at once; the length of the answer
+    // (which `take_answer` then writes out), or -1 where there is none.
+    let _ = linker.func_wrap("titan", "ask", |mut c: Caller<'_, Host>, wp: i32, wl: i32, ap: i32, al: i32, bp: i32, bl: i32| -> i32 {
+        let (Some(what), Some(a), Some(b)) = (read_text(&c, wp, wl), read_text(&c, ap, al), read_text(&c, bp, bl)) else { return -1 };
+        let answer = c.data().shared.upgrade().and_then(|s| crate::java::asked_by_own(&s, &what, &a, &b));
+        let length = answer.as_ref().map_or(-1, |a| a.len() as i32);
+        c.data_mut().told = answer.unwrap_or_default();
+        length
+    });
+    let _ = linker.func_wrap("titan", "take_answer", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let told = std::mem::take(&mut c.data_mut().told);
+        give_back(&mut c, out, capacity, told.as_bytes())
     });
     let _ = linker.func_wrap("titan", "player_count", |c: Caller<'_, Host>| -> i32 { c.data().online.len() as i32 });
     // The names of the players online, one per line, written into the plugin's
@@ -617,6 +654,9 @@ fn plugin_name(path: &Path) -> String {
 thread_local! {
     /// How deep plugin calls are nested (a plugin's command can run another command).
     static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether a plugin is running on this thread: what comes of what it asks is not told to
+    /// plugins again (they are held while one runs).
+    static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Plugins {
@@ -657,6 +697,7 @@ impl Plugins {
         *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
         self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+        crate::happen::own_hears(Weak::new(), &[]);
     }
 
     /// Whether any plugin has an event.
@@ -692,22 +733,30 @@ impl Plugins {
 
     /// Reads the folder again and starts what is there.
     pub fn reload(&self, shared: &Shared) {
+        // (Not at the asking of a plugin, which would be taken away while it runs.)
+        if RUNNING.get() {
+            return;
+        }
         self.reload_files();
         self.start_loaded(shared);
     }
 
     pub fn names(&self) -> Vec<String> {
+        if RUNNING.get() {
+            return Vec::new();
+        }
         self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.name.clone()).collect()
     }
 
     /// Whether any plugin may use the network (so the server keeps listening for it while empty).
     pub fn networked(&self) -> bool {
-        !self.network.is_empty() && !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.network.is_empty() && !RUNNING.get() && !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
-        let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
+        // (While one runs they are held, and theirs are not to be had.)
+        let mut all: Vec<PluginCommand> = if RUNNING.get() { Vec::new() } else { self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect() };
         // Those of Java plugins, which decide for themselves who may use them.
         all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned(), owner }));
         all
@@ -725,7 +774,7 @@ impl Plugins {
     }
 
     fn each_raw(&self, shared: &Shared, only: Option<&str>, export: &str, texts: &[&[u8]], numbers: &[i32]) -> bool {
-        if DEPTH.get() >= 4 || !self.wants(export) {
+        if RUNNING.get() || DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
         let online = shared.players.names();
@@ -740,9 +789,12 @@ impl Plugins {
             let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
             for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
                 plugin.store.data_mut().shared = weak.clone();
+                RUNNING.set(true);
                 cancelled |= plugin.call_raw(export, texts, numbers, &online).is_some_and(|r| r != 0);
+                RUNNING.set(false);
                 actions.extend(self.take_actions(plugin, now));
             }
+            self.note(&mut loaded);
         }
         DEPTH.set(DEPTH.get() + 1);
         for (plugin, action) in actions {
@@ -750,6 +802,54 @@ impl Plugins {
         }
         DEPTH.set(DEPTH.get() - 1);
         cancelled
+    }
+
+    /// Takes in what the plugins have come to listen for, if that changed.
+    fn note(&self, loaded: &mut [Plugin]) {
+        let mut changed = false;
+        for plugin in loaded.iter_mut() {
+            changed |= std::mem::take(&mut plugin.store.data_mut().hears_changed);
+        }
+        if changed {
+            let names: Vec<String> = loaded.iter().flat_map(|p| p.store.data().hears.clone()).collect();
+            crate::happen::own_hears(self.shared.get().cloned().unwrap_or_default(), &names);
+        }
+    }
+
+    /// Something happened that plugins listen for by name (`happen.rs`): what they would have come of it.
+    pub fn on_event(&self, shared: &Shared, name: &str, about: &str) -> crate::happen::Answer {
+        use crate::happen::Answer;
+        if RUNNING.get() || DEPTH.get() >= 4 {
+            return Answer::Yes;
+        }
+        let online = shared.players.names();
+        let mut answer = Answer::Yes;
+        let mut actions = Vec::new();
+        {
+            let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            for plugin in loaded.iter_mut().filter(|p| p.store.data().hears.iter().any(|h| h == name)) {
+                let host = plugin.store.data_mut();
+                host.shared = self.shared.get().cloned().unwrap_or_default();
+                host.answer = None;
+                RUNNING.set(true);
+                let stopped = plugin.call_raw("on_event", &[name.as_bytes(), about.as_bytes()], &[], &online).is_some_and(|r| r != 0);
+                RUNNING.set(false);
+                if stopped {
+                    answer = Answer::No;
+                } else if let Some(to) = plugin.store.data_mut().answer.take().filter(|_| !answer.no()) {
+                    answer = Answer::Instead(to);
+                }
+                actions.extend(self.take_actions(plugin, now));
+            }
+            self.note(&mut loaded);
+        }
+        DEPTH.set(DEPTH.get() + 1);
+        for (plugin, action) in actions {
+            apply(shared, &plugin, action);
+        }
+        DEPTH.set(DEPTH.get() - 1);
+        answer
     }
 
     pub fn on_join(&self, shared: &Shared, player: &str) {
@@ -910,6 +1010,7 @@ impl Plugins {
     pub fn tick(&self, shared: &Shared, now: i64) {
         self.now.store(now, std::sync::atomic::Ordering::Relaxed);
         crate::java::tick();
+        crate::happen::tick(shared);
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
             if timers.is_empty() {
@@ -953,8 +1054,11 @@ impl Plugins {
             let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
             let plugin = loaded.iter_mut().find(|p| p.name == command.plugin)?;
             plugin.store.data_mut().shared = self.shared.get().cloned().unwrap_or_default();
+            RUNNING.set(true);
             plugin.call_raw("on_command", &[player.as_bytes(), line.as_bytes()], &[], &online);
+            RUNNING.set(false);
             actions.extend(self.take_actions(plugin, self.now.load(std::sync::atomic::Ordering::Relaxed)));
+            self.note(&mut loaded);
         }
         if DEPTH.get() < 4 {
             DEPTH.set(DEPTH.get() + 1);

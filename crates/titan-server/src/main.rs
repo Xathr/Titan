@@ -1,3 +1,5 @@
+#[macro_use]
+mod happen;
 mod access;
 mod java;
 mod admin;

@@ -288,14 +288,15 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
         // One egg in eight hatches a chick, and one of those in thirty-two four of them.
         Kind::Egg => {
             let roll = rand_u32(t.id);
-            if roll % 8 == 0 {
-                let chicks = if (roll / 8) % 32 == 0 { 4 } else { 1 };
+            let chicks = if roll % 8 != 0 { 0 } else if (roll / 8) % 32 == 0 { 4 } else { 1 };
+            let chicks = crate::happen::tell(crate::happen::Of::Egg, || about![if t.thrower.0.is_nil() { String::new() } else { t.thrower.0.to_string() }, t.id, t.pos.0, t.pos.1, t.pos.2, chicks]).number(chicks).unwrap_or(0);
+            if chicks > 0 {
                 // (Blue eggs come from the cold's hens, brown ones from the warm's.)
                 let item = crate::menu::Stack::from_raw(&t.stack);
                 let own = crate::components::own(&item.data, "chicken/variant").flatten().and_then(|v| v.as_str().map(|s| s.trim_start_matches("minecraft:").to_owned()));
                 let variant = own.unwrap_or_else(|| match crate::drops::item_name(item.item) { Some("blue_egg") => "cold", Some("brown_egg") => "warm", _ => "temperate" }.to_owned());
                 let look = crate::config_data::registry_entry_id("chicken_variant", &variant);
-                for _ in 0..chicks {
+                for _ in 0..chicks.min(127) {
                     shared.mobs.summon_baby(shared, "chicken", t.pos, look);
                 }
             }
@@ -307,7 +308,10 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1053, pos: (x, t.pos.1.floor() as i32, z), data: 0 }), x, z);
             let roll = rand_u32(t.id);
             let xp = 3 + roll % 5 + (roll / 5) % 5;
-            shared.orbs.drop_xp(shared, t.pos, xp);
+            let xp = crate::happen::tell(crate::happen::Of::Bottle, || about![shared.dim, t.id, t.pos.0, t.pos.1, t.pos.2, xp]).number(xp).unwrap_or(0);
+            if xp > 0 {
+                shared.orbs.drop_xp(shared, t.pos, xp);
+            }
         }
         Kind::Ice => {
             if let Some(sound) = crate::sounds::id("entity.ice_ball.break") {

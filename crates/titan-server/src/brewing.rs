@@ -96,7 +96,7 @@ pub fn tick(shared: &Shared) {
             }
             if !brewable || ingredient != Some(*started) {
                 stand.brew = 0;
-            } else if stand.brew == 0 {
+            } else if stand.brew == 0 && !crate::happen::tell(crate::happen::Of::Brew, || about![shared.dim, pos.0, pos.1, pos.2, crate::java::looks::item(&items[3])]).no() {
                 let ingredient = *started;
                 for bottle in items.iter_mut().take(3) {
                     if let Some(out) = brewed(bottle, ingredient) {

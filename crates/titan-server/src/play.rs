@@ -545,6 +545,7 @@ where
     // Whether they were last said to crouch, and how full they were last known to be.
     let mut crouching = false;
     let mut last_food = vitals.food();
+    let mut last_level = crate::xp::level_of(slot.xp());
     let mut scorch = false;
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
     let mut raid_omen: Option<(f64, f64, f64)> = None;
@@ -871,6 +872,7 @@ where
                                         let boost = vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| 0.1 * (f64::from(a) + 1.0));
                                         vitals.drift.jump(slot.attribute("jump_strength") + boost, slot.is_sprinting().then(|| slot.rotation().0));
                                         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::JUMP, 1);
+                                        crate::happen::tell(crate::happen::Of::Jump, || about![slot.uuid()]);
                                     }
                                     // How far, and how, in centimetres, and what it tires them
                                     // (`ServerPlayer.checkMovementStatistics`).
@@ -1505,6 +1507,25 @@ where
                             crate::books::show_hand(&shared, slot);
                             continue;
                         }
+                        if slot.game_mode() != 3 {
+                            use crate::happen::{Of, tell, wanted};
+                            let with = if hand == 0 { slot.held_stack().to_raw() } else { shared.players.slot_of(slot.uuid(), 45).unwrap_or_default() };
+                            let name = crate::container::item_of(&with).and_then(crate::drops::item_name);
+                            let stopped = match name {
+                                Some("shears") if wanted(Of::Shear) && shared.mobs.shearable(entity) => tell(Of::Shear, || about![slot.uuid(), entity, crate::java::looks::item(&with)]).no(),
+                                _ if !wanted(Of::Leash) && !wanted(Of::Unleash) => false,
+                                _ => match shared.mobs.leasher(&shared, entity) {
+                                    Some(by) if by == slot.entity_id() => tell(Of::Unleash, || about![slot.uuid(), entity]).no(),
+                                    None if name == Some("lead") => tell(Of::Leash, || about![slot.uuid(), entity]).no(),
+                                    _ => false,
+                                },
+                            };
+                            if stopped {
+                                crate::books::show_hand(&shared, slot);
+                                continue;
+                            }
+                        }
+                        let before_mount = shared.mount_of(slot.uuid()).map(|m| m.0);
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
                         let _hand = slot.using(hand != 0);
                         let held = slot.held_stack().to_raw();
@@ -1623,6 +1644,13 @@ where
                                 }
                             }
                         }
+                        // (Got on: a plugin may have them get off again.)
+                        if crate::happen::wanted(crate::happen::Of::Mount)
+                            && let Some((mount, _)) = shared.mount_of(slot.uuid()).filter(|m| Some(m.0) != before_mount)
+                            && crate::happen::tell(crate::happen::Of::Mount, || about![slot.entity_id(), mount]).no()
+                        {
+                            shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid()));
+                        }
                     }
                     serverbound::CONTAINER_BUTTON_CLICK => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
@@ -1658,6 +1686,10 @@ where
                     }
                     serverbound::EDIT_BOOK => {
                         if let Some((key, book)) = crate::books::handle_edit(slot, &packet.body)? {
+                            if crate::happen::tell(crate::happen::Of::Book, || about![slot.uuid(), key, crate::java::looks::item(&book.to_raw())]).no() {
+                                crate::books::show_hand(&shared, slot);
+                                continue;
+                            }
                             shared.players.set_slot(slot.uuid(), key, book.to_raw());
                         }
                     }
@@ -1685,6 +1717,17 @@ where
                             }
                             continue;
                         }
+                        let answer = tokio::task::block_in_place(|| crate::happen::tell(crate::happen::Of::Complete, || about![slot.uuid(), asked.typed]));
+                        match answer {
+                            crate::happen::Answer::Yes => {}
+                            crate::happen::Answer::No => continue,
+                            crate::happen::Answer::Instead(all) => {
+                                let partial = asked.typed.rsplit([' ', '/']).next().unwrap_or("").len();
+                                let fit = all.lines().take(200).map(str::to_owned).collect();
+                                write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: (asked.typed.len() - partial) as i32, length: partial as i32, fit }).await?;
+                                continue;
+                            }
+                        }
                         let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first) || crate::java::permitted(name, &format!("minecraft.command.{first}"));
                         if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
                             write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
@@ -1706,11 +1749,22 @@ where
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
                         // Only creative players may conjure items.
                         if slot.game_mode() == 1 {
+                            if crate::happen::tell(crate::happen::Of::Creative, || about![slot.uuid(), set.slot, crate::java::looks::item(&set.stack)]).no() {
+                                // (Their game has it there already: it is shown what is.)
+                                if let Some(stack) = u8::try_from(set.slot).ok().and_then(|key| shared.players.slot_of(slot.uuid(), key)) {
+                                    write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: set.slot, stack }).await?;
+                                }
+                                continue;
+                            }
                             slot.record_stack(set.slot, &set.stack);
                         }
                     }
                     serverbound::PLAYER_ABILITIES => {
                         let abilities: titan_protocol::packets::play::ClientAbilities = packet.decode()?;
+                        if abilities.flying != slot.is_flying() && crate::happen::tell(crate::happen::Of::Fly, || about![slot.uuid(), abilities.flying]).no() {
+                            write_typed(w, &PlayerAbilities { flying: !abilities.flying, ..PlayerAbilities::for_game_mode(slot.game_mode()) }).await?;
+                            continue;
+                        }
                         slot.set_flying(abilities.flying);
                     }
                     serverbound::PLAYER_INPUT => {
@@ -1724,6 +1778,12 @@ where
                             // (And a spectator back to their own eyes.)
                             if slot.camera().is_some() {
                                 shared.players.look_through(slot.uuid(), None);
+                            }
+                            if crate::happen::wanted(crate::happen::Of::Dismount)
+                                && let Some((mount, _)) = shared.mount_of(slot.uuid())
+                                && crate::happen::tell(crate::happen::Of::Dismount, || about![slot.entity_id(), mount]).no()
+                            {
+                                continue;
                             }
                             if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid())) {
                                 shared.players.teleport(slot.name(), at);
@@ -1784,7 +1844,7 @@ where
                                     let elytra = crate::container::item_of(&chest).and_then(crate::drops::item_name) == Some("elytra");
                                     let stack = crate::menu::Stack::from_raw(&chest);
                                     let usable = crate::iteminfo::uses(&stack).is_none_or(|max| crate::enchant::damage(&stack) + 1 < max);
-                                    if elytra && usable && !last_move.is_some_and(|(_, on_ground)| on_ground) {
+                                    if elytra && usable && !last_move.is_some_and(|(_, on_ground)| on_ground) && !crate::happen::tell(crate::happen::Of::Glide, || about![slot.uuid(), true]).no() {
                                         slot.set_gliding(true);
                                     }
                                 }
@@ -1803,7 +1863,9 @@ where
                         // A player can swing at most once a tick; ignore a flood.
                         if last_swing.elapsed() >= MIN_SWING_GAP {
                             last_swing = Instant::now();
-                            slot.swing();
+                            if !crate::happen::tell(crate::happen::Of::Swing, || about![slot.uuid()]).no() {
+                                slot.swing();
+                            }
                         }
                         // Every swing starts the weapon's recovery again. (1.8's games swing before
                         // they strike, not after, so theirs would always be weak.)
@@ -1814,6 +1876,7 @@ where
                     serverbound::CLIENT_INFORMATION => {
                         let info: ClientInformation = packet.decode()?;
                         slot.set_client_info(info.skin_parts, info.main_hand);
+                        crate::happen::tell(crate::happen::Of::Settings, || about![slot.uuid(), info.language, info.view_distance]);
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
@@ -2154,7 +2217,10 @@ where
                         if whole {
                             sound(guard.sound(false), 1.0);
                         }
-                        let rests = guard.rests(b.aside);
+                        let mut rests = guard.rests(b.aside);
+                        if rests > 0 {
+                            rests = crate::happen::tell(crate::happen::Of::ShieldOut, || about![slot.uuid(), rests]).number(rests).unwrap_or_default();
+                        }
                         if rests > 0 {
                             blocking = None;
                             show_shield(&shared, slot, None);
@@ -2482,7 +2548,15 @@ where
                     // Peaceful: no hunger, and health and food come back on their own.
                     vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
                     let over = vitals.set_most(slot.attribute("max_health") as f32);
+                    let was = vitals.health();
                     changed = over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
+                    if vitals.health() > was {
+                        let more = vitals.health() - was;
+                        let to = crate::happen::tell(crate::happen::Of::Heal, || about![slot.entity_id(), more, if shared.rules.difficulty() == 0 { "peaceful" } else { "satiated" }]).number(more).unwrap_or(0.0);
+                        if to != more {
+                            vitals.set(crate::players::Vital::Health, was + to);
+                        }
+                    }
                     if vitals.take_starving() {
                         suffer(w, &shared, slot, &mut vitals, 1.0, "starve").await?;
                     }
@@ -2500,6 +2574,11 @@ where
                 }
                 slot.set_body(vitals.body());
                 if let Some(total) = slot.take_xp_change() {
+                    let level = crate::xp::level_of(total);
+                    if level != last_level {
+                        crate::happen::tell(crate::happen::Of::Level, || about![slot.uuid(), last_level, level]);
+                        last_level = level;
+                    }
                     write_typed(w, &experience(total)).await?;
                 }
                 for (key, stack) in slot.take_slot_changes() {
@@ -2515,6 +2594,12 @@ where
                 if in_any {
                     clear_since = None;
                 }
+                // (Stopped by a plugin, they stay till they step out and in again.)
+                let through = |to: u8, cause: &str, out: &mut bool| {
+                    let stopped = crate::happen::tell(crate::happen::Of::Portal, || about![slot.uuid(), shared.dim, to, cause]).no();
+                    *out &= !stopped;
+                    stopped
+                };
                 if !in_any {
                     in_portal_since = None;
                     // Out of the portal they came by once clear of it for half a second.
@@ -2527,7 +2612,7 @@ where
                     let delay = shared.rules.number(if matches!(slot.game_mode(), 1 | 3) { crate::gamerules::rule::PORTAL_CREATIVE_DELAY } else { crate::gamerules::rule::PORTAL_DELAY });
                     let wait = std::time::Duration::from_millis(50 * delay.max(0) as u64);
                     let allowed = shared.dim != 0 || shared.rules.on(crate::gamerules::rule::NETHER_PORTALS);
-                    if out_of_portal && allowed && shared.other().is_some() && now.duration_since(since) >= wait {
+                    if out_of_portal && allowed && shared.other().is_some() && now.duration_since(since) >= wait && !through(1 - shared.dim.min(1), "nether_portal", &mut out_of_portal) {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
                 } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) {
@@ -2535,7 +2620,7 @@ where
                         crate::advancements::award(&shared, slot.uuid(), "enter_block", &crate::advancements::Event { block: Some((shared.world.blocks(), gateway)), ..Default::default() });
                     }
                     // An end gateway: out to the far islands, or back.
-                    if out_of_portal {
+                    if out_of_portal && !through(2, "end_gateway", &mut out_of_portal) {
                         travel = Some((2, None, 3));
                     }
                 } else if out_of_portal && shared.dim == 2 && !slot.seen_credits() {
@@ -2545,7 +2630,7 @@ where
                         won = true;
                         write_typed(w, &GameEvent { event: 4, value: 0.0 }).await?;
                     }
-                } else if out_of_portal {
+                } else if out_of_portal && !through(if shared.dim == 2 { 0 } else { 2 }, "end_portal", &mut out_of_portal) {
                     // An end portal takes you at once: into the end, or out of it home.
                     travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
                 }
@@ -2658,6 +2743,9 @@ where
                 if shared.plugins.wants("on_world_change") {
                     shared.plugins.on_world_change(&shared, slot.name(), dimension);
                 }
+            }
+            if keep == 0 && !by_portal {
+                crate::happen::tell(crate::happen::Of::Respawned, || about![slot.uuid()]);
             }
             // The client threw its chunks away: send them all again.
             if let Some(task) = ahead.take() {
@@ -2824,6 +2912,8 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
                 }
                 attributes = true;
             }
+        } else if e.id != crate::effects::HEAL && crate::happen::tell(crate::happen::Of::Effect, || about![me, crate::effects::effect_name(e.id).unwrap_or("-"), e.amplifier, e.ticks]).no() {
+            // (A plugin would not have it.)
         } else if vitals.effects.add(e, &mut out) {
             // (Of the one in force: a weaker one may have changed only how that shows.)
             let e = vitals.effects.list().iter().find(|now| now.id == e.id).copied().unwrap_or(e);
@@ -2852,7 +2942,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
     }
     let mut changed = false;
     if out.heal > 0.0 {
-        vitals.heal(out.heal);
+        vitals.heal(crate::happen::tell(crate::happen::Of::Heal, || about![me, out.heal, "magic"]).number(out.heal).unwrap_or(0.0));
         changed = true;
     }
     if out.exhaustion > 0.0 {

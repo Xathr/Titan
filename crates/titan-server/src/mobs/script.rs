@@ -213,6 +213,9 @@ impl Mobs {
     /// Puts a creature under a potion effect.
     pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
         use crate::effects::id as e;
+        if crate::happen::tell(crate::happen::Of::Effect, || about![id, crate::effects::effect_name(effect.id).unwrap_or("-"), effect.amplifier, effect.ticks]).no() {
+            return;
+        }
         let undead = self.seen_one(id).is_some_and(|m| crate::script::packs::in_tag("entity_type", "undead", m.kind));
         let amount = |base: i32| (base << effect.amplifier.min(20)) as f32;
         let (heals, harms) = (effect.id == e::INSTANT_HEALTH, effect.id == e::INSTANT_DAMAGE);

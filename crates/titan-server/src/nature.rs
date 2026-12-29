@@ -143,6 +143,9 @@ pub fn grow_tree(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
     let name = blocks.name_of(state);
+    if crate::happen::tell(crate::happen::Of::Tree, || about![shared.dim, pos.0, pos.1, pos.2, name]).no() {
+        return false;
+    }
     if let Some(done) = grow_real_tree(shared, pos, name, state) {
         return done;
     }

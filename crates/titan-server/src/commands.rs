@@ -745,7 +745,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => vec![crate::lang::tr("type_help")],
         other => match ctx.server.and_then(|s| s.plugins.command(s, ctx.name, command, ctx.op)) {
             Some(lines) => lines,
-            None => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+            None => match crate::happen::tell(crate::happen::Of::Unknown, || about![ctx.name, command]) {
+                crate::happen::Answer::Yes => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+                crate::happen::Answer::No => Vec::new(),
+                crate::happen::Answer::Instead(told) => vec![told],
+            },
         },
     }
 }

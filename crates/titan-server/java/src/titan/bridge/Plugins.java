@@ -292,6 +292,7 @@ public final class Plugins {
             return;
         }
         handlers.register(new RegisteredListener(listener, run, priority, plugin, ignoreCancelled));
+        More.HEARD.add(kind.getName());
         Host.listening();
     }
 

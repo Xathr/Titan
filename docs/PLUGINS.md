@@ -179,6 +179,194 @@ happened by returning `1`; `0` lets it go ahead.
 
 "player", "message", "line" and "block" are each a pointer and a length.
 
+### Everything else that happens
+
+The events above are the common ones. Everything else goes through one export, and only for what
+the plugin says it wants:
+
+- `listen(name) -> i32` (import): asks to be told of something, usually from `on_load`. 1, or 0
+  if there is no such thing.
+- `on_event(name, about) -> i32` (export): something listened for has happened. `about` is a
+  field a line, `field value`; a line break inside a value is written `\n` and a backslash `\\`.
+  Return 1 to stop it.
+- `answer(text)` (import): called inside `on_event`, says what it is to be instead (where the
+  table has a star), and return 0.
+
+With the library:
+
+```rust
+on_load!(|| {
+    listen("fish");
+    listen("experience");
+});
+
+on_event!(|event| match event.name {
+    // Nobody fishes in the rain.
+    "fish" => event.get("state") == "cast" && ask("weather", "", "").as_deref() == Some("1"),
+    // Twice the experience.
+    "experience" => {
+        answer(&(event.number("amount") * 2.0).to_string());
+        false
+    }
+    _ => false,
+});
+```
+
+A player is given by name, any other entity by its number (see `being` below), a block's place
+as `x`, `y`, `z` with its `dimension` (0 the overworld, 1 the nether, 2 the end), an item as the
+game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing.
+
+| Name | Fields | Can be stopped | When |
+|---|---|---|---|
+| `fish` | player state entity item | yes | A line is `cast`, a fish `caught`, a creature `hooked`, the hook in the `ground`, or it comes back `in`. |
+| `item_damage` | player slot amount item | yes * | An item wears by so much. |
+| `item_break` | player slot item |  | An item has broken. |
+| `experience` | player amount | yes * | A player gets experience points. |
+| `level` | player from to |  | Their level changed. |
+| `fly` | player on | yes | A player starts or stops flying. |
+| `glide` | player on | yes | A player spreads elytra. |
+| `portal` | player from to cause | yes | A player is about to go through a portal. |
+| `shear` | player entity item | yes | A player shears something. |
+| `leash` | player entity | yes | A lead is tied to something. |
+| `unleash` | player entity | yes | A lead is taken off. |
+| `swing` | player | yes | A player swings their arm. |
+| `jump` | player |  | A player jumps. |
+| `edit_book` | player slot item | yes | A player writes in a book, or signs it. |
+| `lectern_take` | player x y z | yes | A player takes the book off a lectern. |
+| `recipe_learn` | player recipe | yes | A player learns a recipe. |
+| `statistic` | player statistic from to |  | A statistic went up (this comes often). |
+| `armor_change` | player slot from to |  | What a player wears changed. |
+| `shoot_bow` | player force bow | yes | A player lets an arrow go. |
+| `creative_slot` | player slot item | yes | A player in creative puts an item in a slot. |
+| `client_settings` | player language view_distance |  | A player's game says how it is set. |
+| `heal` | entity amount reason | yes * | A player gets health back. |
+| `burn` | entity seconds |  | A player was set alight. |
+| `effect` | entity effect level ticks | yes | An effect is given. |
+| `potion_splash` | dimension potion_entity x y z item entities | yes | A splash potion breaks, on these entities. |
+| `potion_linger` | dimension potion_entity x y z item | yes | A lingering potion breaks. |
+| `tame` | entity player | yes | A creature is tamed (a horse has been by the time you hear). |
+| `breed` | child mother father player |  | A creature was born to two others. |
+| `love` | entity player |  | A creature was fed and looks for a mate. |
+| `mount` | entity vehicle | yes | A player gets on something. |
+| `dismount` | entity vehicle | yes | A player gets off. |
+| `explosion_prime` | dimension kind x y z power | yes * | Something is about to go off (the power can be changed). |
+| `lightning` | dimension x y z harmless | yes | Lightning is about to strike. |
+| `item_spawn` | entity item | taken away | An item lies in the world. |
+| `item_despawn` | entity item |  | An item lay too long and is gone. |
+| `transform` | entity into why | lightning only | A creature becomes another kind. |
+| `target` | entity player | yes | A creature goes after a player. Stopped, it leaves them alone from then on. |
+| `vehicle_create` | entity | taken away | A boat or minecart is in the world. |
+| `vehicle_destroy` | entity player | yes | A boat or minecart is about to be broken. |
+| `sponge` | dimension x y z count | yes | A sponge soaks up so many blocks of water. |
+| `tree_grow` | dimension x y z sapling | yes | A sapling grows. |
+| `block_change` | dimension x y z from to |  | Any block changed (this comes very often). |
+| `dispense` | dimension x y z item | yes * | A dispenser or dropper is about to work. |
+| `furnace_burn` | dimension x y z ticks fuel |  | A furnace has taken fuel. |
+| `smelt` | dimension x y z source result |  | A furnace has finished an item. |
+| `brew` | dimension x y z ingredient | yes | A brewing stand is about to finish. |
+| `fertilize` | player x y z | yes | A player uses bone meal. |
+| `note` | dimension x y z instrument note | yes * | A note block is about to play. |
+| `bell` | dimension x y z face player | yes | A bell is rung. |
+| `hopper_move` | dimension from_x from_y from_z to_x to_y to_z item | yes | A hopper is about to move an item. |
+| `craft` | player item |  | A player crafted something. |
+| `enchant` | player x y z level cost item | yes | A player enchants an item at a table. |
+| `trade` | player entity item |  | A player traded. |
+| `portal_create` | dimension x y z why | yes | A portal is lit. |
+| `spawn_change` | x y z |  | The world's spawn was moved. |
+| `world_save` |  |  | The world was saved. |
+| `raid` | dimension x y z state wave |  | A raid is at its `start`, a `wave`, `won` or `lost`. |
+| `tab_complete` | player line | yes * | A player presses Tab (the answer is what to offer, one a line). |
+| `tick` |  |  | Every tick. Keep it quick. |
+| `respawned` | player |  | A player is back after dying, where they are to be. |
+| `totem` | player slot item | yes | A totem is about to save a player. |
+| `shield_disable` | player ticks | yes * | A player's shield is knocked aside for so long. |
+| `open_sign` | player x y z front | yes | A player is about to write on a sign. |
+| `unknown_command` | player line | yes * | There is no such command (the answer is what to say). |
+| `egg_land` | player entity x y z chicks | yes * | A thrown egg breaks and hatches so many. |
+| `experience_bottle` | dimension entity x y z amount | yes * | A bottle breaks and gives so much experience. |
+| `creeper_power` | entity | yes | Lightning is about to charge a creeper. |
+| `block_experience` | player x y z amount | yes * | A block a player broke gives experience. |
+| `moisture` | dimension x y z to | yes | Farmland gets wetter or drier. |
+| `held_slot` | player from to |  | A player picks another slot of the hotbar. |
+| `sneak` | player on |  | A player starts or stops sneaking. |
+| `sprint` | player on |  | The same of sprinting. |
+| `game_mode` | player mode |  | A player's game mode changes. |
+| `consume` | player off_hand item | yes | A player is about to eat or drink. |
+| `food` | player level | yes | How fed a player is changes. |
+| `console` | command | yes | A command is typed in the console. |
+| `ping` | ip port online max protocol |  | Somebody looks at the server in their list. |
+| `weather` | thunder on | yes | Rain (or thunder) starts or stops. |
+| `spawn` | entity reason |  | A creature came into the world. |
+| `swap_hands` | player | yes | A player swaps what is in their hands. |
+| `kick` | player reason | yes | A player is about to be kicked. |
+| `bed_enter` | player x y z | yes | A player gets into bed. |
+| `bed_leave` | player x y z |  | A player gets up. |
+| `projectile_launch` | entity |  | Something was thrown or shot. |
+| `projectile_hit` | dimension entity kind x y z by victim block_x block_y block_z | yes | It hit something. |
+| `leaves_decay` | dimension x y z | yes | Leaves are about to fall away. |
+| `block_grow` | dimension x y z block from_x from_y from_z | yes | A plant grows. |
+| `block_spread` | dimension x y z block from_x from_y from_z | yes | Grass, fire, vines and the like spread. |
+| `block_fade` | dimension x y z block from_x from_y from_z | yes | A block goes, as ice melting does. |
+| `block_form` | dimension x y z block | yes | Ice, snow or stone forms. |
+| `chunks_load` | chunks |  | Chunks came into memory. |
+| `chunks_unload` | chunks |  | Chunks were let go. |
+| `piston_extend` | dimension x y z face blocks | yes | A piston pushes these blocks. |
+| `piston_retract` | dimension x y z face blocks | yes | A piston pulls these blocks. |
+| `fluid_flow` | dimension from_x from_y from_z x y z | yes | Water or lava flows. |
+| `entity_change_block` | dimension entity kind entity_x entity_y entity_z by x y z block | yes | A creature changes a block. |
+| `sign` | player x y z front lines | yes | A player writes a sign. |
+| `pickup` | player entity item count x y z arrow | yes | A player picks something up. |
+| `trample` | player x y z | yes | A player tramples farmland. |
+| `entity_touch` | player entity kind x y z attack off_hand | yes | A player uses or hits an entity. |
+| `bucket` | player what x y z face item off_hand | yes | A player fills or empties a bucket. |
+| `explosion` | dimension kind x y z power blocks | yes | An explosion is about to break these blocks. |
+| `ignite` | dimension cause x y z from_x from_y from_z player | yes | Fire is about to start. |
+| `block_hit` | player x y z | yes | A player starts to break a block. |
+
+### Asking for anything
+
+`ask(what, a, b) -> i32` (import) puts a question to the server, or has it do something, **at
+once** (not when the event returns). It gives the length of the answer, or -1 if there is none;
+`take_answer(out, capacity) -> i32` then writes it. The library has `ask("height", "0 100 200",
+"")`, which gives an `Option<String>`, and friendlier calls for the most used: `command`,
+`being`, `select`, `being.data(path)` and `block_data`.
+
+`who` is a player's name, a UUID or an entity's number; `place` is `dimension x y z`.
+
+| What | a | b | Answer |
+|---|---|---|---|
+| `run` | dimension | command | Runs any command as the server: `1 value` or `0 value`, then what it said, a line each. |
+| `being` | who | | `id kind dimension x y z uuid yaw pitch` |
+| `select` | selector | | The same, a line for each entity found. |
+| `look` | who | path | Its data as `/data get entity` has it (`Health`, `Inventory[0].id`). |
+| `look_block` | place | path | A block's data in the same way. |
+| `slots` | who or place | | What is in it: `slot item` a line. |
+| `put` | who or place | slot item | Puts an item in a slot; `slot ` and nothing empties it. |
+| `give` | player | item | Gives an item; answers how many there was no room for. |
+| `shove` | player | x y z | Pushes them, in blocks a tick. |
+| `vital` | player | what number | Sets `health`, `food`, `saturation`, `exhaustion`, `absorption` or `air`. |
+| `hold` | player | 0 to 8 | Has them hold a slot of the hotbar. |
+| `pace` | player | `walk` or `fly`, number | How fast they go (1 is usual). |
+| `open` | player | x y z kind | Shows the window of a kind of block. |
+| `gone` | who | | Takes an entity away. |
+| `explode` | dimension x y z power | fire breaks | An explosion (1 or 0 for fire and for breaking blocks). |
+| `ray` | dimension x y z dx dy dz reach | | The first block on the way, the side met and the spot: `x y z side px py pz`. |
+| `drops` | place | tool | What a block would drop, an item a line. |
+| `powered` | place | | 1 if it has redstone power. |
+| `light` | place | | `sky block` |
+| `biome` | place | | Its biome. |
+| `height` | dimension x z | height map | How high the land is. |
+| `statistic` | player | name, or name number | Reads or sets one (`minecraft.mined:minecraft.stone`). |
+| `recipes` | | | The names of all recipes. |
+| `item_text` | item | | An item as `/give` has it (`stone[custom_name="Hi"]`), written out in full. |
+| `show_block` | player | x y z, a bar, block | Shows one player another block than is there. |
+| `list_name` | player | name | What the list of players calls them. |
+| `hide`, `unhide` | player | other | Whether one player sees another. |
+| `rule` | game rule | | How a game rule is set. |
+| `weather` | | | 0 clear, 1 rain, 2 thunder. |
+| `day_time`, `seed`, `spawn`, `difficulty`, `tps`, `mspt` | | | What they say. |
+| `events` | | | Everything there is to `listen` for, with its fields. |
+
 ### Server calls (imported from the module `titan`)
 
 | Import | Arguments | Returns | What it does |

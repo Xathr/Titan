@@ -429,6 +429,8 @@ public final class Host {
     }
 
     /** Tells the server which of the things players do some plugin listens for, so it calls in for no others. */
+    private static String told = "";
+
     static void listening() {
         if (backend == null) {
             return;
@@ -482,6 +484,11 @@ public final class Host {
             }
         }
         backend.listening(kinds);
+        String names = More.heard();
+        if (!names.equals(told)) {
+            told = names;
+            Game.ask("hears", names, "");
+        }
     }
 
     /** What hurt somebody, as the API names it, from the game's name for the kind of harm. */
@@ -779,6 +786,9 @@ public final class Host {
     }
 
     private static String happened(String what, String about) {
+        if (what.startsWith("+")) {
+            return More.of(what.substring(1), about.split("\t", -1));
+        }
         String[] w = about.split("\n", 2)[0].split(" ");
         switch (what) {
             case "piston_out", "piston_in" -> {

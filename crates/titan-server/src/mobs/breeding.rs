@@ -97,6 +97,7 @@ pub(super) fn fed(shared: &Shared, m: &mut Mob, player: Uuid, lovers: &mut std::
     if m.baby == 0 && m.rest == 0 && m.love == 0 {
         m.love = LOVE_TICKS;
         lovers.insert(m.id, player);
+        crate::happen::later(crate::happen::Of::Love, || about![m.id, player]);
         shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
         return true;
     }
@@ -118,11 +119,13 @@ struct Young {
     collar: u8,
     marks: Marks,
     trusts: Vec<Uuid>,
+    /// Its two, and whoever fed them.
+    by: (i32, i32, Option<Uuid>),
 }
 
 /// Which look the young of two has, and what else it has of them.
 fn takes_after(shared: &Shared, a: &Mob, b: &Mob, trusts: Vec<Uuid>, rng: &mut Rng) -> Young {
-    let mut young = Young { kind: a.kind, at: a.pos, look: if rng.next() % 2 == 0 { a.look } else { b.look }, owner: None, collar: RED, marks: Marks::default(), trusts };
+    let mut young = Young { kind: a.kind, at: a.pos, look: if rng.next() % 2 == 0 { a.look } else { b.look }, owner: None, collar: RED, marks: Marks::default(), trusts, by: (0, 0, None) };
     match a.kind {
         // A lamb's wool is its parents' colours mixed.
         Kind::Sheep => young.look = i32::from(mixed_colour((a.look & 15) as u8, (b.look & 15) as u8, rng)),
@@ -207,7 +210,7 @@ pub(super) fn run(shared: &Shared, list: &mut Vec<Mob>, lovers: &mut std::collec
         // A fox cub trusts whoever fed its parents.
         let mut trusts: Vec<Uuid> = [mine, theirs].into_iter().flatten().filter(|_| kind == Kind::Fox).collect();
         trusts.dedup();
-        let young = takes_after(shared, a, b, trusts, rng);
+        let young = Young { by: (a.id, b.id, mine.or(theirs)), ..takes_after(shared, a, b, trusts, rng) };
         // It counts for whoever fed the one that started it, or else its mate.
         if let Some(who) = mine.or(theirs) {
             shared.statistics.one(who, "animals_bred");
@@ -246,6 +249,7 @@ pub(super) fn run(shared: &Shared, list: &mut Vec<Mob>, lovers: &mut std::collec
     }
     for y in born {
         let mut m = crate::java::heard::because("BREEDING", || make(shared, y.kind, y.at, None, rng));
+        crate::happen::later(crate::happen::Of::Breed, || about![m.id, y.by.0, y.by.1, y.by.2.map(|u| u.to_string()).unwrap_or_default()]);
         // (Nothing it might have had, had it come by itself: these are not dealt anything.)
         let had: Vec<u8> = m.gear.drain(..).map(|p| p.0).collect();
         if !had.is_empty() {

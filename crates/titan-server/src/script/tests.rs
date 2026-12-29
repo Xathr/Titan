@@ -844,7 +844,7 @@ fn a_broken_furnace_lets_out_its_experience() {
     let stack = |n: &str, count| crate::drops::stack_of(crate::drops::item_named(n).unwrap(), count);
     entities.set_furnace_items(p, [stack("raw_gold", 3), stack("coal", 1), vec![0]]);
     for _ in 0..600 {
-        entities.tick_furnaces(|_| true);
+        entities.tick_furnaces(0, |_| true);
     }
     // Gold is worth one point each.
     shared.edit_block(p, 0).unwrap();

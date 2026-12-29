@@ -227,6 +227,9 @@ impl Weapons {
         if pull < 0.1 {
             return false;
         }
+        if crate::happen::tell(crate::happen::Of::Bow, || about![me.uuid, pull, crate::java::looks::item(&bow.to_raw())]).no() {
+            return false;
+        }
         let selected = if key == 45 { shared.players.selected_of(me.uuid) } else { key - 36 };
         let drawn = draw(shared, me.uuid, bow, false, selected, me.mode == 1);
         let angles = spread(drawn.len(), of_item(shared, bow, "projectile_spread", 0.0, None));

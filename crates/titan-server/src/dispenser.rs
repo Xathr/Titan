@@ -439,6 +439,11 @@ pub fn fire(shared: &Shared, at: Pos, face: Pos, dispenser: bool) {
     }
     let slot = filled[crate::enchant::chance(filled.len() as u32) as usize % filled.len()];
     let stack = Stack::from_raw(&items[slot]);
+    let stack = match crate::happen::tell(crate::happen::Of::Dispense, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&stack.to_raw())]) {
+        crate::happen::Answer::Yes => stack,
+        crate::happen::Answer::No => return,
+        crate::happen::Answer::Instead(other) => Stack { count: stack.count, ..Stack::from_raw(&crate::java::looks::stack_of(&other)) },
+    };
     let mut items = items;
     let list = if dispenser { list_for(&stack) } else { crate::transform::entry("dispense_behavior", "dropper") };
     let out = from.dispense(list, &mut items, slot, &stack);

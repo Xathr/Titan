@@ -864,6 +864,18 @@ fn shatter(shared: &crate::state::Shared, t: &Thrown, on: Option<(f64, f64, f64)
             (y < 2.0 && far < 4.0).then_some((who, 1.0 - far / 4.0))
         })
         .collect();
+    let item = || crate::java::looks::item(&t.stack);
+    let stopped = if t.lingering {
+        crate::happen::tell(crate::happen::Of::Lingering, || about![shared.dim, t.id, t.pos.0, t.pos.1, t.pos.2, item()]).no()
+    } else {
+        let who = |w: &Who| match w {
+            Who::Player(uuid) => shared.players.entity_id_of(*uuid).unwrap_or(-1),
+            Who::Creature(id) => *id,
+        };
+        let ids = || near.iter().map(|(w, _)| who(w).to_string()).collect::<Vec<_>>().join(" ");
+        crate::happen::tell(crate::happen::Of::Splash, || about![shared.dim, t.id, t.pos.0, t.pos.1, t.pos.2, item(), ids()]).no()
+    };
+    let (near, effects) = if stopped { (Vec::new(), Vec::new()) } else { (near, effects) };
     if POTIONS.get(potion as usize).is_some_and(|p| p.0 == "water") {
         // Water puts out fires, and burns those that cannot bear it.
         for (dx, dy, dz) in [(0, 0, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {

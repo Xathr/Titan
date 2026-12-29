@@ -233,6 +233,9 @@ impl Raids {
         }
         r.omen = (r.omen + omen).min(STRONGEST);
         let first = r.waves == 0;
+        if !r.started {
+            crate::happen::later(crate::happen::Of::Raid, || about![shared.dim, center.0, center.1, center.2, "start", 0]);
+        }
         self.write(&kept);
         first
     }
@@ -371,6 +374,7 @@ impl Raid {
                     self.center = center;
                 } else if self.waves > 0 {
                     self.status = Status::Lost;
+                    crate::happen::later(crate::happen::Of::Raid, || about![shared.dim, self.center.0, self.center.1, self.center.2, "lost", self.waves]);
                     return true;
                 } else {
                     return false;
@@ -421,6 +425,7 @@ impl Raid {
             self.started = true;
             self.health = shared.mobs.raiders_come(shared, &Wave { raid: self.id, number: self.waves + 1, groups: self.groups, bonus, omen: self.omen, at });
             self.waves += 1;
+            crate::happen::later(crate::happen::Of::Raid, || about![shared.dim, self.center.0, self.center.1, self.center.2, "wave", self.waves]);
             self.bar.fill(shared, 1.0);
             self.horn(shared, at, players);
             return true;
@@ -431,6 +436,7 @@ impl Raid {
                 self.after += 1;
             } else {
                 self.status = Status::Won;
+                crate::happen::later(crate::happen::Of::Raid, || about![shared.dim, self.center.0, self.center.1, self.center.2, "won", self.waves]);
                 self.reward(shared, players);
             }
         }

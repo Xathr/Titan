@@ -901,7 +901,7 @@ impl BlockEntities {
 
     /// Runs every furnace whose chunk is loaded for one tick; returns those whose
     /// flame went on or off, with whether it is lit now.
-    pub fn tick_furnaces(&self, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
+    pub fn tick_furnaces(&self, dim: u8, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
         let mut changed = Vec::new();
         let mut any = false;
         for (pos, f) in self.furnaces().iter_mut() {
@@ -910,7 +910,18 @@ impl BlockEntities {
             if !active || !loaded(*pos) {
                 continue;
             }
+            // (They are held while they burn: plugins hear of it after.)
+            let was = (crate::happen::wanted(crate::happen::Of::Smelt) || crate::happen::wanted(crate::happen::Of::FurnaceBurn)).then(|| f.clone());
             if f.tick() {
+                if let Some(was) = was {
+                    use crate::java::looks::item;
+                    if was.burn == 0 && f.burn > 0 || f.burn > was.burn {
+                        crate::happen::later(crate::happen::Of::FurnaceBurn, || about![dim, pos.0, pos.1, pos.2, f.burn_total, item(&was.items[1])]);
+                    }
+                    if was.cook + 1 >= f.cook_total && was.items[2] != f.items[2] {
+                        crate::happen::later(crate::happen::Of::Smelt, || about![dim, pos.0, pos.1, pos.2, item(&was.items[0]), item(&f.items[2])]);
+                    }
+                }
                 any = true;
                 self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert((pos.0 >> 4, pos.2 >> 4));
             }
@@ -1558,7 +1569,7 @@ mod tests {
         items[1] = crate::drops::stack_of(item("coal"), 1);
         entities.set_furnace_items((1, 2, 3), items.clone());
         for _ in 0..10 {
-            entities.tick_furnaces(|_| true);
+            entities.tick_furnaces(0, |_| true);
         }
         entities.save(&path).unwrap();
         let back = BlockEntities::load(&path).furnace((1, 2, 3)).unwrap();

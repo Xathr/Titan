@@ -738,7 +738,7 @@ pub fn drop_chance(shared: &Shared, killer: &Being, victim: &Being, chance: f64)
 
 /// Experience for a player. What they hold or wear that mends with it, picked at random, takes it first.
 pub fn award_xp(shared: &Shared, uuid: Uuid, amount: u32) {
-    let mut left = amount;
+    let Some(mut left) = crate::happen::tell(crate::happen::Of::Experience, || about![uuid, amount]).number(amount) else { return };
     while left > 0 {
         let Some(look) = shared.players.look_of(uuid) else { return };
         let mending: Vec<usize> = (0..6).filter(|i| {

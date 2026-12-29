@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Plugins hear far more of the game.** There is now one list of what happens on the server, and
+  both kinds of plugin listen to it. It has over 70 new events: fishing, wear and breaking of
+  items, experience, levels, portals, shearing, leads, books, armour, bows, healing, effects,
+  potions, taming, breeding, riding, lightning, dispensers, furnaces, brewing, hoppers, note
+  blocks, trees, creatures going after a player and more. Most can be stopped, and some changed.
+  WebAssembly plugins use `listen` and `on_event!`, and get what only Java plugins heard before
+  as well. The new `ask` lets them run a command and read what came of it, find entities with a
+  selector, read any entity's or block's data, change slots, and more.
 - **The server list text matches the rest of Titan.** The default text of Titan and Titan Proxy, and the proxy's maintenance text, now go from violet to ice blue, the colours of the command messages and the website, instead of the logo's orange. A settings file that still has the old default is brought up to date; one you wrote yourself is left alone.
 - **Java plugins take less memory and start faster.** Titan now keeps what Java learns about the plugins' classes in a file (`libraries/java-classes.jsa`, about 100 MB of disk) and has Java use it from then on. With WorldEdit, LuckPerms and Strings the server's memory at start went from about 142 MB to 112, and the work of starting is a fifth less. The first start after adding or updating plugins notes what they use, the second takes a few seconds longer to make the file, and every one after that is quick. It looks after itself and is made again when plugins change. The proxy does the same for Velocity plugins (39 MB to 27 with a small one).
 - **Java plugins cost less work while running.** Looking at a block, running a timer and every call a plugin makes are quicker, and big WorldEdit edits no longer work out the same block over and over. A plugin looking for a class it does not have no longer has all sixty library files searched.

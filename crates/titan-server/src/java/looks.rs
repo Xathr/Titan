@@ -12,6 +12,14 @@ use crate::script::select::{self, Being, Who};
 use crate::script::{Source, deeds, snbt};
 use crate::state::Shared;
 
+/// What the server's own plugins may ask, out of all there is: the rest is between Java and us.
+pub const OPEN: &[&str] = &[
+    "run", "being", "beings", "select", "look", "look_block", "slots", "put", "give", "shove", "vital", "hold", "open", "pace", "show_block", "drops", "powered", "cooldown", "recipe", "no_recipe",
+    "recipes", "recipe_of", "statistic", "keep_chunk", "slot", "carried", "item_is", "item_text", "enchantment", "enchants", "properties", "skin", "gone", "explode", "ray", "height", "border", "hide",
+    "unhide", "skies", "holders", "loaded", "list_name", "own_border", "craft", "own_time", "own_weather", "douse", "book", "entity_id", "address", "more", "fell", "block_is", "stop_sound", "effect",
+    "events", "push", "alive", "tps", "ticks", "mspt", "seed", "spawn", "difficulty", "rule", "weather", "day_time", "full_time", "light", "biome", "chunks", "tab", "payload",
+];
+
 /// The answer, or `None` for something that is not asked here.
 pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
     Some(match what {
@@ -519,6 +527,11 @@ pub(super) fn stack_text(stack: &[u8]) -> Option<String> {
     let Tag::Compound(mut f) = crate::playerdata::item_tag(0, stack).filter(|_| crate::drops::count_of(stack) > 0)? else { return None };
     f.retain(|(k, _)| k != "Slot" && k != "titan_stack");
     Some(snbt::print(&Tag::Compound(f)))
+}
+
+/// A stack as plugins are told of it, "-" for none.
+pub fn item(stack: &[u8]) -> String {
+    stack_text(stack).unwrap_or_else(|| "-".to_owned())
 }
 
 /// The other way: nothing for no text, or none that can be read.

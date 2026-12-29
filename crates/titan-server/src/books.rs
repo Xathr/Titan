@@ -178,7 +178,7 @@ pub fn lectern_button(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, button: i
         // (In adventure mode it stays where it is.)
         3 if slot.game_mode() < 2 => {
             let book = book_on(shared, at);
-            if !book.is_empty() {
+            if !book.is_empty() && !crate::happen::tell(crate::happen::Of::Lectern, || about![slot.uuid(), at.0, at.1, at.2]).no() {
                 put_book(shared, at, &Stack::EMPTY);
                 hand_over(shared, slot, &book);
             }

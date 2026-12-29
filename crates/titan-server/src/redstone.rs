@@ -1709,8 +1709,9 @@ pub fn play_note(shared: &Shared, p: Pos) {
         return;
     }
     let instrument = blocks.property(state, "instrument").unwrap_or("harp");
-    shared.mobs.note_played(p);
     let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
+    let Some(note) = crate::happen::tell(crate::happen::Of::Note, || about![shared.dim, p.0, p.1, p.2, instrument, note]).number(note) else { return };
+    shared.mobs.note_played(p);
     let pitch = 2f32.powf((note - 12) as f32 / 12.0);
     sound(shared, &format!("block.note_block.{instrument}"), p, 3.0, pitch);
     let colour = note as f64 / 24.0;
