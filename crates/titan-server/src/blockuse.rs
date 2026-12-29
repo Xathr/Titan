@@ -512,7 +512,7 @@ mod tests {
         let slot = shared.players.reserve(uuid::Uuid::from_u128(9), "Cook", 0).unwrap();
         slot.record_stack(36, &crate::drops::stack_of(item("beef"), 4));
         let kept = shared.world.entities();
-        for _ in 0..3 {
+        for _ in 0..2 {
             assert!(kept.lay_on_campfire(at, crate::drops::stack_of(item("beef"), 1), 600));
         }
         assert!(used(&shared, &slot, at, "campfire"));

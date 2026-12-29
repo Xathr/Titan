@@ -1268,6 +1268,7 @@ mod tests {
             with(&shared, Kind::Axolotl, |m| (m.health, m.hurt, m.view.quirk.limp) = (10.0, 0, 0));
             let _ = shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
             assert_eq!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp), 0, "not from the world");
+            with(&shared, Kind::Axolotl, |m| m.hurt = 0);
             let _ = shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((who, 99)), None);
         }
         assert!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0, "it plays dead when hurt by a player");
