@@ -211,8 +211,15 @@ pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
             return Err("! An item's components are written [name=value,...]".to_owned());
         }
         r.space();
-        if !r.eat('=') {
-            r.expect('~').map_err(|_| "! An item's components are written [name=value,...]".to_owned())?;
+        // A bare name (in an item test: `*[damage]`) asks only that the component is there.
+        if !r.eat('=') && !r.eat('~') {
+            out.push((full(key), Tag::Compound(Vec::new())));
+            r.space();
+            if !r.eat(',') {
+                r.expect(']')?;
+                return Ok(out);
+            }
+            continue;
         }
         r.space();
         out.push((full(key), r.tag()?));
@@ -1175,6 +1182,18 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
             return Err("! The evoker_fangs could not be summoned here".to_owned());
         }
         return Ok((1, format!("Summoned new Evoker Fangs at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
+    if bare(kind) == "eye_of_ender" {
+        if !src.shared.eyes.summon(&src.shared, at) {
+            return Err("! The eye_of_ender could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new Eye of Ender at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
+    }
+    if bare(kind) == "leash_knot" {
+        if !crate::mobs::summon_knot(&src.shared, at) {
+            return Err("! The leash_knot could not be summoned here".to_owned());
+        }
+        return Ok((1, format!("Summoned new Leash Knot at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
     }
     // The dragon is the end's fight, not a creature: summoning it starts that
     // fight, in the end only (as the egg does).

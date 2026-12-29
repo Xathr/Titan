@@ -16,7 +16,11 @@ pub type Decaying = (i64, Pos);
 const REACH: i32 = 6;
 
 pub fn is_log(name: &str) -> bool {
-    name.ends_with("_log") || name.ends_with("_wood") || name == "mangrove_roots"
+    name.ends_with("_log")
+        || name.ends_with("_wood")
+        || name.ends_with("_stem")
+        || name.ends_with("_hyphae")
+        || name == "mangrove_roots"
 }
 
 /// A log at `pos` was removed: marks the leaves it leaves stranded.
@@ -110,6 +114,19 @@ mod tests {
     #[test]
     fn logs_are_told_from_other_wood() {
         assert!(is_log("oak_log") && is_log("stripped_birch_log") && is_log("spruce_wood") && is_log("mangrove_roots"));
+        assert!(is_log("crimson_stem") && is_log("stripped_crimson_stem") && is_log("crimson_hyphae") && is_log("stripped_warped_hyphae"));
         assert!(!is_log("oak_planks") && !is_log("oak_leaves") && !is_log("stone"));
+    }
+
+    #[test]
+    fn nether_stems_hold_leaves_when_a_log_is_removed() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        let put = |p: Pos, name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        put((0, -59, 0), "crimson_stem");
+        put((0, -60, 0), "oak_leaves[persistent=false]");
+        put((3, -60, 0), "oak_log");
+        shared.edit_block((3, -60, 0), 0).unwrap();
+        assert!(shared.decaying.lock().unwrap().is_empty(), "the stem still holds the leaf");
     }
 }

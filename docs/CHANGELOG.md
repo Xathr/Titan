@@ -2,6 +2,16 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
+- **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.
+- **Cake gives the right saturation.** A slice of cake, with or without a candle, gives 0.8 saturation points (the game's 0.4 saturation modifier on two food), not 0.4.
+- **Unlit campfires cool past their old cap.** Cooking progress on an out campfire now drops the full two ticks per tick down to zero.
+- **Older 26.2 clients keep their footing after a teleport.** The teleport answer forwarded x, y, z, yaw and pitch but dropped the trailing on-ground byte; all of it is now passed on, as in the game.
+- **Repeater locking takes only diodes.** A redstone wire or block beside a repeater no longer locks it; as in the game, only a repeater or comparator pointing into its side does.
+- **Axolotls play dead only when something hits them.** Lava, cacti, fire and drowning no longer made an axolotl go limp in water; as in the game, only damage from a player or another creature does.
+- **Nether stems hold up leaves.** Leaves near crimson or warped stems and hyphae no longer decay when a log is broken nearby, matching the game's logs tag.
+- **Tridents need a full ten ticks of draw.** A trident released after nine ticks no longer threw itself, matching the game's throw threshold.
+- **Player-only selectors stay player-only.** `@a[type=cow]`, `@p[type=cow]` and `@r[type=cow]` no longer let a `type=` option search creatures; as in the game, they still look only at players.
 - **`/version` has boxes and links.** Rest the pointer on the version, the players, the world, the
   plugins or the running time for more about each, and click to open the website, the docs, the
   list of changes, the source or a new bug report, or to copy the version for one. It says when a

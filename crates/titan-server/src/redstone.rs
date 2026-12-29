@@ -501,9 +501,10 @@ impl<'a> View<'a> {
         self.power_from(p, back, true).max(self.wire_power(add(p, back)))
     }
 
-    /// What a repeater or comparator gets from its sides: only from wire,
-    /// redstone blocks, repeaters and comparators.
-    fn side_input(&self, p: Pos) -> u8 {
+    /// What a repeater or comparator gets from its sides: wire, redstone blocks,
+    /// repeaters and comparators; a repeater's lock (`diodes_only`) takes only
+    /// the diodes (`DiodeBlock.getAlternateSignal` with `sideInputDiodesOnly`).
+    fn side_input(&self, p: Pos, diodes_only: bool) -> u8 {
         let Some(back) = self.facing(p) else { return 0 };
         let sides = [(back.2, 0, -back.0), (-back.2, 0, back.0)];
         sides
@@ -511,8 +512,8 @@ impl<'a> View<'a> {
             .map(|&d| {
                 let q = add(p, d);
                 match self.role(q) {
-                    Role::Wire => self.wire_power(q),
-                    Role::RedstoneBlock => 15,
+                    Role::Wire if !diodes_only => self.wire_power(q),
+                    Role::RedstoneBlock if !diodes_only => 15,
                     Role::Repeater | Role::Comparator => self.signal(q, neg(d), false, true),
                     _ => 0,
                 }
@@ -685,7 +686,7 @@ fn update(v: &View<'_>, p: Pos) {
             }
         }
         Role::Repeater => {
-            let locked = v.side_input(p) > 0;
+            let locked = v.side_input(p, true) > 0;
             v.set(p, &[("locked", if locked { "true" } else { "false" })]);
             if !locked && (v.back_input(p) > 0) != v.is(p, "powered", "true") {
                 let delay: i64 = v.prop(p, "delay").and_then(|d| d.parse().ok()).unwrap_or(1);
@@ -1128,7 +1129,7 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
             input = input.max(fill);
         }
     }
-    let side = v.side_input(p);
+    let side = v.side_input(p, false);
     if v.is(p, "mode", "subtract") { input.saturating_sub(side) } else if input >= side { input } else { 0 }
 }
 
@@ -2536,5 +2537,32 @@ mod tests {
         run(&shared, 8);
         assert_eq!(shared.redstone.outputs.lock().unwrap().get(&(6, Y, 0)).copied(), Some(15));
         assert!(name(&shared, (7, Y, 0)).contains("power=15"), "{}", name(&shared, (7, Y, 0)));
+    }
+
+    #[test]
+    fn only_a_diode_on_its_side_locks_a_repeater() {
+        let shared = flat();
+        // The repeater's back (input) is west, its output east into the lamp.
+        put(&shared, (1, Y, 0), "redstone_block");
+        put(&shared, (2, Y, 0), "repeater[delay=1,facing=west,locked=false,powered=false]");
+        put(&shared, (3, Y, 0), "redstone_lamp[lit=false]");
+        // Power on the side from a redstone block or wire does not lock it.
+        put(&shared, (2, Y, 2), "redstone_block");
+        put(&shared, (2, Y, 1), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        run(&shared, 8);
+        assert!(name(&shared, (2, Y, 1)).contains("power=15"), "{}", name(&shared, (2, Y, 1)));
+        assert!(name(&shared, (2, Y, 0)).contains("locked=false"), "{}", name(&shared, (2, Y, 0)));
+        assert!(name(&shared, (3, Y, 0)).contains("lit=true"), "{}", name(&shared, (3, Y, 0)));
+        // A redstone block touching its side does not lock it either.
+        put(&shared, (2, Y, 1), "redstone_block");
+        run(&shared, 4);
+        assert!(name(&shared, (2, Y, 0)).contains("locked=false"), "{}", name(&shared, (2, Y, 0)));
+        // Only a diode whose output points into its side locks it.
+        put(&shared, (2, Y, 1), "repeater[delay=1,facing=south,locked=false,powered=false]");
+        run(&shared, 8);
+        assert!(name(&shared, (2, Y, 0)).contains("locked=true"), "{}", name(&shared, (2, Y, 0)));
+        put(&shared, (2, Y, 2), "air");
+        run(&shared, 4);
+        assert!(name(&shared, (2, Y, 0)).contains("locked=false"), "{}", name(&shared, (2, Y, 0)));
     }
 }

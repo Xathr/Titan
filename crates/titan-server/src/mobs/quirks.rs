@@ -196,8 +196,9 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
             if let Some(id) = other {
                 m.view.quirk.avenged = Some((id, shared.world_ticks()));
             }
-            // Hurt in the water, one time in three an axolotl goes limp and mends (`Axolotl.hurtServer`).
-            if m.view.quirk.limp == 0 && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() {
+            // Hurt in the water by something living, one time in three an axolotl goes limp and
+            // mends (`Axolotl.hurtServer` asks for a damage source with an entity, not the world).
+            if m.view.quirk.limp == 0 && foe.is_some() && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() {
                 m.view.quirk.limp = 200;
                 m.panic = 0;
                 shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
@@ -1255,5 +1256,23 @@ mod tests {
         let eggs: Vec<_> = (28..=36).flat_map(|x| (28..=36).map(move |z| (x, z))).filter_map(|(x, z)| shared.world.block_at(x, -60, z).filter(|s| blocks.name_of(*s) == "turtle_egg")).collect();
         assert_eq!(eggs.len(), 1);
         assert!(matches!(blocks.property(eggs[0], "eggs"), Some("1" | "2" | "3" | "4")));
+    }
+
+    #[test]
+    fn an_axolotl_plays_dead_only_when_hurt_in_water_by_an_entity() {
+        let shared = world();
+        let water = shared.world.blocks().parse_state("water").unwrap();
+        shared.edit_block((30, -60, 30), water).unwrap();
+        shared.mobs.summon(&shared, "axolotl", (30.5, -60.0, 30.5));
+        let id = with(&shared, Kind::Axolotl, |m| m.id);
+        let who = Uuid::from_u128(1);
+        for _ in 0..100 {
+            with(&shared, Kind::Axolotl, |m| (m.health, m.hurt, m.view.quirk.limp) = (10.0, 0, 0));
+            let _ = shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
+            assert_eq!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp), 0, "not from the world");
+            with(&shared, Kind::Axolotl, |m| m.hurt = 0);
+            let _ = shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((who, 99)), None);
+        }
+        assert!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0, "it plays dead when hurt by a player");
     }
 }

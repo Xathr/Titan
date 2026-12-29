@@ -431,7 +431,11 @@ pub fn settle(shared: &Shared, x: i32, z: i32) {
             let _ = shared.edit_block(top, snow);
         }
     }
-    if let (Some(falls), Some(state)) = (climate.falls(below), at(below)) {
+    // As in `CauldronBlock.shouldHandlePrecipitation`, rain and snow only reach the
+    // contents when the block right above the cauldron is air.
+    if blocks.is_air(here)
+        && let (Some(falls), Some(state)) = (climate.falls(below), at(below))
+    {
         fill_cauldron(shared, below, state, falls);
     }
 }
@@ -763,6 +767,27 @@ mod tests {
         let snow = shared.world.block_at(6, -60, 3).unwrap();
         assert_eq!((name((3, -61, 3)), blocks.name_of(snow), blocks.property(snow, "layers")), ("ice".to_owned(), "snow", Some("3")));
         assert_eq!(name((3, -60, 3)), "air", "none on ice");
+    }
+
+    #[test]
+    fn a_cauldron_does_not_fill_when_a_flower_is_right_above_it() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        let cauldron = (4, -60, 3);
+        shared.edit_block(cauldron, blocks.state_of("cauldron").unwrap()).unwrap();
+        shared.edit_block((4, -59, 3), blocks.state_of("dandelion").unwrap()).unwrap();
+        shared.skies.set(1, None);
+        shared.skies.settle();
+        assert_eq!(shared.weather(), 1);
+        for _ in 0..400 {
+            settle(&shared, 4, 3);
+        }
+        assert_eq!(blocks.name_of(shared.world.block_at(cauldron.0, cauldron.1, cauldron.2).unwrap()), "cauldron");
+        shared.edit_block((4, -59, 3), 0).unwrap();
+        for _ in 0..400 {
+            settle(&shared, 4, 3);
+        }
+        assert_eq!(blocks.name_of(shared.world.block_at(cauldron.0, cauldron.1, cauldron.2).unwrap()), "water_cauldron");
     }
 
     #[test]
