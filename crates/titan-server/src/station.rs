@@ -118,6 +118,8 @@ pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
         (Station::Loom, _) => name.ends_with("_banner_pattern"),
         (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
         (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
+        (Station::Smithing, _) => crate::crafting::table().smithed_with(i, item),
+        (Station::Stonecutter, _) => crate::crafting::table().cut(item),
         _ => true,
     }
 }
@@ -141,7 +143,8 @@ pub fn charted(map: &Stack, with: &Stack, maps: &[(i32, u8, bool)]) -> Stack {
 
 /// What the inputs make, and what it costs in levels (anvil only).
 /// `pick` is the stonecutter's chosen option; `rename` the anvil's text box.
-pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str>) -> (Stack, i32) {
+/// `free` is a creative player's: any enchantment goes on anything, at any cost.
+pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str>, free: bool) -> (Stack, i32) {
     let none = (Stack::EMPTY, 0);
     let slot = |i: usize| inputs.get(i).cloned().unwrap_or(Stack::EMPTY);
     match station {
@@ -155,7 +158,7 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
         }
         Station::Stonecutter | Station::Smithing => recipe(station, inputs, pick).map_or(none, |(_, made)| (made, 0)),
         Station::Grindstone => grindstone(&slot(0), &slot(1)),
-        Station::Anvil => anvil(&slot(0), &slot(1), rename).map_or(none, |(made, cost, _)| (made, cost)),
+        Station::Anvil => anvil(&slot(0), &slot(1), rename, free).map_or(none, |(made, cost, _)| (made, cost)),
     }
 }
 
@@ -171,6 +174,9 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
         (false, false) if a.item == b.item && uses(a).is_some() => (a, Some(b)),
         _ => return none,
     };
+    if a.count > 1 || b.count > 1 {
+        return none;
+    }
     if !enchant::understood(one) || other.is_some_and(|o| !enchant::understood(o)) {
         return none;
     }
@@ -187,7 +193,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
                 kept.push(c);
             }
         }
-    } else if enchant::of(one).len() == kept.len() {
+    } else if enchant::of(one).is_empty() {
         return none;
     }
     let mut made = enchant::replace(&made, &kept);
@@ -196,23 +202,22 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
         made = Stack::new(crate::drops::item_named("book").unwrap_or(made.item), made.count);
     }
     // The anvil's cost starts again, from what is left.
-    let cost = kept.iter().fold(0, |c, _| c * 2 + 1);
+    let cost = kept.iter().fold(0i32, |c, _| c.saturating_mul(2).saturating_add(1));
     (enchant::with_repair_cost(&made, cost), 0)
 }
 
 /// `AnvilMenu.createResult`: repairing with material or a second item,
 /// putting enchantments together (from an item or a book), and naming. The
-/// result, its cost in levels, and how much material it used (0: all of the
-/// second item).
-pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, i32)> {
+/// result, its cost in levels, and how many of the second item it uses up.
+pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>, free: bool) -> Option<(Stack, i32, i32)> {
     use crate::enchant;
     if a.is_empty() || !enchant::understood(a) || (!b.is_empty() && !enchant::understood(b)) {
         return None;
     }
     let mut result = a.clone();
     let mut enchantments = enchant::of(a);
-    let mut price = 0;
-    let base = enchant::repair_cost(a) + if b.is_empty() { 0 } else { enchant::repair_cost(b) };
+    let mut price = 0i32;
+    let base = enchant::repair_cost(a).max(0).saturating_add(if b.is_empty() { 0 } else { enchant::repair_cost(b).max(0) });
     let mut material = 0;
     if !b.is_empty() {
         let book = crate::drops::item_name(b.item) == Some("enchanted_book");
@@ -250,7 +255,7 @@ pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, 
                 let Some(e) = enchant::get(id) else { continue };
                 let current = enchantments.iter().find(|(i, _)| *i == id).map_or(0, |(_, l)| *l);
                 let level = if current == level { level + 1 } else { level.max(current) };
-                let mut fits = target_is_book || e.supports(a.item);
+                let mut fits = free || target_is_book || e.supports(a.item);
                 for (other, _) in &enchantments {
                     if *other != id && enchant::get(*other).is_some_and(|o| !e.compatible(o)) {
                         fits = false;
@@ -268,7 +273,7 @@ pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, 
                     None => enchantments.push((id, level)),
                 }
                 let fee = if book { (e.anvil_cost / 2).max(1) } else { e.anvil_cost };
-                price += fee * level;
+                price = price.saturating_add(fee.saturating_mul(level));
                 if a.count > 1 {
                     price = 40;
                 }
@@ -280,44 +285,48 @@ pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, 
     }
     // Naming: a new name, or taking the old one off with an empty box.
     let old = enchant::name(a);
-    let wanted = rename.map(str::trim).filter(|n| n.len() <= 50);
+    let wanted = rename.filter(|n| n.encode_utf16().count() <= 50);
     let mut naming = 0;
     match wanted {
-        Some("") if old.is_some() => {
-            naming = 1;
-            result = enchant::with_name(&result, None);
+        Some(name) if name.trim().is_empty() => {
+            if old.is_some() {
+                naming = 1;
+                result = enchant::with_name(&result, None);
+            }
         }
-        Some(name) if !name.is_empty() && Some(name) != old.as_deref() => {
+        Some(name) if Some(name) != old.as_deref() => {
             naming = 1;
             result = enchant::with_name(&result, Some(name));
         }
         _ => {}
     }
-    price += naming;
-    let mut cost = base + price;
+    price = price.saturating_add(naming);
+    let mut cost = base.saturating_add(price);
     if price <= 0 {
         return None;
     }
     if naming == price && naming > 0 && cost >= 40 {
         cost = 39;
     }
-    // Too expensive (except in creative, which the caller allows for).
-    if cost >= 40 {
+    // Too expensive, except in creative.
+    if cost >= 40 && !free {
         return None;
     }
+    // (Something beside an item that was only named is left there.)
+    let used = if naming == price && naming > 0 { 0 } else if material > 0 { material } else { b.count };
     let mut repair = enchant::repair_cost(&result);
     if !b.is_empty() {
         repair = repair.max(enchant::repair_cost(b));
     }
     if naming != price || naming == 0 {
-        repair = repair * 2 + 1;
+        repair = repair.saturating_mul(2).saturating_add(1);
     }
     result = enchant::replace(&enchant::with_repair_cost(&result, repair), &enchantments);
-    Some((result, cost, material))
+    Some((result, cost, used))
 }
 
-/// Uses up the inputs after the result was taken.
-pub fn take(station: Station, inputs: &mut [Stack]) {
+/// Uses up the inputs after the result was taken (`rename` and `free` as [`result`] had them).
+pub fn take(station: Station, inputs: &mut [Stack], rename: Option<&str>, free: bool) {
     let one_less = |s: &mut Stack| {
         s.count -= 1;
         if s.count <= 0 {
@@ -330,9 +339,9 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         // (The pattern to go by is not used up.)
         Station::Loom | Station::Cartography => inputs.iter_mut().take(2).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
-        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mended_by(&inputs[0], &inputs[1]) => {
+        Station::Anvil if inputs.len() >= 2 => {
             // Only as much material as the mending took.
-            let used = anvil(&inputs[0], &inputs[1], None).map_or(inputs[1].count, |(_, _, used)| used);
+            let used = anvil(&inputs[0], &inputs[1], rename, free).map_or(inputs[1].count, |(_, _, used)| used);
             inputs[0] = Stack::EMPTY;
             inputs[1].count -= used;
             if inputs[1].count <= 0 {
@@ -400,8 +409,8 @@ mod tests {
         let at = |name: &str, count| options.iter().position(|r| (r.made.item, r.made.count) == (Some(item(name)), count));
         assert!(at("stone_stairs", 1).is_some());
         let pick = at("stone_slab", 2).unwrap() as i32;
-        assert_eq!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], pick, None).0, Stack::new(item("stone_slab"), 2));
-        assert!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], -1, None).0.is_empty(), "nothing chosen yet");
+        assert_eq!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], pick, None, false).0, Stack::new(item("stone_slab"), 2));
+        assert!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], -1, None, false).0.is_empty(), "nothing chosen yet");
         assert!(cuts(item("dirt")).is_empty());
     }
 
@@ -422,40 +431,40 @@ mod tests {
         let sword = Stack::new(item("diamond_sword"), 1);
         let book = |id, level| enchant::apply(&Stack::new(item("book"), 1), &[(id, level)]);
         // A book's enchantment goes on the sword, at a cost.
-        let (made, cost) = result(Station::Anvil, &[sword.clone(), book(sharp, 3)], 0, None);
+        let (made, cost) = result(Station::Anvil, &[sword.clone(), book(sharp, 3)], 0, None, false);
         assert_eq!((enchant::level(&made, "sharpness"), cost > 0), (3, true));
         // Two books of the same level make the next level.
-        let (both, _) = result(Station::Anvil, &[book(sharp, 3), book(sharp, 3)], 0, None);
+        let (both, _) = result(Station::Anvil, &[book(sharp, 3), book(sharp, 3)], 0, None, false);
         assert_eq!(enchant::level(&both, "sharpness"), 4);
         // Sharpness and smite do not go together.
-        assert!(result(Station::Anvil, &[made.clone(), book(smite, 1)], 0, None).0.is_empty());
+        assert!(result(Station::Anvil, &[made.clone(), book(smite, 1)], 0, None, false).0.is_empty());
         // The grindstone takes it off again.
-        let (plain, _) = result(Station::Grindstone, &[made, Stack::EMPTY], 0, None);
+        let (plain, _) = result(Station::Grindstone, &[made, Stack::EMPTY], 0, None, false);
         assert!(enchant::of(&plain).is_empty() && plain.item == item("diamond_sword"));
     }
 
     #[test]
     fn a_smithing_table_trims_armour() {
         let inputs = [Stack::new(item("coast_armor_trim_smithing_template"), 1), Stack::new(item("iron_chestplate"), 1), Stack::new(item("gold_ingot"), 1)];
-        let (made, _) = result(Station::Smithing, &inputs, 0, None);
+        let (made, _) = result(Station::Smithing, &inputs, 0, None, false);
         assert_eq!(made.item, item("iron_chestplate"));
         // One component added (the trim, 59), none taken away: gold (4th material, +1) and coast (2nd pattern, +1).
         let gold = crate::config_data::registry_entry_id("trim_material", "gold").unwrap() as u8;
         let coast = crate::config_data::registry_entry_id("trim_pattern", "coast").unwrap() as u8;
         assert_eq!(made.data, vec![1, 0, 59, gold + 1, coast + 1]);
-        assert!(result(Station::Smithing, &[inputs[0].clone(), Stack::new(item("stone"), 1), inputs[2].clone()], 0, None).0.is_empty());
+        assert!(result(Station::Smithing, &[inputs[0].clone(), Stack::new(item("stone"), 1), inputs[2].clone()], 0, None, false).0.is_empty());
     }
 
     #[test]
     fn a_smithing_table_upgrades_diamond_to_netherite_and_keeps_the_wear() {
         let worn = build(item("diamond_sword"), 100, None);
         let inputs = [Stack::new(item("netherite_upgrade_smithing_template"), 1), worn.clone(), Stack::new(item("netherite_ingot"), 1)];
-        let (made, _) = result(Station::Smithing, &inputs, 0, None);
+        let (made, _) = result(Station::Smithing, &inputs, 0, None, false);
         assert_eq!((made.item, made.data), (item("netherite_sword"), worn.data));
         let mut used = inputs.to_vec();
-        take(Station::Smithing, &mut used);
+        take(Station::Smithing, &mut used, None, false);
         assert!(used.iter().all(Stack::is_empty));
-        assert!(result(Station::Smithing, &[inputs[0].clone(), Stack::new(item("stone"), 1), inputs[2].clone()], 0, None).0.is_empty());
+        assert!(result(Station::Smithing, &[inputs[0].clone(), Stack::new(item("stone"), 1), inputs[2].clone()], 0, None, false).0.is_empty());
     }
 
     #[test]
@@ -463,14 +472,14 @@ mod tests {
         let pick = item("iron_pickaxe");
         let max = crate::iteminfo::durability(pick).unwrap();
         let (a, b) = (build(pick, max - 50, None), build(pick, max - 30, None));
-        let (ground, _) = result(Station::Grindstone, &[a.clone(), b.clone()], 0, None);
+        let (ground, _) = result(Station::Grindstone, &[a.clone(), b.clone()], 0, None, false);
         assert_eq!(read(&ground), Some((max - (80 + max * 5 / 100), None)));
-        let (mended, cost) = result(Station::Anvil, &[a.clone(), b], 0, None);
+        let (mended, cost) = result(Station::Anvil, &[a.clone(), b], 0, None, false);
         assert_eq!((read(&mended), cost), (Some((max - 50 - (30 + max * 12 / 100), None)), 2));
         // A name alone costs one level, and comes back out of the stack.
-        let (named, cost) = result(Station::Anvil, &[a.clone(), Stack::EMPTY], 0, Some("Digger"));
+        let (named, cost) = result(Station::Anvil, &[a.clone(), Stack::EMPTY], 0, Some("Digger"), false);
         assert_eq!((read(&named), cost), (Some((max - 50, Some("Digger".to_owned()))), 1));
-        assert!(result(Station::Anvil, &[a, Stack::EMPTY], 0, None).0.is_empty(), "nothing to do");
+        assert!(result(Station::Anvil, &[a, Stack::EMPTY], 0, None, false).0.is_empty(), "nothing to do");
     }
 
     #[test]
@@ -478,13 +487,42 @@ mod tests {
         let pick = item("iron_pickaxe");
         let max = crate::iteminfo::durability(pick).unwrap();
         let worn = build(pick, max / 2, None);
-        let (mended, cost) = result(Station::Anvil, &[worn.clone(), Stack::new(item("iron_ingot"), 10)], 0, None);
+        let (mended, cost) = result(Station::Anvil, &[worn.clone(), Stack::new(item("iron_ingot"), 10)], 0, None, false);
         assert_eq!((read(&mended), cost), (Some((0, None)), 3), "each ingot gives a quarter back, rounded down, so half takes three");
         let mut inputs = vec![worn.clone(), Stack::new(item("iron_ingot"), 10)];
-        take(Station::Anvil, &mut inputs);
+        take(Station::Anvil, &mut inputs, None, false);
         assert!(inputs[0].is_empty());
         assert_eq!(inputs[1].count, 7);
-        assert!(result(Station::Anvil, &[worn, Stack::new(item("diamond"), 3)], 0, None).0.is_empty(), "diamonds do not mend iron");
+        assert!(result(Station::Anvil, &[worn, Stack::new(item("diamond"), 3)], 0, None, false).0.is_empty(), "diamonds do not mend iron");
+    }
+
+    #[test]
+    fn an_anvil_keeps_what_naming_did_not_use_and_lets_creative_players_off() {
+        let pick = build(item("iron_pickaxe"), 0, None);
+        // Two unworn picks and a name: only the name is paid for, and the second pick stays.
+        let mut inputs = vec![pick.clone(), pick.clone()];
+        let (named, cost) = result(Station::Anvil, &inputs, 0, Some("Digger"), false);
+        assert_eq!((read(&named), cost), (Some((0, Some("Digger".to_owned()))), 1));
+        take(Station::Anvil, &mut inputs, Some("Digger"), false);
+        assert!(inputs[0].is_empty() && inputs[1] == pick);
+        // Fifty letters are fifty letters, however many bytes they take.
+        let name = "é".repeat(50);
+        assert!(!result(Station::Anvil, &[pick.clone(), Stack::EMPTY], 0, Some(&name), false).0.is_empty());
+        assert!(result(Station::Anvil, &[pick.clone(), Stack::EMPTY], 0, Some(&"é".repeat(51)), false).0.is_empty());
+        // Too dear for most, not in creative; and any enchantment goes on anything there.
+        let dear = crate::enchant::with_repair_cost(&build(item("iron_pickaxe"), 100, None), i32::MAX);
+        let with = [dear, Stack::new(item("iron_ingot"), 1)];
+        assert!(result(Station::Anvil, &with, 0, None, false).0.is_empty());
+        assert!(!result(Station::Anvil, &with, 0, None, true).0.is_empty());
+        let sharp = crate::enchant::named("sharpness").unwrap().id;
+        let book = crate::enchant::apply(&Stack::new(item("book"), 1), &[(sharp, 1)]);
+        assert!(result(Station::Anvil, &[pick.clone(), book.clone()], 0, None, false).0.is_empty());
+        assert_eq!(crate::enchant::of(&result(Station::Anvil, &[pick.clone(), book], 0, None, true).0), [(sharp, 1)]);
+        // A grindstone takes what is only cursed, and gives it back so.
+        let curse = crate::enchant::named("vanishing_curse").unwrap().id;
+        let cursed = crate::enchant::apply(&pick, &[(curse, 1)]);
+        assert_eq!(crate::enchant::of(&result(Station::Grindstone, &[cursed, Stack::EMPTY], 0, None, false).0), [(curse, 1)]);
+        assert!(result(Station::Grindstone, &[pick, Stack::EMPTY], 0, None, false).0.is_empty());
     }
 
     #[test]

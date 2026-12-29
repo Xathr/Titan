@@ -284,7 +284,7 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
                 let _ = if table.is_empty() { writeln!(out, "B {x} {y} {z} {state} n") } else { writeln!(out, "B {x} {y} {z} {state} n {table}") };
                 // What else is kept in a block.
                 let filled = d.get("Items").and_then(Tag::as_list).is_some_and(|l| !l.is_empty());
-                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner") {
+                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner" | "vault") {
                     let _ = writeln!(out, "D {x} {y} {z} {}", line_of(d));
                 }
             }
@@ -365,7 +365,7 @@ fn flat_of(generator: &Value) -> Option<Flat> {
 
 /// Whether a world is layers, the same everywhere (which clients draw the sky of otherwise).
 pub fn is_flat(kind: Kind) -> bool {
-    kind.is_flat() || kind == Kind::Superflat || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
+    kind.is_flat() || matches!(kind, Kind::Superflat | Kind::Written(_)) || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
 }
 
 /// The kind of a world a pack adds.
@@ -410,6 +410,16 @@ pub fn type_id(dim: u8) -> Option<i32> {
         tracing::warn!("{} is of the type {name}, which there is not: it is taken for the overworld's", name_of(dim));
         crate::config_data::registry_entry_id("dimension_type", "overworld")
     })
+}
+
+/// The full name of a world's type.
+pub fn type_named(dim: u8) -> String {
+    type_name(dim).unwrap_or_else(|| format!("minecraft:{}", match dim { 1 => "the_nether", 2 => "the_end", _ => "overworld" }))
+}
+
+/// A world's type as a pack writes it, if one does.
+pub fn type_written(dim: u8) -> Option<&'static Value> {
+    extras::get().land.get("dimension_type")?.get(&type_named(dim))
 }
 
 /// Which of the game's worlds a world is like, by its type: the nether (1) under a roof, the
@@ -464,7 +474,7 @@ fn dim_of(kind: Kind) -> Option<u8> {
         Kind::Nether => Some(1),
         Kind::End => Some(2),
         Kind::Pack(n) | Kind::Layers(n) => Some(n),
-        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) | Kind::FlatPreset(_) => None,
+        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) | Kind::FlatPreset(_) | Kind::Written(_) => None,
     }
 }
 
@@ -488,6 +498,9 @@ pub fn sea_level(dim: u8) -> Option<i32> {
 
 /// The generator of a world a pack has written, or written over; nothing if it is as the game has it.
 pub fn generator(kind: Kind, data: &Data, seed: i64) -> Option<Overworld> {
+    if let Some(settings) = kind.settings_written() {
+        return Some(Overworld::flat(data, seed, &flat_of(&serde_json::json!({ "type": "flat", "settings": settings }))?, (-64, 319)));
+    }
     let dim = dim_of(kind)?;
     let json = &json_of(dim)?["generator"];
     let name = name_of(dim);

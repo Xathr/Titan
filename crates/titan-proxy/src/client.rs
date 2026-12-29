@@ -147,6 +147,8 @@ impl Connection {
                         false => None,
                     };
                     let json = json.unwrap_or_else(|| own_status(proxy, protocol, host));
+                    // Velocity plugins may change it (a MOTD plugin, one for maintenance).
+                    let json = crate::java::ping(&json, &self.peer.to_string()).unwrap_or(json);
                     let mut out = Vec::with_capacity(json.len() + 3);
                     out.write_string(&json);
                     self.outbound.send(0, &out).await?;
@@ -420,6 +422,36 @@ fn parse_proxy_header(buf: &[u8]) -> io::Result<Option<(usize, Option<SocketAddr
         return Ok(Some((end + 2, addr)));
     }
     Err(bad("the PROXY header is missing (proxy_protocol is on)"))
+}
+
+/// The answer to a game older than 1.7 asking the proxy's server list. Such a game starts with
+/// `0xFE` instead of a handshake; it is told the proxy's entry for the list, and cannot then
+/// join. True if this connection was such an ask and has been answered.
+pub async fn serve_legacy_ping(stream: &mut TcpStream, proxy: &Proxy) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let mut buf = [0u8; 8];
+    let Ok(mut n) = stream.peek(&mut buf).await else { return false };
+    if n == 0 || buf[0] != 0xFE {
+        return false;
+    }
+    // A game from 1.4 to 1.6 says what it is with a second byte, 1; before that the ask is the
+    // one byte alone. Give a second byte a moment to come before taking it for the older kind.
+    for _ in 0..10 {
+        if n >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        n = stream.peek(&mut buf).await.unwrap_or(0);
+    }
+    let config = proxy.config();
+    let maintenance = proxy.maintenance.load(std::sync::atomic::Ordering::Relaxed);
+    let motd = if maintenance { &config.maintenance_motd } else { &config.motd };
+    let motd = crate::config::fill(motd, &[("online", &proxy.online().to_string()), ("max", &config.max_players.to_string())]);
+    let version = format!("Titan Proxy {}-{}", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST));
+    let answer = titan_protocol::legacy::pong(&motd, &version, proxy.online() as u32, config.max_players, n < 2 || buf[1] != 0x01);
+    let _ = stream.write_all(&answer).await;
+    let _ = stream.shutdown().await;
+    true
 }
 
 /// The proxy's own entry for the game's server list.

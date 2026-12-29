@@ -16,6 +16,7 @@ on_load!(|| {
     register_command("spawnpillar", "build a small pillar of gold at 0 64 0", true);
     register_command("sethome", "remember where you stand as your home", false);
     register_command("home", "go back to your home", false);
+    listen("fish");
     // A tip for everyone every five minutes (20 ticks a second), the first after one.
     schedule(TIP_TIMER, 20 * 60, 20 * 60 * 5);
     log("example plugin ready");
@@ -93,6 +94,14 @@ on_command_any!(|player, line| {
         tell(player, "§cOnly operators may use /kill on this server");
     }
     refused
+});
+
+// Everything else that happens, by name: only what `listen` was called for in `on_load!`.
+on_event!(|event| {
+    if event.name == "fish" && event.get("state") == "caught" {
+        tell(&event.get("player"), "§bA fine catch!");
+    }
+    false
 });
 
 on_timer!(|id| {

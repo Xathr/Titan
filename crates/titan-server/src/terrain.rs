@@ -48,7 +48,12 @@ pub enum Kind {
     /// `flat_level_preset:ns:name` (layers from `flat_level_preset/<name>.json`).
     /// (Leaked once at parse time, so `Kind` stays `Copy`.)
     FlatPreset(&'static str),
+    /// A flat world of layers of its own, written out after the colon as the game's flat
+    /// generator has them: `flat_settings:{"layers":[...]}`. (Leaked once at parse time.)
+    Written(&'static str),
 }
+
+const WRITTEN: &str = "flat_settings:";
 
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -65,6 +70,7 @@ impl Kind {
             Self::Layers(_) => "data pack's flat",
             Self::Debug => "debug",
             Self::SingleBiome(biome) => Box::leak(format!("single_biome:{biome}").into_boxed_str()),
+            Self::Written(all) => all,
             Self::FlatPreset(preset) => Box::leak(format!("flat_level_preset:{preset}").into_boxed_str()),
         }
     }
@@ -76,7 +82,7 @@ impl Kind {
 
     /// Made by the game's own generator: its overworlds, the nether and the end.
     pub fn is_generated(self) -> bool {
-        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End | Self::Pack(_) | Self::Superflat)
+        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End | Self::Pack(_) | Self::Superflat | Self::Written(_))
     }
 
     /// The same layers everywhere.
@@ -98,6 +104,27 @@ impl Kind {
         self.settings().strip_prefix("minecraft:").unwrap_or("overworld")
     }
 
+    /// A flat world of these layers (`FlatLevelGeneratorSettings`), if they can be understood.
+    pub fn written(json: &str) -> Option<Self> {
+        let settings: serde_json::Value = serde_json::from_str(json).ok()?;
+        let layers = settings["layers"].as_array()?;
+        let known = |l: &serde_json::Value| l["block"].as_str().is_some_and(|b| b.ends_with(":air") || b == "air" || crate::anvil::States::get().default_of(b.strip_prefix("minecraft:").unwrap_or(b)).is_some()) && l["height"].as_u64().is_some_and(|h| h <= 4064);
+        layers.iter().all(known).then(|| Self::Written(Box::leak(format!("{WRITTEN}{settings}").into_boxed_str())))
+    }
+
+    /// The layers a world is written with, as JSON.
+    pub fn settings_written(self) -> Option<serde_json::Value> {
+        match self {
+            Self::Written(all) => serde_json::from_str(&all[WRITTEN.len()..]).ok(),
+            _ => None,
+        }
+    }
+
+    /// The kind for people to read.
+    pub fn shown(self) -> &'static str {
+        if matches!(self, Self::Written(_)) { "flat, with layers of its own" } else { self.name() }
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "flat" => Some(Self::Flat),
@@ -109,6 +136,7 @@ impl Kind {
             "amplified" => Some(Self::Amplified),
             "large_biomes" => Some(Self::LargeBiomes),
             "debug" => Some(Self::Debug),
+            text if text.starts_with(WRITTEN) => Self::written(&text[WRITTEN.len()..]),
             text if text.starts_with("single_biome:") && text.len() > "single_biome:".len() => {
                 Some(Self::SingleBiome(Box::leak(text["single_biome:".len()..].to_owned().into_boxed_str())))
             }
@@ -206,6 +234,8 @@ struct Palette {
 pub struct Generator {
     kind: Kind,
     seed: u64,
+    /// Whether the game's land is made with structures.
+    structures: bool,
     /// The game's generator, made the first time it is needed (the nether's
     /// and the end's often never are, and it takes several megabytes).
     vanilla: std::sync::RwLock<Option<std::sync::Arc<Vanilla>>>,
@@ -509,7 +539,7 @@ fn state_by_properties(spec: &str) -> Option<u16> {
 }
 
 impl Vanilla {
-    fn new(seed: u64, blocks: &WorldBlocks, kind: Kind) -> Self {
+    fn new(seed: u64, blocks: &WorldBlocks, kind: Kind, structures: bool) -> Self {
         let data = titan_worldgen::density::Data::load();
         let usual = |data: &titan_worldgen::density::Data| match kind {
             Kind::Nether => titan_worldgen::overworld::Overworld::nether(data, seed as i64),
@@ -522,7 +552,10 @@ impl Vanilla {
             }
             _ => titan_worldgen::overworld::Overworld::with_settings(data, seed as i64, std::sync::Arc::new(titan_worldgen::biome::BiomeTable::load()), kind.settings()),
         };
-        let overworld = Box::new(crate::land::generator(kind, &data, seed as i64).unwrap_or_else(|| usual(&data)));
+        let mut overworld = Box::new(crate::land::generator(kind, &data, seed as i64).unwrap_or_else(|| usual(&data)));
+        if !structures {
+            overworld.leave_out_structures();
+        }
         // (Each once: worlds share much of their data, and their generators come and go.)
         static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         for fault in titan_worldgen::packs::take_faults() {
@@ -705,11 +738,20 @@ impl Generator {
             ores,
         };
         let _ = blocks;
-        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind), tops: Default::default() }
+        Self { kind, seed, structures: true, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind), tops: Default::default() }
     }
 
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// Has the land made without structures (before any of it is).
+    pub fn leave_out_structures(&mut self) {
+        self.structures = false;
+    }
+
+    pub fn has_structures(&self) -> bool {
+        self.structures
     }
 
     /// The game's generator, made now if it was not yet (worlds of the game's kinds only).
@@ -722,7 +764,7 @@ impl Generator {
         }
         let mut slot = self.vanilla.write().unwrap_or_else(|e| e.into_inner());
         let made = slot.get_or_insert_with(|| {
-            let made = std::sync::Arc::new(Vanilla::new(self.seed, &WorldBlocks::load(), self.kind));
+            let made = std::sync::Arc::new(Vanilla::new(self.seed, &WorldBlocks::load(), self.kind, self.structures));
             // What was only needed while building it goes back to the system.
             crate::stats::give_back_memory_while_playing();
             made
@@ -767,6 +809,11 @@ impl Generator {
     /// Something to look for structures with, away from the generator's owner (it may take a while).
     pub fn finder(&self) -> Option<Finder> {
         self.vanilla().map(Finder)
+    }
+
+    /// The boxes of the pieces of each structure that starts in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> Vec<Vec<[i32; 6]>> {
+        self.vanilla().map_or_else(Vec::new, |v| v.overworld.structures_starting_in(cx, cz).iter().filter(|s| !s.pieces.is_empty()).map(|s| s.pieces.iter().map(|p| p.bounds).collect()).collect())
     }
 
     /// The names of the structures whose boxes touch a chunk.
@@ -844,7 +891,7 @@ impl Generator {
         }
         // A flat world has no use for the game's generator but this: it is made for the
         // occasion and kept no longer.
-        let made = Vanilla::new(self.seed, &WorldBlocks::load(), Kind::Vanilla);
+        let made = Vanilla::new(self.seed, &WorldBlocks::load(), Kind::Vanilla, true);
         made.place(what, at, seed, sections, Some(&|x, z| low_y() + i32::from(self.column_top(x, z)) - 1))
     }
 
@@ -855,7 +902,7 @@ impl Generator {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => [self.flat_biome; 256],
             Kind::Layers(_) | Kind::FlatPreset(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat | Kind::Written(_) => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
@@ -887,7 +934,7 @@ impl Generator {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (FLOOR - low_y() + 4) as u16,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
             Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or(0, |l| l.top),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat | Kind::Written(_) => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 let ground = vanilla.overworld.surface_estimate(x, z);
                 (ground.max(vanilla.overworld.sea_level() - 1) - low_y() + 1).clamp(1, tall()) as u16
@@ -928,7 +975,7 @@ impl Generator {
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat | Kind::Debug | Kind::SingleBiome(_) => (0.5, f64::from(FLOOR + 4), 0.5),
-            Kind::Pack(_) | Kind::Superflat => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
+            Kind::Pack(_) | Kind::Superflat | Kind::Written(_) => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
             Kind::Layers(_) | Kind::FlatPreset(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
@@ -976,7 +1023,7 @@ impl Generator {
             }
             Kind::Layers(_) | Kind::FlatPreset(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat => self.vanilla().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) | Kind::Superflat | Kind::Written(_) => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
     }
 
@@ -1594,5 +1641,29 @@ mod tests {
         }
         let took = started.elapsed();
         println!("{} chunks in {took:?} ({:?} each)", n * n, took / (n * n) as u32);
+    }
+
+    #[test]
+    fn a_world_may_be_made_without_structures_or_of_layers_of_its_own() {
+        let blocks = WorldBlocks::load();
+        let built = |g: &Generator| (-24..24).flat_map(|x| (-24..24).map(move |z| (x, z))).filter(|&(x, z)| !g.vanilla().unwrap().overworld.structures_touching(x, z).is_empty()).count();
+        let mut g = Generator::new(Kind::Superflat, 7, &blocks, 0);
+        assert!(built(&g) > 0);
+        g = Generator::new(Kind::Superflat, 7, &blocks, 0);
+        g.leave_out_structures();
+        assert!(!g.has_structures() && built(&g) == 0);
+        // Sand on bedrock in a desert, with nothing on it.
+        let own = |more: &str| Kind::written(&format!(r#"{{"layers":[{{"block":"bedrock","height":1}},{{"block":"minecraft:sand","height":9}}],"biome":"desert"{more}}}"#)).unwrap();
+        let g = Generator::new(own(r#","structure_overrides":[]"#), 7, &blocks, 0);
+        assert!(built(&g) == 0 && crate::land::is_flat(g.kind()) && Kind::parse(g.kind().name()) == Some(g.kind()));
+        let at = |dy: usize| g.chunk(3, 4)[dy >> 4].get((dy & 15) << 8);
+        assert_eq!((at(1) == at(9), at(0) == at(1), at(9) == at(10)), (true, false, false));
+        assert_eq!(at(9), g.p.sand);
+        // A desert has villages and pyramids of its own accord, though it lies far below the sea
+        // of other worlds; no village of other biomes is looked for in it.
+        let g = Generator::new(own(""), 7, &blocks, 0);
+        let nearest = |name: &str| g.vanilla().unwrap().overworld.nearest_structure(name, 0, 0, 1600);
+        assert!(nearest("village").is_some() && nearest("desert_pyramid").is_some());
+        assert!(nearest("village_plains").is_none() && nearest("jungle_pyramid").is_none());
     }
 }

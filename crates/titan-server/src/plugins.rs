@@ -57,6 +57,9 @@ pub enum Action {
     Travel { player: String, dim: u8, to: (f64, f64, f64) },
 }
 
+/// What the commands of Java plugins are listed under.
+const JAVA: &str = "java";
+
 /// A plugin's timer waiting to go off.
 struct Timer {
     plugin: String,
@@ -82,6 +85,13 @@ struct Host {
     net: Option<std::sync::Arc<crate::plugin_net::Net>>,
     /// Whether it has been told off once already for reaching for a network it may not use.
     warned_net: bool,
+    /// What it listens for by name (see `happen.rs`), and whether that changed.
+    hears: Vec<String>,
+    hears_changed: bool,
+    /// What it would have come of the thing it is being told of.
+    answer: Option<String>,
+    /// What came of the last thing it asked, until it takes it.
+    told: String,
 }
 
 /// Returned by the network calls to a plugin not allowed to use the network.
@@ -119,13 +129,18 @@ fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
     }
 }
 
+/// Writes bytes into a plugin's memory at `out`; false if the pointer is bad or out of range.
+fn write_at(caller: &mut Caller<'_, Host>, out: i32, bytes: &[u8]) -> bool {
+    let Ok(at) = usize::try_from(out) else { return false };
+    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else { return false };
+    memory.write(caller, at, bytes).is_ok()
+}
+
 /// Writes bytes into a plugin's memory if they fit in `capacity`; returns how many it needs.
 fn give_back(caller: &mut Caller<'_, Host>, out: i32, capacity: i32, bytes: &[u8]) -> i32 {
     let needed = bytes.len() as i32;
     if needed <= capacity {
-        if let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) {
-            let _ = memory.write(caller, out.max(0) as usize, bytes);
-        }
+        let _ = write_at(caller, out, bytes);
     }
     needed
 }
@@ -137,6 +152,8 @@ pub struct PluginCommand {
     pub help: String,
     pub op_only: bool,
     pub plugin: String,
+    /// The plugin's name as it is shown (`/help <plugin>` lists its commands).
+    pub owner: String,
 }
 
 struct Plugin {
@@ -232,6 +249,36 @@ fn linker(engine: &Engine) -> Linker<Host> {
         let a = read_text(&c, np, nl).zip(read_text(&c, hp, hl)).map(|(name, help)| Action::Register { name: name.trim_start_matches('/').to_ascii_lowercase(), help, op_only: op_only != 0 });
         push(&mut c, a);
     });
+    let _ = linker.func_wrap("titan", "listen", |mut c: Caller<'_, Host>, p: i32, l: i32| -> i32 {
+        let Some(name) = read_text(&c, p, l) else { return 0 };
+        if !crate::happen::known(&name) {
+            warn!("plugin {} listens for \"{name}\", which there is nothing of", c.data().name);
+            return 0;
+        }
+        let host = c.data_mut();
+        if !host.hears.contains(&name) {
+            host.hears.push(name);
+            host.hears_changed = true;
+        }
+        1
+    });
+    let _ = linker.func_wrap("titan", "answer", |mut c: Caller<'_, Host>, p: i32, l: i32| {
+        let answer = read_text(&c, p, l);
+        c.data_mut().answer = answer;
+    });
+    // Asks something of the server, or has it do something, at once; the length of the answer
+    // (which `take_answer` then writes out), or -1 where there is none.
+    let _ = linker.func_wrap("titan", "ask", |mut c: Caller<'_, Host>, wp: i32, wl: i32, ap: i32, al: i32, bp: i32, bl: i32| -> i32 {
+        let (Some(what), Some(a), Some(b)) = (read_text(&c, wp, wl), read_text(&c, ap, al), read_text(&c, bp, bl)) else { return -1 };
+        let answer = c.data().shared.upgrade().and_then(|s| crate::java::asked_by_own(&s, &what, &a, &b));
+        let length = answer.as_ref().map_or(-1, |a| a.len() as i32);
+        c.data_mut().told = answer.unwrap_or_default();
+        length
+    });
+    let _ = linker.func_wrap("titan", "take_answer", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let told = std::mem::take(&mut c.data_mut().told);
+        give_back(&mut c, out, capacity, told.as_bytes())
+    });
     let _ = linker.func_wrap("titan", "player_count", |c: Caller<'_, Host>| -> i32 { c.data().online.len() as i32 });
     // The names of the players online, one per line, written into the plugin's
     // memory if they fit; the length they need is returned either way.
@@ -261,7 +308,9 @@ fn linker(engine: &Engine) -> Linker<Host> {
         let Some(shared) = c.data().shared.upgrade() else { return 0 };
         let Some((_, (x, y, z))) = shared.players.position_of(&name) else { return 0 };
         let bytes: Vec<u8> = [x, y, z].iter().flat_map(|v| v.to_le_bytes()).collect();
-        give_back(&mut c, out, 24, &bytes);
+        if !write_at(&mut c, out, &bytes) {
+            return 0;
+        }
         1
     });
     // A block, written out in full (`oak_stairs[facing=east,...]`); returns the length it needs, or -1 outside the world.
@@ -327,7 +376,9 @@ fn add_player_calls(linker: &mut Linker<Host>) {
     let _ = linker.func_wrap("titan", "get_player_rotation", move |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32| -> i32 {
         let Some(v) = view(&c, np, nl) else { return 0 };
         let bytes: Vec<u8> = [v.yaw, v.pitch].iter().flat_map(|n| n.to_le_bytes()).collect();
-        give_back(&mut c, out, 8, &bytes);
+        if !write_at(&mut c, out, &bytes) {
+            return 0;
+        }
         1
     });
     let _ = linker.func_wrap("titan", "get_game_mode", move |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 { view(&c, np, nl).map_or(-1, |v| v.game_mode) });
@@ -603,6 +654,9 @@ fn plugin_name(path: &Path) -> String {
 thread_local! {
     /// How deep plugin calls are nested (a plugin's command can run another command).
     static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether a plugin is running on this thread: what comes of what it asks is not told to
+    /// plugins again (they are held while one runs).
+    static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Plugins {
@@ -643,17 +697,22 @@ impl Plugins {
         *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
         self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+        crate::happen::own_hears(Weak::new(), &[]);
     }
 
     /// Whether any plugin has an event.
     pub fn wants(&self, export: &str) -> bool {
-        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export)
+        // (Java plugins are told of moving too; whether any listens is theirs to know.)
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export) || crate::java::kind_of(export).is_some_and(crate::java::listens)
     }
 
     /// Starts the plugins (their `on_load`), carrying out what they ask for.
     pub fn start(&self, shared: &std::sync::Arc<Shared>) {
         let _ = self.shared.set(std::sync::Arc::downgrade(shared));
         self.start_loaded(shared);
+        if let Some(dir) = &self.dir {
+            crate::java::start(shared, dir);
+        }
     }
 
     fn start_loaded(&self, shared: &Shared) {
@@ -674,22 +733,33 @@ impl Plugins {
 
     /// Reads the folder again and starts what is there.
     pub fn reload(&self, shared: &Shared) {
+        // (Not at the asking of a plugin, which would be taken away while it runs.)
+        if RUNNING.get() {
+            return;
+        }
         self.reload_files();
         self.start_loaded(shared);
     }
 
     pub fn names(&self) -> Vec<String> {
+        if RUNNING.get() {
+            return Vec::new();
+        }
         self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.name.clone()).collect()
     }
 
     /// Whether any plugin may use the network (so the server keeps listening for it while empty).
     pub fn networked(&self) -> bool {
-        !self.network.is_empty() && !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.network.is_empty() && !RUNNING.get() && !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
+        // (While one runs they are held, and theirs are not to be had.)
+        let mut all: Vec<PluginCommand> = if RUNNING.get() { Vec::new() } else { self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect() };
+        // Those of Java plugins, which decide for themselves who may use them.
+        all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned(), owner }));
+        all
     }
 
     /// Calls every plugin that has `export`; true if any returned non-zero (asked to cancel).
@@ -704,7 +774,7 @@ impl Plugins {
     }
 
     fn each_raw(&self, shared: &Shared, only: Option<&str>, export: &str, texts: &[&[u8]], numbers: &[i32]) -> bool {
-        if DEPTH.get() >= 4 || !self.wants(export) {
+        if RUNNING.get() || DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
         let online = shared.players.names();
@@ -719,9 +789,12 @@ impl Plugins {
             let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
             for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
                 plugin.store.data_mut().shared = weak.clone();
+                RUNNING.set(true);
                 cancelled |= plugin.call_raw(export, texts, numbers, &online).is_some_and(|r| r != 0);
+                RUNNING.set(false);
                 actions.extend(self.take_actions(plugin, now));
             }
+            self.note(&mut loaded);
         }
         DEPTH.set(DEPTH.get() + 1);
         for (plugin, action) in actions {
@@ -731,12 +804,65 @@ impl Plugins {
         cancelled
     }
 
+    /// Takes in what the plugins have come to listen for, if that changed.
+    fn note(&self, loaded: &mut [Plugin]) {
+        let mut changed = false;
+        for plugin in loaded.iter_mut() {
+            changed |= std::mem::take(&mut plugin.store.data_mut().hears_changed);
+        }
+        if changed {
+            let names: Vec<String> = loaded.iter().flat_map(|p| p.store.data().hears.clone()).collect();
+            crate::happen::own_hears(self.shared.get().cloned().unwrap_or_default(), &names);
+        }
+    }
+
+    /// Something happened that plugins listen for by name (`happen.rs`): what they would have come of it.
+    pub fn on_event(&self, shared: &Shared, name: &str, about: &str) -> crate::happen::Answer {
+        use crate::happen::Answer;
+        if RUNNING.get() || DEPTH.get() >= 4 {
+            return Answer::Yes;
+        }
+        let online = shared.players.names();
+        let mut answer = Answer::Yes;
+        let mut actions = Vec::new();
+        {
+            let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            for plugin in loaded.iter_mut().filter(|p| p.store.data().hears.iter().any(|h| h == name)) {
+                let host = plugin.store.data_mut();
+                host.shared = self.shared.get().cloned().unwrap_or_default();
+                host.answer = None;
+                RUNNING.set(true);
+                let stopped = plugin.call_raw("on_event", &[name.as_bytes(), about.as_bytes()], &[], &online).is_some_and(|r| r != 0);
+                RUNNING.set(false);
+                if stopped {
+                    answer = Answer::No;
+                } else if let Some(to) = plugin.store.data_mut().answer.take().filter(|_| !answer.no()) {
+                    answer = Answer::Instead(to);
+                }
+                actions.extend(self.take_actions(plugin, now));
+            }
+            self.note(&mut loaded);
+        }
+        DEPTH.set(DEPTH.get() + 1);
+        for (plugin, action) in actions {
+            apply(shared, &plugin, action);
+        }
+        DEPTH.set(DEPTH.get() - 1);
+        answer
+    }
+
     pub fn on_join(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_join", &[player], &[]);
+        crate::java::joined(shared, player);
+        if crate::happen::wanted(crate::happen::Of::CommandsShown) {
+            crate::commands::send_permissions(shared, player);
+        }
     }
 
     pub fn on_leave(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_leave", &[player], &[]);
+        crate::java::left(player);
     }
 
     /// True if a plugin stopped the message.
@@ -746,75 +872,87 @@ impl Plugins {
 
     /// True if a plugin stopped the block breaking.
     pub fn on_block_break(&self, shared: &Shared, player: &str, pos: (i32, i32, i32)) -> bool {
-        self.each(shared, "on_block_break", &[player], &[pos.0, pos.1, pos.2])
+        self.each(shared, "on_block_break", &[player], &[pos.0, pos.1, pos.2]) || crate::java::block_broken(player, pos)
     }
 
     /// True if a plugin stopped the block being placed.
     pub fn on_block_place(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
-        self.each(shared, "on_block_place", &[player, block], &[pos.0, pos.1, pos.2])
+        self.each(shared, "on_block_place", &[player, block], &[pos.0, pos.1, pos.2]) || crate::java::block_placed(player, pos, block)
     }
 
     pub fn on_death(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_death", &[player], &[]);
+        crate::java::told(player, "died");
     }
 
     pub fn on_respawn(&self, shared: &Shared, player: &str) {
         self.each(shared, "on_respawn", &[player], &[]);
+        crate::java::told(player, "respawned");
     }
 
-    /// True if a plugin stopped the right-click on a block (a door, a chest, a lever...).
-    pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
-        self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2])
+    /// A right-click on a block (a door, a chest, a lever...): whether a plugin stopped it, and
+    /// whether one would have the block used but not what is in the hand. (Titan's own plugins
+    /// are told of the main hand only.)
+    pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str, off_hand: bool) -> (bool, bool) {
+        if !off_hand && self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2]) {
+            return (true, true);
+        }
+        crate::java::interacted(player, pos, off_hand)
     }
 
     /// True if a plugin stopped a command before it ran (any command, typed by anyone).
     pub fn on_command_any(&self, shared: &Shared, player: &str, line: &str) -> bool {
-        self.each(shared, "on_command_any", &[player, line], &[])
+        self.each(shared, "on_command_any", &[player, line], &[]) || crate::java::command(player, line)
     }
 
     /// A player has stepped into another block.
     pub fn on_move(&self, shared: &Shared, player: &str, pos: (i32, i32, i32)) {
         self.each(shared, "on_move", &[player], &[pos.0, pos.1, pos.2]);
+        crate::java::moved(player, pos);
     }
 
     pub fn on_server_stop(&self, shared: &Shared) {
         self.each(shared, "on_server_stop", &[], &[]);
+        crate::java::stop();
         self.net.close_all();
     }
 
     /// True if a plugin stopped a player being hurt: `amount` is in points (half hearts), `cause` the game's damage type.
     pub fn on_damage(&self, shared: &Shared, player: &str, cause: &str, amount: f32) -> bool {
-        self.each(shared, "on_damage", &[player, cause], &[(amount * 10.0).round() as i32])
+        self.each(shared, "on_damage", &[player, cause], &[(amount * 10.0).round() as i32]) || crate::java::told_of(crate::java::DAMAGE, "damage", player, cause, "", f64::from(amount))
     }
 
     /// True if a plugin stopped one player hitting another.
     pub fn on_attack(&self, shared: &Shared, attacker: &str, victim: &str) -> bool {
-        self.each(shared, "on_attack", &[attacker, victim], &[])
+        self.each(shared, "on_attack", &[attacker, victim], &[]) || crate::java::told_of(crate::java::ATTACK, "attack", attacker, victim, "", 0.0)
     }
 
     /// A player killed a creature (by the game's name for it, for example `zombie`).
     pub fn on_kill(&self, shared: &Shared, player: &str, creature: &str) {
         self.each(shared, "on_kill", &[player, creature], &[]);
+        crate::java::told_of(crate::java::KILL, "kill", player, creature, "", 0.0);
     }
 
     /// True if a plugin stopped a player using the item in their hand (right-clicking with it in the air).
     pub fn on_item_use(&self, shared: &Shared, player: &str, item: &str) -> bool {
-        self.each(shared, "on_item_use", &[player, item], &[])
+        self.each(shared, "on_item_use", &[player, item], &[]) || crate::java::told_of(crate::java::USE, "use", player, item, "", 0.0)
     }
 
     /// True if a plugin stopped a player dropping items (Q).
     pub fn on_drop(&self, shared: &Shared, player: &str, item: &str, count: i32) -> bool {
-        self.each(shared, "on_drop", &[player, item], &[count])
+        self.each(shared, "on_drop", &[player, item], &[count]) || crate::java::told_of(crate::java::DROP, "drop", player, item, "", f64::from(count))
     }
 
     /// A player went to another dimension (`overworld`, `the_nether`, `the_end`).
     pub fn on_world_change(&self, shared: &Shared, player: &str, dimension: &str) {
         self.each(shared, "on_world_change", &[player, dimension], &[]);
+        crate::java::told_of(crate::java::WORLD, "world", player, dimension, "", 0.0);
     }
 
     /// A player completed an advancement (for example `story/mine_stone`).
     pub fn on_advancement(&self, shared: &Shared, player: &str, advancement: &str) {
         self.each(shared, "on_advancement", &[player, advancement], &[]);
+        crate::java::told_of(crate::java::ADVANCE, "advance", player, advancement, "", 0.0);
     }
 
     /// A plugin message from a client: the channel and its bytes, as the
@@ -854,7 +992,7 @@ impl Plugins {
             match action {
                 Action::Register { name, help, op_only } => {
                     if !plugin.commands.iter().any(|c| c.name == name) {
-                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone(), owner: plugin.name.clone() });
                     }
                 }
                 Action::Schedule { id, delay, period } => {
@@ -874,6 +1012,8 @@ impl Plugins {
     /// Every tick: notes the time and sets off the timers that are due.
     pub fn tick(&self, shared: &Shared, now: i64) {
         self.now.store(now, std::sync::atomic::Ordering::Relaxed);
+        crate::java::tick();
+        crate::happen::tick(shared);
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
             if timers.is_empty() {
@@ -904,6 +1044,10 @@ impl Plugins {
     pub fn command(&self, shared: &Shared, player: &str, line: &str, op: bool) -> Option<Vec<String>> {
         let name = line.split_whitespace().next()?.to_ascii_lowercase();
         let command = self.commands().into_iter().find(|c| c.name == name)?;
+        if command.plugin == JAVA {
+            // (A player's was taken before it got here; this is the console's.)
+            return crate::java::command(player, line).then(Vec::new);
+        }
         if command.op_only && !op {
             return Some(vec![format!("! You may not use /{name}. Ask an operator.")]);
         }
@@ -913,8 +1057,11 @@ impl Plugins {
             let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
             let plugin = loaded.iter_mut().find(|p| p.name == command.plugin)?;
             plugin.store.data_mut().shared = self.shared.get().cloned().unwrap_or_default();
+            RUNNING.set(true);
             plugin.call_raw("on_command", &[player.as_bytes(), line.as_bytes()], &[], &online);
+            RUNNING.set(false);
             actions.extend(self.take_actions(plugin, self.now.load(std::sync::atomic::Ordering::Relaxed)));
+            self.note(&mut loaded);
         }
         if DEPTH.get() < 4 {
             DEPTH.set(DEPTH.get() + 1);
@@ -928,12 +1075,17 @@ impl Plugins {
 }
 
 /// Carries out what a plugin asked for.
-fn apply(shared: &Shared, plugin: &str, action: Action) {
+pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
     use titan_protocol::packets::play::SystemChat;
     match action {
         Action::Log(text) => info!("[{plugin}] {text}"),
         Action::Broadcast(text) => {
-            info!("[{plugin}] {text}");
+            // (What a Java plugin says to everybody is logged as said, as on Paper.)
+            if plugin == JAVA {
+                info!("{text}");
+            } else {
+                info!("[{plugin}] {text}");
+            }
             shared.players.broadcast_everywhere(crate::players::frame(&SystemChat::styled(text)));
         }
         Action::Message { player, text } => {
@@ -949,7 +1101,14 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
         }
         Action::SetBlock { pos, state } => match shared.world.blocks().parse_state(state.trim_start_matches("minecraft:")) {
             Ok(id) => {
-                let _ = shared.edit_block(pos, id);
+                // What a block of another kind held goes with it; a chest turned round keeps it.
+                let blocks = shared.world.blocks();
+                if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|was| blocks.name_of(was) != blocks.name_of(id)) {
+                    shared.world.entities().remove(pos);
+                }
+                if shared.edit_block(pos, id).is_ok() {
+                    crate::building::furnish(shared, pos, id);
+                }
             }
             Err(err) => warn!("plugin {plugin} asked for a block that does not exist ({state}): {err}"),
         },
@@ -957,7 +1116,9 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
             shared.players.teleport(&player, to);
         }
         Action::GameMode { player, mode } => {
-            shared.players.set_game_mode(&player, mode);
+            if !crate::java::heard::mode(shared, &player, mode) {
+                shared.players.set_game_mode(&player, mode);
+            }
         }
         Action::Give { player, item, count } => {
             let name = item.trim_start_matches("minecraft:");
@@ -1347,5 +1508,38 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(plugin.call("on_second", &[], &[], &[]), None);
         assert!(started.elapsed().as_secs() < 5, "stopped by its budget");
+    }
+
+    /// Reads a player's position and rotation into a pointer the plugin chooses.
+    const POINTERS: &str = r#"
+        (module
+          (import "titan" "get_player_position" (func $pos (param i32 i32 i32) (result i32)))
+          (import "titan" "get_player_rotation" (func $rot (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "Amy")
+          (func (export "position") (param $out i32) (result i32)
+            (call $pos (i32.const 0) (i32.const 3) (local.get $out)))
+          (func (export "rotation") (param $out i32) (result i32)
+            (call $rot (i32.const 0) (i32.const 3) (local.get $out)))
+          (func (export "head") (result i32)
+            (i32.load8_u (i32.const 0))))
+    "#;
+
+    #[test]
+    fn bad_output_pointers_fail_without_clobbering_memory() {
+        let shared = std::sync::Arc::new(crate::state::Shared::new(crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() }, Default::default()).unwrap());
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(2), "Amy", 99).unwrap();
+        let _ = slot.announce();
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let mut plugin = Plugin::from_bytes(&engine, &linker(&engine), "pointers", &wat::parse_str(POINTERS).unwrap()).unwrap();
+        plugin.store.data_mut().shared = std::sync::Arc::downgrade(&shared);
+        assert_eq!(plugin.call("position", &[], &[512], &[]), Some(1));
+        assert_eq!(plugin.call("rotation", &[], &[1024], &[]), Some(1));
+        assert_eq!(plugin.call("position", &[], &[-1], &[]), Some(0));
+        assert_eq!(plugin.call("rotation", &[], &[-1], &[]), Some(0));
+        assert_eq!(plugin.call("head", &[], &[], &[]), Some(i32::from(b'A')), "a bad pointer must not write at address 0");
+        std::mem::forget(slot);
     }
 }

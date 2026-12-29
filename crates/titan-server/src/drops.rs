@@ -168,6 +168,8 @@ struct Drop {
     /// The player who threw it, and the only one who may have it, if there is one.
     thrower: Option<Uuid>,
     only: Option<Uuid>,
+    /// The creature kind that threw it (an allay bringing items), for advancement triggers.
+    from: Option<&'static str>,
 }
 
 crate::things::has_core!(Drop);
@@ -191,17 +193,21 @@ impl Drops {
     }
 
     /// Where every dropped item is.
+    #[cfg(test)]
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.list().iter().map(|d| d.pos).collect()
     }
 
-    /// A block has come into `cell`, moving `dir`: what lies in the way goes with it.
-    pub fn pushed_out(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) {
-        for d in self.list().iter_mut() {
-            if let Some(to) = crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir) {
-                d.pos = to;
-                d.on_ground = false;
-            }
+    /// What lies where a block has come, with where each started and where it ends up.
+    pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> crate::physics::Carry<i32> {
+        self.list().iter().filter_map(|d| crate::physics::carried_out(d.pos, 0.25, 0.25, cell, dir).map(|to| (d.id, d.pos, to))).collect()
+    }
+
+    /// Moves one dropped item to a place while a piston carries it along.
+    pub fn move_to(&self, id: i32, to: (f64, f64, f64)) {
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            d.pos = to;
+            d.on_ground = false;
         }
     }
 
@@ -271,7 +277,9 @@ impl Drops {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::DROPPED, crate::container::item_of(&stack), count_of(&stack) as i32);
         shared.statistics.one(slot.uuid(), "drop");
         let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-        let vel = (-yaw.sin() * pitch.cos() * 0.3, -pitch.sin() * 0.3 + 0.1, yaw.cos() * pitch.cos() * 0.3);
+        // (Never quite the same way twice: a little to the side, and up or down.)
+        let (way, off) = (self.roll() * std::f64::consts::TAU, self.roll() * 0.02);
+        let vel = (-yaw.sin() * pitch.cos() * 0.3 + way.cos() * off, -pitch.sin() * 0.3 + 0.1 + (self.roll() - self.roll()) * 0.1, yaw.cos() * pitch.cos() * 0.3 + way.sin() * off);
         self.spawn_moving(&shared.players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
         if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
             d.thrower = Some(slot.uuid());
@@ -279,10 +287,29 @@ impl Drops {
     }
 
     pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
+        crate::happen::later(crate::happen::Of::ItemSpawn, || about![id, crate::java::looks::item(&stack)]);
         let core = Core::with_id(id, pos, vel);
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid: core.uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { core, stack, age: 0, delay: delay as i32, health: 5, thrower: None, only: None });
+        self.list().push(Drop { core, stack, age: 0, delay: delay as i32, health: 5, thrower: None, only: None, from: None });
+    }
+
+    /// Throws a stack from a creature (an allay): like [`Self::spawn_moving`], remembering the kind.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_thrown_by(
+        &self,
+        players: &Players,
+        id: i32,
+        pos: (f64, f64, f64),
+        vel: (f64, f64, f64),
+        stack: Vec<u8>,
+        delay: u32,
+        from: &'static str,
+    ) {
+        self.spawn_moving(players, id, pos, vel, stack, delay);
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            d.from = Some(from);
+        }
     }
 
     /// The nearest item lying within `reach` of `pos` (and ready to be picked up)
@@ -331,8 +358,29 @@ impl Drops {
 
     /// What lies ready to be picked up beside a creature: within `half` of it across, and from its
     /// feet to `tall` above them.
-    pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>)> {
-        self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone())).collect()
+    pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>, Option<Uuid>)> {
+        self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone(), d.thrower)).collect()
+    }
+
+    /// Where a dropped item is.
+    pub fn place(&self, id: i32) -> Option<crate::things::V3> {
+        self.list().iter().find(|d| d.id == id).map(|d| d.pos)
+    }
+
+    /// The first dropped item the line from `from` along `d` goes through, and where that is.
+    pub fn crossed(&self, from: crate::things::V3, d: crate::things::V3) -> Option<(i32, crate::things::V3)> {
+        let list = self.list();
+        let met = |p: crate::things::V3| crate::arrows::meets(from, d, (p.0 - 0.125, p.1, p.2 - 0.125), (p.0 + 0.125, p.1 + 0.25, p.2 + 0.125));
+        list.iter().filter_map(|i| Some((met(i.pos)?, i.id))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(t, id)| (id, (from.0 + d.0 * t, from.1 + d.1 * t, from.2 + d.2 * t)))
+    }
+
+    /// Gives a dropped item a push; whether there is one of that id.
+    pub fn nudge(&self, players: &Players, id: i32, by: crate::things::V3) -> bool {
+        let mut list = self.list();
+        let Some(d) = list.iter_mut().find(|d| d.id == id) else { return false };
+        d.vel = (d.vel.0 + by.0, d.vel.1 + by.1, d.vel.2 + by.2);
+        players.broadcast_near(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: id, velocity: d.vel }), d.pos.0.floor() as i32, d.pos.2.floor() as i32);
+        true
     }
 
     /// Somebody took a dropped stack (one of it, if `one`, and the rest stays).
@@ -393,10 +441,48 @@ impl Drops {
         }
     }
 
+    /// Offers what lies in a block to `take`, which says how much of each it leaves.
+    pub fn take_part(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(i32, &[u8]) -> u32) {
+        let mut gone = Vec::new();
+        self.list().retain_mut(|d| {
+            if (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32) != cell {
+                return true;
+            }
+            let left = take(d.id, &d.stack);
+            if left == count_of(&d.stack) {
+                return true;
+            }
+            let Some(rest) = with_count(&d.stack, left).filter(|_| left > 0) else {
+                gone.push(d.id);
+                return false;
+            };
+            d.stack = rest.clone();
+            players.broadcast(frame(&ItemEntityData { entity_id: d.id, stack: rest }));
+            true
+        });
+        if !gone.is_empty() {
+            players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+        }
+    }
+
     /// One tick: items fly, float and settle, those alike and together become one, fire takes
     /// them, players pick up what they stand near, and old ones vanish.
     pub fn tick(&self, shared: &Shared) {
         let players = &shared.players;
+        // What a plugin would not have picked up now. (Asked before the list is held, as a plugin
+        // may well look at what lies about, or drop something more.)
+        let mut kept = Vec::new();
+        if crate::java::listens(crate::java::PICKUP) {
+            let ready: Vec<_> = self.list().iter().filter(|d| d.delay == 0).map(|d| (d.id, d.pos, d.only, d.stack.clone())).collect();
+            for (id, pos, only, stack) in ready {
+                if let Some((who, _)) = players.nearest_taker(pos, REACH_XZ, REACH_Y)
+                    && only.is_none_or(|o| o == who)
+                    && crate::java::picked_up(who, id, &stack, pos, None)
+                {
+                    kept.push(id);
+                }
+            }
+        }
         let mut list = self.list();
         if list.is_empty() {
             return;
@@ -422,6 +508,9 @@ impl Drops {
                 d.age += 1;
             }
             if d.health <= 0 || (d.age != FOR_GOOD && d.age >= lifetime) {
+                if d.health > 0 {
+                    crate::happen::later(crate::happen::Of::ItemDespawn, || about![d.id, crate::java::looks::item(&d.stack)]);
+                }
                 gone.push(d.id);
                 return false;
             }
@@ -433,15 +522,28 @@ impl Drops {
             if (now + i64::from(d.id)) % every == 0 && d.joins() {
                 joins.push(d.id);
             }
-            if d.delay != 0 {
+            if d.delay != 0 || kept.contains(&d.id) {
                 return true;
             }
-            let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };
-            if d.only.is_none_or(|o| o == uuid) && players.give(uuid, &d.stack) {
-                players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
-                shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
-                gone.push(d.id);
-                return false;
+            // Whoever is near and has room takes it, or as much of it as they have room for.
+            let had = count_of(&d.stack);
+            for (uuid, collector) in players.takers(d.pos, REACH_XZ, REACH_Y) {
+                let Some(left) = (if d.only.is_none_or(|o| o == uuid) { players.take_in(uuid, &d.stack) } else { None }).filter(|left| *left < had) else { continue };
+                players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: (had - left) as i32 }));
+                shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), had as i32);
+                // A thrown item picked up by a player: the picker earns it, as the game gives it.
+                if (d.thrower.is_some() || d.from.is_some())
+                    && let Some(name) = crate::container::item_of(&d.stack).and_then(crate::drops::item_name)
+                {
+                    crate::advancements::award(shared, uuid, "thrown_item_picked_up_by_player", &crate::advancements::Event { item: Some(name), entity: d.from, ..Default::default() });
+                }
+                let Some(rest) = with_count(&d.stack, left).filter(|_| left > 0) else {
+                    gone.push(d.id);
+                    return false;
+                };
+                d.stack = rest.clone();
+                players.broadcast(frame(&ItemEntityData { entity_id: d.id, stack: rest }));
+                return true;
             }
             true
         });
@@ -523,7 +625,9 @@ impl Drop {
         if self.on_ground && self.vel.1 < 0.0 {
             self.vel.1 *= -0.5;
         }
-        self.burn(shared, lava > 0.0);
+        let c = self.cell();
+        let lava = lava > 0.0 || shared.world.block_at_resident(c.0, c.1, c.2).is_some_and(|s| shared.world.blocks().name_of(s) == "lava_cauldron");
+        self.burn(shared, lava);
         self.on_ground && (self.vel.0 - before.0).abs() + (self.vel.2 - before.2).abs() < 1.0e-4
     }
 
@@ -654,7 +758,7 @@ impl Keeper for Drops {
         if kind != "item" {
             return false;
         }
-        let mut d = Drop { core, stack: vec![0], age: 0, delay: 0, health: 5, thrower: None, only: None };
+        let mut d = Drop { core, stack: vec![0], age: 0, delay: 0, health: 5, thrower: None, only: None, from: None };
         if set(&mut d) {
             self.list().push(d);
         }
@@ -694,6 +798,15 @@ mod tests {
         assert_eq!(one_less(&stack_of(1, 5)), Some(Some(stack_of(1, 4))));
         assert_eq!(one_less(&stack_of(1, 1)), Some(None));
         assert_eq!(one_less(&[0]), None);
+    }
+
+    #[test]
+    fn an_allays_throw_is_marked_with_the_creature_kind() {
+        let players = Players::new(1);
+        let drops = Drops::default();
+        drops.spawn_thrown_by(&players, 77, (0.0, 0.0, 0.0), (0.0, 0.1, 0.0), stack_of(1, 1), 10, "allay");
+        let list = drops.list();
+        assert_eq!(list.iter().find(|d| d.id == 77).and_then(|d| d.from), Some("allay"));
     }
 
     #[test]

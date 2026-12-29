@@ -139,6 +139,9 @@ fn lectern_used(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     if held.is_empty() || !in_tag("lectern_books", held.item) {
         return false;
     }
+    if crate::happen::tell(crate::happen::Of::LecternPut, || about![slot.uuid(), at.0, at.1, at.2, crate::java::looks::item(&held.to_raw())]).no() {
+        return true;
+    }
     let book = take_one(shared, slot);
     put_book(shared, at, &book);
     sound(shared, "item.book.put", at);
@@ -163,7 +166,7 @@ fn open_lectern(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks: vec![book.to_raw()], carried: EMPTY.to_vec() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: 0, value: page }));
     shared.statistics.one(slot.uuid(), "interact_with_lectern");
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0])) });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0])) });
 }
 
 /// A button of the lectern's window: a page on or back, one jumped to, or the book taken.
@@ -172,18 +175,26 @@ pub fn lectern_button(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, button: i
         return;
     }
     let page = page_of(shared, at);
+    let turn = |to: i32| {
+        let to = to.clamp(0, (pages_of(&book_on(shared, at)) - 1).max(0));
+        if to != page
+            && let Some(to) = crate::happen::tell(crate::happen::Of::LecternPage, || about![slot.uuid(), at.0, at.1, at.2, page, to]).number(to)
+        {
+            turn_to(shared, at, to);
+        }
+    };
     match button {
-        1 => turn_to(shared, at, page - 1),
-        2 => turn_to(shared, at, page + 1),
+        1 => turn(page - 1),
+        2 => turn(page + 1),
         // (In adventure mode it stays where it is.)
         3 if slot.game_mode() < 2 => {
             let book = book_on(shared, at);
-            if !book.is_empty() {
+            if !book.is_empty() && !crate::happen::tell(crate::happen::Of::Lectern, || about![slot.uuid(), at.0, at.1, at.2]).no() {
                 put_book(shared, at, &Stack::EMPTY);
                 hand_over(shared, slot, &book);
             }
         }
-        100.. => turn_to(shared, at, button - 100),
+        100.. => turn(button - 100),
         _ => {}
     }
 }
@@ -214,8 +225,10 @@ pub fn lectern_signal(shared: &Shared, at: Pos) -> u8 {
         return 0;
     }
     let pages = pages_of(&book);
-    let through = if pages > 1 { page_of(shared, at) as f32 / (pages as f32 - 1.0) } else { 1.0 };
-    (through * 14.0).floor() as u8 + 1
+    let page = page_of(shared, at);
+    let through = if pages > 1 { page as f32 / (pages as f32 - 1.0) } else { 1.0 };
+    // `getRedstoneSignal`: the first page gives nothing, so one page alone is not full power.
+    (through * 14.0).floor() as u8 + u8::from(page > 0)
 }
 
 // Shelves.
@@ -421,7 +434,9 @@ fn shelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: 
     }
     let row = row_of(shared, at);
     let mut any = false;
-    for (i, shelf) in row.iter().enumerate() {
+    // Only the last three shelves fit the nine hotbar slots; a longer row's earlier shelves have
+    // no hotbar slots, and computing keys for them would write into the main inventory.
+    for (i, shelf) in row.iter().enumerate().skip(row.len().saturating_sub(3)) {
         kept.create_box(*shelf, 3);
         for place in 0..3 {
             let key = (36 + 9 - (row.len() - i) * 3 + place) as u8;

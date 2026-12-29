@@ -39,9 +39,12 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
     };
     let times = || {
         let mut words: Vec<Spec> = ["day", "noon", "night", "midnight"].into_iter().map(|w| Spec::word(w, vec![])).collect();
-        words.push(Spec::arg("ticks", ArgType::Integer, vec![]));
+        // (A number of ticks, or one with a letter after it: 30s, 2d.)
+        words.push(Spec::arg("time", ArgType::Word, vec![]));
         words
     };
+    // How a scoreboard number shows: not at all, as fixed words, or in a style.
+    let formats = || vec![Spec::word("blank", vec![]), Spec::word_then("fixed", vec![Spec::arg("words", ArgType::Text, vec![])]), Spec::word_then("styled", vec![Spec::arg("style", ArgType::Text, vec![])])];
     let speed_kinds = |tail: bool| -> Vec<Spec> {
         let mut next = vec![Spec::word("walk", vec![player()]), Spec::word("fly", vec![player()])];
         if tail {
@@ -71,22 +74,42 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "msg" | "tell" | "w" => player_then_text(name, "message"),
             "r" | "broadcast" | "bc" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
             "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
-            "help" => Spec::word(name, vec![Spec::arg("page", ArgType::Integer, vec![])]),
+            // A page, a topic, a command or a plugin (whose names the server offers), and a page of that.
+            "help" | "?" | "plugins" | "pl" => Spec::word(name, vec![Spec::arg("topic", ArgType::Word, vec![Spec::arg("page", ArgType::Integer, vec![])])]),
+            // `/list uuids`, and `/save-all flush` (Titan writes everything at once either way).
+            "list" => Spec::word(name, vec![simple("uuids")]),
+            "save-all" => Spec::word(name, vec![simple("flush")]),
             "gamemode" | "gm" => Spec::word_then(name, modes()),
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
             "time" => Spec::word_then(
                 name,
-                vec![
-                    Spec::word_then("set", times()),
-                    Spec::word_then("add", vec![Spec::arg("ticks", ArgType::Integer, vec![])]),
-                    Spec::word_then("query", vec![simple("daytime"), simple("gametime")]),
-                ],
+                {
+                    // What may be done to a clock; `/time of <clock>` takes the same.
+                    let timelines = || ["day", "moon", "early_game", "villager_schedule"].into_iter().map(|t| Spec::word(t, vec![simple("repetition")]));
+                    let of_clock = |with_game_time: bool| {
+                        let mut query = vec![simple("time")];
+                        query.extend(with_game_time.then(|| simple("gametime")));
+                        query.extend(timelines());
+                        vec![
+                            Spec::word_then("set", times()),
+                            Spec::word_then("add", vec![Spec::arg("time", ArgType::Word, vec![])]),
+                            Spec::word_then("query", query),
+                            simple("pause"),
+                            simple("resume"),
+                            Spec::word_then("rate", vec![Spec::arg("rate", ArgType::Float, vec![])]),
+                        ]
+                    };
+                    let mut all = of_clock(true);
+                    all.push(Spec::word_then("of", crate::clock::names().iter().map(|clock| Spec::word_then(clock, of_clock(false))).collect()));
+                    all
+                },
             ),
             "weather" => Spec::word_then(name, vec![simple("clear"), simple("rain"), simple("thunder")]),
             "gamerule" => Spec::word(
                 name,
                 crate::gamerules::RULES
                     .iter()
+                    .filter(|r| r.0 != "max_minecart_speed" || allowed(crate::gamerules::CARTS))
                     .map(|(rule, kind, _)| match kind {
                         crate::gamerules::Kind::Bool => Spec::word(rule, vec![simple("true"), simple("false")]),
                         crate::gamerules::Kind::Int(..) => Spec::word(rule, vec![Spec::arg("value", ArgType::Integer, vec![])]),
@@ -94,13 +117,13 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     .collect(),
             ),
             "difficulty" => Spec::word(name, crate::gamerules::DIFFICULTIES.iter().map(|d| simple(d)).collect()),
-            "effect" => Spec::word_then(
-                name,
+            "effect" => Spec::word_then(name, {
+                let amplifier = || vec![Spec::arg("amplifier", ArgType::Integer, vec![simple("true"), simple("false")])];
                 vec![
-                    Spec::word_then("give", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| Spec::word(e, vec![Spec::arg_then("seconds", ArgType::Integer, vec![Spec::arg("level", ArgType::Integer, vec![])])])).collect())]),
+                    Spec::word_then("give", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| Spec::word(e, vec![Spec::arg_then("seconds", ArgType::Integer, amplifier()), Spec::word_then("infinite", amplifier())])).collect())]),
                     Spec::word_then("clear", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| simple(e)).collect())]),
-                ],
-            ),
+                ]
+            }),
             "speed" => Spec::word_then(name, {
                 let mut next = speed_kinds(false);
                 next.push(Spec::arg("speed", ArgType::Float, speed_kinds(true)));
@@ -170,7 +193,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                             Spec::word_then("add", vec![Spec::arg_then("name", ArgType::Word, crate::scoreboard::CRITERIA.iter().map(|c| Spec::word(c, vec![Spec::arg("display name", ArgType::Text, vec![])])).collect())]),
                             Spec::word_then("remove", vec![Spec::arg("name", ArgType::Word, vec![])]),
                             Spec::word_then("setdisplay", ["list", "sidebar", "below_name"].into_iter().map(|slot| Spec::word(slot, vec![Spec::arg("objective", ArgType::Word, vec![])])).collect()),
-                            Spec::word_then("modify", vec![Spec::arg_then("name", ArgType::Word, vec![Spec::word_then("displayname", vec![Spec::arg("text", ArgType::Text, vec![])]), Spec::word_then("rendertype", vec![simple("integer"), simple("hearts")])])]),
+                            Spec::word_then("modify", vec![Spec::arg_then("name", ArgType::Word, vec![Spec::word_then("displayname", vec![Spec::arg("text", ArgType::Text, vec![])]), Spec::word_then("rendertype", vec![simple("integer"), simple("hearts")]), Spec::word("numberformat", formats()), Spec::word_then("displayautoupdate", vec![simple("true"), simple("false")])])]),
                         ],
                     ),
                     Spec::word_then(
@@ -182,6 +205,13 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                             Spec::word_then("add", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
                             Spec::word_then("remove", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
                             Spec::word_then("reset", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![])])]),
+                            Spec::word_then(
+                                "display",
+                                vec![
+                                    Spec::word_then("name", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![Spec::arg("name", ArgType::Text, vec![])])])]),
+                                    Spec::word_then("numberformat", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, formats())])]),
+                                ],
+                            ),
                         ],
                     ),
                 ],
@@ -195,7 +225,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     Spec::word_then("empty", vec![Spec::arg("team", ArgType::Word, vec![])]),
                     Spec::word_then("join", vec![Spec::arg_then("team", ArgType::Word, vec![Spec::arg("members", ArgType::Text, vec![])])]),
                     Spec::word_then("leave", vec![Spec::arg("members", ArgType::Text, vec![])]),
-                    Spec::word_then("modify", vec![Spec::arg_then("team", ArgType::Word, ["displayName", "color", "prefix", "suffix", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "collisionRule"].into_iter().map(|o| Spec::word_then(o, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
+                    Spec::word_then("modify", vec![Spec::arg_then("team", ArgType::Word, ["displayName", "color", "prefix", "suffix", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "deathMessageVisibility", "collisionRule"].into_iter().map(|o| Spec::word_then(o, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
                 ],
             ),
             "bossbar" => Spec::word_then(
@@ -225,9 +255,17 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 ["run", "runmultiple", "verify", "locate", "create"].into_iter().map(then).chain(["runthese", "runclosest", "runthat", "runfailed", "clearall"].into_iter().map(|w| Spec::word(w, rest()))).chain(["resetclosest", "resetthese", "resetthat", "clearthat", "clearthese", "stop"].into_iter().map(simple)).chain([Spec::word("pos", vec![Spec::arg("var", ArgType::Word, vec![])])]).collect(),
             ),
             "stopwatch" => Spec::word_then(name, ["create", "query", "restart", "remove"].into_iter().map(then).collect()),
+            "posteffect" => Spec::word_then(name, ["add", "remove", "clear", "list"].into_iter().map(then).collect()),
+            "compute" => Spec::word_then(name, ["default", "block", "entity"].into_iter().map(then).collect()),
+            "unpublish" => simple(name),
+            "perf" => Spec::word(name, vec![simple("start"), simple("stop")]),
+            "jfr" => Spec::word_then(name, vec![simple("start"), simple("stop")]),
+            "debug" => Spec::word_then(name, vec![simple("start"), simple("stop"), simple("report"), Spec::word_then("function", vec![Spec::arg("name", ArgType::Text, vec![])])]),
+            "publish" => Spec::word(name, vec![Spec::word("true", vec![Spec::arg("port", ArgType::Integer, vec![])]), Spec::word("false", vec![Spec::arg("port", ArgType::Integer, vec![])])]),
+            "fetchprofile" => Spec::word_then(name, vec![Spec::word_then("name", vec![Spec::arg("name", ArgType::Text, vec![])]), Spec::word_then("id", vec![Spec::arg("id", ArgType::Word, vec![])]), then("entity")]),
             "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
-            "item" => Spec::word_then(name, vec![then("replace")]),
-            "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable")]),
+            "item" => Spec::word_then(name, ["replace", "fill", "override", "modify"].into_iter().map(then).collect()),
+            "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable"), then("create")]),
             "experience" => Spec::word_then(name, ["add", "set", "query"].into_iter().map(then).collect()),
             "clone" | "fillbiome" | "tag" | "damage" | "ride" | "rotate" | "playsound" | "stopsound" | "trigger" | "attribute" | "function" | "spreadplayers" => Spec::word_then(name, rest()),
             "spectate" | "swing" => Spec::word(name, rest()),
@@ -237,10 +275,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 118] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "publish", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
+pub const NAMES: [&str; 121] = ["posteffect", "compute", "unpublish", "waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "perf", "publish", "debug", "jfr", "fetchprofile", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience", "test", "ban-ip", "pardon-ip", "defaultgamemode", "save-off", "save-on", "setidletimeout", "teammsg", "tm", "transfer", "dialog"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 94] = [
+const HELP: [(&str, &str, &str, &str); 97] = [
     ("Player", "/dialog <show|clear> <players> [dialog]", "put one of the game's screens before players, e.g. /dialog show @a server_links", ""),
     ("Admin", "/ban-ip <address|player> [reason]", "let nobody join from an address", "/pardon-ip <address>, /banlist ips"),
     ("Admin", "/setidletimeout <minutes>", "kick players who do nothing for that long (0 = never)", ""),
@@ -248,7 +286,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/defaultgamemode <mode>", "the game mode new players start in", ""),
     ("Server", "/save-off", "stop the world being saved by itself, until /save-on", "/save-on"),
     ("Chat", "/teammsg <message>", "say something to your team only", "/tm"),
-    ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
+    ("Chat", "/help [page | topic | command | plugin]", "this list, or one topic, command or plugin's commands in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
     ("Chat", "/r <message>", "answer whoever last messaged you", ""),
@@ -293,7 +331,7 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Player", "/damage <target> <amount> [type]", "hurt a player or a creature", ""),
     ("Player", "/attribute <target> <attribute> <get|base|modifier> ...", "speed, scale, gravity and such", ""),
     ("Player", "/advancement <grant|revoke> <targets> <only|everything|...> ...", "give or take advancements", ""),
-    ("Player", "/item replace <block|entity> ... <slot> with <item>", "put an item in a slot", ""),
+    ("Player", "/item <replace|fill|override|modify> <block|entity> ... <slots> ...", "put items in slots, or change what is there", ""),
     ("Player", "/ride <target> <mount|dismount> [vehicle]", "seat a player or a creature on another", ""),
     ("Player", "/rotate <target> <rotation | facing ...>", "turn a player or a creature", ""),
     ("Player", "/spectate [target] [player]", "see with another's eyes (spectators)", ""),
@@ -308,10 +346,12 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Scripts", "/function <name> [arguments]", "run a data pack's function", ""),
     ("Scripts", "/schedule <function|clear> <name> [time]", "run a function later", ""),
     ("Scripts", "/return <value|fail|run ...>", "end a function", ""),
-    ("Scripts", "/datapack <list|enable|disable> [name]", "the data packs of this world", ""),
+    ("Scripts", "/datapack <list|enable|disable|create> [name]", "the data packs of this world", ""),
     ("Scripts", "/random <value|roll> <range>", "a random number, e.g. /random value 1..6", ""),
     ("Scripts", "/waypoint <list|modify <player> <color|style>>", "how players show on the locator bar", ""),
     ("Scripts", "/stopwatch <create|query|restart|remove> <id>", "time things", ""),
+    ("Scripts", "/posteffect <add|remove|clear|list> <players> [effect]", "screen effects a player's game draws with", ""),
+    ("Scripts", "/compute <default|block <pos>|entity <who>> <integer|float> <number> [scale]", "work a number out, as loot tables do", ""),
     ("Server", "/tick <query|rate|freeze|unfreeze|step|sprint> ...", "slow, stop or speed up the world", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
     ("Server", "/mspt", "how long ticks take (under 50 ms keeps up)", ""),
@@ -319,13 +359,14 @@ const HELP: [(&str, &str, &str, &str); 94] = [
     ("Server", "/memory", "memory the server uses", "/mem"),
     ("Server", "/uptime", "how long the server has been running", ""),
     ("Server", "/ping", "your connection delay", ""),
-    ("Server", "/perf", "the server's health figures, as /lag gives them", ""),
-    ("Server", "/debug <start|stop|report>", "the server's own diagnostics", ""),
-    ("Server", "/jfr <start|stop>", "the game's profiler, which Titan has no use for", ""),
-    ("Server", "/fetchprofile", "where a player's skin comes from", ""),
-    ("Server", "/publish", "the address the server listens on", ""),
+    ("Server", "/perf [start|stop]", "measure the server for ten seconds and write a report; by itself, its health figures", ""),
+    ("Server", "/debug <start|stop|report|function <name>>", "the server's own diagnostics, or a function run and written down", ""),
+    ("Server", "/jfr <start|stop>", "Java's own recorder, which a server without Java has none of", ""),
+    ("Server", "/unpublish", "close a player's game to the network, which a server is not", ""),
+    ("Server", "/fetchprofile <name|id|entity> <whose>", "an account's name, id and skin, and its head or a mannequin of it", ""),
+    ("Server", "/publish", "open a player's game to the network, which a server already is", ""),
     ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
-    ("Server", "/plugins", "plugins loaded (Titan has its features built in)", "/pl"),
+    ("Server", "/plugins [plugin]", "plugins loaded, or one plugin's commands", "/pl"),
     ("Admin", "/op <player>", "make a player an operator (ops.txt)", ""),
     ("Admin", "/deop <player>", "take a player's operator rights away", ""),
     ("Admin", "/ops", "list the operators", ""),
@@ -345,7 +386,47 @@ fn help_name(usage: &str) -> &str {
     usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default()
 }
 
-/// `/help [page | topic | command]`: the commands whoever asks may use, by topic.
+/// What the box over a Java plugin's name in `/plugins` says: its version, whether it runs,
+/// what it says of itself, who made it and how many commands it added.
+fn plugin_hover(plugin: &crate::java::About, commands: usize) -> String {
+    let mut lines = vec![format!("§b{} §7{}", plugin.name, plugin.version), if plugin.on { "§aRunning".to_owned() } else { "§cWould not start §7(the log says why)".to_owned() }];
+    if !plugin.description.is_empty() {
+        lines.push(format!("§f{}", plugin.description));
+    }
+    if !plugin.authors.is_empty() {
+        lines.push(format!("§7By: §f{}", plugin.authors));
+    }
+    if !plugin.website.is_empty() {
+        lines.push(format!("§7Site: §f{}", plugin.website));
+    }
+    lines.push(format!("§7A Java plugin · Commands: §f{commands}"));
+    // (The marks that open and close the box are not for the plugin's own words to use.)
+    lines.join("\n").replace("§<", "").replace("§>", "")
+}
+
+/// The commands of one plugin, by its name (whatever the case), a page at a time for a player.
+/// `None` if no plugin of that name has added any.
+fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Option<Vec<String>> {
+    let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+    let name = all.iter().find(|c| c.owner.eq_ignore_ascii_case(plugin)).map(|c| c.owner.clone())?;
+    let mut mine: Vec<&crate::plugins::PluginCommand> = all.iter().filter(|c| c.owner == name && (ctx.op || !c.op_only)).collect();
+    mine.sort_by(|a, b| a.name.cmp(&b.name));
+    let per_page = if ctx.name == CONSOLE { mine.len().max(1) } else { HELP_PAGE };
+    let pages = mine.len().div_ceil(per_page).max(1);
+    let page = match page.map(str::parse::<usize>) {
+        None => 1,
+        Some(Ok(n)) if (1..=pages).contains(&n) => n,
+        Some(_) => return Some(vec![format!("! There are pages 1 to {pages}: /help {name} <page>")]),
+    };
+    let mut lines = vec![if pages > 1 { format!("# {name} commands §7({}, page {page} of {pages})", mine.len()) } else { format!("# {name} commands §7({})", mine.len()) }];
+    lines.extend(mine.iter().skip((page - 1) * per_page).take(per_page).map(|c| if c.help.is_empty() { format!("§b/{}", c.name) } else { format!("§b/{} §8- §7{}", c.name, c.help) }));
+    if page < pages {
+        lines.push(format!("§8More: /help {name} {}", page + 1));
+    }
+    Some(lines)
+}
+
+/// `/help [page | topic | command | plugin]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // The commands plugins added come last, under their own topic.
     let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| ctx.op || !c.op_only).map(|c| (format!("/{}", c.name), c.help)).collect();
@@ -355,6 +436,10 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let arg = command.split_whitespace().nth(1).map(|w| w.trim_start_matches('/').to_ascii_lowercase());
     // One command in full, found by any of its names.
     if let Some(word) = arg.as_deref().filter(|w| w.parse::<usize>().is_err()) {
+        // A plugin's name lists that plugin's commands (`/help WorldEdit`, and a page after it for a long list).
+        if let Some(lines) = plugin_commands(ctx, word, command.split_whitespace().nth(2)) {
+            return lines;
+        }
         // A topic first (so "plugins" lists the plugins' commands), then a command.
         let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(&line).collect();
         if !topic.is_empty() {
@@ -399,31 +484,44 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
 /// Commands of the game that change something, which other operators hear of.
 const TOLD: [&str; 47] = ["advancement", "ban", "bossbar", "clear", "clone", "damage", "data", "datapack", "deop", "difficulty", "effect", "enchant", "experience", "xp", "fill", "fillbiome", "forceload", "gamemode", "gamerule", "give", "item", "kick", "kill", "op", "pardon", "place", "playsound", "recipe", "reload", "ride", "save-all", "schedule", "scoreboard", "setblock", "setworldspawn", "spawnpoint", "spreadplayers", "stopsound", "summon", "tag", "team", "teleport", "tp", "tick", "time", "weather", "whitelist"];
 
+/// What a command that changes something says it did, in plain letters: what operators hear of.
+fn deed(command: &str, lines: &[String]) -> Option<String> {
+    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
+    let first = words.next()?;
+    let first = crate::script::bare(&first);
+    let second = words.next();
+    // Only asking changes nothing.
+    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first, "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
+    if !TOLD.contains(&first) || asks {
+        return None;
+    }
+    lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")).map(|l| titan_protocol::text::strip_codes(l))
+}
+
+/// Tells the operators what a command of the console, or of a remote one, did, where `wanted`.
+pub fn told(shared: &crate::state::Shared, name: &str, command: &str, lines: &[String], wanted: bool) {
+    if wanted && shared.rules.on(crate::gamerules::rule::SEND_COMMAND_FEEDBACK) && let Some(line) = deed(command, lines) {
+        tell_operators(shared, name, &line, None);
+    }
+}
+
 /// Tells the other operators, and the console with the `log_admin_commands` rule on, what a
 /// player's command did. Returns what the player is to see: nothing of success, with the
 /// `send_command_feedback` rule off.
 pub fn tell_admins(shared: &crate::state::Shared, name: &str, command: &str, lines: Vec<String>) -> Vec<String> {
     use crate::gamerules::rule;
-    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
-    let first = words.next().unwrap_or_default();
-    let first = crate::script::bare(&first).to_owned();
-    let second = words.next();
-    // Only asking changes nothing.
-    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first.as_str(), "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
-    let done = TOLD.contains(&first.as_str()) && !asks;
     let feedback = shared.rules.on(rule::SEND_COMMAND_FEEDBACK);
-    if done {
-        if let Some(line) = lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")) {
-            let line = titan_protocol::text::strip_codes(line);
-            if feedback {
-                tell_operators(shared, name, &line, Some(name));
-            }
-            if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
-                tracing::info!("§7[{name}: {line}]");
-            }
+    if let Some(line) = deed(command, &lines) {
+        if feedback {
+            tell_operators(shared, name, &line, Some(name));
+        }
+        if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
+            tracing::info!("§7[{name}: {line}]");
         }
     }
-    if feedback || !(done || crate::script::NAMES.contains(&first.as_str())) {
+    let first = command.trim_start_matches('/').split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    let first = crate::script::bare(&first);
+    if feedback || !(TOLD.contains(&first) || crate::script::NAMES.contains(&first)) {
         return lines;
     }
     lines.into_iter().filter(|l| l.starts_with("! ")).collect()
@@ -483,6 +581,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             let modes = ["survival", "creative", "adventure", "spectator"];
             let Some(mode) = command.split_whitespace().nth(1).and_then(|m| modes.iter().position(|n| n.eq_ignore_ascii_case(m))) else { return vec!["! Usage: /defaultgamemode <survival|creative|adventure|spectator>".to_owned()] };
             ctx.players.set_default_game_mode(mode as i32);
+            // (With `force_gamemode`, those who are on are put in it too.)
+            if let Some(shared) = ctx.server.filter(|s| s.config.force_gamemode) {
+                for player in shared.players.names() {
+                    run(&format!("gamemode {} {player}", modes[mode]), &Context { op: true, name: CONSOLE, players: ctx.players, world: ctx.world, position: ctx.position, stats: ctx.stats, latency: None, server: ctx.server, source: None });
+                }
+            }
             vec![format!("The default game mode is now §a{}§r §8(until the server restarts; default_gamemode in titan.toml sets it for good)", modes[mode])]
         }
         "save-off" | "save-on" => {
@@ -524,12 +628,28 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Vec::new()
         }
         "plugins" | "pl" => {
-            let names = ctx.server.map(|s| s.plugins.names()).unwrap_or_default();
-            if names.is_empty() {
-                vec!["Plugins (0): §7none loaded. WebAssembly plugins (.wasm) go in the plugins folder.".to_owned()]
-            } else {
-                vec![format!("Plugins ({}): §a{}", names.len(), names.join("§r, §a"))]
+            // With a plugin's name, that plugin's commands.
+            let mut words = command.split_whitespace().skip(1);
+            if let Some(plugin) = words.next() {
+                return plugin_commands(ctx, plugin, words.next()).unwrap_or_else(|| vec![format!("! No plugin called {plugin} has added commands. /plugins lists the plugins.")]);
             }
+            // A section for each kind there are any of: Titan's own first, then Java's (green when on, red when one would not start).
+            // Each name tells more of the plugin in a box when the pointer rests on it.
+            let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
+            let adds = |name: &str| all.iter().filter(|c| c.owner == name).count();
+            let rust: Vec<String> = ctx.server.map(|s| s.plugins.names()).unwrap_or_default().into_iter().map(|n| format!("§<§b{n}\n§7A Titan plugin (.wasm)\n§7Commands: §f{}§>§a{n}§<§>", adds(&n))).collect();
+            let java: Vec<String> = crate::java::details().into_iter().map(|p| format!("§<{}§>{}{}§<§>", plugin_hover(&p, adds(&p.name)), if p.on { "§a" } else { "§c" }, p.name)).collect();
+            if rust.is_empty() && java.is_empty() {
+                return vec!["Plugins (0): §7none loaded. Titan's own plugins (.wasm) go in the plugins folder; so do Java plugins (.jar) with java_plugins = true.".to_owned()];
+            }
+            let mut lines = vec![format!("# Plugins §7({})", rust.len() + java.len())];
+            for (kind, names) in [("Rust", rust), ("Java", java)] {
+                if !names.is_empty() {
+                    lines.push(format!("§e{kind} §7({})§r: {}", names.len(), names.join("§r, ")));
+                }
+            }
+            lines.push("§8/plugins <name> lists one plugin's commands.".to_owned());
+            lines
         }
         "stop" => match ctx.server {
             Some(server) => {
@@ -563,7 +683,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Err(err) => vec![format!("! {err}")],
         },
         "list" => {
-            let names = ctx.players.names();
+            // `/list uuids` says each player's id after their name, as the game does.
+            let uuids = command.split_whitespace().nth(1).is_some_and(|w| w.eq_ignore_ascii_case("uuids"));
+            let names: Vec<String> = ctx.players.names().into_iter().map(|name| match ctx.players.uuid_of(&name).filter(|_| uuids) {
+                Some((uuid, _)) => format!("{name} ({uuid})"),
+                None => name,
+            }).collect();
             vec![format!(
                 "There are §a{}§r of a max of §a{}§r players online: §f{}",
                 names.len(),
@@ -588,11 +713,13 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "tps" => tps(ctx),
         "mspt" => mspt(ctx),
         "lag" => lag(ctx),
-        "perf" => perf(ctx),
-        "publish" => publish(command, ctx),
+        "perf" => perf(command, ctx),
+        "publish" => publish(ctx),
+        // (A server is not a game opened to the network by one of its players: there is nothing to close.)
+        "unpublish" => vec!["! No multiplayer game published".to_owned()],
         "debug" => debug(command, ctx),
-        "jfr" => jfr(command, ctx),
-        "fetchprofile" => fetchprofile(ctx),
+        "jfr" => jfr(command),
+        "fetchprofile" => crate::script::Source::of(ctx).map_or_else(needs_server, |src| crate::profiles::command(&src, command.trim().trim_start_matches('/'))),
         "memory" | "mem" => memory(ctx),
         "uptime" => uptime(ctx),
         "ping" => match ctx.latency {
@@ -637,7 +764,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => vec![crate::lang::tr("type_help")],
         other => match ctx.server.and_then(|s| s.plugins.command(s, ctx.name, command, ctx.op)) {
             Some(lines) => lines,
-            None => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+            None => match crate::happen::tell(crate::happen::Of::Unknown, || about![ctx.name, command]) {
+                crate::happen::Answer::Yes => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+                crate::happen::Answer::No => Vec::new(),
+                crate::happen::Answer::Instead(told) => vec![told],
+            },
         },
     }
 }
@@ -646,8 +777,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
 /// players, 4 for those that manage the server itself.
 pub fn needs(name: &str) -> u8 {
     match name {
-        "stop" | "save-all" | "save-off" | "save-on" => 4,
-        "ban" | "ban-ip" | "banlist" | "deop" | "kick" | "op" | "ops" | "pardon" | "pardon-ip" | "unban" | "whitelist" | "setidletimeout" | "transfer" | "tick" => 3,
+        "stop" | "save-all" | "save-off" | "save-on" | "perf" | "publish" | "jfr" => 4,
+        "ban" | "ban-ip" | "banlist" | "deop" | "kick" | "op" | "ops" | "pardon" | "pardon-ip" | "unban" | "whitelist" | "setidletimeout" | "transfer" | "tick" | "debug" => 3,
         _ => 2,
     }
 }
@@ -668,19 +799,24 @@ pub fn level(ctx: &Context<'_>) -> u8 {
 
 /// Whether whoever ran a command may use it.
 fn allowed(name: &str, ctx: &Context<'_>) -> bool {
-    level(ctx) >= needs(name) || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+    level(ctx) >= needs(name)
+        || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+        // A Java plugin that manages permissions may give a command to somebody who is no operator,
+        // by the name Paper knows it by (`minecraft.command.gamemode`).
+        || (ctx.name != CONSOLE && crate::java::permitted(ctx.name, &format!("minecraft.command.{name}")))
 }
 
 /// The commands a player may use, the plugins' among them.
-pub fn tree_for(server: &crate::state::Shared, level: u8) -> Vec<Spec> {
+/// `name` is who they are for: a Java plugin that manages permissions may have given them more.
+pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spec> {
     let op = level >= 2;
-    let mut specs = tree(&|command| level >= needs(command) || server.config.is_public(command));
+    let mut specs = tree(&|command| if command == crate::gamerules::CARTS { server.rules.new_carts() } else { level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")) });
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
-    let markers = server.script.packs().time_markers();
+    let markers: Vec<String> = server.script.packs().timelines().into_iter().flat_map(|timeline| timeline.3).map(|(name, _)| name).collect();
     if !markers.is_empty() {
         if let Some(time) = specs.iter_mut().find(|s| s.name == "time") {
             if let Some(set) = time.next.iter_mut().find(|s| s.name == "set") {
-                set.next.extend(markers.into_iter().map(|(name, _)| Spec::word(intern(&name), vec![])));
+                set.next.extend(markers.iter().filter(|name| !["day", "noon", "night", "midnight"].iter().any(|own| name.strip_prefix("minecraft:") == Some(own))).map(|name| Spec::word(intern(name), vec![])));
             }
         }
     }
@@ -712,11 +848,99 @@ fn intern(name: &str) -> &'static str {
     kept
 }
 
+/// A line a command answered with, as a player is shown it in chat: gold for a heading, red for
+/// a problem; with `symbols` each kind of line is marked by a sign of its own and takes the
+/// colours of Titan's site.
+pub fn shown(line: &str, symbols: bool) -> String {
+    let (heading, problem) = (line.strip_prefix("# "), line.strip_prefix("! "));
+    if !symbols {
+        return match (heading, problem) {
+            (Some(heading), _) => format!("§6{heading}"),
+            (_, Some(problem)) => format!("§c{problem}"),
+            _ => line.to_owned(),
+        };
+    }
+    // The colours of Titan's site: violet and ice on the dark of space.
+    const VIOLET: &str = "§#9b6bff";
+    const LILAC: &str = "§#c9a3ff";
+    const ICE: &str = "§#6fd6f0";
+    const TEXT: &str = "§#dfe5ee";
+    const MUTED: &str = "§#98a4b5";
+    const DIM: &str = "§#5d6878";
+    const ROSE: &str = "§#f87171";
+    // The game's sixteen colours within a line give way to the nearest of the site's.
+    let themed = |text: &str| {
+        let mut out = String::with_capacity(text.len() + 32);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let code = if c == '§' { chars.peek().copied() } else { None };
+            let colour = match code {
+                Some('b' | '3' | '9') => Some(ICE),
+                Some('7') => Some(MUTED),
+                Some('8' | '0') => Some(DIM),
+                Some('a' | '2') => Some("§#3ecf8e"),
+                Some('c' | '4') => Some(ROSE),
+                Some('e') => Some("§#f5c451"),
+                Some('6') => Some("§#f5a524"),
+                Some('f') => Some("§#ffffff"),
+                Some('d') => Some(LILAC),
+                Some('5' | '1') => Some(VIOLET),
+                _ => None,
+            };
+            match (colour, code) {
+                (Some(colour), _) => {
+                    chars.next();
+                    out.push_str(colour);
+                }
+                // Back to the plain colour of a line, which here is the site's soft white.
+                (None, Some('r')) => {
+                    chars.next();
+                    out.push_str("§r");
+                    out.push_str(TEXT);
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let arrow = format!(" {DIM}\u{00bb} ");
+    if let Some(heading) = heading {
+        return format!("{VIOLET}\u{2726} {LILAC}{}", themed(heading));
+    }
+    if let Some(problem) = problem {
+        return format!("{ROSE}\u{2716} {}", themed(problem));
+    }
+    // A line of a list (a command in /help), set in a little.
+    if let Some(entry) = line.strip_prefix(' ') {
+        return format!(" {VIOLET}\u{2022} {TEXT}{}", themed(&entry.replace(" §8- ", &arrow)));
+    }
+    // A topic within a list.
+    if let Some(topic) = line.strip_prefix("§e") {
+        return format!("{ICE}\u{25b8} {}", themed(topic));
+    }
+    // A hint or a footer.
+    if let Some(hint) = line.strip_prefix("§8") {
+        return format!("{MUTED}\u{27a5} {}", themed(hint));
+    }
+    if line.is_empty() {
+        return String::new();
+    }
+    format!("{VIOLET}\u{00bb} {TEXT}{}", themed(&line.replace(" §8- ", &arrow)))
+}
+
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
     let level = crate::access::op_level(&spelt);
-    let tree = tree_for(server, level);
+    let mut tree = tree_for(server, level, &spelt);
+    // (Plugins may leave some out of what they are shown; whoever knows of one may still use it.)
+    let shown = || tree.iter().map(|s| s.name).collect::<Vec<&str>>().join(" ");
+    let answer = server.players.uuid_of(&spelt).map(|(who, _)| crate::happen::tell(crate::happen::Of::CommandsShown, || about![who, shown()]));
+    match answer {
+        Some(crate::happen::Answer::No) => tree.clear(),
+        Some(crate::happen::Answer::Instead(kept)) => tree.retain(|s| kept.split(' ').any(|k| k == s.name)),
+        _ => {}
+    }
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: 24 + level }));
 }
@@ -784,6 +1008,17 @@ fn meant(ctx: &Context<'_>, word: &str) -> Vec<String> {
     picked.into_iter().filter(|b| matches!(b.who, crate::script::Who::Player)).map(|b| b.name).collect()
 }
 
+/// Where the word of a command that names a player (the `index`th) is a selector, the command
+/// as run for each player it picks, one after another; `None` where it is a plain name.
+fn for_each_meant(command: &str, ctx: &Context<'_>, index: usize, run: fn(&str, &Context<'_>) -> Vec<String>) -> Option<Vec<String>> {
+    let who = command.split_whitespace().nth(index).filter(|w| w.starts_with('@'))?;
+    let all = meant(ctx, who);
+    if all.is_empty() {
+        return Some(vec![crate::lang::tr_with("no_player", &[("name", who)])]);
+    }
+    Some(all.iter().flat_map(|name| run(&command.replacen(who, name, 1), ctx)).collect())
+}
+
 fn kick(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /kick <player> [reason]".to_owned()] };
     let reason = match rest_after(command, 2) {
@@ -829,6 +1064,9 @@ fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// `/ban-ip <address|player> [reason]`: nobody joins from there, and whoever is on from there goes.
 fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    if let Some(done) = for_each_meant(command, ctx, 1, ban_ip) {
+        return done;
+    }
     let Some(target) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban-ip <address|player> [reason]".to_owned()] };
     let Some(ip) = target.parse::<std::net::IpAddr>().ok().or_else(|| ctx.players.ip_of(target)) else { return vec!["! Invalid IP address or unknown player".to_owned()] };
     let given = rest_after(command, 2);
@@ -883,6 +1121,9 @@ fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// `/transfer <host> [port] [player]`: sends players on to another server (games from 1.20.5).
 fn transfer(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    if let Some(done) = for_each_meant(command, ctx, 3, transfer) {
+        return done;
+    }
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     let Some(host) = words.first() else { return vec!["! Usage: /transfer <host> [port] [player]".to_owned()] };
     let Some(port) = words.get(1).map_or(Some(25565), |p| p.parse::<u16>().ok().filter(|p| *p > 0)) else { return vec!["! The port is a number from 1 to 65535".to_owned()] };
@@ -907,11 +1148,16 @@ fn pardon(command: &str) -> Vec<String> {
 
 fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
     use crate::access::List;
+    // (`/whitelist add @a` puts everyone who is on now onto it.)
+    if let Some(done) = for_each_meant(command, ctx, 2, whitelist) {
+        return done;
+    }
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
     match lower.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["on"] => {
             crate::access::set_whitelist(true);
+            crate::happen::tell(crate::happen::Of::Whitelist, || about![true]);
             // Those online who are not on it go, if the server is set to do that.
             if ctx.server.is_none_or(|s| s.config.enforce_whitelist) {
                 for name in ctx.players.names() {
@@ -924,6 +1170,7 @@ fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
         }
         ["off"] => {
             crate::access::set_whitelist(false);
+            crate::happen::tell(crate::happen::Of::Whitelist, || about![false]);
             vec!["The whitelist is now §coff§r. §7(Until the server stops; titan.toml decides at the next start.)".to_owned()]
         }
         ["list"] => {
@@ -953,6 +1200,10 @@ static LAST_MESSAGED: std::sync::Mutex<Option<std::collections::HashMap<String, 
 /// `/msg <player> <message>` and `/r <message>`.
 fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let replying = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("r"));
+    // (A selector whispers to everyone it picks.)
+    if let Some(done) = (!replying).then(|| for_each_meant(command, ctx, 1, message)).flatten() {
+        return done;
+    }
     let (who, text) = if replying {
         let last = LAST_MESSAGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ctx.name.to_lowercase()).cloned());
         let Some(who) = last else { return vec!["! Nobody has messaged you yet".to_owned()] };
@@ -996,39 +1247,137 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 const SPEED_USAGE: &str = "! Usage: /speed <0-10> [walk|fly] [player]";
 
+/// `/time`: the clock of the dimension it is run in, or `/time of <clock> …` for another.
+/// It sets, moves, pauses and paces a clock and says where it and its timelines are (`TimeCommand`).
 fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let Some(server) = ctx.server else { return needs_server() };
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let number = |w: &str| w.parse::<i64>().ok();
+    match ctx.server {
+        Some(server) => time_of(server, command).1,
+        None => needs_server(),
+    }
+}
+
+/// The same for a server, with the number the command comes to (what `/execute store` keeps):
+/// the clock's ticks, or what was asked.
+pub fn time_of(server: &crate::state::Shared, command: &str) -> (i64, Vec<String>) {
+    let (said, value) = time_said(server, command);
+    (value.unwrap_or_else(|| i64::from(!said.first().is_some_and(|line| line.starts_with('!')))), said)
+}
+
+fn time_said(server: &crate::state::Shared, command: &str) -> (Vec<String>, Option<i64>) {
+    use crate::clock::{self, Marker, Timeline};
+    const USAGE: &str = "! Usage: /time [of <clock>] set <time or marker>, add <time>, query <time|gametime|a timeline [repetition]>, pause, resume, rate <rate>";
+    let mut words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    // Which clock: one that is named, or the one the dimension goes by.
+    let named = words.first().is_some_and(|w| w.eq_ignore_ascii_case("of"));
+    let clock = if named {
+        let Some(name) = words.get(1).copied() else { return (vec![USAGE.to_owned()], None) };
+        let Some(clock) = clock::named(name) else { return (vec![format!("! There is no clock called {name} (there are {})", clock::names().join(" and "))], None) };
+        words.drain(..2);
+        clock
+    } else if matches!(words.as_slice(), ["query", "gametime"]) {
+        return (vec![format!("The game time is §a{}§r tick(s)", server.world_ticks())], Some(server.world_ticks()));
+    } else {
+        match clock::of_dimension(server.dim) {
+            Some(clock) => clock,
+            None => return (vec![format!("! There is no default clock in dimension {}", server.dimension_name())], None),
+        }
+    };
+    let name = clock::names()[clock];
+    // The timelines and markers: the game's own, and those of data packs.
+    let (mut timelines, mut markers) = clock::builtin();
+    for (id, of, period, marked) in server.script.packs().timelines() {
+        let Some(of) = clock::named(&of) else { continue };
+        markers.retain(|m| !marked.iter().any(|(marker, _)| *marker == m.name));
+        markers.extend(marked.into_iter().map(|(marker, ticks)| Marker { name: marker, clock: of, ticks, period }));
+        timelines.retain(|t| t.name != id);
+        timelines.push(Timeline { name: id, clock: of, period });
+    }
+    let same = |have: &str, asked: &str| have.eq_ignore_ascii_case(asked) || have.strip_prefix("minecraft:").is_some_and(|h| h.eq_ignore_ascii_case(asked));
+    let ticks_of = |w: &str| crate::script::ticks(&mut crate::script::Reader::new(w), "A time").ok();
+    let total = server.clock_total(clock);
+    // What the command comes to, where it is not the clock's ticks afterwards.
+    let mut value = None;
+    let said = 'said: {
     match words.as_slice() {
         ["set", what] => {
-            let ticks = match what.to_ascii_lowercase().as_str() {
-                "day" => 1000,
-                "noon" => 6000,
-                "night" => 13000,
-                "midnight" => 18000,
-                other => match number(other) {
-                    Some(n) => n,
-                    None => match server.script.packs().time_markers().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(other)) {
-                        Some((_, ticks)) => ticks,
-                        None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight, a timeline marker or a number of ticks)")],
-                    },
-                },
-            };
-            server.set_day_time(ticks);
-            vec![format!("Set the time to §a{}", server.day_time())]
-        }
-        ["add", n] => match number(n) {
-            Some(n) => {
-                server.add_day_time(n);
-                vec![format!("Set the time to §a{}", server.day_time())]
+            if let Some(marker) = markers.iter().find(|m| same(&m.name, what)) {
+                if marker.clock != clock {
+                    break 'said vec![format!("! Time marker {} does not exist for clock {name}", marker.name)];
+                }
+                if marker.is_at(total) {
+                    break 'said vec![format!("! Clock {name} is already at time marker {}", marker.name)];
+                }
+                server.set_clock_total(clock, marker.from(total));
+                break 'said vec![format!("Set §f{name}§r to time marker §a{}", marker.name)];
             }
-            None => vec![format!("! Not a number: {n}")],
+            // A number of ticks is where the clock is put, counted from its start.
+            match ticks_of(what) {
+                Some(n) if n == total => vec![format!("! Clock {name} is already set to {n} tick(s)")],
+                Some(n) => {
+                    server.set_clock_total(clock, n);
+                    vec![format!("Set §f{name}§r to §a{n}§r tick(s)")]
+                }
+                None if what.parse::<f64>().is_err() && !what.ends_with(['t', 's', 'd']) => vec![format!("! Time marker {what} does not exist for clock {name}")],
+                None => vec![format!("! Not a time: {what} (such as 1000, 30s or 2d, or a marker such as day, noon, night or midnight)")],
+            }
+        }
+        ["add", n] => match n.parse::<i64>().ok().or_else(|| ticks_of(n)) {
+            Some(n) => {
+                server.clocks.add(clock, server.world_ticks(), n);
+                server.tell_time();
+                vec![format!("Set §f{name}§r to §a{}§r tick(s)", server.clock_total(clock))]
+            }
+            None => vec![format!("! Not a time: {n} (such as 1000, 30s or 2d)")],
         },
-        ["query"] | ["query", "daytime"] => vec![format!("The time is §a{}", server.day_time())],
-        ["query", "gametime"] => vec![format!("The game time is §a{}", server.world_ticks())],
-        _ => vec!["! Usage: /time set <day|noon|night|midnight|ticks>, /time add <ticks>, /time query [daytime|gametime]".to_owned()],
+        ["query", "gametime"] => vec!["! /time query gametime is asked of the world, not of a clock".to_owned()],
+        ["query"] | ["query", "time"] => vec![format!("Clock §f{name}§r is at §a{total}§r tick(s)")],
+        // (As it was asked before the game had clocks: the time of day.)
+        ["query", "daytime"] => vec![format!("The time is §a{}", total.rem_euclid(24_000))],
+        ["query", timeline, rest @ ..] if rest.is_empty() || matches!(rest, ["repetition"]) => {
+            let Some(timeline) = timelines.iter().find(|t| same(&t.name, timeline)) else { break 'said vec![format!("! There is no timeline called {timeline}")] };
+            if timeline.clock != clock {
+                break 'said vec![format!("! Timeline {} is not valid for clock {name}", timeline.name)];
+            }
+            match (rest.is_empty(), timeline.period) {
+                (true, period) => {
+                    value = Some(period.map_or(total, |p| total % p));
+                    vec![format!("Timeline §f{}§r is at §a{}§r tick(s)", timeline.name, period.map_or(total, |p| total % p))]
+                }
+                (false, period) => {
+                    value = Some(period.map_or(0, |p| total / p));
+                    vec![format!("Timeline §f{}§r has passed §a{}§r repetition(s)", timeline.name, period.map_or(0, |p| total / p))]
+                }
+            }
+        }
+        ["pause"] | ["resume"] => {
+            let pause = words[0] == "pause";
+            if server.clocks.paused(clock) == pause {
+                break 'said vec![format!("! Clock {name} is already {}", if pause { "paused" } else { "running" })];
+            }
+            server.clocks.set_paused(clock, pause);
+            server.tell_time();
+            vec![format!("{} clock §f{name}", if pause { "Paused" } else { "Resumed" })]
+        }
+        ["rate", rate] => match rate.parse::<f32>().ok().filter(|r| (1.0e-5..=1000.0).contains(r)) {
+            Some(rate) if server.clocks.rate(clock) == rate => vec![format!("! Clock {name} is already advancing at {rate:?}x normal rate")],
+            Some(rate) => {
+                server.clocks.set_rate(clock, rate);
+                server.tell_time();
+                vec![format!("Clock §f{name}§r will now advance at §a{rate:?}x§r normal rate")]
+            }
+            None => vec![format!("! Not a rate: {rate} (a number from 0.00001 to 1000; 1 is the usual)")],
+        },
+        _ => vec![USAGE.to_owned()],
     }
+    };
+    let failed = said.first().is_some_and(|line| line.starts_with('!'));
+    let kept = match words.first().copied() {
+        _ if failed => Some(0),
+        Some("pause" | "resume" | "rate") => Some(1),
+        Some("set" | "add") => Some(server.clock_total(clock) % i64::from(i32::MAX)),
+        _ => value.or(Some(total)).map(|v| v % i64::from(i32::MAX)),
+    };
+    (said, kept)
 }
 
 fn weather(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -1078,7 +1427,12 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// Sets a game rule, and what goes with it. Gives its name and what it is now.
 pub fn set_rule<'a>(server: &crate::state::Shared, rule: &'a str, value: &str) -> Result<(&'a str, String), String> {
-    let now = server.rules.set(rule, value)?;
+    let value = match crate::happen::tell(crate::happen::Of::Rule, || about![rule.strip_prefix("minecraft:").unwrap_or(rule), value]) {
+        crate::happen::Answer::Yes => std::borrow::Cow::Borrowed(value),
+        crate::happen::Answer::No => return Err("A plugin keeps that rule as it is".to_owned()),
+        crate::happen::Answer::Instead(other) => other.into(),
+    };
+    let now = server.rules.set(rule, &value)?;
     let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
     // What the client shows itself follows at once.
     let on = if now == "true" { 1.0 } else { 0.0 };
@@ -1117,9 +1471,9 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
     match words.as_slice() {
         [] => {
             let mut out = vec!["Game rules:".to_owned()];
-            let listed: Vec<String> = crate::gamerules::RULES
-                .iter()
-                .map(|(rule, ..)| {
+            let listed: Vec<String> = rules
+                .names()
+                .map(|rule| {
                     let value = rules.get(rule).unwrap_or_default();
                     format!("{rule}=§a{value}§r")
                 })
@@ -1153,6 +1507,7 @@ fn difficulty(command: &str, ctx: &Context<'_>) -> Vec<String> {
             match server.rules.set_difficulty(level) {
                 Ok(now) if now == before => vec![format!("! The difficulty is already {now}")],
                 Ok(now) => {
+                    crate::happen::tell(crate::happen::Of::Difficulty, || about![now]);
                     server.players.broadcast_everywhere(crate::players::frame(&crate::gamerules::difficulty_packet(&server.rules)));
                     tracing::info!("§7[{}: set the difficulty to {now}]", ctx.name);
                     vec![format!("The difficulty has been set to §a{now}")]
@@ -1263,28 +1618,86 @@ fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
-/// `/version`: what the server is, what it speaks and how it is set up.
+/// Words that show more in a box when the pointer rests on them and, where `click` says so
+/// (`url:`, `run:` or `copy:`), do something when they are clicked. The console sees the words alone.
+fn rich(words: &str, box_of: &[String], click: &str) -> String {
+    format!("§<{}§>§[{click}§]{words}§r§[§]§<§>", box_of.join("\n"))
+}
+
+/// `/version`: what the server is, what it speaks and how it is set up. Most of it tells more
+/// when the pointer rests on it, and the links can be clicked.
 fn version(ctx: &Context<'_>) -> Vec<String> {
+    const SITE: &str = "https://thetitanproject.dev";
+    const CODE: &str = "https://github.com/Xathr/Titan";
+    let (own, game, protocol) = (crate::updates::VERSION, titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION);
+    let build = format!("{} {}, {}", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug build" } else { "release build" });
+    let release = if crate::updates::RELEASE.is_some() { "§aA released version" } else { "§eBuilt from the newest code, after the last release" };
+    let copied = format!("Titan {own}, Minecraft {game} (protocol {protocol}), {build}");
     let mut lines = vec![
-        format!("# Titan {}", crate::updates::VERSION),
-        format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
-        "§7Website:§r thetitanproject.dev".to_owned(),
+        format!("# {}", rich(&format!("Titan {own}"), &[format!("§fTitan {own}"), release.to_owned(), format!("§7Built for: §f{build}"), "§8Click to copy, for a bug report".to_owned()], &format!("copy:{copied}"))),
     ];
+    if let Some(newer) = crate::updates::found() {
+        lines.push(format!("§7Update:§r {}", rich(&format!("§a§n{newer} is out"), &[format!("§7This is §f{own}"), "§8Click to open the download page".to_owned()], &format!("url:{}", crate::updates::PAGE))));
+    }
+    let mut speaks = vec![format!("§fMinecraft: Java Edition {game}"), format!("§7Protocol: §f{protocol}")];
+    let mut lets_in = None;
     if let Some(server) = ctx.server {
         let config = &server.config;
-        lines.push(match (config.multiversion, config.allowed_versions.is_empty()) {
-            (false, _) => "§7Other versions:§r §cnot accepted".to_owned(),
-            (true, true) => "§7Other versions:§r §aaccepted§r §8(older clients are translated)".to_owned(),
-            (true, false) => format!("§7Other versions:§r §aaccepted§r: {}", config.allowed_versions.join(", ")),
-        });
-        lines.push(format!("§7World:§r {} §8(view distance {})", config.world_type, config.view_distance));
-        lines.push(format!("§7Players:§r §f{}§r of {} §8({})", ctx.players.online(), config.max_players, if config.online_mode { "online mode" } else { "offline mode" }));
+        let (short, more) = match (config.multiversion, config.allowed_versions.is_empty()) {
+            (false, _) => ("§cnot accepted".to_owned(), vec![format!("§7Only §f{game}§7 can join"), "§7Set §fmultiversion = true§7 to let others in".to_owned()]),
+            (true, true) => ("§aaccepted".to_owned(), vec!["§7Older clients are translated by Titan itself".to_owned()]),
+            (true, false) => ("§asome accepted".to_owned(), vec![format!("§7Let in: §f{}", config.allowed_versions.join(", "))]),
+        };
+        speaks.push(format!("§7Other versions: {short}"));
+        lets_in = Some(rich(&short, &[more, vec!["§8Click to read about older clients".to_owned()]].concat(), &format!("url:{SITE}/titan/docs/older-clients/")));
+    }
+    speaks.push("§8Click to read about this version".to_owned());
+    lines.push(format!("§7Minecraft:§r {}{}", rich(&format!("§f{game}"), &speaks, &format!("url:https://minecraft.wiki/w/Java_Edition_{game}")), lets_in.map(|l| format!(" §8·§r §7other versions§r {l}")).unwrap_or_default()));
+    if let Some(server) = ctx.server {
+        let config = &server.config;
+        let mut names = ctx.players.names();
+        names.sort_unstable();
+        let more = names.len().saturating_sub(10);
+        let mut who = vec![if config.online_mode { "§7Accounts are checked with Mojang §f(online mode)" } else { "§7Accounts are not checked §f(offline mode)" }.to_owned()];
+        who.extend(names.iter().take(10).map(|n| format!("§8- §f{}", n.replace('§', ""))));
+        who.extend((more > 0).then(|| format!("§8and {more} more")));
+        who.push("§8Click for the list of players".to_owned());
+        lines.push(format!("§7Players:§r {}", rich(&format!("§f{}§r of {}", ctx.players.online(), config.max_players), &who, "run:/list")));
+        let world = [format!("§7Kind of world: §f{}", config.world_type), format!("§7View distance: §f{} chunks", config.view_distance), format!("§7Simulation distance: §f{} chunks", config.simulation_distance), format!("§7Difficulty: §f{}", server.rules.difficulty_name())];
+        lines.push(format!("§7World:§r {}", rich(&format!("§f{}", config.world_type), &world, "")));
+        let plugins = server.plugins.names();
+        let java = crate::java::details();
+        let mut list: Vec<String> = plugins.iter().chain(java.iter().map(|p| &p.name)).take(10).map(|n| format!("§8- §f{}", n.replace('§', ""))).collect();
+        let count = plugins.len() + java.len();
+        list.extend((count > 10).then(|| format!("§8and {} more", count - 10)));
+        list.push("§8Click for more about each".to_owned());
+        lines.push(format!("§7Plugins:§r {}", rich(&format!("§f{count}"), &list, "run:/plugins")));
     }
     if let Some(stats) = ctx.stats {
-        lines.push(format!("§7Running for:§r §a{}", format_duration(stats.uptime())));
+        let minute = std::time::Duration::from_secs(60);
+        let mut health = vec![format!("§7Ticks a second: §f{:.1} §8of 20", stats.tps(minute).min(20.0))];
+        health.extend(stats.tick_times(minute).map(|t| format!("§7A tick takes: §f{:.1} ms §8of 50", t.average)));
+        health.push("§8Click for more".to_owned());
+        lines.push(format!("§7Running for:§r {}", rich(&format!("§a{}", format_duration(stats.uptime())), &health, "run:/tps")));
     }
-    lines.push(format!("§7Built for:§r {} {} §8({})", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug build" } else { "release build" }));
-    lines.push("§7Made in Rust, under the GPL-3.0.§r §8github.com/Xathr/Titan".to_owned());
+    // (The console has no links to click.)
+    if ctx.name == CONSOLE {
+        lines.push(format!("§7Website:§r {SITE}"));
+        lines.push(format!("§7Source and bug reports:§r {CODE} §8(Rust, GPL-3.0)"));
+        return lines;
+    }
+    let link = |name: &str, says: &str, to: &str| rich(&format!("§b§n{name}"), &[format!("§f{says}"), format!("§8{}", to.trim_start_matches("https://"))], &format!("url:{to}"));
+    lines.push(format!(
+        "§7Links:§r {}",
+        [
+            link("Website", "Titan's website", SITE),
+            link("Docs", "How to set Titan up and use it", &format!("{SITE}/titan/docs/")),
+            link("Changes", "What is new, change by change", &format!("{CODE}/blob/main/docs/CHANGELOG.md")),
+            link("Source", "Titan's code: Rust, under the GPL-3.0", CODE),
+            link("Report a bug", "Tell us what went wrong", &format!("{CODE}/issues/new")),
+        ]
+        .join(" §8|§r ")
+    ));
     lines
 }
 
@@ -1310,9 +1723,39 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// `/perf` (vanilla's performance probe): the same health figures as `/lag`,
-/// with the slowest phase the tick timing names.
-fn perf(ctx: &Context<'_>) -> Vec<String> {
+/// `/perf start` measures the server for ten seconds, `/perf stop` ends that early; by itself
+/// it gives the same health figures as `/lag`, with what last held a tick up.
+fn perf(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    match command.split_whitespace().nth(1) {
+        Some("start") => {
+            if !crate::profiler::start_perf(ctx.name) {
+                return vec!["! The performance profiler is already started".to_owned()];
+            }
+            // (While nobody is on, there are no ticks to end it.)
+            if let Some(shared) = ctx.server.and_then(crate::state::Shared::arc) {
+                let _ = std::thread::Builder::new().name("profiler".to_owned()).stack_size(1 << 20).spawn(move || {
+                    std::thread::sleep(crate::profiler::RUN + std::time::Duration::from_millis(500));
+                    if crate::profiler::overdue() {
+                        end_perf(&shared);
+                    }
+                });
+            }
+            return vec!["Started a 10-second performance profiling run (use '/perf stop' to stop early)".to_owned()];
+        }
+        Some("stop") => {
+            let Some(server) = ctx.server else { return needs_server() };
+            return match stop_perf(server) {
+                None => vec!["! The performance profiler hasn't started".to_owned()],
+                Some((by, lines)) if by == ctx.name => lines,
+                // (It is told to whoever started it.)
+                Some((by, lines)) => {
+                    tell(server, &by, &lines);
+                    Vec::new()
+                }
+            };
+        }
+        _ => {}
+    }
     let mut lines = lag(ctx);
     if let Some(stats) = ctx.stats {
         let (name, took) = stats.slowest_phase();
@@ -1325,53 +1768,94 @@ fn perf(ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// `/publish` (vanilla's LAN announcement): records the address the server is
-/// bound to, so players on the same network can find it. Titan has no
-/// broadcast thread, so this names the address rather than shouting it out.
-fn publish(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let Some(server) = ctx.server else { return needs_server() };
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let Some(addr) = server.published.lock().unwrap_or_else(|e| e.into_inner()).map(|a| a.to_string()) else {
-        return vec!["! The server has no address to publish.".to_owned()];
-    };
-    let motd = if words.is_empty() { server.config.motd.clone() } else { words.join(" ") };
-    vec![
-        format!("§aServer published as §f{addr}§r"),
-        format!("§7Join address:§r §f{addr}§r"),
-        format!("§7MOTD:§r {motd}"),
-    ]
+/// The ten seconds of `/perf` are over: the report is written, and whoever asked is told.
+pub fn end_perf(shared: &crate::state::Shared) {
+    if let Some((by, lines)) = stop_perf(shared) {
+        tell(shared, &by, &lines);
+    }
 }
 
-/// `/debug` (vanilla's diagnostic probe): the server's own diagnostics.
+fn stop_perf(shared: &crate::state::Shared) -> Option<(String, Vec<String>)> {
+    let world = shared.config.world_dir.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
+    crate::profiler::stop_perf(&world, &system(shared))
+}
+
+/// What the game's reports say of the server and the computer it is on.
+fn system(shared: &crate::state::Shared) -> String {
+    let game = titan_protocol::GAME_VERSION;
+    let mebibytes = |n: u64| format!("{n} bytes ({} MiB)", n >> 20);
+    let names: Vec<String> = crate::script::select::everyone(shared).into_iter().map(|p| p.name).collect();
+    let packs = shared.script.packs();
+    let mut lines = vec![
+        format!("Minecraft Version: {game}"),
+        format!("Minecraft Version ID: {game}"),
+        format!("Operating System: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        format!("Titan Version: {}", crate::updates::VERSION),
+    ];
+    lines.extend(crate::stats::process_memory().map(|(now, peak)| format!("Memory: {} in use, {} at most", mebibytes(now), mebibytes(peak))));
+    lines.push(format!("CPUs: {}", std::thread::available_parallelism().map_or(1, usize::from)));
+    lines.push("Server Running: true".to_owned());
+    lines.push(format!("All players: {} / {}; {}", names.len(), shared.config.max_players, names.join(", ")));
+    lines.push(format!("Enabled Feature Flags: {}", [vec!["minecraft:vanilla".to_owned()], shared.rules.experiments(&packs.feature_flags)].concat().join(", ")));
+    lines.push(format!("World Seed: {}", shared.world.seed() as i64));
+    lines.push("Is Modded: Definitely; Server brand changed to 'Titan'".to_owned());
+    lines.push("Type: Dedicated Server (map_server.txt)".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// Tells whoever ran a command what came of it later: a player in chat, the console in the log.
+pub fn tell(shared: &crate::state::Shared, who: &str, lines: &[String]) {
+    match shared.players.entity_of(who).filter(|_| who != CONSOLE) {
+        Some((id, _)) => {
+            for line in lines {
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(shown(line, shared.config.command_symbols))));
+            }
+        }
+        None => {
+            for line in lines {
+                tracing::info!("{}", titan_protocol::text::strip_codes(line.trim_start_matches("! ")));
+            }
+        }
+    }
+}
+
+/// `/publish` opens a player's own world to others; a server is open already, as the game says too.
+fn publish(ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return needs_server() };
+    let port = server.published.lock().unwrap_or_else(|e| e.into_inner()).map(|a| a.port());
+    vec![port.map_or_else(|| "! Unable to host local game".to_owned(), |port| format!("! Local game is already hosted on port {port}"))]
+}
+
+/// `/debug start` times the parts of the ticks until `/debug stop`; `/debug function` runs a
+/// function and writes down all it did. (`/debug report` is Titan's own.)
 fn debug(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let what = command.split_whitespace().nth(1).unwrap_or("").to_ascii_lowercase();
-    match what.as_str() {
-        "" => vec!["! Usage: /debug <start|stop|report>".to_owned()],
-        "start" => vec!["§aDebug sampling started (read it with /perf).".to_owned()],
-        "stop" => vec!["Debug sampling stopped.".to_owned()],
-        "report" => {
+    let mut words = command.split_whitespace().skip(1);
+    match (words.next().unwrap_or(""), words.next()) {
+        ("function", Some(name)) => {
+            let Some(src) = crate::script::Source::of(ctx) else { return needs_server() };
+            crate::script::function::trace(&src, name).unwrap_or_else(|line| vec![line])
+        }
+        ("start", _) => vec![if crate::profiler::start_ticks() { "Started tick profiling" } else { "! The tick profiler is already started" }.to_owned()],
+        ("stop", _) => crate::profiler::stop_ticks(),
+        ("report", _) => {
             let mut lines = version(ctx);
             lines.push("# Debug report".to_owned());
             lines.extend(memory(ctx).into_iter().skip(1));
             lines
         }
-        other => vec![format!("! {other}? Use start, stop or report")],
+        _ => vec!["! Usage: /debug <start|stop|report|function <name>>".to_owned()],
     }
 }
 
-/// `/jfr` (vanilla's Java Flight Recorder): Rust has no JFR, so this says so.
-fn jfr(command: &str, _ctx: &Context<'_>) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    if words.is_empty() || words[0] != "dump" {
-        return vec!["! Usage: /jfr dump [path]".to_owned()];
+/// `/jfr` starts Java's flight recorder. There is no Java here to record, so it fails the way
+/// the game's own does where Java has none.
+fn jfr(command: &str) -> Vec<String> {
+    vec![match command.split_whitespace().nth(1) {
+        Some("start") => "! Failed to start JFR profiling",
+        Some("stop") => "! Failed to dump JFR recording: No recording in progress",
+        _ => "! Usage: /jfr <start|stop>",
     }
-    vec!["§eJFR is a Java tool; Titan runs on Rust and has no flight recorder. §7Use /perf for the tick breakdown.".to_owned()]
-}
-
-/// `/fetchprofile` (vanilla's profiler upload): there is no profiler upload
-/// endpoint to fetch from, so this says so.
-fn fetchprofile(_ctx: &Context<'_>) -> Vec<String> {
-    vec!["§eTitan has no profiler upload to fetch from; §7use /perf and /mspt for the tick breakdown.".to_owned()]
+    .to_owned()]
 }
 
 #[cfg(test)]
@@ -1439,6 +1923,106 @@ mod tests {
     }
 
     #[test]
+    fn help_lists_one_plugins_commands() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        for i in 0..20 {
+            crate::java::add_command_for_tests(&format!("/brush{i:02}"), "paints", "WorldEdit");
+        }
+        crate::java::add_command_for_tests("warp", "", "Warps");
+        let (name, position) = ("Near", (0.5, -60.0, 0.5));
+        let player = Context { players: &shared.players, name, world: &shared.world, position, stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        // By the plugin's name, whatever the case, a page at a time for a player.
+        let first = run("help worldedit", &player);
+        assert!(first[0].contains("WorldEdit commands") && first[0].contains("page 1 of"), "{first:?}");
+        assert!(first[1].contains("//brush00") && first[1].contains("paints") && first.last().unwrap().contains("/help WorldEdit 2"));
+        assert!(run("help WorldEdit 2", &player).iter().any(|l| l.contains("//brush1")));
+        assert!(run("help WorldEdit 99", &player)[0].starts_with("! There are pages"));
+        // The same from /plugins, and a plugin with one command and nothing said of it.
+        assert_eq!(run("plugins Warps", &player), ["# Warps commands §7(1)", "§b/warp"]);
+        assert!(run("plugins Nothing", &player)[0].starts_with("! No plugin called Nothing"));
+        // The plugin's name is offered as it is typed, after either command.
+        assert_eq!(crate::suggest::of(&shared, "/help Wor").map(|s| s.2), Some(vec!["WorldEdit".to_owned()]));
+        assert_eq!(crate::suggest::of(&shared, "/plugins wa").map(|s| s.2), Some(vec!["Warps".to_owned()]));
+        // The console is shown the whole list at once.
+        let console = Context { name: CONSOLE, ..player };
+        assert_eq!(run("help WorldEdit", &console).len(), 21);
+    }
+
+    #[test]
+    fn answers_are_marked_for_chat() {
+        assert_eq!(shown("# Titan commands §7(page 1)", true), "§#9b6bff\u{2726} §#c9a3ffTitan commands §#98a4b5(page 1)");
+        assert_eq!(shown("! No such player", true), "§#f87171\u{2716} No such player");
+        assert_eq!(shown(" §b/list §8- §7who is on", true), " §#9b6bff\u{2022} §#dfe5ee§#6fd6f0/list §#5d6878\u{00bb} §#98a4b5who is on");
+        assert_eq!(shown("§eChat", true), "§#6fd6f0\u{25b8} Chat");
+        assert_eq!(shown("§8More: /help 2", true), "§#98a4b5\u{27a5} More: /help 2");
+        assert_eq!(shown("Set §aSteve§r's time", true), "§#9b6bff\u{00bb} §#dfe5eeSet §#3ecf8eSteve§r§#dfe5ee's time");
+        // (Every line is one the game's own text reader takes whole.)
+        assert!(titan_protocol::text::styled_runs(&shown("# A §lbold§r one", true)).len() >= 3);
+        // Without them, as before: colour alone.
+        assert_eq!(shown("# Titan commands", false), "§6Titan commands");
+        assert_eq!(shown("! No such player", false), "§cNo such player");
+        assert_eq!(shown("Set the time to 1000", false), "Set the time to 1000");
+    }
+
+    #[test]
+    fn time_sets_moves_pauses_and_paces_the_clocks() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let ctx = Context { players: &shared.players, name: CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let say = |line: &str| time(line, &ctx).join(" ");
+        use crate::clock::{END, OVERWORLD};
+        // A number puts the clock there, counted from its start; a marker is gone on to.
+        assert!(say("time set 31000").contains("to §a31000"), "{}", say("time query time"));
+        assert_eq!(shared.clock_total(OVERWORLD), 31_000);
+        assert!(say("time set 31000").starts_with("! Clock minecraft:overworld is already set"));
+        let noon = say("time set noon");
+        assert!(noon.contains("time marker §aminecraft:noon"), "{noon}");
+        assert_eq!(shared.clock_total(OVERWORLD), 54_000, "the next noon, the days kept");
+        assert!(say("time set minecraft:noon").starts_with("! Clock minecraft:overworld is already at time marker"));
+        assert!(say("time set 2d").contains("48000"));
+        assert!(say("time add 500").contains("48500"));
+        assert!(say("time set teatime").starts_with("! Time marker teatime does not exist"));
+        // Asked: the clock, the time of day, its timelines and how often they have come round.
+        assert!(say("time query time").contains("is at §a48500"));
+        assert!(say("time query daytime").contains("§a500"));
+        assert!(say("time query day").contains("minecraft:day§r is at §a500"));
+        assert!(say("time query moon repetition").contains("§a0§r repetition"));
+        assert!(say("time query day repetition").contains("§a2§r repetition"));
+        assert!(say("time query gametime").contains("game time"));
+        // Paused and paced.
+        assert!(say("time pause").starts_with("Paused clock"));
+        assert!(say("time pause").starts_with("! Clock minecraft:overworld is already paused"));
+        shared.advance_world();
+        assert_eq!(shared.clock_total(OVERWORLD), 48_500);
+        assert!(say("time resume").starts_with("Resumed clock"));
+        assert!(say("time resume").starts_with("! Clock minecraft:overworld is already running"));
+        assert!(say("time rate 3").contains("§a3.0x"));
+        assert!(say("time rate 3").starts_with("! Clock minecraft:overworld is already advancing at 3.0x"));
+        assert!(say("time rate 5000").starts_with("! Not a rate"));
+        shared.advance_world();
+        assert_eq!(shared.clock_total(OVERWORLD), 48_503);
+        // The End's clock is its own, and the overworld's markers are not on it.
+        assert!(say("time of minecraft:the_end set 77").contains("minecraft:the_end§r to §a77"));
+        assert_eq!((shared.clock_total(END), shared.clock_total(OVERWORLD)), (77, 48_503));
+        assert!(say("time of the_end set noon").starts_with("! Time marker minecraft:noon does not exist for clock minecraft:the_end"));
+        assert!(say("time of the_end query day").starts_with("! Timeline minecraft:day is not valid for clock minecraft:the_end"));
+        assert!(say("time of sundial pause").starts_with("! There is no clock called sundial"));
+        assert!(say("time of the_end rate 0.5").contains("0.5x"));
+        // Where a player sleeps the night away, the day is the next one, not the same one again.
+        shared.set_day_time(0);
+        assert_eq!(shared.clock_total(OVERWORLD), 72_000);
+    }
+
+    #[test]
+    fn list_tells_ids_when_asked() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let ctx = Context { players: &shared.players, name: CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+        let (plain, with_ids) = (run("list", &ctx).join(" "), run("list uuids", &ctx).join(" "));
+        let (id, _) = shared.players.uuid_of("Near").unwrap();
+        assert!(plain.contains("Near") && !plain.contains(&id.to_string()), "{plain}");
+        assert!(with_ids.contains(&format!("Near ({id})")), "{with_ids}");
+    }
+
+    #[test]
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
@@ -1456,6 +2040,20 @@ mod tests {
         assert!(run("help nothing", &ctx)[0].starts_with("! No command"));
         assert!(run("help 99", &ctx)[0].starts_with("! There are pages"));
         assert!(run("help 2", &ctx)[0].contains("page 2"));
+        // The version has links to click for a player, and their addresses for the console.
+        let shown: Vec<_> = run("version", &ctx).iter().map(|l| shown(l, true)).collect();
+        let runs: Vec<_> = shown.iter().flat_map(|l| titan_protocol::text::styled_runs(l)).collect();
+        // Written out, each line is a text the game takes, links and all.
+        for line in &shown {
+            let mut out = Vec::new();
+            titan_protocol::text::write_styled_nbt(&mut out, line);
+            let (tag, read) = crate::nbt::read_network(&out).unwrap();
+            assert!(read == out.len() && crate::script::rich::sound(&tag).is_some(), "{line}");
+        }
+        assert!(runs.iter().any(|r| r.text == "Website" && r.hover.is_some() && r.click == Some((titan_protocol::text::Click::Url, "https://thetitanproject.dev".to_owned()))), "{runs:?}");
+        assert!(runs.iter().any(|r| r.text == titan_protocol::GAME_VERSION && r.hover.as_ref().is_some_and(|h| h.contains("Protocol"))));
+        assert!(runs.last().is_some_and(|r| r.click.is_some()) && runs.iter().filter(|r| r.click.is_none()).all(|r| r.text != "Website"));
+        assert!(plain(run("version", &Context { name: CONSOLE, players: &players, world: &world, ..ctx })).iter().any(|l| l.contains("https://thetitanproject.dev")));
         assert!(run("fly now", &ctx)[0].starts_with("! Unknown command: /fly"));
         assert!(run("", &ctx)[0].contains("/help"));
         for name in NAMES {

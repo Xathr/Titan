@@ -21,6 +21,10 @@ enum What {
     Functions,
     Tests,
     Dialogs,
+    /// `/random`'s sequences.
+    Sequences,
+    /// A plugin that has added commands.
+    Plugins,
     /// Somebody by name, or one of the selectors.
     Who,
     Words(&'static [&'static str]),
@@ -67,6 +71,11 @@ fn expects(shared: &Shared, words: &[&str]) -> What {
         ("playsound", 3) => What::Who,
         ("tag", 2) => What::Words(&["add", "remove", "list"]),
         ("function", 1) => What::Functions,
+        ("debug", 2) if said(1) == "function" => What::Functions,
+        ("fetchprofile", 2) if said(1) == "entity" => What::Who,
+        ("random", 1) => What::Words(&["value", "roll", "reset"]),
+        ("random", 2) if said(1) == "reset" => What::Sequences,
+        ("random", 3) if said(1) != "reset" => What::Sequences,
         ("schedule", 1) => What::Words(&["function", "clear"]),
         ("schedule", 2) => What::Functions,
         ("locate", 1) => What::Words(&["structure", "biome", "poi"]),
@@ -83,6 +92,7 @@ fn expects(shared: &Shared, words: &[&str]) -> What {
         ("data", 2) => What::Words(&["block", "entity", "storage"]),
         ("data", 3) if said(2) == "entity" => What::Who,
         ("title", 2) => What::Words(&["title", "subtitle", "actionbar", "clear", "reset", "times"]),
+        ("help" | "?" | "plugins" | "pl", 1) => What::Plugins,
         ("ban-ip", 1) => What::Who,
         ("dialog", 1) => What::Words(&["show", "clear"]),
         ("dialog", 2) => What::Who,
@@ -101,12 +111,14 @@ fn names(shared: &Arc<Shared>, what: &What) -> Vec<String> {
         What::Effects => own(&crate::effects::EFFECTS),
         What::Enchantments => crate::config_data::registry_names("enchantment").to_vec(),
         What::Dialogs => crate::config_data::registry_names("dialog").to_vec(),
+        What::Plugins => shared.plugins.commands().into_iter().map(|c| c.owner).filter(|o| !o.is_empty()).collect(),
         What::Biomes => crate::config_data::registry_names("worldgen/biome").to_vec(),
-        What::Rules => crate::gamerules::RULES.iter().map(|r| r.0.to_owned()).collect(),
+        What::Rules => shared.rules.names().map(str::to_owned).collect(),
         What::Particles => own(&crate::particles::NAMES),
         What::Sounds => crate::sounds::names().map(str::to_owned).collect(),
         What::Dimensions => ["overworld", "the_nether", "the_end"].into_iter().map(str::to_owned).chain(crate::land::worlds().map(|w| w.1.to_owned())).collect(),
         What::Functions => shared.script.packs().functions.keys().cloned().collect(),
+        What::Sequences => shared.script.sequences(|s| s.names()),
         What::Tests => crate::extras::of("test_instance").map(|t| t.0.to_owned()).chain(["always_pass".to_owned()]).collect(),
         What::Who => ["@a", "@p", "@r", "@s", "@e", "@n"].into_iter().map(str::to_owned).chain(shared.players.names()).collect(),
         What::Words(all) => own(all),
@@ -183,7 +195,7 @@ mod wire {
         for (signed, level) in [(false, 4), (false, 0)] {
             let _ = signed;
             let mut out = Vec::new();
-            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level) }, &mut out);
+            titan_protocol::Encode::encode(&titan_protocol::packets::play::Commands { commands: crate::commands::tree_for(&shared, level, "") }, &mut out);
             assert!(out.len() > 200);
             // Nothing in it is written as the text older games used.
             assert!(!out.windows(10).any(|w| w == b"ask_server"), "suggestions are named by number");

@@ -142,7 +142,7 @@ fn horse_meal(kind: Kind, food: &str) -> Option<(f32, u32, u8, bool)> {
 }
 
 /// Horses, donkeys, llamas and their dead kin.
-fn horse(kind: Kind) -> bool {
+pub(super) fn horse(kind: Kind) -> bool {
     matches!(kind, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama)
 }
 
@@ -242,7 +242,26 @@ fn drop_at(shared: &Shared, m: &Mob, up: f64, stack: Stack) {
     }
 }
 
-fn some_of(name: &str, count: i32) -> Stack {
+/// Drops what one of the game's tables gives (a data pack may have changed it) at a creature;
+/// where the table is not to be had, what the game's own would give.
+fn drop_from(shared: &Shared, m: &Mob, up: f64, table: &str, otherwise: Stack) {
+    match crate::script::loot::named(table, &crate::script::loot::Case::at(shared, m.pos)) {
+        Some(stacks) => {
+            for stack in stacks {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + up, m.pos.2), stack);
+            }
+        }
+        None => drop_at(shared, m, up, otherwise),
+    }
+}
+
+/// What an armadillo sheds now and then, of itself (`gameplay/armadillo_shed`).
+pub(super) fn shed(shared: &Shared, m: &Mob) {
+    drop_from(shared, m, 0.0, "gameplay/armadillo_shed", some_of("armadillo_scute", 1));
+    heard(shared, m, "entity.armadillo.scute_drop");
+}
+
+pub(super) fn some_of(name: &str, count: i32) -> Stack {
     crate::drops::item_named(name).map_or(Stack::EMPTY, |i| Stack::new(i, count))
 }
 
@@ -296,14 +315,16 @@ fn shorn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         Kind::SnowGolem if !m.sheared => {
             m.sheared = true;
             heard(shared, m, "entity.snow_golem.shear");
-            drop_at(shared, m, 1.7, some_of("carved_pumpkin", 1));
+            drop_from(shared, m, 1.7, "shearing/snow_golem", some_of("carved_pumpkin", 1));
             show(shared, m, vec![DataEntry::Byte(PUMPKIN, 0)]);
         }
         Kind::Bogged if !m.sheared => {
             m.sheared = true;
             heard(shared, m, "entity.bogged.shear");
-            for _ in 0..2 {
-                drop_at(shared, m, 1.7, some_of(if rng.next() % 2 == 0 { "brown_mushroom" } else { "red_mushroom" }, 1));
+            // (Two mushrooms, each brown or red, by the game's table for it.)
+            match crate::script::loot::named("shearing/bogged", &crate::script::loot::Case::at(shared, m.pos)) {
+                Some(stacks) => stacks.into_iter().for_each(|stack| shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 1.7, m.pos.2), stack)),
+                None => (0..2).for_each(|_| drop_at(shared, m, 1.7, some_of(if rng.next() % 2 == 0 { "brown_mushroom" } else { "red_mushroom" }, 1))),
             }
             show(shared, m, vec![DataEntry::Bool(SHORN, true)]);
         }
@@ -409,6 +430,10 @@ impl Mobs {
         // What it wears comes off with shears.
         let may_undress = if m.kind == Kind::Wolf { mine } else { !ridden };
         if name == "shears" && !by.sneaking && may_undress && undress(shared, m, by.creative) {
+            // Shearing a wolf's armour off it is `player_sheared_equipment`.
+            if m.kind == Kind::Wolf {
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some("wolf"), variety: None, item: Some("wolf_armor"), baby: m.baby != 0, passenger: None });
+            }
             return Some(Took::Wear(1));
         }
         if name == "golden_dandelion" && (!grown || m.kind == Kind::Tadpole) && m.kind.grows() && !crate::script::packs::in_tag("entity_type", "cannot_be_age_locked", m.kind.name()) {
@@ -425,6 +450,9 @@ impl Mobs {
         if name == "shears" && shorn(shared, m, rng) {
             return Some(Took::Wear(1));
         }
+        if lure::trusts(shared, m, by.who, name, rng) {
+            return Some(Took::One);
+        }
         if m.kind == Kind::SulfurCube && (m.view.cube.fuse.is_some() || grown) {
             if m.view.cube.fuse.is_some() {
                 return None;
@@ -437,7 +465,11 @@ impl Mobs {
                 return Some(Took::Wear(1));
             }
             if cube::swallows(name) {
-                return Some(if cube::swallow(shared, m, held) { Took::One } else { Took::Nothing });
+                let took = cube::swallow(shared, m, held);
+                if took {
+                    shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("sulfur_cube"), variety: None, item: Some(name), baby: m.baby != 0, passenger: None });
+                }
+                return Some(if took { Took::One } else { Took::Nothing });
             }
         }
         if m.kind == Kind::SulfurCube && !grown && eats(m.kind, name) && !m.marks.has(AGE_LOCKED) {
@@ -458,7 +490,7 @@ impl Mobs {
         if let Some((_, fill, _)) = bucket_of(m.kind.name()).filter(|_| name == if m.kind == Kind::SulfurCube { "bucket" } else { "water_bucket" }) {
             heard(shared, m, fill);
             if let Some((item, _, _)) = bucket_of(m.kind.name()) {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "filled_bucket", creature: None, variety: None, item: Some(item) });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "filled_bucket", creature: None, variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
             }
             let bucket = bucketed(m);
             let id = m.id;
@@ -477,6 +509,10 @@ impl Mobs {
             list.push(other);
             return Some(Took::One);
         }
+        // A panda on its back gets up when it is touched, whatever with (`Panda.mobInteract`).
+        if m.kind == Kind::Panda && super::quirks::panda_gets_up(shared, m) {
+            return Some(Took::Nothing);
+        }
         match m.kind {
             Kind::Allay => allay::touched(shared, m, by),
             Kind::Dolphin if crate::script::packs::in_tag("item", "fishes", name) => {
@@ -490,8 +526,8 @@ impl Mobs {
                 Some(Took::One)
             }
             Kind::Armadillo if name == "brush" && grown => {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush") });
-                drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
+                shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("armadillo"), variety: None, item: Some("brush"), baby: false, passenger: None });
+                drop_from(shared, m, 0.4, "brush/armadillo", some_of("armadillo_scute", 1));
                 heard(shared, m, "entity.armadillo.brush");
                 Some(Took::Wear(16))
             }
@@ -503,6 +539,7 @@ impl Mobs {
             }
             Kind::Creeper if crate::script::packs::in_tag("item", "creeper_igniters", name) => {
                 m.marks.set |= LIT;
+                crate::happen::later(crate::happen::Of::CreeperLit, || about![m.id]);
                 show(shared, m, vec![DataEntry::Bool(IGNITED, true)]);
                 heard(shared, m, if name == "fire_charge" { "item.firecharge.use" } else { "item.flintandsteel.use" });
                 Some(if name == "fire_charge" { Took::One } else { Took::Wear(1) })
@@ -522,10 +559,12 @@ impl Mobs {
                             return None;
                         }
                         let step = crate::iteminfo::uses(&stack).unwrap_or(64) / 8;
+                        let left = worn.saturating_sub(step);
                         m.gear.remove(i);
-                        m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, worn.saturating_sub(step)), gear::KEPT));
+                        m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, left), gear::KEPT));
                         script::show_gear(shared, m, &[]);
                         heard(shared, m, "item.wolf_armor.repair");
+                        shared.mobs.did(super::Deed { who: by.who, trigger: "player_interacted_with_entity", creature: Some("wolf"), variety: None, item: Some("armadillo_scute"), baby: m.baby != 0, passenger: None });
                         Some(Took::One)
                     }
                     _ => None,
@@ -580,7 +619,7 @@ impl Mobs {
             let done = match name {
                 "shears" => cube::shorn(shared, m) || shorn(shared, m, rng),
                 "brush" if m.kind == Kind::Armadillo && m.baby == 0 => {
-                    drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
+                    drop_from(shared, m, 0.4, "brush/armadillo", some_of("armadillo_scute", 1));
                     heard(shared, m, "entity.armadillo.brush");
                     true
                 }
@@ -772,6 +811,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
         }
         if m.health < m.most_health() {
             m.health = (m.health + heal).min(m.most_health());
+            show(shared, m, vec![DataEntry::Float(9, m.health)]);
             used = true;
         }
         if !grown && seconds > 0 && !m.marks.has(AGE_LOCKED) && m.baby != ALWAYS_A_BABY {
@@ -795,6 +835,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
     }
     if !m.tamed {
         // It rears up at anything else held out to it.
+        habits::rears(shared, m);
         let who = m.kind.name();
         if !matches!(m.kind, Kind::SkeletonHorse | Kind::ZombieHorse) {
             heard(shared, m, &format!("entity.{}.angry", if who == "trader_llama" { "llama" } else { who }));
@@ -829,7 +870,7 @@ fn on_nautilus(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: St
             if tamed {
                 m.tamed = true;
                 m.owner = Some(by.who);
-                shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: super::variety_name(m), item: None });
+                shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: super::variety_name(m), item: None, baby: m.baby != 0, passenger: None });
                 m.target = None;
                 m.path.clear();
                 keep(m);
@@ -860,7 +901,7 @@ fn on_parrot(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, rng: &mut
         if tamed {
             m.tamed = true;
             m.owner = Some(by.who);
-            shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None });
+            shared.mobs.did(super::Deed { who: by.who, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None, baby: m.baby != 0, passenger: None });
             keep(m);
             shared.players.broadcast(frame(&tame_data(m)));
         }
@@ -1003,6 +1044,32 @@ mod tests {
         with(&shared, id, |m| m.hurt = 0);
         shared.mobs.hurt(&shared, (5.5, -60.0, 4.5), (None, "mob_attack"), id, 100.0, f64::MAX);
         assert!(with(&shared, id, |m| m.health == before && m.gear.is_empty()));
+    }
+
+    #[test]
+    fn a_scute_repairs_wolf_armour_and_is_noted_before_it_is_whole() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let id = placed(&shared, "wolf");
+        with(&shared, id, |m| (m.tamed, m.owner, m.sitting) = (true, Some(ME), true));
+        assert_eq!(touch(&shared, id, "wolf_armor", false), Some(Took::One));
+        shared.mobs.take_deeds();
+        // Undamaged armour takes no scute and tells of no repair.
+        assert_eq!(touch(&shared, id, "armadillo_scute", false), None);
+        assert!(shared.mobs.take_deeds().is_empty());
+        // Half-worn armour takes four scutes; each repair earns the advancement, not just the last.
+        with(&shared, id, |m| {
+            let previous = m.gear[0].stack();
+            m.gear[0] = Piece::of(BODY_SLOT, crate::enchant::with_damage(&previous, 32), gear::KEPT).unwrap();
+        });
+        for want in [24, 16, 8, 0] {
+            assert_eq!(touch(&shared, id, "armadillo_scute", false), Some(Took::One));
+            assert_eq!(with(&shared, id, |m| crate::enchant::damage(&m.gear[0].stack())), want);
+            assert!(shared.mobs.take_deeds().iter().any(|d| d.who == ME
+                && d.trigger == "player_interacted_with_entity"
+                && d.creature == Some("wolf")
+                && d.item == Some("armadillo_scute")
+                && !d.baby), "{want}");
+        }
     }
 
     #[test]

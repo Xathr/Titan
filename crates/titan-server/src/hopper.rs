@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use crate::blockentity::EMPTY;
 use crate::container::item_of;
-use crate::drops::{merged, one_less, with_count_one};
+use crate::drops::{count_of, merged, one_less, with_count, with_count_one};
 use crate::state::Shared;
 use crate::store::{Side, Store};
 
@@ -15,24 +15,26 @@ type Pos = (i32, i32, i32);
 /// Ticks between a hopper's moves, as in the game.
 pub const EVERY: i64 = 8;
 
-/// Puts `stack` into the first slot of `slots` that takes it whole. True if it went in.
-fn insert(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
-    // Onto a stack of the same thing first, then into an empty slot.
+/// Puts as much of `stack` into `slots` as goes, each in its turn: an empty one takes all of
+/// it, one with the same in it as much as fits (`HopperBlockEntity.addItem`). What is left.
+fn insert(slots: &mut [Vec<u8>], stack: &[u8]) -> u32 {
+    let most = crate::iteminfo::most(&crate::menu::Stack::from_raw(stack));
+    let mut left = count_of(stack);
     for slot in slots.iter_mut() {
-        if item_of(slot).is_some() {
-            if let Some(joined) = merged(slot, stack) {
-                *slot = joined;
-                return true;
-            }
+        if left == 0 {
+            break;
+        }
+        if item_of(slot).is_none() {
+            *slot = with_count(stack, left).unwrap_or_else(|| stack.to_vec());
+            return 0;
+        }
+        let more = most.saturating_sub(count_of(slot)).min(left);
+        if let Some(joined) = with_count(stack, more).filter(|_| more > 0).and_then(|some| merged(slot, &some)) {
+            *slot = joined;
+            left -= more;
         }
     }
-    match slots.iter_mut().find(|s| item_of(s).is_none()) {
-        Some(slot) => {
-            *slot = stack.to_vec();
-            true
-        }
-        None => false,
-    }
+    left
 }
 
 fn offset(facing: &str) -> Pos {
@@ -59,25 +61,43 @@ fn open_above(shared: &Shared, above: Pos) -> bool {
     })
 }
 
-/// Takes one thing out of the container over a place, or all of one thing lying there.
-fn suck_in(shared: &Shared, own: &mut [Vec<u8>], above: Pos, lying: &HashSet<Pos>) -> bool {
+/// Takes one thing out of the container over a place, or all of one thing lying there (or as
+/// much as there is room for, which does not count as a move). Whether it moved something, and
+/// whether anything changed.
+fn suck_in(shared: &Shared, own: &mut [Vec<u8>], above: Pos, lying: &HashSet<Pos>) -> (bool, bool) {
     if let Some(mut store) = Store::at(shared, above) {
-        let took = !store.is_empty() && store.take(|one| insert(own, one));
+        let took = !store.is_empty() && store.take(|one| insert(own, one) == 0);
         store.save();
-        return took;
+        return (took, took);
     }
-    let mut took = false;
+    let (mut took, mut changed) = (false, false);
     let inside = (above.0, above.1 - 1, above.2);
     if (lying.contains(&above) || lying.contains(&inside)) && open_above(shared, above) {
+        // What a plugin would have it leave. (Asked before what lies about is held.)
+        let mut left_be = Vec::new();
+        if crate::happen::wanted(crate::happen::Of::HopperPick) {
+            let mut there = Vec::new();
+            for cell in [inside, above] {
+                shared.drops.take_part(&shared.players, cell, |id, stack| {
+                    there.push((id, stack.to_vec()));
+                    count_of(stack)
+                });
+            }
+            left_be.extend(there.into_iter().filter(|(id, stack)| crate::happen::tell(crate::happen::Of::HopperPick, || about![shared.dim, above.0, above.1 - 1, above.2, id, crate::java::looks::item(stack)]).no()).map(|t| t.0));
+        }
         for cell in [inside, above] {
-            shared.drops.take_into(&shared.players, cell, |stack| {
-                let fits = !took && insert(own, stack);
-                took |= fits;
-                fits
+            shared.drops.take_part(&shared.players, cell, |id, stack| {
+                if took || left_be.contains(&id) {
+                    return count_of(stack);
+                }
+                let left = insert(own, stack);
+                took = left == 0;
+                changed |= left < count_of(stack);
+                left
             });
         }
     }
-    took
+    (took, changed)
 }
 
 /// One tick for every hopper in a loaded chunk, and every hopper minecart.
@@ -98,7 +118,7 @@ pub fn tick(shared: &Shared, now: i64) {
     for (at, store) in carts {
         let Some(mut own) = entities.chest(store) else { continue };
         let above = (at.0.floor() as i32, at.1.floor() as i32 + 1, at.2.floor() as i32);
-        if suck_in(shared, &mut own, above, &lying) {
+        if suck_in(shared, &mut own, above, &lying).1 {
             entities.set_chest(store, own);
         }
     }
@@ -117,6 +137,12 @@ pub fn tick(shared: &Shared, now: i64) {
             let d = offset(facing);
             let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
             if let Some(mut theirs) = Store::at(shared, target) {
+                if crate::happen::wanted(crate::happen::Of::Hopper) {
+                    let next = own.iter().find_map(|s| with_count_one(s));
+                    if crate::happen::tell(crate::happen::Of::Hopper, || about![shared.dim, pos.0, pos.1, pos.2, target.0, target.1, target.2, crate::java::looks::item(&next.unwrap_or_default())]).no() {
+                        continue;
+                    }
+                }
                 let was_empty = theirs.is_empty();
                 let side = if facing == "down" { Side::Top } else { Side::Flank };
                 for slot in own.iter_mut() {
@@ -128,7 +154,7 @@ pub fn tick(shared: &Shared, now: i64) {
                     }
                 }
                 theirs.save();
-                // An empty hopper that got something waits before it passes it on.
+                // An empty hopper that got something from another waits before it passes it on.
                 if moved && was_empty && shared.world.block_at_resident(target.0, target.1, target.2).is_some_and(|s| blocks.name_of(s) == "hopper") {
                     waits.push((target, now + EVERY - 1));
                 }
@@ -136,10 +162,12 @@ pub fn tick(shared: &Shared, now: i64) {
         }
         // Take one from what is above: a container, a chest minecart on a rail there,
         // a furnace's result, or an item lying there.
-        moved |= suck_in(shared, &mut own, (pos.0, pos.1 + 1, pos.2), &lying);
-        if moved {
+        let (took, changed) = suck_in(shared, &mut own, (pos.0, pos.1 + 1, pos.2), &lying);
+        if moved || changed {
             entities.set_chest(pos, own);
             shared.redstone.changed(pos);
+        }
+        if moved || took {
             waits.push((pos, now + EVERY));
         }
     }
@@ -179,5 +207,51 @@ mod tests {
             tick(&shared, t);
         }
         assert_eq!(count((4, -52, 3)), 10);
+    }
+
+    #[test]
+    fn an_empty_hopper_handed_something_waits_and_one_with_something_does_not() {
+        let stone = crate::drops::item_named("stone").unwrap();
+        let diamond = crate::drops::item_named("diamond").unwrap();
+        for empty in [true, false] {
+            let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+            let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+            let put = |at: Pos, spec: &str| {
+                let state = shared.world.blocks().parse_state(spec).unwrap();
+                shared.edit_block(at, state).unwrap();
+                crate::building::furnish(&shared, at, state);
+            };
+            put((3, -51, 3), "hopper[facing=east,enabled=true]");
+            put((4, -51, 3), "hopper[facing=east,enabled=true]");
+            put((5, -51, 3), "barrel");
+            let kept = shared.world.entities();
+            let mut first = vec![EMPTY.to_vec(); 5];
+            first[0] = stack_of(diamond, 1);
+            kept.set_chest((3, -51, 3), first);
+            if !empty {
+                let mut second = vec![EMPTY.to_vec(); 5];
+                second[4] = stack_of(stone, 1);
+                kept.set_chest((4, -51, 3), second);
+            }
+            // The first is seen to before the second, which then has the diamond in its first place.
+            let there = || item_of(&kept.chest((5, -51, 3)).unwrap()[0]);
+            let came = (1..=20).find(|t| {
+                tick(&shared, *t);
+                there().is_some()
+            });
+            assert_eq!((came, there()), (Some(if empty { 8 } else { 1 }), Some(diamond)));
+        }
+    }
+
+    #[test]
+    fn it_fills_its_places_in_turn_and_takes_part_of_what_it_cannot_hold() {
+        let empty = || EMPTY.to_vec();
+        // An empty place comes before a stack of the same further on.
+        let mut slots = vec![empty(), stack_of(1, 5)];
+        assert_eq!(insert(&mut slots, &stack_of(1, 1)), 0);
+        assert_eq!((count_of(&slots[0]), count_of(&slots[1])), (1, 5));
+        let mut slots = vec![stack_of(1, 60), stack_of(2, 64), stack_of(1, 63)];
+        assert_eq!(insert(&mut slots, &stack_of(1, 10)), 5);
+        assert_eq!((count_of(&slots[0]), count_of(&slots[2])), (64, 64));
     }
 }

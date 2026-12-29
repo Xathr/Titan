@@ -62,6 +62,14 @@ pub struct Config {
     pub worker_threads: usize,
     pub connect_timeout_seconds: u64,
     pub debug: bool,
+    /// Whether Velocity plugins (`.jar` files in `plugins`) are run, which starts Java inside the proxy.
+    pub java_plugins: bool,
+    /// Where the Java to run is installed; "" finds it.
+    pub java_home: String,
+    /// The most memory Java may take for the plugins, in megabytes.
+    pub java_memory_mb: u32,
+    /// Further options for Java, as on its command line.
+    pub java_options: String,
     /// Servers a player is sent to when joining, first one that takes them.
     #[serde(rename = "try")]
     pub try_order: Vec<String>,
@@ -85,7 +93,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:25565".to_owned(),
-            motd: "§#ffc896§lT§#fbad6a§lI§#f5873a§lT§#df6d2a§lA§#c9541a§lN §#b8eef9§lP§#86d6e9§lR§#4fb8d2§lO§#3a9cb6§lX§#24809a§lY §7Every server, one address\n§#b8eef9Join and pick where to play".to_owned(),
+            motd: "§#9b6bff§lT§#9677fd§lI§#9183fc§lT§#8c8ffa§lA§#879bf8§lN §#83a6f7§lP§#7eb2f5§lR§#79bef3§lO§#74caf2§lX§#6fd6f0§lY §#98a4b5Every server, one address\n§#c9a3ffJoin and pick where to play".to_owned(),
             max_players: 100,
             online_mode: true,
             session_server: "https://sessionserver.mojang.com".to_owned(),
@@ -105,7 +113,7 @@ impl Default for Config {
             disabled_plugin_requests: Vec::new(),
             whitelist: None,
             maintenance: false,
-            maintenance_motd: "§#f5873a§lTITAN §#4fb8d2§lPROXY §8| §cDown for maintenance\n§7Back soon, thanks for waiting".to_owned(),
+            maintenance_motd: "§#9b6bff§lTITAN §#6fd6f0§lPROXY §#5d6878| §#f87171Down for maintenance\n§#98a4b5Back soon, thanks for waiting".to_owned(),
             show_players_in_list: true,
             health_check_seconds: 10,
             usage_report_seconds: 60,
@@ -119,6 +127,10 @@ impl Default for Config {
             worker_threads: 0,
             connect_timeout_seconds: 5,
             debug: false,
+            java_plugins: false,
+            java_home: String::new(),
+            java_memory_mb: 256,
+            java_options: String::new(),
             try_order: vec!["lobby".to_owned()],
             servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
             forced_hosts: BTreeMap::new(),
@@ -210,6 +222,18 @@ pub const PLUGIN_REQUESTS: [&str; 16] = [
     "ForwardToPlayer",
 ];
 
+/// The server list texts files were first written with, in the logo's colours, and those written now.
+const RECOLOURED: [(&str, &str); 2] = [
+    (r"&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &#b8eef9&lP&#86d6e9&lR&#4fb8d2&lO&#3a9cb6&lX&#24809a&lY &7Every server, one address\n&#b8eef9Join and pick where to play", r"&#9b6bff&lT&#9677fd&lI&#9183fc&lT&#8c8ffa&lA&#879bf8&lN &#83a6f7&lP&#7eb2f5&lR&#79bef3&lO&#74caf2&lX&#6fd6f0&lY &#98a4b5Every server, one address\n&#c9a3ffJoin and pick where to play"),
+    (r"&#f5873a&lTITAN &#4fb8d2&lPROXY &8| &cDown for maintenance\n&7Back soon, thanks for waiting", r"&#9b6bff&lTITAN &#6fd6f0&lPROXY &#5d6878| &#f87171Down for maintenance\n&#98a4b5Back soon, thanks for waiting"),
+];
+
+/// The same file with the old texts in the new colours, if it still has them. (Those the owner wrote are left alone.)
+fn recoloured(text: &str) -> Option<String> {
+    let new = RECOLOURED.iter().fold(text.to_owned(), |t, (old, new)| t.replace(&format!("motd = \"{old}\""), &format!("motd = \"{new}\"")));
+    (new != text).then_some(new)
+}
+
 /// The file written on first start.
 pub const TEMPLATE: &str = r#"# Titan Proxy settings. Restart the proxy after changing them.
 
@@ -218,7 +242,7 @@ bind = "0.0.0.0:25565"
 
 # Shown in the game's server list. Colours, a second line and {online}/{max} work
 # here as in [messages] at the end of this file.
-motd = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &#b8eef9&lP&#86d6e9&lR&#4fb8d2&lO&#3a9cb6&lX&#24809a&lY &7Every server, one address\n&#b8eef9Join and pick where to play"
+motd = "&#9b6bff&lT&#9677fd&lI&#9183fc&lT&#8c8ffa&lA&#879bf8&lN &#83a6f7&lP&#7eb2f5&lR&#79bef3&lO&#74caf2&lX&#6fd6f0&lY &#98a4b5Every server, one address\n&#c9a3ffJoin and pick where to play"
 max_players = 100
 
 # Ask the first server in `try` for the server list entry instead of using the two lines above.
@@ -231,7 +255,7 @@ show_players_in_list = true
 # Start with the network closed to everyone but admins, with this message in the server
 # list. "maintenance on" and "maintenance off" in the console switch it while running.
 maintenance = false
-maintenance_motd = "&#f5873a&lTITAN &#4fb8d2&lPROXY &8| &cDown for maintenance\n&7Back soon, thanks for waiting"
+maintenance_motd = "&#9b6bff&lTITAN &#6fd6f0&lPROXY &#5d6878| &#f87171Down for maintenance\n&#98a4b5Back soon, thanks for waiting"
 
 # Check each player's account with Mojang. Leave on unless every player is offline-mode.
 # The servers behind the proxy must have their own online mode OFF: the proxy does the checking.
@@ -329,6 +353,19 @@ log_to_file = true
 update_check = true
 debug = false
 
+# true = run Velocity plugins: .jar files in the plugins folder, beside the
+# proxy's own (.wasm). This starts Java inside the proxy, so Java 25 or newer
+# has to be installed; the Velocity API (about 8 MB) is fetched into a
+# libraries folder the first time. What works is in docs/PLUGINS.md.
+java_plugins = false
+# Where that Java is installed (the folder that holds its bin folder); "" = find
+# it. On Windows write it with forward slashes: "C:/Program Files/Java/jdk-25".
+java_home = ""
+# The most memory Java may take for the plugins, in megabytes.
+java_memory_mb = 256
+# More options for Java, with spaces between, as on its command line.
+java_options = ""
+
 # Where a player goes on joining: the first server in the list that lets them in.
 # A name here (and in /server, /send and [forced_hosts]) can also be a group from [groups].
 try = ["lobby"]
@@ -404,7 +441,13 @@ impl Config {
             std::fs::write(path, TEMPLATE).map_err(|e| format!("could not write {}: {e}", path.display()))?;
             crate::info!("Wrote {} with the default settings.", path.display());
         }
-        let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let mut text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if let Some(new) = recoloured(&text) {
+            if let Err(e) = std::fs::write(path, &new) {
+                crate::warn!("could not write the new server list texts to {}: {e}", path.display());
+            }
+            text = new;
+        }
         let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         config.check()?;
         config.read_codes();
@@ -550,6 +593,15 @@ fn load_secret(path: &Path) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_server_list_texts_take_the_new_colours() {
+        let old = RECOLOURED.iter().fold(TEMPLATE.to_owned(), |t, (old, new)| t.replace(new, old));
+        assert_ne!(old, TEMPLATE);
+        assert_eq!(recoloured(&old).as_deref(), Some(TEMPLATE));
+        assert_eq!(recoloured(TEMPLATE), None);
+        assert_eq!(recoloured("motd = \"Mine\""), None);
+    }
 
     #[test]
     fn the_file_written_on_first_start_gives_the_defaults() {

@@ -307,7 +307,7 @@ fn act(e: &Value, item: &InUse<'_>, on: &Being, at: V3, case: &Case<'_>) {
             let Some(id) = pick(&all, case).and_then(|n| crate::effects::effect_id(bare(n))) else { return };
             let ticks = (between(level("min_duration"), level("max_duration")) * 20.0).round() as i32;
             let amplifier = between(level("min_amplifier"), level("max_amplifier")).round().clamp(0.0, 255.0) as u8;
-            let effect = crate::effects::Effect { id, amplifier, ticks };
+            let effect = crate::effects::Effect { id, amplifier, ticks, how: 0 };
             match on.who {
                 Who::Player => { shared.players.give_effect(on.uuid, effect); }
                 Who::Creature => shared.mobs.give_effect(shared, on.id, effect),
@@ -439,6 +439,7 @@ fn act(e: &Value, item: &InUse<'_>, on: &Being, at: V3, case: &Case<'_>) {
                 large: e["large_particle"]["type"].as_str().map(|n| bare(n).to_owned()),
                 sound: e["sound"].as_str().or_else(|| e["sound"]["sound_id"].as_str()).map(|n| bare(n).to_owned()),
                 by,
+                cause: None,
             };
             crate::explosion::burst(shared, at, level("radius").max(0.0) as f32, &how);
         }
@@ -492,26 +493,125 @@ fn turned([x, y, z]: [f64; 3], (yaw, pitch): (f32, f32)) -> V3 {
     (x * yaw.cos() - ahead * yaw.sin(), up, x * yaw.sin() + ahead * yaw.cos())
 }
 
+/// Does what a list of effects with conditions has for somebody where they have come to
+/// (a sulfur cube's `location_based_effects`).
+pub fn come_to(shared: &Shared, effects: &Value, on: &Being) {
+    let src = source(shared);
+    let case = Case { src: src.as_ref(), me: Some(on.clone()), level: 1, ..Case::at(shared, on.pos) };
+    let item = InUse { owner: Some(on), key: None, held: false, lit: Cell::new(0.0) };
+    for e in effects.as_array().into_iter().flatten().filter(|e| meets(e, &case)) {
+        act(&e["effect"], &item, on, on.pos, &case);
+    }
+}
+
 /// Puts down the block a pack's provider gives.
 fn put(provider: &Value, case: &Case<'_>, pos: (i32, i32, i32)) {
     let shared = case.shared;
-    let state = match kind(provider) {
-        Some("simple_state_provider") => &provider["state"],
-        Some("weighted_state_provider") => {
-            let all = provider["entries"].as_array().map_or(&[][..], Vec::as_slice);
-            let mut left = case.unit() * all.iter().filter_map(|e| e["weight"].as_f64()).sum::<f64>();
-            all.iter().find(|e| { left -= e["weight"].as_f64().unwrap_or(0.0); left < 0.0 }).map_or(&Value::Null, |e| &e["data"])
-        }
-        _ => provider,
-    };
-    let Some(name) = state["id"].as_str().or_else(|| state["Name"].as_str()).or_else(|| state.as_str()) else { return };
-    let blocks = shared.world.blocks();
-    let Some(plain) = blocks.state_of(bare(name)) else { return };
-    let set = if state["properties"].is_null() { &state["Properties"] } else { &state["properties"] };
-    let set: Vec<(&str, &str)> = set.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))).collect();
-    if shared.edit_block(pos, blocks.changed(plain, &set)).unwrap_or(false) && bare(name) == "frosted_ice" {
+    let Some(state) = provided(provider, shared, pos, &|| case.unit()) else { return };
+    let frost = shared.world.blocks().name_of(state) == "frosted_ice";
+    if frost
+        && let Some(me) = &case.me
+        && crate::happen::tell(crate::happen::Of::Frost, || about![shared.dim, me.id, pos.0, pos.1, pos.2, shared.world.blocks().describe(state)]).no()
+    {
+        return;
+    }
+    if shared.edit_block(pos, state).unwrap_or(false) && frost {
         shared.schedule(60 + i64::from(crate::enchant::chance(61)), pos);
     }
+}
+
+/// A block as a pack writes it: its name, or its name and properties.
+fn written(v: &Value, blocks: &crate::world::WorldBlocks) -> Option<u16> {
+    let name = v["id"].as_str().or_else(|| v["Name"].as_str()).or_else(|| v.as_str())?;
+    let set = if v["properties"].is_null() { &v["Properties"] } else { &v["properties"] };
+    let set: Vec<(&str, &str)> = set.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))).collect();
+    Some(blocks.changed(blocks.state_of(bare(name))?, &set))
+}
+
+/// The block a provider gives for a place (`BlockStateProvider.getOptionalState`), if any.
+pub fn provided(provider: &Value, shared: &Shared, pos: (i32, i32, i32), roll: &dyn Fn() -> f64) -> Option<u16> {
+    let blocks = shared.world.blocks();
+    let inner = |p: &Value| provided(p, shared, pos, roll);
+    let one_of = |list: &Value| {
+        let list = list.as_array()?;
+        written(list.get((roll() * list.len() as f64) as usize)?, blocks)
+    };
+    // How the noises lie at a place, by the names they are written under.
+    let noise = |key: &str, scale: &str, (x, y, z): (i32, i32, i32)| -> Option<f32> {
+        let json = Some(&provider[key]).filter(|n| n["base_octave"].is_i64())?;
+        let scale = provider[scale].as_f64()? as f32;
+        let mut random = titan_worldgen::random::LegacyRandom::new(provider["seed"].as_i64().unwrap_or(0));
+        Some(titan_worldgen::noise::NormalNoise::from_json(json).create_legacy(&mut random).get(f64::from(x as f32 * scale), f64::from(y as f32 * scale), f64::from(z as f32 * scale)))
+    };
+    match kind(provider).map(|k| k.trim_end_matches("_state_provider")) {
+        Some("simple") => written(&provider["state"], blocks),
+        Some("weighted") => {
+            let all = provider["entries"].as_array()?;
+            let mut left = roll() * all.iter().filter_map(|e| e["weight"].as_f64()).sum::<f64>();
+            let entry = all.iter().find(|e| {
+                left -= e["weight"].as_f64().unwrap_or(0.0);
+                left < 0.0
+            })?;
+            written(&entry["data"], blocks)
+        }
+        Some("rule_based") => provider["rules"].as_array().into_iter().flatten().filter(|r| allows(&r["if_true"], shared, pos)).find_map(|r| inner(&r["then"])).or_else(|| Some(&provider["fallback"]).filter(|f| !f.is_null()).and_then(inner)),
+        Some("copy_properties") => crate::hands::like(shared, blocks.name_of(inner(&provider["source"])?), shared.world.block_at(pos.0, pos.1, pos.2)?),
+        Some("random_block") => {
+            let names = all_of(&shared.script.packs(), "block", &provider["blocks"]);
+            blocks.state_of(bare(names.get((roll() * names.len() as f64) as usize)?))
+        }
+        Some("rotated") => {
+            const SIDES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+            let state = inner(&provider["state"])?;
+            let side = provider["direction"].as_str().unwrap_or_else(|| SIDES[(roll() * 6.0) as usize % 6]);
+            let axis = match side {
+                "down" | "up" => "y",
+                "north" | "south" => "z",
+                _ => "x",
+            };
+            // (A block that cannot face that way stays as it was.)
+            Some(blocks.changed(blocks.changed(state, &[("axis", axis)]), &[("facing", side)]))
+        }
+        Some("randomized_int") => {
+            let n = crate::environment::sampled(&provider["values"], &mut || roll()).to_string();
+            Some(blocks.changed(inner(&provider["source"])?, &[(provider["property"].as_str()?, &n)]))
+        }
+        Some("noise") => {
+            let states = provider["states"].as_array()?;
+            written(states.get(spread(noise("noise", "scale", pos)?, states.len()))?, blocks)
+        }
+        Some("noise_threshold") => {
+            if f64::from(noise("noise", "scale", pos)?) < provider["threshold"].as_f64()? {
+                one_of(&provider["low_states"])
+            } else if roll() < provider["high_chance"].as_f64()? {
+                one_of(&provider["high_states"])
+            } else {
+                written(&provider["default_state"], blocks)
+            }
+        }
+        // As `noise`, but a second, slower one says how many of the blocks are in use round here.
+        Some("dual_noise") => {
+            let (states, variety) = (provider["states"].as_array()?, &provider["variety"]);
+            let end = |i: usize, key: &str| variety.as_i64().or_else(|| variety[i].as_i64()).or_else(|| variety[key].as_i64());
+            let (few, many) = (end(0, "min_inclusive")?, end(1, "max_inclusive")?);
+            let slow = |p: (i32, i32, i32)| noise("slow_noise", "slow_scale", p);
+            let along = ((f64::from(slow(pos)?) + 1.0) / 2.0).clamp(0.0, 1.0);
+            let used = (few as f64 + along * (many + 1 - few) as f64).clamp(1.0, 64.0) as usize;
+            let which = spread(noise("noise", "scale", pos)?, used) as i32;
+            written(states.get(spread(slow((pos.0 + which * 54_545, pos.1, pos.2 + which * 34_234))?, states.len()))?, blocks)
+        }
+        Some(_) => None,
+        // A provider by its name, or just a block.
+        None => {
+            let theirs = provider.as_str().and_then(|name| crate::extras::get().land.get("block_state_provider")?.get(&crate::script::full(name)));
+            theirs.map_or_else(|| written(provider, blocks), inner)
+        }
+    }
+}
+
+/// Which of so many a noise picks.
+fn spread(noise: f32, of: usize) -> usize {
+    (((1.0 + f64::from(noise)) / 2.0).clamp(0.0, 0.9999) as f32 * of as f32) as usize
 }
 
 /// Whether a spot is as a pack's block predicate asks.
@@ -546,6 +646,33 @@ fn allows(p: &Value, shared: &Shared, pos: (i32, i32, i32)) -> bool {
         }),
         Some("replaceable") => state().is_some_and(|s| crate::building::replaceable(blocks.name_of(s))),
         Some("solid") => state().is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::passable(shared, spot.0, spot.1, spot.2)),
+        Some("has_sturdy_face") => {
+            let side = match p["direction"].as_str() {
+                Some("down") => (0, -1, 0),
+                Some("north") => (0, 0, -1),
+                Some("south") => (0, 0, 1),
+                Some("west") => (-1, 0, 0),
+                Some("east") => (1, 0, 0),
+                _ => (0, 1, 0),
+            };
+            state().is_some_and(|s| crate::support::sturdy(s, side))
+        }
+        Some("would_survive") => written(&p["state"], blocks).is_some_and(|s| crate::support::may_stand(shared, spot, s)),
+        Some("matching_biomes") => {
+            let here = shared.world.biome_at(pos.0, pos.1, pos.2);
+            listed(&shared.script.packs(), "worldgen/biome", &p["biomes"], bare(&here))
+        }
+        Some("height_range") => {
+            let (low, high) = shared.limits();
+            let anchor = |v: &Value| v["absolute"].as_i64().or_else(|| Some(i64::from(low) + v["above_bottom"].as_i64()?)).or_else(|| Some(i64::from(high) - v["below_top"].as_i64()?));
+            anchor(&p["min_inclusive"]).is_some_and(|n| i64::from(pos.1) >= n) && anchor(&p["max_inclusive"]).is_some_and(|n| i64::from(pos.1) <= n)
+        }
+        Some("below_heightmap") => shared.world.top_block(pos.0, pos.2).is_some_and(|(top, _)| pos.1 <= top),
+        Some("volume_match") => {
+            let end = |key: &str| [0, 1, 2].map(|i| p[key][i].as_i64().unwrap_or(0).clamp(-16, 16) as i32);
+            let (lo, hi) = (end("min"), end("max"));
+            (lo[0]..=hi[0]).all(|x| (lo[1]..=hi[1]).all(|y| (lo[2]..=hi[2]).all(|z| allows(&p["match"], shared, (pos.0 + x, pos.1 + y, pos.2 + z)))))
+        }
         Some("inside_world_bounds") => (shared.limits().0..=shared.limits().1).contains(&spot.1),
         // Nobody in the way of a block there.
         Some("unobstructed") => {
@@ -618,7 +745,7 @@ pub fn drop_chance(shared: &Shared, killer: &Being, victim: &Being, chance: f64)
 
 /// Experience for a player. What they hold or wear that mends with it, picked at random, takes it first.
 pub fn award_xp(shared: &Shared, uuid: Uuid, amount: u32) {
-    let mut left = amount;
+    let Some(mut left) = crate::happen::tell(crate::happen::Of::Experience, || about![uuid, amount]).number(amount) else { return };
     while left > 0 {
         let Some(look) = shared.players.look_of(uuid) else { return };
         let mending: Vec<usize> = (0..6).filter(|i| {
@@ -636,6 +763,7 @@ pub fn award_xp(shared: &Shared, uuid: Uuid, amount: u32) {
             break;
         }
         let Some(key) = SLOTS[slot].1.or_else(|| shared.players.held_key(uuid)) else { break };
+        let Some(mended) = crate::happen::tell(crate::happen::Of::Mend, || about![uuid, key, crate::java::looks::item(&stack.to_raw()), mended]).number(mended).map(|n| n.min(crate::enchant::damage(stack))) else { break };
         shared.players.mend(uuid, key, crate::enchant::with_damage(stack, crate::enchant::damage(stack) - mended).to_raw());
         let spent = (u64::from(mended) * u64::from(left) / u64::from(mends)) as u32;
         // (Too little to count for anything: it is all gone into the mending.)

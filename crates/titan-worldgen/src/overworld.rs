@@ -794,6 +794,11 @@ impl Overworld {
 
     /// The structure whose piece holds the block at a spot, if one does (where
     /// a structure brings its own creatures, as a fortress does).
+    /// Leaves every structure out of the land (`generate-structures=false`). They can still be placed by name.
+    pub fn leave_out_structures(&mut self) {
+        self.structures.leave_out();
+    }
+
     /// The names of the structures whose boxes touch a chunk.
     pub fn structures_touching(&self, cx: i32, cz: i32) -> Vec<String> {
         self.structures.reaching(cx, cz, self).iter().map(|s| s.name.clone()).collect()
@@ -2101,6 +2106,18 @@ mod tests {
         check_fixtures(include_str!("../tests/large_biomes_fixtures.txt"), "minecraft:large_biomes");
     }
 
+    /// The nether: terrain, surface, caves and features.
+    #[test]
+    fn the_nether_matches_the_game() {
+        check_fixtures(include_str!("../tests/nether_fixtures.txt"), "nether");
+    }
+
+    /// The end: the main island with its pillars and platform, and the islands far out.
+    #[test]
+    fn the_end_matches_the_game() {
+        check_fixtures(include_str!("../tests/end_fixtures.txt"), "end");
+    }
+
     /// Compares chunks made with the noise settings `settings` with fixture lines from the game
     /// (`D seed middle-x middle-z dx dz hash counts`, and `S step features...` for the order).
     fn check_fixtures(text: &str, settings: &str) {
@@ -2108,6 +2125,14 @@ mod tests {
         let data = Data::load();
         let table = std::sync::Arc::new(BiomeTable::load());
         let mut worlds: std::collections::HashMap<i64, Overworld> = std::collections::HashMap::new();
+        let make = |seed: i64| {
+            let world = match settings {
+                "nether" => Overworld::nether(&data, seed),
+                "end" => Overworld::end(&data, seed),
+                _ => Overworld::with_settings(&data, seed, table.clone(), settings),
+            };
+            world.without_land_shaping()
+        };
         // The lines of each region of nine chunks, in the order they appear.
         type Group<'a> = ((i64, i32, i32), Vec<&'a str>);
         let mut groups: Vec<Group> = Vec::new();
@@ -2115,7 +2140,7 @@ mod tests {
             let p: Vec<&str> = line.split(' ').collect();
             if p[0] == "S" {
                 let step: usize = p[1].parse().unwrap();
-                let world = worlds.entry(1).or_insert_with(|| Overworld::with_settings(&data, 1, table.clone(), settings).without_land_shaping());
+                let world = worlds.entry(1).or_insert_with(|| make(1));
                 let got = world.decorator().step_names(step).join(" ");
                 assert_eq!(got, p[2..].join(" "), "order of step {step}");
                 continue;
@@ -2132,7 +2157,7 @@ mod tests {
             }
         }
         for ((seed, _, _), _) in &groups {
-            worlds.entry(*seed).or_insert_with(|| Overworld::with_settings(&data, *seed, table.clone(), settings).without_land_shaping());
+            worlds.entry(*seed).or_insert_with(|| make(*seed));
         }
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new((0usize, Vec::<String>::new()));
@@ -2171,11 +2196,7 @@ mod tests {
                             }
                             let got = format!("{{{}}}", counts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","));
                             let want = p[7..].join(" ");
-                            // Two chunks of the fixtures differ by a few blocks of the terrain itself
-                            // (18 packed ice blocks that are snow, and one cave block at a chunk
-                            // edge), before any feature runs; they are known and left out.
-                            let known = settings == "minecraft:overworld" && matches!((*seed, *cx, *cz, dx, dz), (-99, 70, -50, 1, -1) | (4242, -134, 256, -1, 1));
-                            if !known && (got != want || hash != p[6].parse::<u64>().unwrap()) {
+                            if got != want || hash != p[6].parse::<u64>().unwrap() {
                                 wrong.push(format!("seed {seed} middle {cx} {cz} chunk {dx} {dz}: {}", diff_counts(&got, &want)));
                             }
                             checked += 1;

@@ -32,7 +32,7 @@ static EXTRAS: OnceLock<Extras> = OnceLock::new();
 
 /// Reads what the packs of a world add, before anything asks. Nothing changes afterwards.
 pub fn load(world: &Path) {
-    if !world.join("datapacks").is_dir() {
+    if !world.join("datapacks").is_dir() && !crate::script::packs::new_trades() {
         return;
     }
     let extras = Extras::read(world);
@@ -58,13 +58,16 @@ pub fn of(registry: &str) -> impl Iterator<Item = (&'static str, &'static Value)
 
 impl Extras {
     pub fn read(world: &Path) -> Self {
-        let (packs, _) = Packs::read(world);
+        Self::of_packs(Packs::read(world).0)
+    }
+
+    pub fn of_packs(packs: Packs) -> Self {
         let mut this = Self::default();
         for (kind, name, json) in &packs.others {
             if crate::config_data::is_synced(kind) && fits(kind, json) {
                 this.entries.entry(kind.clone()).or_default().insert(bare(name).to_owned(), json.clone());
             }
-            if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner") {
+            if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner" | "enchantment_provider") {
                 this.rules.entry(kind.clone()).or_default().insert(name.clone(), json.clone());
             }
             if kind.starts_with("worldgen/") || kind == "dimension" || kind == "dimension_type" || kind == "world_preset" || kind == "flat_level_preset" {
@@ -210,7 +213,7 @@ fn fits(kind: &str, json: &Value) -> bool {
     if !missing.is_empty() {
         tracing::warn!("A data pack's {kind} is left out: it does not say its {}", missing.iter().map(|k| **k).collect::<Vec<_>>().join(", "));
     }
-    json.is_object() && missing.is_empty()
+    (json.is_object() || matches!(kind, "dispense_behavior" | "block_transformer") && json.is_array()) && missing.is_empty()
 }
 
 /// JSON with no `minecraft:` in front of any name in it, as this server keeps the game's.

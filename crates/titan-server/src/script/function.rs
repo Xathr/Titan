@@ -53,13 +53,22 @@ pub fn call(src: &Source, name: &str, with: Option<&Tag>) -> Res<Out> {
 }
 
 fn all(src: &Source, list: &[(String, Arc<Vec<String>>)], with: Option<&Tag>) -> Res<Out> {
-    // As the game has it, a function runs with an operator's leave but no more.
-    let src = Source { level: src.level.min(2), ..src.clone() };
+    // As the game has it, a function runs with an operator's leave (`function-permission-level`) but no more.
+    let src = Source { level: src.shared.config.function_permission_level, ..src.clone() };
     let mut sum = Out::default();
     let mut returned: Option<(bool, i32)> = None;
     for (id, lines) in list {
         // Every line is filled in before any is run: a missing argument stops it all.
         let lines: Vec<String> = lines.iter().map(|l| fill(l, with)).collect::<Res<_>>().map_err(|e| format!("! Failed to run function {id}: {}", e.trim_start_matches("! ")))?;
+        // (What it runs is told of, though the command that called it runs others.)
+        let within = src.trace.as_ref().map(|t| {
+            let mut t = t.lock().unwrap_or_else(|e| e.into_inner());
+            let depth = src.depth.saturating_sub(1);
+            t.line(depth, &format!("[F] {id} size={}\n", lines.len()));
+            t.last = depth;
+            std::mem::take(&mut t.within)
+        });
+        let back = || if let (Some(t), Some(within)) = (&src.trace, within) { t.lock().unwrap_or_else(|e| e.into_inner()).within = within };
         for line in &lines {
             let out = super::run(&src, line);
             if let Some(ret) = out.ret {
@@ -71,9 +80,118 @@ fn all(src: &Source, list: &[(String, Arc<Vec<String>>)], with: Option<&Tag>) ->
             }
             sum.runs.extend(out.runs);
         }
+        back();
     }
     sum.ret = returned;
     Ok(sum)
+}
+
+/// What a function did, as `/debug function` writes it: each command (`[C]`) with its number,
+/// each function called (`[F]`), what was said (`[M]`) and what went wrong (`[E]`).
+#[derive(Default)]
+pub struct Trace {
+    text: String,
+    /// How far in the last line was, and whether a command's number is still to come after it.
+    last: u32,
+    waiting: bool,
+    /// Within a command that runs others: those are not told of by themselves.
+    within: u32,
+}
+
+impl Trace {
+    fn line(&mut self, depth: u32, what: &str) {
+        if std::mem::take(&mut self.waiting) {
+            self.text.push('\n');
+        }
+        for _ in 0..=depth {
+            self.text.push_str("    ");
+        }
+        self.text.push_str(what);
+    }
+}
+
+/// Runs a command (`go`), and writes down what comes of it.
+pub(super) fn traced(trace: &std::sync::Mutex<Trace>, src: &Source, line: &str, go: impl FnOnce() -> Out) -> Out {
+    let trace = || trace.lock().unwrap_or_else(|e| e.into_inner());
+    if trace().within > 0 {
+        return go();
+    }
+    let line = line.trim().trim_start_matches('/');
+    let name = plain_name(line);
+    {
+        let mut t = trace();
+        t.line(src.depth, &format!("[C] {line}"));
+        (t.last, t.waiting) = (src.depth, true);
+        t.within = 1;
+    }
+    let out = go();
+    let mut t = trace();
+    t.within = 0;
+    for said in &out.lines {
+        let words = titan_protocol::text::strip_codes(said.trim_start_matches("! "));
+        let depth = t.last + 1;
+        if said.starts_with("! ") {
+            t.line(depth, &format!("[E] {words}"));
+            t.last = depth;
+        }
+        let depth = t.last + 1;
+        t.line(depth, &format!("[M] {words}\n"));
+    }
+    // (Functions and returns have no number of their own.)
+    if let Some((_, n)) = out.runs.iter().find(|r| r.0).filter(|_| !matches!(name, "function" | "return")) {
+        if std::mem::take(&mut t.waiting) {
+            t.text.push_str(&format!(" -> {n}\n"));
+        } else {
+            t.line(src.depth, &format!("[R = {n}] {line}\n"));
+            t.last = src.depth;
+        }
+    }
+    drop(t);
+    out
+}
+
+fn plain_name(line: &str) -> &str {
+    line.split_whitespace().next().unwrap_or("").trim_start_matches("minecraft:")
+}
+
+/// `/debug function <name|#tag>`: runs it and writes down what it did. What to say of it.
+pub fn trace(src: &Source, name: &str) -> Res<Vec<String>> {
+    if src.trace.is_some() {
+        return Err("! Can't trace from inside of function".to_owned());
+    }
+    let list = named(&src.shared, name)?;
+    let mut said = Vec::new();
+    let mut text = String::new();
+    let (mut count, mut done) = (0, Vec::new());
+    for one in list {
+        let trace = Arc::new(std::sync::Mutex::new(Trace { text: format!("{}\n", one.0), ..Trace::default() }));
+        let inner = Source { depth: 1, trace: Some(trace.clone()), ..src.clone() };
+        let (id, lines) = (one.0.clone(), one.1.len());
+        match super::deep(|| all(&inner, &[one], None)) {
+            Some(Ok(_)) => {
+                count += lines;
+                done.push(id);
+            }
+            Some(Err(line)) => said.push(line),
+            None => said.push("! The functions could not be run".to_owned()),
+        }
+        let mut trace = trace.lock().unwrap_or_else(|e| e.into_inner());
+        if trace.waiting {
+            trace.text.push('\n');
+        }
+        text.push_str(&trace.text);
+    }
+    let file = format!("debug-trace-{}.txt", crate::logging::stamp(std::time::SystemTime::now()));
+    if let Err(err) = std::fs::create_dir_all("debug").and_then(|()| std::fs::write(std::path::Path::new("debug").join(&file), text)) {
+        tracing::warn!(%err, "a function's trace could not be written");
+        said.push("! Failed to trace function".to_owned());
+        return Ok(said);
+    }
+    said.push(match &done[..] {
+        [one] => format!("Traced {count} command(s) from function '{one}' to output file {file}"),
+        many => format!("Traced {count} command(s) from {} functions to output file {file}", many.len()),
+    });
+    Ok(said)
 }
 
 /// `/function <name> [{arguments} | with <block|entity|storage> ... [path]]`.
@@ -207,7 +325,12 @@ pub fn reload(shared: &Arc<Shared>) {
     if n > 0 {
         tracing::info!("Loaded {n} data pack(s) with {functions} function(s)");
     }
+    shared.rules.heed_packs(&packs.feature_flags);
     shared.script.set_packs(packs);
+    // What is in which tag, where that has changed.
+    if let Some(tags) = crate::config_data::tags_again(&shared.config_data, &dir) {
+        shared.players.broadcast_everywhere(tags.into());
+    }
     // Everyone's advancement screen and commands go by the new ones.
     for name in shared.players.names() {
         if let Some((uuid, _)) = shared.players.uuid_of(&name) {

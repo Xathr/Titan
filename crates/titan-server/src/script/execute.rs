@@ -75,7 +75,7 @@ fn ways(first: &Source, r: &mut Reader<'_>) -> Res<Out> {
                         if !src.shared.world.is_resident(x >> 4, z >> 4) {
                             return Err("! That position is not loaded".to_owned());
                         }
-                        let y = height(src, x, z, kind)?;
+                        let y = surface(&src.shared, x, z, kind)?;
                         next.push(and(Source { pos: (src.pos.0, f64::from(y), src.pos.2), ..src.clone() }));
                     } else {
                         let pos = position(src, &mut here)?;
@@ -187,8 +187,9 @@ fn anchor(r: &mut Reader<'_>) -> Res<bool> {
     }
 }
 
-fn height(src: &Source, x: i32, z: i32, kind: &str) -> Res<i32> {
-    let world = &src.shared.world;
+/// The game's height maps: one above the highest block of a column that counts.
+pub fn surface(shared: &crate::state::Shared, x: i32, z: i32, kind: &str) -> Res<i32> {
+    let world = &shared.world;
     let blocks = world.blocks();
     let solid = |s: u16| !crate::physics::boxes_of(s).is_empty();
     let counts = |s: u16| -> bool {
@@ -371,12 +372,13 @@ pub fn item_test(src: &Source, r: &mut Reader<'_>) -> Res<ItemTest> {
         Some(tag) => super::packs::item_tag(&src.shared, tag).ok_or_else(|| format!("! There is no item tag {id}"))?,
         None => vec![crate::drops::item_named(super::bare(&id)).ok_or_else(|| format!("! There is no item called {id}"))?],
     };
-    let with = if r.peek() == Some('[') { super::deeds::components(r)? } else { Vec::new() };
+    let with = if r.peek() == Some('[') { super::deeds::components(r, true)? } else { Vec::new() };
     Ok(Box::new(move |stack| {
         crate::container::item_of(stack).is_some_and(|i| any || items.contains(&i))
             && (with.is_empty() || {
                 let have = crate::playerdata::item_tag(0, stack).and_then(|t| t.get("components").cloned()).unwrap_or_else(|| Tag::Compound(Vec::new()));
-                with.iter().all(|(k, v)| have.get(k).is_some_and(|h| super::snbt::covers(v, h) || super::snbt::number(v).is_some_and(|n| super::snbt::number(h) == Some(n))))
+                // A bare name (an empty compound) only asks that the component is there at all.
+                with.iter().all(|(k, v)| have.get(k).is_some_and(|h| matches!(v, Tag::Compound(c) if c.is_empty()) || super::snbt::covers(v, h) || super::snbt::number(v).is_some_and(|n| super::snbt::number(h) == Some(n))))
             })
     }))
 }
@@ -458,7 +460,19 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
             let fits = item_test(src, r)?;
             Ok(slots.iter().filter_map(|s| stacks.get(s)).filter(|s| fits(s)).map(|s| crate::drops::count_of(s) as i32).sum())
         }
+        // `if slots <block <pos>|entity <who>> <slots>`: how many slots there are of those named
+        // (`ExecuteCommand.countSlots`), whether or not anything is in them.
+        "slots" => {
+            let kind = word(r, "block or entity")?;
+            super::deeds::slot_count(src, kind, r)
+        }
         "predicate" => {
+            // A predicate written out there and then, or a data pack's by name.
+            r.space();
+            if r.peek() == Some('{') || r.peek() == Some('[') {
+                let test = super::packs::to_json(&r.tag()?);
+                return yes(super::packs::holds(&test, src));
+            }
             let id = super::full(word(r, "The predicate")?);
             let test = super::packs::predicate(&src.shared, &id).ok_or_else(|| format!("! There is no predicate {id}"))?;
             yes(super::packs::holds(&test, src))
@@ -474,7 +488,7 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
             let seconds = src.shared.script.stopwatch(&id).ok_or_else(|| format!("! There is no stopwatch {id}"))?;
             yes(range.holds(seconds))
         }
-        other => Err(format!("! {other}? Use block, blocks, biome, data, dimension, entity, function, items, loaded, predicate, score or stopwatch")),
+        other => Err(format!("! {other}? Use block, blocks, biome, data, dimension, entity, function, items, loaded, predicate, score, slots or stopwatch")),
     }
 }
 

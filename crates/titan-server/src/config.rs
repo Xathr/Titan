@@ -11,7 +11,7 @@ pub enum ConfigError {
     Read { path: String, source: std::io::Error },
     #[error("could not write default config file {path}: {source}")]
     Write { path: String, source: std::io::Error },
-    #[error("invalid config file {path}: {source}")]
+    #[error("invalid config file {path}: {source}{}", hint(source))]
     Parse { path: String, source: toml::de::Error },
     #[error("invalid configuration: {0}")]
     Invalid(String),
@@ -49,6 +49,8 @@ pub struct Config {
     pub generation_threads: usize,
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
+    /// Experiments of the game this world has: `minecart_improvements` and the like.
+    pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
@@ -106,6 +108,8 @@ pub struct Config {
     pub log_commands: bool,
     /// Whether what players say is passed on as their own games signed it.
     pub signed_chat: bool,
+    /// Whether what Titan's own commands answer in chat is marked with symbols (✔ ✖ » and the like).
+    pub command_symbols: bool,
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
@@ -121,6 +125,14 @@ pub struct Config {
     pub hardcore: bool,
     /// How many chunks round each player the world lives in: plants grow, creatures spawn.
     pub simulation_distance: u8,
+    /// Whether plugins made for Paper, Spigot or Bukkit (`.jar` files in `plugins`) are run.
+    pub java_plugins: bool,
+    /// The Java to run them with; empty for `JAVA_HOME` or the `java` on the path.
+    pub java_home: String,
+    /// The most memory Java may take for them, in megabytes.
+    pub java_memory_mb: u32,
+    /// Further options for Java, as on its command line; they come after Titan's own, so they win.
+    pub java_options: String,
     /// Lines shown above and below the player list (Tab); `\n` starts a new line.
     pub tab_header: String,
     pub tab_footer: String,
@@ -154,6 +166,54 @@ pub struct Config {
     pub update_check: bool,
     /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
     pub bug_report_link: String,
+    /// Whether players accept a code of conduct before they come in (`codeofconduct/<language>.txt`).
+    pub code_of_conduct: bool,
+    /// Whether another server may send players on to this one (`/transfer`).
+    pub accept_transfers: bool,
+    /// Whether the server answers a server list at all.
+    pub server_list: bool,
+    /// Whether it answers the server lists of games before 1.7.
+    pub old_server_list: bool,
+    /// Whether the server list leaves out who is on (it still says how many).
+    pub hide_online_players: bool,
+    /// Whether players' addresses are written to the console and the log.
+    pub log_ips: bool,
+    /// Whether the account check also asks if a player comes from where they signed in.
+    pub prevent_proxy_connections: bool,
+    /// The most packets a second a player may send before being sent away (0 = no limit).
+    pub rate_limit: u32,
+    /// Seconds of chat, at one message a second, a player may be ahead by (0 = no limit).
+    pub chat_spam_seconds: u32,
+    /// The same for commands.
+    pub command_spam_seconds: u32,
+    /// With `signed_chat`: whether chat that is not signed is refused.
+    pub require_signed_chat: bool,
+    /// Whether operators are told what commands of the console did.
+    pub broadcast_console_to_ops: bool,
+    /// The same for the remote console.
+    pub broadcast_rcon_to_ops: bool,
+    /// Whether everyone who joins is put in `default_gamemode`, whatever mode they left in.
+    pub force_gamemode: bool,
+    /// The operator level commands in functions run with (1 to 4).
+    pub function_permission_level: u8,
+    /// The id of the resource pack; empty for one made from its link.
+    pub resource_pack_id: String,
+    /// Data packs a new world starts with turned off.
+    pub disabled_packs: Vec<String>,
+    /// Seconds with nobody on after which the world stands still (0 = never).
+    pub pause_when_empty_seconds: u32,
+    /// Seconds one tick may take before the server is taken to have hung, and stopped (0 = never).
+    pub max_tick_seconds: u32,
+    /// Whether a new world has villages, strongholds and the like.
+    pub generate_structures: bool,
+    /// The layers of a new flat world, as the game's `generator-settings` writes them.
+    pub generator_settings: String,
+    /// How far from the middle the world border can ever be, in blocks.
+    pub max_world_size: u32,
+    /// Whether saved chunks are waited for until they are on the disk.
+    pub sync_writes: bool,
+    /// How saved chunks are packed: "deflate", "lz4" or "none".
+    pub region_compression: String,
 }
 
 /// Titan's own issue page, where bugs and crashes are reported.
@@ -170,7 +230,7 @@ impl Default for Config {
         Self {
             address: IpAddr::from([0, 0, 0, 0]),
             port: 25565,
-            motd: "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game".to_owned(),
+            motd: "&#9b6bff&lT&#9086fb&lI&#85a0f8&lT&#7abbf4&lA&#6fd6f0&lN &#98a4b5Minecraft server\n&#c9a3ffLight, fast and true to the game".to_owned(),
             max_players: 20,
             worker_threads: 0,
             view_distance: 8,
@@ -179,6 +239,7 @@ impl Default for Config {
             world_type: "vanilla".to_owned(),
             generation_threads: 0,
             seed: 0,
+            experiments: Vec::new(),
             compression_threshold: 256,
             compress_local: false,
             online_mode: true,
@@ -203,6 +264,7 @@ impl Default for Config {
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
             log_commands: true,
             signed_chat: false,
+            command_symbols: true,
             enforce_whitelist: true,
             op_permission_level: 4,
             player_idle_timeout: 0,
@@ -210,6 +272,10 @@ impl Default for Config {
             bonus_chest: false,
             hardcore: false,
             simulation_distance: 10,
+            java_plugins: false,
+            java_home: String::new(),
+            java_memory_mb: 512,
+            java_options: String::new(),
             tab_header: String::new(),
             tab_footer: String::new(),
             resource_pack: String::new(),
@@ -226,8 +292,44 @@ impl Default for Config {
             plugins: true,
             update_check: true,
             bug_report_link: ISSUES.to_owned(),
+            code_of_conduct: false,
             plugin_network: Vec::new(),
+            accept_transfers: true,
+            server_list: true,
+            old_server_list: true,
+            hide_online_players: false,
+            log_ips: true,
+            prevent_proxy_connections: false,
+            rate_limit: 0,
+            chat_spam_seconds: 10,
+            command_spam_seconds: 10,
+            require_signed_chat: false,
+            broadcast_console_to_ops: true,
+            broadcast_rcon_to_ops: true,
+            force_gamemode: false,
+            function_permission_level: 2,
+            resource_pack_id: String::new(),
+            disabled_packs: Vec::new(),
+            pause_when_empty_seconds: 60,
+            max_tick_seconds: 60,
+            generate_structures: true,
+            generator_settings: String::new(),
+            max_world_size: 29_999_984,
+            sync_writes: true,
+            region_compression: "deflate".to_owned(),
         }
+    }
+}
+
+/// The server list text files were first written with, in the orange of the logo.
+const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
+
+/// A word of help for the mistakes that are easy to make in the file.
+fn hint(source: &toml::de::Error) -> &'static str {
+    if source.to_string().contains("invalid escape sequence") {
+        "\nA backslash inside double quotes starts an escape. For a Windows path, use forward slashes (\"C:/Program Files/Java\") or single quotes ('C:\\Program Files\\Java')."
+    } else {
+        ""
     }
 }
 
@@ -249,6 +351,11 @@ impl Config {
         if config.bug_report_link == OLD_ISSUES {
             config.bug_report_link = ISSUES.to_owned();
         }
+        // (One the owner wrote is left alone.)
+        let recoloured = config.motd == OLD_MOTD;
+        if recoloured {
+            config.motd = Self::default().motd;
+        }
         config.validate()?;
         // Settings added in a newer version are written into the file, with the
         // values already there kept, so the file always shows every setting.
@@ -258,6 +365,8 @@ impl Config {
                 Ok(()) => tracing::info!("Added new settings to {shown}: {}", missing.join(", ")),
                 Err(err) => tracing::warn!("could not add new settings to {shown}: {err}"),
             }
+        } else if recoloured && let Err(err) = std::fs::write(path, config.render()) {
+            tracing::warn!("could not write the new server list text to {shown}: {err}");
         }
         Ok(config)
     }
@@ -291,6 +400,17 @@ motd = {motd}
 # How many players may be online at once (also shown in the list).
 max_players = {max_players}
 
+# false = the server does not answer the server list at all: it shows there as
+# offline, and can still be joined.
+server_list = {server_list}
+
+# false = games from before 1.7, which cannot join, get no answer either.
+old_server_list = {old_server_list}
+
+# true = the list says how many are on, but not who (resting the pointer on the
+# number shows nobody).
+hide_online_players = {hide_online_players}
+
 # --- Performance -------------------------------------------
 
 # Chunks sent around each player in every direction (2 to 32).
@@ -309,6 +429,19 @@ compression_threshold = {compression}
 # Also compress players on this machine or the local network. Off sends
 # them plain, which saves CPU where bandwidth costs nothing.
 compress_local = {compress_local}
+
+# Seconds with nobody on after which the world stands still until somebody
+# joins, which costs next to nothing. 0 = it always runs on.
+pause_when_empty_seconds = {pause_when_empty_seconds}
+
+# If one tick takes this many seconds, the server is taken to have hung: it
+# says so in the log and stops, so that what started it can start it again.
+# 0 = never.
+max_tick_seconds = {max_tick_seconds}
+
+# The most packets a second a player's game may send before they are sent
+# away. Playing sends 20 to 60. 0 = no limit.
+rate_limit = {rate_limit}
 
 # --- Accounts ----------------------------------------------
 
@@ -331,6 +464,17 @@ forwarding_secret = {forwarding_secret}
 # but the proxy. Prefer forwarding_secret above where the proxy offers it.
 bungeecord = {bungeecord}
 
+# true = with online_mode, Mojang is also asked whether the player comes from
+# the address they signed in at. That turns away many who use a VPN or proxy.
+prevent_proxy_connections = {prevent_proxy_connections}
+
+# Whether another server may send its players here with /transfer. (The game's
+# own server starts with this off.)
+accept_transfers = {accept_transfers}
+
+# false = players' addresses are left out of the console and the log.
+log_ips = {log_ips}
+
 # true = only names listed in whitelist.txt may join (one per line).
 # Names in banned.txt can never join. Restart after editing either file.
 whitelist = {whitelist}
@@ -344,6 +488,9 @@ pvp = {pvp}
 # "survival", "creative", "adventure" or "spectator".
 # Players who have joined before keep the mode they had (/gamemode changes it).
 default_gamemode = "{default_gamemode}"
+
+# true = everyone is put in default_gamemode each time they join.
+force_gamemode = {force_gamemode}
 
 # "peaceful", "easy", "normal" or "hard": how hard monsters hit, whether
 # hunger can kill, and on peaceful no monsters at all. A change here is used
@@ -411,12 +558,33 @@ public_commands = {public_commands}
 # true = write each command players run to the console.
 log_commands = {log_commands}
 
+# true = what Titan's own commands answer in chat takes the look of Titan's
+# site: violet and ice blue, with a symbol before each kind of line (✦ a
+# heading, ✖ a problem, • a line of help). false = plain lines in the game's
+# own colours. The console is always plain.
+command_symbols = {command_symbols}
+
 # true = chat is passed on as each player's own game signed it, so other
 # players' games show it as theirs and unaltered (and it can be reported, as
 # on the game's own server). false = chat goes out as plain messages from the
 # server. Players whose key the account service has not signed (an offline
 # server's, or an older game's) are heard either way, unsigned.
 signed_chat = {signed_chat}
+
+# true = with signed_chat and online_mode, words that are not signed are refused.
+# Players on other versions of the game cannot sign, so they cannot chat then.
+require_signed_chat = {require_signed_chat}
+
+# How far ahead a player may get in chat, and with commands, before they are sent
+# away for spamming. Each message counts as one second, so 10 allows nine at once.
+# Operators are let off. 0 = no limit.
+chat_spam_seconds = {chat_spam_seconds}
+command_spam_seconds = {command_spam_seconds}
+
+# Whether operators who are on are told, in grey, what commands typed in the
+# console did, and the same for the remote console.
+broadcast_console_to_ops = {broadcast_console_to_ops}
+broadcast_rcon_to_ops = {broadcast_rcon_to_ops}
 
 # true = turning the whitelist on with "/whitelist on" sends away players
 # who are online but not on it.
@@ -426,6 +594,9 @@ enforce_whitelist = {enforce_whitelist}
 # own ("Name 2"): 2 = the game's commands, 3 = also kick, ban and make
 # operators, 4 = also stop the server and save. (1 does none of these.)
 op_permission_level = {op_permission_level}
+
+# What the commands in a data pack's functions may do, by the same levels.
+function_permission_level = {function_permission_level}
 
 # Minutes a player may do nothing before they are kicked. 0 = never.
 player_idle_timeout = {player_idle_timeout}
@@ -450,6 +621,28 @@ hardcore = {hardcore}
 # are shown but stand still. Lower it to save CPU. 2 to 32.
 simulation_distance = {simulation_distance}
 
+# true = plugins made for Paper, Spigot or Bukkit are run: put their .jar
+# files in the plugins folder, beside Titan's own. This needs Java 25 or
+# newer on this computer, and takes more memory (Java's own, and each
+# plugin's). Java is only started when there is a .jar to run. It is a start:
+# plugins that only use commands, chat, joining and leaving, and timers work;
+# those that reach into the game's own code do not.
+java_plugins = {java_plugins}
+
+# Where that Java is, if not the one a terminal runs: the folder holding its
+# bin folder. On Windows write it with forward slashes or in single quotes:
+# "C:/Program Files/Java/jdk-25" or 'C:\Program Files\Java\jdk-25'. "" = find it.
+java_home = {java_home}
+
+# The most memory Java may take for the plugins, in megabytes.
+java_memory_mb = {java_memory_mb}
+
+# More options for Java, with spaces between, as on its command line. Titan
+# starts Java set for little memory and a quick start. A server whose plugins
+# do heavy work (very large WorldEdit edits, say) may run them faster, for more
+# memory, with "-XX:TieredStopAtLevel=4".
+java_options = {java_options}
+
 # Text above and below the list of players shown while Tab is held. Colour
 # codes work, and \\n starts a new line. "" = nothing.
 tab_header = {tab_header}
@@ -464,6 +657,10 @@ resource_pack = {resource_pack}
 resource_pack_sha1 = {resource_pack_sha1}
 resource_pack_required = {resource_pack_required}
 resource_pack_prompt = {resource_pack_prompt}
+
+# The id games know the pack by, such as "2f1c6c4e-8b0a-4a57-9d3e-5a1b7c9d0e2f".
+# "" = one is made from the link.
+resource_pack_id = {resource_pack_id}
 
 # The remote console (RCON), which hosting panels use to run commands.
 # rcon_port = 0 turns it off. It only starts with a password set, and
@@ -513,6 +710,12 @@ update_check = {update_check}
 # from 1.21). "" = no button.
 bug_report_link = {bug_report_link}
 
+# true = players are shown a code of conduct they must accept before they come
+# in (games from 1.21.9; those from 1.21.6 see it as a dialog). Put the text in
+# the folder "codeofconduct" beside this file, one file for each language:
+# en_us.txt, de_de.txt and so on. Players whose language has none get en_us.
+code_of_conduct = {code_of_conduct}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -522,6 +725,17 @@ world_dir = {world}
 # Seconds between automatic saves of changed chunks.
 # 0 saves only when the server stops.
 autosave_seconds = {autosave}
+
+# true = a save waits until the disk has the chunks, so that a power cut cannot
+# harm the world. false saves faster and can.
+sync_writes = {sync_writes}
+
+# How saved chunks are packed: "deflate" (small), "lz4" (quicker, larger) or
+# "none". Chunks packed any of these ways are always read.
+region_compression = {region_compression}
+
+# The farthest the world border can be from the middle of the world, in blocks.
+max_world_size = {max_world_size}
 
 # What a NEW world looks like (an existing world keeps its own):
 #   "vanilla"      = Minecraft's own world generator: the same land, caves,
@@ -539,6 +753,21 @@ autosave_seconds = {autosave}
 #   "single_biome:plains" = flat land in one biome (any biome name)
 world_type = "{world_type}"
 
+# The layers of a NEW flat world (world_type "flat" or "superflat"), from the
+# bottom up, as the game's generator-settings writes them. In single quotes:
+#   '{{"layers":[{{"block":"bedrock","height":1}},{{"block":"sand","height":9}}],"biome":"desert"}}'
+# "features":true and "lakes":true add what grows there, and lakes. Every
+# structure that suits the biome is built; "structure_overrides":[] leaves them
+# out, and ["villages"] has only those. "" = the usual grass.
+generator_settings = {generator_settings}
+
+# false = a NEW world has no villages, strongholds, mineshafts or other structures.
+generate_structures = {generate_structures}
+
+# Data packs (in the world's datapacks folder) a NEW world starts with turned off,
+# by the names of their files. /datapack enable turns one on.
+disabled_packs = {disabled_packs}
+
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
 # which loads quickly and keeps ticks steady. More loads chunks faster but can
 # make the server lag while players explore.
@@ -547,6 +776,18 @@ generation_threads = {gen_threads}
 # Number that decides the terrain; the same seed gives the same world.
 # 0 picks a random one when the world is first made.
 seed = {seed}
+
+# Experiments of the game to have on, by name, as a new world's settings offer them
+# (a world made with one in the game has it here too). Titan has:
+#   "minecart_improvements" = minecarts take bends and slopes better, and the game
+#                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
+#                    they go
+#   "redstone_experiments" = redstone dust settles from the source outwards, always in
+#                    the same order
+#   "trade_rebalance" = villagers trade by the biome they are from, for enchanted
+#                    books above all
+# For example: experiments = ["minecart_improvements", "trade_rebalance"]
+experiments = {experiments}
 "#,
             address = self.address,
             port = self.port,
@@ -579,10 +820,12 @@ seed = {seed}
             autosave = self.autosave_seconds,
             world_type = self.world_type,
             seed = self.seed,
+            experiments = toml::Value::Array(self.experiments.iter().cloned().map(toml::Value::String).collect()),
             gen_threads = self.generation_threads,
             public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
             log_commands = self.log_commands,
             signed_chat = self.signed_chat,
+            command_symbols = self.command_symbols,
             enforce_whitelist = self.enforce_whitelist,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
@@ -590,6 +833,10 @@ seed = {seed}
             bonus_chest = self.bonus_chest,
             hardcore = self.hardcore,
             simulation_distance = self.simulation_distance,
+            java_plugins = self.java_plugins,
+            java_home = toml::Value::String(self.java_home.clone()),
+            java_memory_mb = self.java_memory_mb,
+            java_options = toml::Value::String(self.java_options.clone()),
             tab_header = toml::Value::String(self.tab_header.clone()),
             tab_footer = toml::Value::String(self.tab_footer.clone()),
             resource_pack = toml::Value::String(self.resource_pack.clone()),
@@ -607,6 +854,30 @@ seed = {seed}
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
             update_check = self.update_check,
             bug_report_link = toml::Value::String(self.bug_report_link.clone()),
+            code_of_conduct = self.code_of_conduct,
+            accept_transfers = self.accept_transfers,
+            server_list = self.server_list,
+            old_server_list = self.old_server_list,
+            hide_online_players = self.hide_online_players,
+            log_ips = self.log_ips,
+            prevent_proxy_connections = self.prevent_proxy_connections,
+            rate_limit = self.rate_limit,
+            chat_spam_seconds = self.chat_spam_seconds,
+            command_spam_seconds = self.command_spam_seconds,
+            require_signed_chat = self.require_signed_chat,
+            broadcast_console_to_ops = self.broadcast_console_to_ops,
+            broadcast_rcon_to_ops = self.broadcast_rcon_to_ops,
+            force_gamemode = self.force_gamemode,
+            function_permission_level = self.function_permission_level,
+            resource_pack_id = toml::Value::String(self.resource_pack_id.clone()),
+            disabled_packs = toml::Value::Array(self.disabled_packs.iter().cloned().map(toml::Value::String).collect()),
+            pause_when_empty_seconds = self.pause_when_empty_seconds,
+            max_tick_seconds = self.max_tick_seconds,
+            generate_structures = self.generate_structures,
+            generator_settings = toml::Value::String(self.generator_settings.clone()),
+            max_world_size = self.max_world_size,
+            sync_writes = self.sync_writes,
+            region_compression = toml::Value::String(self.region_compression.clone()),
         )
     }
 
@@ -625,6 +896,18 @@ seed = {seed}
     /// `default_gamemode` as the game's number for it.
     pub fn default_game_mode(&self) -> Option<i32> {
         ["survival", "creative", "adventure", "spectator"].iter().position(|m| *m == self.default_gamemode).map(|i| i as i32)
+    }
+
+    /// The kind of world a new one is: `world_type`, with the layers of `generator_settings` where that is flat.
+    pub fn world_kind(&self) -> crate::terrain::Kind {
+        use crate::terrain::Kind;
+        let kind = Kind::parse(&self.world_type).unwrap_or(Kind::Terrain);
+        if matches!(kind, Kind::Flat | Kind::Superflat) && !self.generator_settings.trim().is_empty() { Kind::written(&self.generator_settings).unwrap_or(kind) } else { kind }
+    }
+
+    /// Whether words that are not signed are refused.
+    pub fn needs_signatures(&self) -> bool {
+        self.signed_chat && self.require_signed_chat && self.online_mode
     }
 
     /// Resolves `worker_threads`, applying the automatic default.
@@ -662,6 +945,21 @@ seed = {seed}
         }
         if !self.resource_pack_sha1.is_empty() && (self.resource_pack_sha1.len() != 40 || !self.resource_pack_sha1.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(ConfigError::Invalid("resource_pack_sha1 must be 40 letters and digits, or empty".into()));
+        }
+        if !(1..=4).contains(&self.function_permission_level) {
+            return Err(ConfigError::Invalid("function_permission_level must be from 1 to 4".into()));
+        }
+        if !self.resource_pack_id.is_empty() && uuid::Uuid::parse_str(&self.resource_pack_id).is_err() {
+            return Err(ConfigError::Invalid("resource_pack_id must be a UUID such as \"2f1c6c4e-8b0a-4a57-9d3e-5a1b7c9d0e2f\", or empty".into()));
+        }
+        if crate::nbt::packing_of(&self.region_compression).is_none() {
+            return Err(ConfigError::Invalid("region_compression must be \"deflate\", \"lz4\" or \"none\"".into()));
+        }
+        if !(1..=29_999_984).contains(&self.max_world_size) {
+            return Err(ConfigError::Invalid("max_world_size must be from 1 to 29999984".into()));
+        }
+        if !self.generator_settings.trim().is_empty() && crate::terrain::Kind::written(&self.generator_settings).is_none() {
+            return Err(ConfigError::Invalid("generator_settings must be JSON with a list of layers, each with a \"block\" there is and a \"height\"".into()));
         }
         if self.default_game_mode().is_none() {
             return Err(ConfigError::Invalid("default_gamemode must be \"survival\", \"creative\", \"adventure\" or \"spectator\"".into()));
@@ -721,6 +1019,18 @@ mod tests {
     }
 
     #[test]
+    fn the_old_server_list_text_takes_the_new_colours() {
+        let dir = tempfile_dir("motd");
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, Config { motd: OLD_MOTD.to_owned(), port: 30002, ..Config::default() }.render()).unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!((config.motd.as_str(), config.port), (Config::default().motd.as_str(), 30002));
+        let written: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((written.motd, written.port), (config.motd, 30002));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_old_bug_report_link_becomes_the_new_one() {
         let dir = tempfile_dir("report");
         let path = dir.join("titan.toml");
@@ -770,5 +1080,39 @@ mod tests {
     fn zero_port_is_rejected() {
         let config: Config = toml::from_str("port = 0").unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn the_settings_added_last_are_written_read_and_checked() {
+        let config = Config {
+            generator_settings: r#"{"layers":[{"block":"bedrock","height":1}],"biome":"plains"}"#.into(),
+            world_type: "flat".into(),
+            region_compression: "lz4".into(),
+            disabled_packs: vec!["a.zip".into(), "b c".into()],
+            pause_when_empty_seconds: 0,
+            hide_online_players: true,
+            ..Config::default()
+        };
+        let back: Config = toml::from_str(&config.render()).unwrap();
+        assert_eq!(back.render(), config.render());
+        assert_eq!((&back.disabled_packs, &back.generator_settings, back.pause_when_empty_seconds, back.hide_online_players), (&config.disabled_packs, &config.generator_settings, 0, true));
+        assert!(back.validate().is_ok() && back.world_kind().settings_written().is_some());
+        assert!(Config::default().validate().is_ok());
+        let wrong: [fn(&mut Config); 6] = [
+            |c| c.function_permission_level = 5,
+            |c| c.region_compression = "zip".into(),
+            |c| c.resource_pack_id = "pack".into(),
+            |c| c.max_world_size = 0,
+            |c| c.generator_settings = "2;7,2x3,2;1".into(),
+            |c| c.generator_settings = r#"{"layers":[{"block":"no_such_block","height":1}]}"#.into(),
+        ];
+        for (i, change) in wrong.iter().enumerate() {
+            let mut c = Config::default();
+            change(&mut c);
+            assert!(c.validate().is_err(), "{i}");
+        }
+        // Signatures are only asked for where they can be checked.
+        let c = Config { require_signed_chat: true, signed_chat: true, online_mode: false, ..Config::default() };
+        assert!(!c.needs_signatures() && Config { online_mode: true, ..c }.needs_signatures());
     }
 }

@@ -127,6 +127,15 @@ impl Knots {
             .0
     }
 
+    /// `/summon leash_knot`: a knot in the block a spot is in. Off a fence it comes undone.
+    pub(super) fn summon(&mut self, shared: &Shared, at: V3) -> bool {
+        let sound = at.0.is_finite() && at.1.is_finite() && at.2.is_finite();
+        if sound {
+            self.tie(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32));
+        }
+        sound
+    }
+
     pub(super) fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         self.at.iter().try_for_each(|(pos, knot)| titan_protocol::encode_typed(out, &spawn(*pos, *knot)))
     }
@@ -142,7 +151,7 @@ fn knot_spot((x, y, z): Pos) -> V3 {
 
 const KNOT_SIZE: (f64, f64) = (0.375, 0.5);
 
-fn size_of(m: &Mob) -> (f64, f64) {
+pub(super) fn size_of(m: &Mob) -> (f64, f64) {
     let attr = m.kind.attr();
     let grown = if m.baby > 0 { 0.5 } else { 1.0 };
     (attr.width * grown, attr.height * grown)
@@ -328,6 +337,7 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
             if m.vel.1 > 0.0 {
                 m.on_ground = false;
             }
+            camel::pulled(shared, m);
             // Hanging from it is not falling.
             if m.vel.1 > -0.5 && m.fall > 1.0 {
                 m.fall = 1.0;
@@ -623,7 +633,7 @@ impl Mobs {
         if held == Some("lead") && !led && reaches(m, at, 1.8) {
             take_off(shared, m, true);
             put_on(shared, m, me, entity);
-            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead") });
+            shared.mobs.did(super::Deed { who, trigger: "player_interacted_with_entity", creature: Some(kind.name()), variety: super::variety_name(m), item: Some("lead"), baby: m.baby != 0, passenger: None });
             hears(shared, "item.lead.tied", pos);
             // A led llama gathers the unled ones near it into a caravan,
             // each tied to the one ahead of it.

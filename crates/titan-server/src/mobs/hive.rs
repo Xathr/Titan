@@ -64,7 +64,7 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob) {
                 m.hive = None;
             }
         }
-        None if beat(200) && m.angry == 0 && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared)) => {
+        None if beat(200) && m.angry == 0 && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)))) => {
             let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
             let far = |p: &Pos| (p.0 - here.0).pow(2) + (p.1 - here.1).pow(2) + (p.2 - here.2).pow(2);
             let mut near: Vec<Pos> = Vec::new();
@@ -110,9 +110,9 @@ pub(super) fn tick(shared: &Shared, list: &mut Vec<Mob>, ticks: i64, rng: &mut R
         }
         i += 1;
     }
-    let stay_in = bees_stay_in(shared);
     for (hive, due) in kept.tick_hives(|p| shared.world.is_resident(p.0 >> 4, p.2 >> 4)) {
         let Some(state) = hive_at(shared, hive) else { continue };
+        let stay_in = bees_stay_in(shared, hive);
         if rng.unit() < 0.005 {
             sound(shared, "block.beehive.work", hive);
         }
@@ -256,7 +256,7 @@ impl Mobs {
     /// As [`hive_robbed`](Self::hive_robbed), by a dispenser: nobody is blamed, and the bees
     /// stay in at night, in rain and where the way out is blocked.
     pub fn hive_milked(&self, shared: &Shared, hive: Pos, state: u16) {
-        if bees_stay_in(shared) || front(shared, hive, state).1 {
+        if bees_stay_in(shared, hive) || front(shared, hive, state).1 {
             return;
         }
         let bees = shared.world.entities().bees(hive);

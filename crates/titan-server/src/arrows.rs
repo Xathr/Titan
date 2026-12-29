@@ -118,12 +118,24 @@ pub struct Arrow {
     returning: bool,
     /// How long one of a spectral arrow lets its light be seen.
     glow: i32,
+    /// The kinds of creature this one has killed (for crossbow advancements).
+    kills: Vec<&'static str>,
 }
 
 crate::things::has_core!(Arrow);
 
 fn length(v: Vec3) -> f64 {
     (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt()
+}
+
+/// The bound of a critical arrow's extra damage: `damage / 2 + 2` (`AbstractArrow.onHitEntity`).
+fn critical_bound(damage: f64) -> u32 {
+    (damage.floor() as i32 / 2 + 2).max(1) as u32
+}
+
+/// What a critical arrow adds: a whole number from zero up to `damage / 2 + 1`, evenly.
+fn critical_bonus(damage: f64, draw: u32) -> f64 {
+    f64::from(draw % critical_bound(damage))
 }
 
 fn turned(vel: Vec3) -> (f32, f32) {
@@ -217,7 +229,7 @@ pub fn send(shared: &Shared, what: Launch) {
     let pierces = if plain { 0 } else { crate::powers::of_item(shared, weapon, "projectile_piercing", 0.0, Some(&what.stack)).max(0.0) as i32 };
     let loyalty = if plain { 0 } else { crate::powers::of_item(shared, weapon, "trident_return_acceleration", 0.0, None).clamp(0.0, 127.0) as i32 };
     let lit = !plain && crate::powers::sent(shared, weapon, by, &flying);
-    let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
+    let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, kills: Vec::new(), what };
     things::born(shared, &mut arrow);
     shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(arrow);
 }
@@ -232,11 +244,40 @@ pub fn aim(from: Vec3, at: Vec3, speed: f64) -> Vec3 {
     (dx / length * speed, dy / length * speed, dz / length * speed)
 }
 
+/// What something thrown came upon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Met {
+    Block((i32, i32, i32)),
+    /// An entity, and which player it is if it is one.
+    Body(i32, Option<Uuid>),
+}
+
+/// Everybody and everything something thrown can come upon.
+pub fn everything(shared: &Shared) -> Vec<Body> {
+    let players = shared.players.solid_bodies().into_iter().filter_map(|(uuid, pos, low)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: if low { 1.5 } else { 1.8 }, thing: false }));
+    let body = |thing: bool| move |(id, pos, width, height)| Body { id, player: None, pos, width, height, thing };
+    players.chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().chain(shared.fight.boxes()).map(body(true))).collect()
+}
+
+/// The first thing in the way of something thrown (`ProjectileUtil.getHitResultOnMoveVector`): what
+/// it is, and where it is met. The longer it has flown the wider bodies are taken to be, and
+/// whoever `spared` names is missed.
+pub fn first_met(shared: &Shared, from: Vec3, d: Vec3, age: u32, bodies: &[Body], spared: &[i32]) -> Option<(Met, Vec3)> {
+    let margin = ((f64::from(age) - 2.0) / 20.0).clamp(0.0, 0.3);
+    let block = blocked(shared, from, d).map(|(t, cell, _)| (t, Met::Block(cell)));
+    let body = bodies.iter().filter(|b| !spared.contains(&b.id)).filter_map(|b| Some((b.met(from, d, margin)?, Met::Body(b.id, b.player)))).min_by(|a, b| a.0.total_cmp(&b.0));
+    let (t, what) = match (block, body) {
+        (Some(a), Some(b)) => if b.0 <= a.0 { b } else { a },
+        (a, b) => a.or(b)?,
+    };
+    Some((what, (from.0 + d.0 * t, from.1 + d.1 * t, from.2 + d.2 * t)))
+}
+
 /// Somebody or something an arrow might hit.
-struct Body {
-    id: i32,
-    player: Option<Uuid>,
-    pos: Vec3,
+pub struct Body {
+    pub id: i32,
+    pub player: Option<Uuid>,
+    pub pos: Vec3,
     width: f64,
     height: f64,
     /// A boat, a minecart, or part of the dragon's fight.
@@ -458,6 +499,9 @@ impl Arrow {
         if self.kind == Kind::Trident && whose.is_some() && !theirs {
             return true;
         }
+        if self.what.pickup != Pickup::Nobody && crate::java::picked_up(who, self.id, &self.what.stack.to_raw(), self.pos, Some(self.kind.name())) {
+            return true;
+        }
         let taken = match self.what.pickup {
             Pickup::Anyone => shared.players.give(who, &self.what.stack.to_raw()),
             Pickup::Creative => shared.players.in_creative(who),
@@ -501,7 +545,7 @@ impl Arrow {
             }
         }
         self.pos = (from.0 + left.0, from.1 + left.1, from.2 + left.2);
-        if shared.props.struck(shared, self.pos) {
+        if shared.props.struck(shared, self.pos, |id| crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, id, 1.0)) {
             return false;
         }
         if let Some((_, cell, state)) = wall {
@@ -520,6 +564,16 @@ impl Arrow {
 
     /// Hits somebody. `None`: it goes on; else whether it is still there.
     fn hits(&mut self, shared: &Shared, body: &Body) -> Option<bool> {
+        if crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, Some(body.id), None) {
+            return None;
+        }
+        // A breeze turns it back, at half its speed.
+        if shared.mobs.turns_back(shared, body.id) {
+            self.been.push(body.id);
+            self.vel = (-self.vel.0 * 0.5, -self.vel.1 * 0.5, -self.vel.2 * 0.5);
+            self.sync(shared);
+            return Some(true);
+        }
         let trident = self.kind == Kind::Trident;
         let cause = if trident { "trident" } else { "arrow" };
         let me = self.being(shared);
@@ -536,8 +590,15 @@ impl Arrow {
             self.been.push(body.id);
         }
         if self.what.critical && !trident {
-            // Up to half as much again, and a little more.
-            damage += (shared.drops.roll() * (damage / 2.0).floor() + shared.drops.roll() * 2.0).floor().min((damage / 2.0).floor() + 1.0);
+            // Up to half as much again, and one more, as `random.nextInt(damage / 2 + 2)`.
+            damage += critical_bonus(damage, crate::enchant::chance(critical_bound(damage)));
+        }
+        if crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, body.id, damage) {
+            // It glances off, having done nothing.
+            self.spent |= trident;
+            self.vel = (-self.vel.0 * 0.1, -self.vel.1 * 0.1, -self.vel.2 * 0.1);
+            self.sync(shared);
+            return Some(true);
         }
         // (The dragon and its crystals, or a boat or minecart.)
         let dragon = if body.thing { shared.fight.shot(shared, body.id, self.what.by, damage as f32, true) } else { None };
@@ -558,7 +619,7 @@ impl Arrow {
         }
         effects.extend(self.what.effect);
         if self.kind == Kind::Spectral {
-            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow });
+            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow, how: 0 });
         }
         let hurt = if let Some(who) = body.player {
             let amount = if self.what.by.is_none() && self.owner != 0 { shared.rules.monster_damage(damage as f32) } else { damage as f32 };
@@ -583,6 +644,7 @@ impl Arrow {
             dragon.unwrap_or(true)
         } else {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
+            let victim = shared.mobs.type_of(body.id).and_then(crate::mobs::entity_name_of);
             let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me), other: (self.owner != 0 && self.what.by.is_none()).then_some(self.owner) }) == Hurt::Yes;
             if hurt {
                 if let Some((who, _)) = self.what.by.filter(|by| shared.players.name_of_uuid(by.0).is_some()) {
@@ -595,9 +657,33 @@ impl Arrow {
                     shared.mobs.fling(body.id, (away.0 * push, 0.1, away.1 * push));
                 }
                 effects.iter().for_each(|e| shared.mobs.give_effect(shared, body.id, *e));
+                // A crossbow bolt that killed: count the kinds (and the phantoms) it has killed.
+                if let Some(kind) = victim.filter(|_| !shared.mobs.alive(body.id)) {
+                    self.kills.push(kind);
+                    if self.kind == Kind::Arrow && self.what.bolt && crate::drops::item_name(self.what.weapon.item) == Some("crossbow")
+                        && let Some((who, _)) = self.what.by.filter(|by| shared.players.name_of_uuid(by.0).is_some())
+                    {
+                        let same = self.kills.iter().filter(|k| **k == kind).count() as f64;
+                        crate::advancements::award(shared, who, "killed_by_arrow", &crate::advancements::Event { item: Some("crossbow"), entity: Some(kind), amount: Some(same), ..Default::default() });
+                        let unique = self.kills.iter().copied().collect::<std::collections::HashSet<_>>().len() as f64;
+                        crate::advancements::award(shared, who, "killed_by_arrow", &crate::advancements::Event { item: Some("crossbow"), amount: Some(unique), unique: true, ..Default::default() });
+                    }
+                }
             }
             hurt
         };
+        // A trident with Channeling calls lightning down on what it hits in a
+        // thunderstorm, under open sky.
+        if trident && crate::enchant::level(&weapon, "channeling") > 0 && shared.dim == 0 && shared.weather() == 2 {
+            let cell = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+            if crate::weather::open_from(shared, cell.0, cell.2).is_some_and(|top| top <= cell.1) {
+                crate::weather::strike(shared, self.pos, false);
+                if let Some(by) = self.what.by.filter(|b| shared.players.name_of_uuid(b.0).is_some()) {
+                    let struck = if body.player.is_some() { Some("player") } else { shared.mobs.seen_one(body.id).map(|m| m.kind) };
+                    crate::advancements::award(shared, by.0, "channeled_lightning", &crate::advancements::Event { entity: struck, ..Default::default() });
+                }
+            }
+        }
         let pitch = 1.2 / (shared.drops.roll() as f32 * 0.2 + 0.9);
         if trident {
             crate::sounds::play(shared, "item.trident.hit", sound_source::NEUTRAL, self.pos, 1.0, 1.0);
@@ -630,6 +716,7 @@ impl Arrow {
 
     /// Lands in a block.
     fn lands(&mut self, shared: &Shared, cell: (i32, i32, i32), state: u16) {
+        crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, None, Some(cell));
         // A target block gives a signal by how well it was hit; a pot goes to pieces.
         crate::building::hit_by_projectile(shared, cell, self.pos, self.what.by.map(|b| b.0));
         let blocks = shared.world.blocks();
@@ -640,13 +727,7 @@ impl Arrow {
             crate::building::smash(shared, cell, state);
         }
         if self.lit > 0 {
-            // One that burns sets off TNT, and lights campfires and candles.
-            if name == "tnt" {
-                let _ = shared.edit_block(cell, 0);
-                crate::explosion::prime_by(shared, cell, 80, self.owner);
-            } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
-                let _ = shared.edit_block(cell, blocks.changed(state, &[("lit", "true")]));
-            }
+            crate::building::hit_by_fire(shared, cell, (self.id, self.kind.name(), self.pos), self.what.by.map(|b| b.0), self.owner);
         }
         let weapon = self.weapon().clone();
         crate::powers::hit_block(shared, &weapon, (self.owner != 0).then_some(self.owner), &self.being(shared), self.pos, state);
@@ -762,7 +843,7 @@ impl Thing for Arrow {
         self.lit = number("Fire").max(0) as u32;
         self.loyalty = if self.kind == Kind::Trident { crate::enchant::level(&self.what.stack, "loyalty") } else { 0 };
         self.what.effect = t.get("titan_effect").and_then(Tag::as_list).and_then(|l| match l.iter().filter_map(crate::script::snbt::number).map(|n| n as i32).collect::<Vec<_>>()[..] {
-            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks }),
+            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks, how: 0 }),
             _ => None,
         });
         if self.core.rot == (0.0, 0.0) && length(self.core.vel) > 1.0e-6 {
@@ -789,7 +870,7 @@ impl Keeper for std::sync::Mutex<Vec<Arrow>> {
     fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
         let Some(kind) = Kind::named(kind) else { return false };
         let what = Launch::of(Stack::EMPTY, core.pos, core.vel);
-        let mut t = Arrow { core, kind, owner: 0, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces: 0, been: Vec::new(), lit: 0, clear: false, loyalty: 0, spent: false, returning: false, what };
+        let mut t = Arrow { core, kind, owner: 0, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces: 0, been: Vec::new(), lit: 0, clear: false, loyalty: 0, spent: false, returning: false, kills: Vec::new(), what };
         if set(&mut t) {
             self.lock().unwrap_or_else(|e| e.into_inner()).push(t);
         }
@@ -862,5 +943,14 @@ mod tests {
         let v = aim((0.0, 64.0, 0.0), (10.0, 64.0, 0.0), 1.6);
         assert!(v.0 > 1.5 && v.1 > 0.2 && v.2.abs() < 1e-9);
         assert!((length(v) - 1.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_critical_arrow_adds_a_whole_number_up_to_half_plus_one() {
+        assert_eq!((critical_bound(6.0), critical_bound(7.0), critical_bound(10.0)), (5, 5, 7));
+        for draw in 0..5 {
+            assert_eq!(critical_bonus(6.0, draw), f64::from(draw));
+        }
+        assert_eq!((critical_bonus(6.0, 5), critical_bonus(7.0, 4), critical_bonus(10.0, 6)), (0.0, 4.0, 6.0));
     }
 }

@@ -112,21 +112,35 @@ pub struct FrameWriter<W> {
     out_pos: usize,
     /// Bytes of the current write already taken but not yet fully sent.
     owed: Option<usize>,
+    /// Who faces the player, where that is not this writer.
+    terms: Option<std::sync::Arc<crate::terms::Terms>>,
 }
 
 impl<W> FrameWriter<W> {
     pub fn new(inner: W) -> Self {
-        Self { inner, threshold: None, encrypt: None, input: Vec::new(), out: Vec::new(), out_pos: 0, owed: None }
+        Self { inner, threshold: None, encrypt: None, input: Vec::new(), out: Vec::new(), out_pos: 0, owed: None, terms: None }
+    }
+
+    /// A writer on the server's side of a connection in two halves: what goes is plain, and the
+    /// other half is told what is agreed on with the player.
+    pub fn facing(inner: W, terms: std::sync::Arc<crate::terms::Terms>) -> Self {
+        Self { terms: Some(terms), ..Self::new(inner) }
     }
 
     /// Compresses everything written from now on.
     pub fn enable(&mut self, threshold: i32) {
+        if let Some(terms) = &self.terms {
+            return terms.compress(threshold);
+        }
         self.threshold = Some(threshold);
     }
 
     /// Encrypts everything written from now on. Anything already written
     /// should have been flushed first.
     pub fn enable_encryption(&mut self, cipher: Encrypt) {
+        if let Some(terms) = &self.terms {
+            return terms.encrypt(cipher);
+        }
         self.encrypt = Some(cipher);
     }
 

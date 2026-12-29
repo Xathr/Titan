@@ -175,7 +175,7 @@ impl World<'_> {
 
     /// The collision boxes of the blocks round `area`, in blocks. Where the chunk
     /// is not in memory there is a full block, so nothing falls out of the world.
-    fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
+    pub fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
         let mut out = Vec::with_capacity(16);
         // No block's shape reaches out of its own cell but towards the next one up, east or
         // south (a fence or wall upwards, a piston's arm), so only the cells the box covers,
@@ -431,7 +431,7 @@ impl World<'_> {
         for (i, (sum, _)) in carried.iter().enumerate() {
             let l2 = sum.iter().map(|n| n * n).sum::<f64>();
             if l2 >= 1.0e-5 {
-                let scale = if i == 0 { 0.014 } else if self.shared.dim == 1 { 0.007 } else { 0.007 / 3.0 };
+                let scale = if i == 0 { 0.014 } else if crate::environment::flag(self.shared, "gameplay/fast_lava") { 0.007 } else { 0.007 / 3.0 };
                 (0..3).for_each(|a| push[a] += sum[a] / l2.sqrt() * scale);
             }
         }
@@ -474,7 +474,7 @@ fn collide_axis(axis: usize, area: &Aabb, boxes: &[Aabb], mut d: f64) -> f64 {
 }
 
 /// A move slid against `boxes`: up or down first, then the longer way across, then the other.
-fn collide_with(movement: [f64; 3], area: &Aabb, boxes: &[Aabb]) -> [f64; 3] {
+pub fn collide_with(movement: [f64; 3], area: &Aabb, boxes: &[Aabb]) -> [f64; 3] {
     if boxes.is_empty() {
         return movement;
     }
@@ -777,6 +777,9 @@ pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
         body.vel.1 = (body.vel.1 / 2.0 + power).min(0.4);
     }
 }
+
+/// What a moving block carries with it: which body, from where, and to where.
+pub type Carry<T> = Vec<(T, (f64, f64, f64), (f64, f64, f64))>;
 
 /// Where something `width` wide and `height` tall standing at `at` is carried to by a block
 /// that has come into `cell` moving `dir`: just clear of it, that way. `None` if it was not

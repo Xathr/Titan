@@ -50,9 +50,15 @@ pub struct Handover {
     pub game_protocol: i32,
 }
 
-pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
+pub async fn handle(mut stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
     let _ = stream.set_nodelay(true);
+    // A game older than 1.7 asks the server list in the protocol that came before the handshake.
+    // It is answered as the game's own server answers it (it cannot then join).
+    if (shared.config.old_server_list && shared.config.server_list) && crate::status::serve_legacy_ping(&mut stream, &shared.config, shared.players.online()).await {
+        trace!(%peer, "legacy server-list ping answered");
+        return;
+    }
     // A client on another version goes through the translator, if that is allowed.
     if shared.config.multiversion {
         if let Some(protocol) = crate::multiversion::peek_protocol(&stream).await {
@@ -72,9 +78,19 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut write = FrameWriter::new(write);
-    let mut read = FrameReader::new(read);
+    // (Boxed: it is only there for some, and the others need not carry its size.)
+    if crate::wire::wanted() {
+        return Box::pin(crate::wire::serve(read, write, peer, shared, trusted)).await;
+    }
+    handle_frames(FrameReader::new(read), FrameWriter::new(write), peer, shared, trusted).await;
+}
 
+/// Serves one connection over what frames its packets.
+pub(crate) async fn handle_frames<R, W>(mut read: FrameReader<R>, mut write: FrameWriter<W>, peer: SocketAddr, shared: Arc<Shared>, trusted: Option<Trusted>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     match serve(&mut read, &mut write, &shared, peer, trusted).await {
         Ok(()) => trace!(%peer, "connection closed"),
         Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {
@@ -107,6 +123,12 @@ fn connection_id_allowed(allowed: &[String], host: &str) -> bool {
     id.is_some_and(|id| allowed.iter().any(|a| a == id))
 }
 
+/// Checks both the name a client claimed in `LoginStart` and the name it was
+/// finally verified as (which a proxy or the session server can supply itself).
+fn settled_refusal(claimed: &str, settled: &str, refused: impl Fn(&str) -> Option<String>) -> Option<String> {
+    refused(claimed).or_else(|| refused(settled))
+}
+
 async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr, trusted: Option<Trusted>) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -133,12 +155,18 @@ where
     }
 
     match handshake.intent {
-        Intent::Status => serve_status(r, w, shared).await,
+        // (Not answered at all: the server shows as offline.)
+        Intent::Status if !shared.config.server_list => Ok(()),
+        Intent::Transfer if !shared.config.accept_transfers => {
+            write_typed(w, &LoginDisconnect::plain("Server does not accept transfers")).await?;
+            finish(r, w).await
+        }
+        Intent::Status => serve_status(r, w, shared, peer).await,
         Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer, trusted).await,
     }
 }
 
-async fn serve_status<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve_status<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared, peer: SocketAddr) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -151,6 +179,7 @@ where
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
                 let json = status_json(&shared.config, shared.players.online(), &shared.players.sample(12));
+                let Some(json) = crate::java::heard::asked_after(json, peer) else { return Ok(()) };
                 write_typed(w, &StatusResponse { json }).await?;
             }
             PingRequest::ID => {
@@ -244,7 +273,7 @@ where
             // claimed name and derives the UUID from it.
             #[cfg(feature = "online")]
             let verified = match &shared.auth {
-                Some(auth) => match verify_online(r, w, auth, &start.name).await? {
+                Some(auth) => match verify_online(r, w, auth, &start.name, shared.config.prevent_proxy_connections.then(|| peer.ip())).await? {
                     Some(profile) => Some(profile),
                     None => return Ok(()),
                 },
@@ -258,6 +287,14 @@ where
             }
         }
     };
+    // A proxy or the session server can settle on a name different from the one
+    // typed in LoginStart, so check the final identity against the access lists
+    // too: otherwise a banned or unwhitelisted player could join by claiming
+    // somebody else's name at login.
+    if let Some(reason) = settled_refusal(&start.name, &name, crate::access::refusal) {
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
     let slot = match shared.players.reserve(uuid, &name, shared.next_entity_id()) {
         Ok(slot) => slot,
         Err(err) => {
@@ -282,7 +319,7 @@ where
     debug!(%name, %uuid, "player logging in");
     // The threshold is announced now but only takes effect once the player has
     // confirmed the login (the options byte of the login packet says so).
-    let threshold = if internal { -1 } else { threshold_for(&shared.config, peer.ip()) };
+    let threshold = if internal || r.stays_plain() { -1 } else { threshold_for(&shared.config, peer.ip()) };
     let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
     if threshold >= 0 {
         write_typed(w, &SetCompression { threshold }).await?;
@@ -351,6 +388,7 @@ async fn verify_online<R, W>(
     w: &mut FrameWriter<W>,
     auth: &crate::online::Authenticator,
     name: &str,
+    from: Option<std::net::IpAddr>,
 ) -> Result<Option<crate::online::Profile>, ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -394,7 +432,7 @@ where
         return Ok(None);
     }
 
-    let profile = match auth.verify(name, &keys.authentication_digest()).await {
+    let profile = match auth.verify(name, &keys.authentication_digest(), from).await {
         Ok(profile) => profile,
         Err(err) => {
             debug!(%name, %err, "login refused");
@@ -463,11 +501,7 @@ where
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
     let mut flags = vec!["minecraft:vanilla".to_owned()];
-    for flag in shared.script.packs().feature_flags.iter() {
-        if !flags.contains(flag) {
-            flags.push(flag.clone());
-        }
-    }
+    flags.extend(shared.rules.experiments(&shared.script.packs().feature_flags));
     encode_typed(&mut out, &FeatureFlags { flags })?;
     let report = &shared.config.bug_report_link;
     if !report.is_empty() {
@@ -488,18 +522,37 @@ where
     // The server's resource pack is offered once the registries are across, and the player
     // goes on when their game has it, or has said no.
     let pack = &shared.config.resource_pack;
-    let last: &[u8] = if pack.is_empty() { &finish_frame } else { &[] };
+    let conduct = shared.conduct.for_language(info.as_ref().map_or("en_us", |i| i.language.as_str()));
+    let last: &[u8] = if pack.is_empty() && conduct.is_none() { &finish_frame } else { &[] };
     if response.packs.contains(&core) {
-        write_all_vectored(w, &[&data.frames, last]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.registries(), &crate::config_data::tags_now(data), last]).await.map_err(ProtocolError::from)?;
     } else {
-        write_all_vectored(w, &[data.full_registries(), data.tags(), last]).await.map_err(ProtocolError::from)?;
+        write_all_vectored(w, &[data.full_registries(), &crate::config_data::tags_now(data), last]).await.map_err(ProtocolError::from)?;
+    }
+    // The code of conduct, which they accept (or leave) before anything else.
+    if let Some(text) = conduct {
+        use titan_protocol::packets::configuration::{CodeOfConduct, ConfigKeepAlive};
+        write_typed(w, &CodeOfConduct { text: text.to_owned() }).await?;
+        let began = std::time::Instant::now();
+        // (Reading takes a while: the game is kept from thinking the server gone.)
+        loop {
+            match timeout(std::time::Duration::from_secs(10), expect(r, CodeOfConduct::ACCEPTED, &mut info)).await {
+                Ok(packet) => break drop(packet?),
+                Err(_) if began.elapsed() > std::time::Duration::from_secs(1800) => return Err(ConnectionError::TimedOut),
+                Err(_) => write_typed(w, &ConfigKeepAlive { id: began.elapsed().as_millis() as i64 }).await?,
+            }
+        }
+        if pack.is_empty() {
+            w.write_all(&finish_frame).await.map_err(ProtocolError::from)?;
+        }
     }
     if !pack.is_empty() {
         use titan_protocol::packets::configuration::{ConfigDisconnect, ConfigKeepAlive, ResourcePackPush, ResourcePackResponse};
         let config = &shared.config;
         // (The same pack has the same id, so a game that has it does not fetch it again.)
         let half = |start: u64| pack.bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
-        let id = u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let made = || u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let id = Uuid::parse_str(&config.resource_pack_id).map_or_else(|_| made(), |id| id.as_u128());
         let prompt = Some(config.resource_pack_prompt.clone()).filter(|p| !p.is_empty());
         write_typed(w, &ResourcePackPush { id, url: pack.clone(), hash: config.resource_pack_sha1.to_lowercase(), required: config.resource_pack_required, prompt }).await?;
         // A big pack takes a while to fetch: the game is kept from thinking the server gone.
@@ -578,5 +631,19 @@ mod compression_tests {
         assert_eq!(threshold_for(&config, "8.8.8.8".parse().unwrap()), 256);
         let always = Config { compress_local: true, ..Config::default() };
         assert_eq!(threshold_for(&always, "127.0.0.1".parse().unwrap()), 256);
+    }
+
+    #[test]
+    fn a_verified_name_cannot_bypass_a_ban_or_whitelist_by_claiming_another_name() {
+        use super::settled_refusal;
+        let banned = crate::access::Access::parse(false, "", "Notch broke the spawn");
+        let check = |n: &str| banned.refusal(n);
+        assert_eq!(settled_refusal("Typed", "Notch", check).as_deref(), Some("broke the spawn"));
+        assert!(settled_refusal("Notch", "Notch", check).is_some());
+        assert!(settled_refusal("Typed", "Typed", check).is_none());
+        let whitelist = crate::access::Access::parse(true, "Typed", "");
+        let check = |n: &str| whitelist.refusal(n);
+        assert!(settled_refusal("Typed", "Notch", check).is_some());
+        assert!(settled_refusal("Typed", "Typed", check).is_none());
     }
 }

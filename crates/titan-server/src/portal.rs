@@ -197,6 +197,9 @@ pub fn light(shared: &Shared, pos: Pos) -> bool {
             if shape.inside().iter().any(|p| name_at(shared, *p) == "nether_portal") {
                 continue;
             }
+            if crate::happen::tell(crate::happen::Of::PortalMade, || about![shared.dim, shape.corner.0, shape.corner.1, shape.corner.2, "fire"]).no() {
+                return false;
+            }
             fill(shared, &shape);
             return true;
         }
@@ -465,10 +468,15 @@ fn exit_podium(end: &Shared) {
         return;
     }
     let Some(top) = (1..128).rev().find(|&y| !matches!(name((0, y, 0)), "air" | "")) else { return };
-    let origin = (0, top, 0);
+    podium(end, (0, top, 0), end.fight.beaten());
+}
+
+/// The game's `EndPodiumFeature`: the exit portal round its pillar of bedrock, open or closed.
+pub fn podium(end: &Shared, origin: Pos, open: bool) {
+    let blocks = end.world.blocks();
     let id = |spec: &str| blocks.parse_state(spec).unwrap_or(0);
     let (bedrock, stone) = (id("bedrock"), id("end_stone"));
-    let portal = if end.fight.beaten() { id("end_portal") } else { 0 };
+    let portal = if open { id("end_portal") } else { 0 };
     let mut edits = Vec::new();
     for z in -4..=4 {
         for y in origin.1 - 1..=origin.1 + 32 {
@@ -487,15 +495,15 @@ fn exit_podium(end: &Shared) {
                 } else {
                     portal
                 };
-                edits.push(((x, y, z), block));
+                edits.push(((origin.0 + x, y, origin.2 + z), block));
             }
         }
     }
     for y in 0..4 {
-        edits.push(((0, origin.1 + y, 0), bedrock));
+        edits.push(((origin.0, origin.1 + y, origin.2), bedrock));
     }
     for (facing, (dx, dz)) in [("north", (0, -1)), ("east", (1, 0)), ("south", (0, 1)), ("west", (-1, 0))] {
-        edits.push(((dx, origin.1 + 2, dz), id(&format!("wall_torch[facing={facing}]"))));
+        edits.push(((origin.0 + dx, origin.1 + 2, origin.2 + dz), id(&format!("wall_torch[facing={facing}]"))));
     }
     end.edit_many(&edits);
 }
@@ -511,7 +519,8 @@ pub struct Eyes {
 struct Eye {
     id: i32,
     pos: (f64, f64, f64),
-    target: (f64, f64, f64),
+    /// Where it flies to, if anyone told it.
+    target: Option<(f64, f64, f64)>,
     vel: (f64, f64, f64),
     age: u32,
     survives: bool,
@@ -527,14 +536,29 @@ impl Eyes {
         // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
         let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
         let id = shared.next_entity_id();
-        let pos = (eyes.0, eyes.1 - 0.4, eyes.2);
+        let pos = eyes;
         shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
         if let Some(eye) = crate::drops::item_named("ender_eye") {
             shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
         }
         sound(shared, "entity.ender_eye.launch", (pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
         let survives = shared.drops.roll() < 0.8;
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos, target, vel: (0.0, 0.0, 0.0), age: 0, survives });
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos, target: Some(target), vel: (0.0, 0.0, 0.0), age: 0, survives });
+        true
+    }
+
+    /// `/summon eye_of_ender`: an eye that was never told where to go. It hangs where it is
+    /// for four seconds and breaks.
+    pub fn summon(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
+        if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
+            return false;
+        }
+        let id = shared.next_entity_id();
+        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
+        if let Some(eye) = crate::drops::item_named("ender_eye") {
+            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
+        }
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos: at, target: None, vel: (0.0, 0.0, 0.0), age: 0, survives: false });
         true
     }
 
@@ -548,17 +572,19 @@ impl Eyes {
         for (i, e) in list.iter_mut().enumerate() {
             e.age += 1;
             // `EyeOfEnder.tick`: a little faster each tick towards the mark, bobbing up to it.
-            let (dx, dz) = (e.target.0 - e.pos.0, e.target.2 - e.pos.2);
-            let flat = dx.hypot(dz);
-            let speed = e.vel.0.hypot(e.vel.2) + (flat - e.vel.0.hypot(e.vel.2)) * 0.0025;
-            let angle = dz.atan2(dx);
-            let mut vy = e.vel.1;
-            if flat < 1.0 {
-                vy *= 0.8;
+            if let Some(target) = e.target {
+                let (dx, dz) = (target.0 - e.pos.0, target.2 - e.pos.2);
+                let flat = dx.hypot(dz);
+                let speed = e.vel.0.hypot(e.vel.2) + (flat - e.vel.0.hypot(e.vel.2)) * 0.0025;
+                let angle = dz.atan2(dx);
+                let mut vy = e.vel.1;
+                if flat < 1.0 {
+                    vy *= 0.8;
+                }
+                vy += ((if e.pos.1 < target.1 { 1.0 } else { -1.0 }) - vy) * 0.015;
+                e.vel = (angle.cos() * speed, vy, angle.sin() * speed);
+                e.pos = (e.pos.0 + e.vel.0, e.pos.1 + e.vel.1, e.pos.2 + e.vel.2);
             }
-            vy += ((if e.pos.1 < e.target.1 { 1.0 } else { -1.0 }) - vy) * 0.015;
-            e.vel = (angle.cos() * speed, vy, angle.sin() * speed);
-            e.pos = (e.pos.0 + e.vel.0, e.pos.1 + e.vel.1, e.pos.2 + e.vel.2);
             // Players' own games fly it on between these, as they do in the game (every fourth tick):
             // told where it is every tick and never how fast, it jumped about in the sky.
             if e.age % 4 == 1 {

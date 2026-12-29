@@ -216,7 +216,7 @@ mod tests {
         shared.world.work_out_light(0, 0);
         let tag = crate::script::snbt::parse("{Delay: 0s, SpawnRange: 1, SpawnCount: 3, SpawnData: {entity: {id: \"minecraft:zombie\", CustomName: \"Bob\"}, custom_spawn_rules: {block_light_limit: [0, 15], sky_light_limit: [0, 15]}}, SpawnPotentials: [{weight: 1, data: {entity: {id: \"minecraft:pig\"}}}]}").unwrap();
         let cart = crate::things::summon(&shared, "spawner_minecart", (8.5, -60.0, 8.5), &tag).unwrap();
-        let light = Light { darken: 0, thunder: false, moon: 0.0 };
+        let light = Light::dimmed(&shared, 0);
         let mut state = shared.mobs.state();
         let State { list, rng, .. } = &mut *state;
         run_carts(&shared, &[(60.5, -60.0, 8.5)], &light, list, rng);

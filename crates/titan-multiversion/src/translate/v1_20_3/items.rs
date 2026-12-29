@@ -944,7 +944,8 @@ impl Items {
 
     /// Potion effect details into a 1.20.3 effect compound.
     fn effect_details(r: &mut Reader, e: &mut Tag) -> Result<()> {
-        e.insert("amplifier", Tag::Byte(r.varint()? as i8));
+        // 1.20.3 stores the amplifier in a signed byte; clamping avoids wrapping large values
+        e.insert("amplifier", Tag::Byte(r.varint()?.clamp(-128, 127) as i8));
         e.insert("duration", Tag::Int(r.varint()?));
         e.insert("ambient", Tag::Byte(i8::from(r.bool()?)));
         e.insert("show_particles", Tag::Byte(i8::from(r.bool()?)));
@@ -1907,5 +1908,14 @@ mod tests {
         for (x, y, z) in [(0, 0, 0), (-1, -64, 5), (30_000_000, 319, -30_000_000)] {
             assert_eq!(unpack_pos(pack_pos(x, y, z)), (x, y, z));
         }
+    }
+
+    #[test]
+    fn effect_details_clamps_amplifier() {
+        let mut w = Writer::new();
+        w.varint(200).varint(100).bool(false).bool(true).bool(false).bool(false);
+        let mut e = Tag::compound();
+        Items::effect_details(&mut Reader::new(&w.buf), &mut e).unwrap();
+        assert_eq!(e.get("amplifier"), Some(&Tag::Byte(127)));
     }
 }

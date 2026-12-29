@@ -1,30 +1,32 @@
 //! What dispensers do with what is in them (the game's `dispense_behavior`), and what else
 //! lets fly by the same rules.
 
+use serde_json::Value;
+
 use crate::menu::Stack;
+use crate::script::bare;
 use crate::state::Shared;
 use crate::things::V3;
 
-/// Something that flies: how fast and how far off its line it goes, how far from the middle of
-/// a dispenser it starts and how much higher, and the sound of it with its volume and pitch.
+/// Something that flies: how fast and how far off its line it goes, and the sound of it with
+/// its volume and pitch.
 pub struct Flight {
     pub power: f64,
     pub off: f64,
-    pub from: (f64, f64),
     pub sound: Option<(&'static str, f32, (f64, f64))>,
 }
 
 /// How an item flies, if it is one that does.
 pub fn flight(name: &str) -> Option<Flight> {
-    let (power, off, from, sound) = match name {
-        "arrow" | "spectral_arrow" | "tipped_arrow" | "snowball" | "ice_ball" | "egg" | "blue_egg" | "brown_egg" => (1.1, 6.0, (0.7, 0.1), None),
-        "splash_potion" | "lingering_potion" | "experience_bottle" => (1.375, 3.0, (0.7, 0.1), None),
-        "fire_charge" => (1.0, 6.666_666_5, (1.0, 0.0), Some(("entity.blaze.shoot", 2.0, (0.8, 1.2)))),
-        "wind_charge" => (1.0, 6.666_666_5, (1.0, 0.0), Some(("entity.wind_charge.throw", 0.5, (1.0 / 3.0, 0.5)))),
-        "firework_rocket" => (0.5, 1.0, (0.500_01, 0.0), Some(("entity.firework_rocket.shoot", 1.0, (1.2, 1.2)))),
+    let (power, off, sound) = match name {
+        "arrow" | "spectral_arrow" | "tipped_arrow" | "snowball" | "ice_ball" | "egg" | "blue_egg" | "brown_egg" => (1.1, 6.0, None),
+        "splash_potion" | "lingering_potion" | "experience_bottle" => (1.375, 3.0, None),
+        "fire_charge" => (1.0, 6.666_666_5, Some(("entity.blaze.shoot", 2.0, (0.8, 1.2)))),
+        "wind_charge" => (1.0, 6.666_666_5, Some(("entity.wind_charge.throw", 0.5, (1.0 / 3.0, 0.5)))),
+        "firework_rocket" => (0.5, 1.0, Some(("entity.firework_rocket.shoot", 1.0, (1.2, 1.2)))),
         _ => return None,
     };
-    Some(Flight { power, off, from, sound })
+    Some(Flight { power, off, sound })
 }
 
 /// Lets one of `stack` fly from `from` the way `dir` goes. False if it is nothing that flies.
@@ -32,9 +34,13 @@ pub fn launch(shared: &Shared, stack: &[u8], from: V3, dir: V3) -> bool {
     let one = Stack { count: 1, ..Stack::from_raw(stack) };
     let Some(name) = crate::drops::item_name(one.item) else { return false };
     let Some(how) = flight(name) else { return false };
-    let vel = crate::arrows::scattered(shared, dir, how.power, how.off);
+    send_off(shared, one, name, from, crate::arrows::scattered(shared, dir, how.power, how.off))
+}
+
+/// Lets one fly from `from` as fast as `vel`. False if it is nothing that flies.
+fn send_off(shared: &Shared, one: Stack, name: &str, from: V3, vel: V3) -> bool {
     match name {
-        "arrow" | "spectral_arrow" | "tipped_arrow" => crate::arrows::send(shared, crate::arrows::Launch { pickup: crate::arrows::Pickup::Anyone, ..crate::arrows::Launch::of(one, from, vel) }),
+        "arrow" | "spectral_arrow" | "tipped_arrow" | "trident" => crate::arrows::send(shared, crate::arrows::Launch { pickup: crate::arrows::Pickup::Anyone, ..crate::arrows::Launch::of(one, from, vel) }),
         "splash_potion" | "lingering_potion" => shared.splashes.hurl(shared, (0, None), from, vel, one.to_raw()),
         "fire_charge" => shared.shots.shoot(shared, crate::shots::Kind::Small, from, vel, one.to_raw()),
         "wind_charge" => shared.shots.throw(shared, (uuid::Uuid::nil(), 0), from, vel),
@@ -57,9 +63,11 @@ enum Out {
     Done(Stack),
     /// Done, with a sound of its own (or none).
     Quiet(Stack),
+    /// Put in a container without a sound or a puff of smoke, or found it full.
+    Into(Option<Stack>),
 }
 
-use Out::{Done, No, Quiet, Stuck};
+use Out::{Done, Into, No, Quiet, Stuck};
 
 type Pos = (i32, i32, i32);
 
@@ -150,7 +158,11 @@ impl Going<'_> {
         if name == "sulfur_cube_bucket" {
             return blocks.is_air(there) && shared.mobs.out_of_bucket(shared, front, stack);
         }
-        let boils = fluid == crate::fluid::Fluid::Water && shared.like() == 1;
+        // (Only somebody in creative puts water in a barrier.)
+        if blocks.name_of(there) == "barrier" {
+            return false;
+        }
+        let boils = fluid == crate::fluid::Fluid::Water && crate::environment::flag_at(shared, "gameplay/water_evaporates", front);
         if boils {
             crate::redstone::sound(shared, "block.fire.extinguish", front, 0.5, 2.6);
         } else if !crate::building::pour(shared, front, there, fluid) {
@@ -168,7 +180,7 @@ impl Going<'_> {
     fn lit(&self) -> bool {
         let (shared, front, there) = (self.shared, self.front, self.there());
         let blocks = shared.world.blocks();
-        if shared.mobs.light_cube(shared, front) || crate::fire::light(shared, front) {
+        if shared.mobs.light_cube(shared, front) || crate::fire::light(shared, front, "FLINT_AND_STEEL", None) {
             return true;
         }
         let name = blocks.name_of(there);
@@ -191,13 +203,13 @@ impl Going<'_> {
     }
 
     /// Dresses whoever stands in front: a player, an armor stand or a creature.
-    fn dress(&self, name: &str, stack: &Stack) -> bool {
+    fn dress(&self, stack: &Stack) -> bool {
         let (shared, f) = (self.shared, self.front);
         let one = Stack { count: 1, ..stack.clone() };
         if shared.mobs.dispensed(shared, f, &one) {
             return true;
         }
-        let Some(key) = (if name == "shield" { Some(45) } else { crate::menu::Menu::armor_slot(stack.item).map(|s| s as u8) }) else { return false };
+        let Some(key) = crate::uses::worn_at(stack).map(|(key, _)| key) else { return false };
         let inside = |p: V3| p.0 + 0.3 > f64::from(f.0) && p.0 - 0.3 < f64::from(f.0) + 1.0 && p.2 + 0.3 > f64::from(f.2) && p.2 - 0.3 < f64::from(f.2) + 1.0 && p.1 + 1.8 > f64::from(f.1) && p.1 < f64::from(f.1) + 1.0;
         let someone = shared.players.targets_all().into_iter().find(|(who, at)| inside(*at) && shared.players.game_mode_of(*who) != Some(3) && shared.players.slot_of(*who, key).is_none_or(|s| crate::container::item_of(&s).is_none()));
         if let Some((who, _)) = someone {
@@ -213,164 +225,208 @@ impl Going<'_> {
         blocks.is_air(self.there()) && crate::golems::finish(self.shared, self.front, head)
     }
 
-    /// Shulker boxes are put down with what is in them.
-    fn place_box(&self, name: &str, stack: &Stack) -> bool {
+    /// Blocks are put down, shulker boxes with what is in them.
+    fn place(&self, name: &str, stack: &Stack) -> bool {
         let (shared, front, there) = (self.shared, self.front, self.there());
         let blocks = shared.world.blocks();
         if !(blocks.is_air(there) || blocks.liquid_of(there).is_some()) || shared.players.occupies(front) {
             return false;
         }
-        let Some(contents) = crate::station::unpack_box(&stack.to_raw(), 27) else { return false };
-        let below = shared.world.block_at(front.0, front.1 - 1, front.2).unwrap_or(0);
-        let toward = if blocks.is_air(below) { crate::redstone::side_name(self.face) } else { "up" };
-        let Some(state) = blocks.state_of(name).map(|s| blocks.changed(s, &[("facing", toward)])) else { return false };
-        if shared.edit_block(front, state).is_err() {
+        let contents = name.ends_with("shulker_box").then(|| crate::station::unpack_box(&stack.to_raw(), 27));
+        if contents.as_ref().is_some_and(Option::is_none) {
             return false;
         }
-        shared.world.entities().create_box(front, 27);
-        shared.world.entities().set_chest(front, contents);
+        let below = shared.world.block_at(front.0, front.1 - 1, front.2).unwrap_or(0);
+        let toward = if blocks.is_air(below) { crate::redstone::side_name(self.face) } else { "up" };
+        let Some(plain) = blocks.state_of(name) else { return false };
+        let state = blocks.changed(plain, &[("facing", toward)]);
+        if !crate::support::may_stand(shared, front, state) || shared.edit_block(front, state).is_err() {
+            return false;
+        }
+        if let Some(contents) = contents.flatten() {
+            shared.world.entities().create_box(front, 27);
+            shared.world.entities().set_chest(front, contents);
+        }
+        crate::connect::refresh(shared, front);
         crate::building::settle_in(shared, front, name, stack);
         true
     }
 
-    /// What a dispenser does with an item, each way the game tries in turn.
-    fn dispense(&self, items: &mut [Vec<u8>], slot: usize, stack: &Stack) -> Out {
+    /// One used up and something left of it, if that is what came of it.
+    fn swapped(&self, items: &mut [Vec<u8>], slot: usize, stack: &Stack, left: Option<Stack>) -> Out {
+        left.map_or(No, |left| Done(self.leaving(items, slot, stack, left)))
+    }
+
+    /// One thing a dispenser may do with what is in it.
+    fn try_out(&self, how: &Value, items: &mut [Vec<u8>], slot: usize, stack: &Stack) -> Out {
         let (shared, front) = (self.shared, self.front);
         let name = crate::drops::item_name(stack.item).unwrap_or("");
         let blocks = shared.world.blocks();
         let raw = stack.to_raw();
-        if let Some(how) = flight(name) {
-            let (out, up) = how.from;
-            let one = |a: i32, d: i32| f64::from(a) + 0.5 + f64::from(d) * out;
-            let from = (one(self.at.0, self.face.0), one(self.at.1, self.face.1) + up, one(self.at.2, self.face.2));
-            launch(shared, &raw, from, (f64::from(self.face.0), f64::from(self.face.1), f64::from(self.face.2)));
-            let (sound, volume, (low, high)) = how.sound.unwrap_or(("block.dispenser.launch", 1.0, (1.2, 1.2)));
-            crate::redstone::sound(shared, sound, self.at, volume, (low + shared.drops.roll() * (high - low)) as f32);
-            return Quiet(less(stack));
-        }
-        match name {
-            "armor_stand" => {
+        let used = |done: bool| if done { Done(less(stack)) } else { No };
+        match how["type"].as_str().map(bare).unwrap_or("") {
+            "drop_item" => self.drop(stack),
+            "insert_into_container" => self.drop_in(stack),
+            "shoot_projectile" => {
+                let (scale, off) = (how["scale"].as_f64().unwrap_or(0.7), [0, 1, 2].map(|i| how["offset"][i].as_f64().unwrap_or(0.0)));
+                let one = |a: i32, d: i32, off: f64| f64::from(a) + 0.5 + f64::from(d) * scale + off;
+                let from = (one(self.at.0, self.face.0, off[0]), one(self.at.1, self.face.1, off[1]), one(self.at.2, self.face.2, off[2]));
+                let dir = (f64::from(self.face.0), f64::from(self.face.1), f64::from(self.face.2));
+                let vel = crate::arrows::scattered(shared, dir, how["power"].as_f64().unwrap_or(1.1), how["uncertainty"].as_f64().unwrap_or(6.0));
+                if !send_off(shared, Stack { count: 1, ..stack.clone() }, name, from, vel) {
+                    return No;
+                }
+                let (sound, roll) = (&how["sound"], || shared.drops.roll());
+                let what = sound["sound"].as_str().or_else(|| sound["sound"]["sound_id"].as_str()).map_or("block.dispenser.launch", bare);
+                let (volume, pitch) = (crate::environment::sampled_float(&sound["volume"], 1.0, &roll), crate::environment::sampled_float(&sound["pitch"], 1.2, &roll));
+                crate::redstone::sound(shared, what, self.at, volume as f32, pitch as f32);
+                Quiet(less(stack))
+            }
+            "place_armor_stand" => {
                 let yaw = match self.face {
                     (1, _, _) => -90.0,
                     (-1, _, _) => 90.0,
                     (_, _, -1) => 180.0,
                     _ => 0.0,
                 };
-                return if shared.props.dispense(shared, &raw, front, yaw) { Done(less(stack)) } else { No };
+                used(shared.props.dispense(shared, &raw, front, yaw))
             }
-            "tnt" => {
-                if shared.mobs.fed_cube(shared, front, stack) {
-                    return Done(less(stack));
-                }
+            "equip_sulfur_cube" => used(shared.mobs.fed_cube(shared, front, stack)),
+            "spawn_tnt" => {
                 if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
                     return No;
                 }
                 crate::explosion::prime(shared, front, 80);
-                return Done(less(stack));
+                Done(less(stack))
             }
-            "bone_meal" => return if crate::farming::bone_meal_at(shared, front) { Done(less(stack)) } else { No },
-            "flint_and_steel" => {
+            "grow_plant" => used(crate::farming::bone_meal_at(shared, front)),
+            "ignite" => {
                 if !self.lit() {
                     return No;
                 }
                 crate::redstone::sound(shared, "item.flintandsteel.use", front, 1.0, 0.8 + 0.4 * shared.drops.roll() as f32);
-                return Quiet(worn(stack, 1));
+                Quiet(worn(stack, 1))
             }
-            "shears" => {
+            "shear" => {
                 if self.honey() {
                     crate::redstone::sound(shared, "block.beehive.shear", front, 1.0, 1.0);
                     let at = (f64::from(front.0) + 0.5, f64::from(front.1) + 0.5, f64::from(front.2) + 0.5);
                     if let Some(comb) = crate::drops::item_named("honeycomb") {
                         shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(comb, 3));
                     }
-                } else if !shared.mobs.cut_leads(shared, front) && !shared.mobs.dispensed(shared, front, stack) {
+                } else if !shared.mobs.cut_leads(shared, front) && !shared.mobs.dispensed(shared, front, &as_if(stack, "shears")) {
                     return No;
                 }
-                return Done(worn(stack, 1));
+                Done(worn(stack, 1))
             }
-            "brush" => return if shared.mobs.dispensed(shared, front, stack) { Done(worn(stack, 16)) } else { No },
-            "carved_pumpkin" => return if self.finish("carved_pumpkin") || shared.mobs.fed_cube(shared, front, stack) || self.dress(name, stack) { Done(less(stack)) } else { No },
-            "wither_skeleton_skull" => return if self.finish(name) || self.dress(name, stack) { Done(less(stack)) } else { No },
-            "chest" if shared.mobs.dispensed(shared, front, stack) => return Quiet(less(stack)),
-            "bucket" => {
-                if let Some((left, full)) = crate::building::scoop(blocks, self.there()) {
-                    if shared.edit_block(front, left).is_ok() {
-                        crate::redstone::sound(shared, crate::building::fill_sound(full), front, 1.0, 1.0);
-                        return Done(self.leaving(items, slot, stack, named(full)));
-                    }
+            "brush_armadillo" => if shared.mobs.dispensed(shared, front, &as_if(stack, "brush")) { Done(worn(stack, 16)) } else { No },
+            "spawn_golem_from_carved_pumpkin" => used(self.finish("carved_pumpkin")),
+            "spawn_wither_from_wither_skeleton_skull" => used(self.finish("wither_skeleton_skull")),
+            "equip" => used(wearable(name) && self.dress(stack)),
+            "equip_chest" => if shared.mobs.dispensed(shared, front, &as_if(stack, "chest")) { Quiet(less(stack)) } else { No },
+            "fill_bucket" => {
+                let Some((left, full)) = crate::building::scoop(blocks, self.there(), false) else { return No };
+                if shared.edit_block(front, left).is_err() {
+                    return No;
                 }
+                crate::redstone::sound(shared, crate::building::fill_sound(full), front, 1.0, 1.0);
+                self.swapped(items, slot, stack, Some(named(full)))
             }
-            n if n.ends_with("_bucket") && n != "milk_bucket" => {
-                if self.poured(n, stack) {
-                    return Done(self.leaving(items, slot, stack, named("bucket")));
-                }
+            "empty_bucket" => {
+                let full = name.ends_with("_bucket") && name != "milk_bucket";
+                self.swapped(items, slot, stack, (full && self.poured(name, stack)).then(|| named("bucket")))
             }
-            "glass_bottle" => {
+            "fill_bottle" => {
                 let filled = if self.honey() {
                     Some(named("honey_bottle"))
                 } else {
                     let wet = matches!(blocks.fluid_of(self.there()), Some((crate::fluid::Fluid::Water, _)));
                     wet.then(|| crate::effects::potion_stack("potion", "water", 1)).flatten().map(|raw| Stack::from_raw(&raw))
                 };
-                if let Some(filled) = filled {
-                    crate::redstone::sound(shared, "item.bottle.fill", self.at, 1.0, 1.0);
-                    return Quiet(self.leaving(items, slot, stack, filled));
-                }
+                let Some(filled) = filled else { return No };
+                crate::redstone::sound(shared, "item.bottle.fill", self.at, 1.0, 1.0);
+                Quiet(self.leaving(items, slot, stack, filled))
             }
-            "potion" if crate::effects::is_water(stack) && crate::script::packs::in_tag("block", "convertible_to_mud", blocks.name_of(self.there())) => {
-                if blocks.state_of("mud").is_some_and(|m| shared.edit_block(front, m).is_ok()) {
-                    let top = (f64::from(self.at.0) + 0.5, f64::from(self.at.1) + 1.0, f64::from(self.at.2) + 0.5);
-                    crate::particles::show(shared, "splash", top, (0.25, 0.0, 0.25), 1.0, 5);
-                    crate::redstone::sound(shared, "item.bottle.empty", self.at, 1.0, 1.0);
-                    return Done(self.leaving(items, slot, stack, named("glass_bottle")));
+            "convert_to_mud" => {
+                let turns = crate::effects::is_water(stack) && crate::script::packs::in_tag("block", "convertible_to_mud", blocks.name_of(self.there()));
+                if !turns || !blocks.state_of("mud").is_some_and(|m| shared.edit_block(front, m).is_ok()) {
+                    return No;
                 }
+                let top = (f64::from(self.at.0) + 0.5, f64::from(self.at.1) + 1.0, f64::from(self.at.2) + 0.5);
+                crate::particles::show(shared, "splash", top, (0.25, 0.0, 0.25), 1.0, 5);
+                crate::redstone::sound(shared, "item.bottle.empty", self.at, 1.0, 1.0);
+                self.swapped(items, slot, stack, Some(named("glass_bottle")))
             }
-            "glowstone" if blocks.name_of(self.there()) == "respawn_anchor" => {
+            "charge_respawn_anchor" => {
+                if blocks.name_of(self.there()) != "respawn_anchor" {
+                    return No;
+                }
                 let charges = blocks.property(self.there(), "charges").and_then(|c| c.parse::<u8>().ok()).unwrap_or(4);
                 if charges >= 4 {
                     return Stuck;
                 }
                 let _ = shared.edit_block(front, blocks.changed(self.there(), &[("charges", &(charges + 1).to_string())]));
                 crate::redstone::sound(shared, "block.respawn_anchor.charge", front, 1.0, 1.0);
-                return Done(less(stack));
+                Done(less(stack))
             }
-            "honeycomb" if crate::hands::wax(shared, front) => return Done(less(stack)),
-            n if n.ends_with("shulker_box") => return if self.place_box(n, stack) { Done(less(stack)) } else { No },
-            n if n.ends_with("_spawn_egg") => return if shared.mobs.use_egg(shared, n, front, front) { Done(less(stack)) } else { No },
-            n if crate::vehicles::is_vehicle(n) => {
-                if shared.vehicles.dispense(shared, n, &raw, self.at, self.face).is_some() {
-                    return Done(less(stack));
+            "transform_block" => {
+                // (By name, or written out there.)
+                let ways = &how["transformer"];
+                let ways = ways.as_str().map_or(ways, |n| crate::transform::entry("block_transformer", n));
+                let back = crate::redstone::face_index((-self.face.0, -self.face.1, -self.face.2));
+                match crate::transform::turn(shared, ways, front, back, None, stack) {
+                    Some(cost) if stack.max() > 1 => Done(if cost.consumed { less(stack) } else { stack.clone() }),
+                    Some(cost) => Done(worn(stack, cost.worn)),
+                    None => No,
                 }
             }
-            n if wearable(n) => {
-                if self.dress(n, stack) {
-                    return Done(less(stack));
-                }
-            }
-            _ => {
-                if shared.mobs.fed_cube(shared, front, stack) {
-                    return Done(less(stack));
-                }
-            }
+            "place_block" => used(self.place(name, stack)),
+            "spawn_mob" => used(name.ends_with("_spawn_egg") && shared.mobs.use_egg(shared, name, front, front)),
+            "place_boat" | "place_minecart" => used(crate::vehicles::is_vehicle(name) && shared.vehicles.dispense(shared, name, &raw, self.at, self.face).is_some()),
+            _ => No,
         }
-        self.drop(stack)
     }
 
-    /// A dropper puts it in the container in front, or throws it out.
+    /// What a dispenser or dropper does with an item: each thing its list has, until one works.
+    fn dispense(&self, list: &Value, items: &mut [Vec<u8>], slot: usize, stack: &Stack) -> Out {
+        list.as_array().into_iter().flatten().map(|how| self.try_out(how, items, slot, stack)).find(|out| !matches!(out, No)).unwrap_or(No)
+    }
+
+    /// Puts it in the container in front.
     fn drop_in(&self, stack: &Stack) -> Out {
-        let Some(mut store) = crate::store::Store::at(self.shared, self.front) else { return self.drop(stack) };
+        let Some(mut store) = crate::store::Store::at(self.shared, self.front) else { return No };
         if !store.put(&Stack { count: 1, ..stack.clone() }.to_raw(), Some(crate::redstone::into_side(self.face))) {
-            return Stuck;
+            return Into(None);
         }
         store.save();
-        Quiet(less(stack))
+        Into(Some(less(stack)))
     }
+}
+
+/// The same thing in the shape of another item, for what goes by the item.
+fn as_if(stack: &Stack, name: &str) -> Stack {
+    Stack { item: crate::drops::item_named(name).unwrap_or(stack.item), ..stack.clone() }
 }
 
 /// What the game has dispensers put on someone (its `equipment` list).
 fn wearable(name: &str) -> bool {
     const ENDS: [&str; 10] = ["_helmet", "_chestplate", "_leggings", "_boots", "_head", "_skull", "_carpet", "_harness", "_horse_armor", "_nautilus_armor"];
-    matches!(name, "saddle" | "shield" | "elytra" | "wolf_armor") || name != "moss_carpet" && name != "pale_moss_carpet" && ENDS.iter().any(|e| name.ends_with(e))
+    matches!(name, "saddle" | "shield" | "elytra" | "wolf_armor" | "carved_pumpkin") || name != "moss_carpet" && name != "pale_moss_carpet" && ENDS.iter().any(|e| name.ends_with(e))
+}
+
+/// The list of things a dispenser tries with a stack, by what its data says or what it is.
+fn list_for(stack: &Stack) -> &'static Value {
+    let name = match crate::transform::says(stack, "dispense_behavior") {
+        Some(Some(name)) => name,
+        // (Its behaviour taken away: nothing can be done with it.)
+        Some(None) => return &Value::Null,
+        None => {
+            let item = crate::drops::item_name(stack.item).unwrap_or("");
+            let usual = crate::transform::game()["items"].as_object().and_then(|all| all.iter().find(|(_, items)| items.as_array().is_some_and(|l| l.iter().any(|i| i == item))));
+            usual.map_or("default", |(name, _)| name).to_owned()
+        }
+    };
+    crate::transform::entry("dispense_behavior", &name)
 }
 
 /// A dispenser or dropper at `at`, facing `face`, goes off.
@@ -383,20 +439,26 @@ pub fn fire(shared: &Shared, at: Pos, face: Pos, dispenser: bool) {
     }
     let slot = filled[crate::enchant::chance(filled.len() as u32) as usize % filled.len()];
     let stack = Stack::from_raw(&items[slot]);
+    let stack = match crate::happen::tell(crate::happen::Of::Dispense, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&stack.to_raw())]) {
+        crate::happen::Answer::Yes => stack,
+        crate::happen::Answer::No => return,
+        crate::happen::Answer::Instead(other) => Stack { count: stack.count, ..Stack::from_raw(&crate::java::looks::stack_of(&other)) },
+    };
     let mut items = items;
-    let out = if dispenser { from.dispense(&mut items, slot, &stack) } else { from.drop_in(&stack) };
-    let into = !dispenser && matches!(out, Quiet(_) | Stuck);
+    let list = if dispenser { list_for(&stack) } else { crate::transform::entry("dispense_behavior", "dropper") };
+    let out = from.dispense(list, &mut items, slot, &stack);
+    let into = matches!(out, Into(_));
     match out {
         Done(left) => {
             items[slot] = left.to_raw();
             shared.world.entities().set_chest(at, items);
             from.sound("block.dispenser.dispense", 1.0);
         }
-        Quiet(left) => {
+        Quiet(left) | Into(Some(left)) => {
             items[slot] = left.to_raw();
             shared.world.entities().set_chest(at, items);
         }
-        No | Stuck if into => {}
+        Into(None) => {}
         No | Stuck => from.sound("block.dispenser.fail", 1.2),
     }
     // The puff of smoke, but for a dropper filling a container.
@@ -494,5 +556,25 @@ mod tests {
         assert!(goes_off(&shared, named("iron_helmet")).is_empty());
         let head = shared.players.slot_of(uuid::Uuid::from_u128(1), 5).unwrap();
         assert_eq!(name(&Stack::from_raw(&head)), "iron_helmet");
+    }
+    #[test]
+    fn a_pack_may_have_dispensers_do_otherwise() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let from = Going { shared: &shared, at: AT, face: (1, 0, 0), front: FRONT };
+        let mut items = vec![vec![0]; 9];
+        // Stone that strips logs (and is used up at it), and is put down where there is no log.
+        let list = serde_json::json!([{ "type": "minecraft:transform_block", "transformer": "minecraft:axe" }, { "type": "place_block" }]);
+        put(&shared, FRONT, "oak_log");
+        let stone = named("stone");
+        assert!(matches!(from.dispense(&list, &mut items, 0, &stone), Done(left) if left.is_empty()));
+        assert_eq!(front(&shared, "").0, "stripped_oak_log");
+        assert!(matches!(from.dispense(&list, &mut items, 0, &stone), No));
+        put(&shared, FRONT, "air");
+        assert!(matches!(from.dispense(&list, &mut items, 0, &stone), Done(left) if left.is_empty()));
+        assert_eq!(front(&shared, "").0, "stone");
+        // What an item's data says goes before what it is.
+        let odd = Stack { data: crate::components::from_nbt(Some(&crate::nbt::compound([("minecraft:dispense_behavior", crate::nbt::Tag::String("minecraft:tnt".to_owned()))]))), ..named("stick") };
+        assert_eq!(list_for(&odd)[1]["type"], "spawn_tnt");
+        assert_eq!((list_for(&named("stick"))[0]["type"].as_str(), list_for(&named("arrow"))[0]["power"].as_f64()), (Some("equip_sulfur_cube"), Some(1.1)));
     }
 }

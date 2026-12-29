@@ -46,7 +46,7 @@ fn float(tag: &Tag, key: &str, or: f32) -> f32 {
     tag.get(key).and_then(number).map_or(or, |n| n as f32)
 }
 
-fn yes(tag: &Tag, key: &str, or: bool) -> bool {
+pub(crate) fn yes(tag: &Tag, key: &str, or: bool) -> bool {
     tag.get(key).and_then(number).map_or(or, |n| n != 0.0)
 }
 
@@ -64,7 +64,7 @@ pub fn among(set: &Tag, registry: &str, name: &str) -> bool {
 }
 
 /// The name of a sound as components write it.
-fn sound_of(tag: Option<&Tag>) -> Option<String> {
+pub(crate) fn sound_of(tag: Option<&Tag>) -> Option<String> {
     let tag = tag?;
     let name = tag.as_str().or_else(|| tag.get("sound_id")?.as_str())?;
     Some(name.trim_start_matches("minecraft:").to_owned())
@@ -82,10 +82,11 @@ pub struct Eating {
 }
 
 impl Eating {
-    /// A player starts on what they hold, if that can be eaten or drunk (and they are hungry).
-    pub fn start(stack: Stack, hand: u8, vitals: &crate::vitals::Vitals) -> Option<Self> {
+    /// A player starts on what they hold, if that can be eaten or drunk (and they are hungry,
+    /// or `whole`: in creative nobody needs to be).
+    pub fn start(stack: Stack, hand: u8, vitals: &crate::vitals::Vitals, whole: bool) -> Option<Self> {
         let how = says(&stack, "consumable")?;
-        if crate::iteminfo::food(&stack).is_some_and(|f| !vitals.can_eat(f.always)) {
+        if crate::iteminfo::food(&stack).is_some_and(|f| !vitals.can_eat(f.always || whole)) {
             return None;
         }
         let ticks = (float(&how, "consume_seconds", 1.6).clamp(0.0, 1e6) * 20.0) as u64;
@@ -128,10 +129,10 @@ impl Eating {
             given.iter_mut().filter(|e| e.ticks > 1).for_each(|e| e.ticks = ((f64::from(e.ticks) * scale) as i32).max(1));
         }
         for e in says(&self.stack, "suspicious_stew_effects").iter().flat_map(entries) {
-            given.extend(e.get("id").and_then(Tag::as_str).and_then(crate::effects::effect_id).map(|id| Effect { id, amplifier: 0, ticks: e.get("duration").and_then(number).unwrap_or(160.0) as i32 }));
+            given.extend(e.get("id").and_then(Tag::as_str).and_then(crate::effects::effect_id).map(|id| Effect { id, amplifier: 0, ticks: e.get("duration").and_then(number).unwrap_or(160.0) as i32, how: 0 }));
         }
         let omen = says(&self.stack, "ominous_bottle_amplifier").as_ref().and_then(number).or((name == "ominous_bottle").then_some(0.0));
-        given.extend(omen.zip(crate::effects::effect_id("bad_omen")).map(|(amplifier, id)| Effect { id, amplifier: amplifier as u8, ticks: 120_000 }));
+        given.extend(omen.zip(crate::effects::effect_id("bad_omen")).map(|(amplifier, id)| Effect { id, amplifier: amplifier as u8, ticks: 120_000, how: 0 }));
         if let Some(how) = says(&self.stack, "consumable") {
             given.extend(does(shared, slot, how.get("on_consume_effects")));
         }
@@ -174,9 +175,9 @@ pub fn does(shared: &Shared, slot: &PlayerSlot<'_>, what: Option<&Tag>) -> Vec<E
             }
             "remove_effects" => {
                 let Some(set) = one.get("effects") else { continue };
-                given.extend((0..crate::effects::EFFECTS.len()).filter(|i| among(set, "mob_effect", crate::effects::EFFECTS[*i])).map(|i| Effect { id: i as u8, amplifier: 0, ticks: 0 }));
+                given.extend((0..crate::effects::EFFECTS.len()).filter(|i| among(set, "mob_effect", crate::effects::EFFECTS[*i])).map(|i| Effect { id: i as u8, amplifier: 0, ticks: 0, how: 0 }));
             }
-            "clear_all_effects" => given.push(Effect { id: 255, amplifier: 0, ticks: 0 }),
+            "clear_all_effects" => given.push(Effect { id: 255, amplifier: 0, ticks: 0, how: 0 }),
             "teleport_randomly" => {
                 whisk_away(shared, slot, f64::from(float(&one, "diameter", 16.0)));
             }
@@ -277,6 +278,9 @@ pub fn saved(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str) -> Option<Vec<
         let how = says(&stack, "death_protection")?;
         Some((key, stack, how))
     })?;
+    if crate::happen::tell(crate::happen::Of::Totem, || about![who, key, crate::java::looks::item(&stack.to_raw())]).no() {
+        return None;
+    }
     shared.statistics.item(who, crate::statistics::kind::USED, Some(stack.item), 1);
     crate::advancements::award(shared, who, "used_totem", &crate::advancements::Event { item: crate::drops::item_name(stack.item), ..Default::default() });
     // Everyone sees it burst from their hands, so that is told before it is gone.
@@ -368,6 +372,7 @@ pub fn dressed(shared: &Shared, slot: &PlayerSlot<'_>, before: &mut Option<[Vec<
     let now: [Vec<u8>; 4] = std::array::from_fn(|i| shared.players.slot_of(slot.uuid(), 5 + i as u8).unwrap_or_default());
     if let Some(was) = before.as_ref().filter(|was| **was != now && slot.game_mode() != 3) {
         for (i, (was, now)) in was.iter().zip(&now).enumerate().filter(|(_, (a, b))| a != b && !b.is_empty()) {
+            crate::happen::tell(crate::happen::Of::ArmorChange, || about![slot.uuid(), ["head", "chest", "legs", "feet"][i], crate::java::looks::item(was), crate::java::looks::item(now)]);
             let (was, now) = (Stack::from_raw(if was.is_empty() { &[0] } else { was }), Stack::from_raw(now));
             // (Worn a little more, it is still what they had on.)
             let same = was.item == now.item && crate::enchant::with_damage(&was, 0).data == crate::enchant::with_damage(&now, 0).data;
@@ -517,24 +522,24 @@ mod tests {
         let mut vitals = crate::vitals::Vitals::default();
         let hold = |text: &str| shared.players.set_slot(who, 36, made(text).to_raw());
         let held = || crate::drops::item_name(slot.held_stack().item).unwrap_or("").to_owned();
-        assert!(Eating::start(made("{id:\"mushroom_stew\",count:1}"), 0, &vitals).is_none(), "full");
+        assert!(Eating::start(made("{id:\"mushroom_stew\",count:1}"), 0, &vitals, false).is_none(), "full");
         vitals.exhaust(40.0);
         vitals.tick(200, false, false, 0.0);
         vitals.hurt(5.0);
         hold("{id:\"mushroom_stew\",count:1}");
-        let stew = Eating::start(slot.held_stack(), 0, &vitals).unwrap();
+        let stew = Eating::start(slot.held_stack(), 0, &vitals, false).unwrap();
         assert!(!stew.done(Instant::now()) && stew.done(Instant::now() + Duration::from_millis(1600)));
         assert!(stew.finish(&shared, &slot, &mut vitals).is_empty());
         assert_eq!(held(), "bowl");
         // Honey takes poison away, and dried kelp is quick.
         hold("{id:\"honey_bottle\",count:1}");
-        let honey = Eating::start(slot.held_stack(), 0, &vitals).unwrap();
+        let honey = Eating::start(slot.held_stack(), 0, &vitals, false).unwrap();
         assert_eq!(honey.finish(&shared, &slot, &mut vitals).iter().map(|e| (e.id, e.ticks)).collect::<Vec<_>>(), [(crate::effects::id::POISON, 0)]);
         assert_eq!(held(), "glass_bottle");
-        assert!(Eating::start(made("{id:\"golden_apple\",count:1}"), 0, &vitals).unwrap().finish(&shared, &slot, &mut vitals).len() == 2);
+        assert!(Eating::start(made("{id:\"golden_apple\",count:1}"), 0, &vitals, false).unwrap().finish(&shared, &slot, &mut vitals).len() == 2);
         // A stick that can be eaten, and rests after.
         let odd = made("{id:\"stick\",count:1,components:{consumable:{consume_seconds:0.0f},use_cooldown:{seconds:3.0f,cooldown_group:\"a:b\"}}}");
-        assert!(Eating::start(odd.clone(), 0, &vitals).unwrap().done(Instant::now()));
+        assert!(Eating::start(odd.clone(), 0, &vitals, false).unwrap().done(Instant::now()));
         let mut resting = Resting::default();
         assert!(!resting.on(&odd));
         assert_eq!(resting.used(&odd).map(|c| (c.group, c.ticks)), Some(("a:b".to_owned(), 60)));

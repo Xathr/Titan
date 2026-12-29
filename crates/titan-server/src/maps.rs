@@ -102,14 +102,40 @@ pub struct Maps {
 }
 
 impl Maps {
-    /// Reads the maps kept in the world folder.
+    /// Reads the maps kept in the world folder, where the game keeps them
+    /// (`data/minecraft/maps/<number>.dat`, and the last number given out in `last_id.dat`).
+    /// Maps kept Titan's older way (`maps/map_<number>.bin`) are read once and written the new way.
     pub fn set_folder(&self, world: &std::path::Path) {
-        let dir = world.join("maps");
+        let (dir, old) = (world.join("data/minecraft/maps"), world.join("maps"));
         let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = 0;
+        let numbered = |name: &str, before: &str, after: &str| name.strip_prefix(before).and_then(|n| n.strip_suffix(after)).and_then(|n| n.parse::<i32>().ok());
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_prefix("map_").and_then(|n| n.strip_suffix(".bin")).and_then(|n| n.parse::<i32>().ok()) else { continue };
+            let Some(id) = numbered(&entry.file_name().to_string_lossy(), "", ".dat") else { continue };
+            let Some(data) = crate::nbt::read_data(&entry.path()) else { continue };
+            let number = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number).unwrap_or(0.0);
+            let colors = match data.get("colors") {
+                Some(crate::nbt::Tag::ByteArray(colors)) if colors.len() == SIZE * SIZE => colors.clone(),
+                _ => continue,
+            };
+            let dim = data.get("dimension").and_then(crate::nbt::Tag::as_str).map_or(0, |name| (0..3u8).find(|d| crate::playerdata::dimension_name(*d) == name).unwrap_or(0));
+            // (The places an explorer map leads to are Titan's to keep; the game keeps those on the item.)
+            let targets = match data.get("titan_targets") {
+                Some(crate::nbt::Tag::IntArray(all)) => all.chunks_exact(3).map(|t| (t[0], t[1], t[2])).collect(),
+                _ => Vec::new(),
+            };
+            maps.insert(id, MapData { center: (number("xCenter") as i32, number("zCenter") as i32), scale: number("scale") as u8, dim, colors, targets, locked: number("locked") != 0.0, strip: 0, version: 0, changed: false });
+            next = next.max(id + 1);
+        }
+        if let Some(last) = crate::nbt::read_data(&dir.join("last_id.dat")).and_then(|d| d.get("map").and_then(crate::nbt::Tag::as_int)) {
+            next = next.max(last + 1);
+        }
+        let mut moved = Vec::new();
+        for entry in std::fs::read_dir(&old).into_iter().flatten().flatten() {
+            let Some(id) = numbered(&entry.file_name().to_string_lossy(), "map_", ".bin") else { continue };
+            if maps.contains_key(&id) {
+                continue;
+            }
             let Ok(bytes) = std::fs::read(entry.path()) else { continue };
             if bytes.len() < 10 + SIZE * SIZE {
                 continue;
@@ -119,46 +145,68 @@ impl Maps {
             let after = 10 + SIZE * SIZE;
             let count = bytes.get(after).copied().unwrap_or(0) as usize;
             let targets = (0..count).map(|i| after + 1 + i * 12).filter(|&at| at + 12 <= bytes.len()).map(|at| (int(at), int(at + 4), int(at + 8))).collect();
-            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, locked: bytes.get(after + 1 + count * 12) == Some(&1), strip: 0, version: 0, changed: false });
+            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, locked: bytes.get(after + 1 + count * 12).is_some_and(|l| *l != 0), strip: 0, version: 0, changed: true });
             next = next.max(id + 1);
+            moved.push(entry.path());
         }
-        self.next.store(next, Ordering::Relaxed);
-        let taken = std::fs::read_to_string(dir.join("explored.txt")).unwrap_or_default();
-        self.taken.lock().unwrap_or_else(|e| e.into_inner()).0 = taken.lines().filter_map(|l| {
-            let (x, z) = l.split_once(' ')?;
-            Some((x.parse().ok()?, z.parse().ok()?))
-        }).collect();
-        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+        // (Never below a number already given out.)
+        self.next.fetch_max(next, Ordering::Relaxed);
+        let taken = std::fs::read_to_string(dir.join("explored.txt")).or_else(|_| std::fs::read_to_string(old.join("explored.txt"))).unwrap_or_default();
+        {
+            let mut kept = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+            kept.0 = taken.lines().filter_map(|l| {
+                let (x, z) = l.split_once(' ')?;
+                Some((x.parse().ok()?, z.parse().ok()?))
+            }).collect();
+            kept.1 = old.join("explored.txt").exists() && !kept.0.is_empty();
+        }
+        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
+        drop(maps);
+        // Those kept the old way are written the new way at once, and the old files taken away.
+        if !moved.is_empty() || old.join("explored.txt").exists() {
+            self.save();
+            for path in moved.iter().filter(|path| numbered(&path.file_name().unwrap_or_default().to_string_lossy(), "map_", ".bin").is_some_and(|id| dir.join(format!("{id}.dat")).exists())) {
+                let _ = std::fs::remove_file(path);
+            }
+            if dir.join("explored.txt").exists() || self.taken.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty() {
+                let _ = std::fs::remove_file(old.join("explored.txt"));
+            }
+            let _ = std::fs::remove_dir(&old);
+        }
     }
 
     /// Writes the maps that changed.
     pub fn save(&self) {
+        use crate::nbt::{Tag, compound};
         let Some(dir) = self.folder.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
-        if maps.values().any(|m| m.changed) {
-            let _ = std::fs::create_dir_all(&dir);
-        }
+        let any = maps.values().any(|m| m.changed);
         for (id, m) in maps.iter_mut().filter(|(_, m)| m.changed) {
-            let mut bytes = Vec::with_capacity(11 + SIZE * SIZE + m.targets.len() * 12);
-            bytes.extend_from_slice(&m.center.0.to_le_bytes());
-            bytes.extend_from_slice(&m.center.1.to_le_bytes());
-            bytes.push(m.scale);
-            bytes.push(m.dim);
-            bytes.extend_from_slice(&m.colors);
-            if m.locked || !m.targets.is_empty() {
-                bytes.push(m.targets.len().min(255) as u8);
-                for (kind, x, z) in m.targets.iter().take(255) {
-                    for v in [kind, x, z] {
-                        bytes.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
-                bytes.push(u8::from(m.locked));
+            let mut data = vec![
+                ("dimension", Tag::String(crate::playerdata::dimension_name(m.dim).to_owned())),
+                ("xCenter", Tag::Int(m.center.0)),
+                ("zCenter", Tag::Int(m.center.1)),
+                ("scale", Tag::Byte(m.scale as i8)),
+                ("colors", Tag::ByteArray(m.colors.clone())),
+                ("trackingPosition", Tag::Byte(1)),
+                ("unlimitedTracking", Tag::Byte(0)),
+                ("locked", Tag::Byte(i8::from(m.locked))),
+                ("banners", Tag::List(Vec::new())),
+                ("frames", Tag::List(Vec::new())),
+            ];
+            if !m.targets.is_empty() {
+                data.push(("titan_targets", Tag::IntArray(m.targets.iter().flat_map(|(kind, x, z)| [*kind, *x, *z]).collect())));
             }
-            if std::fs::write(dir.join(format!("map_{id}.bin")), bytes).is_ok() {
+            let data = Tag::Compound(data.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+            if crate::nbt::save_data(&dir.join(format!("{id}.dat")), data).is_ok() {
                 m.changed = false;
             }
         }
         drop(maps);
+        if any {
+            // The last number given out, as the game keeps it for the next map made.
+            let _ = crate::nbt::save_data(&dir.join("last_id.dat"), compound([("map", Tag::Int(self.next.load(Ordering::Relaxed) - 1))]));
+        }
         let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
         if taken.1 {
             let _ = std::fs::create_dir_all(&dir);
@@ -622,6 +670,16 @@ mod tests {
         assert!(wrong.is_empty(), "{} differ: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
     }
 
+    /// With `TITAN_KEEP_SAVED` set to a folder, what a test saved is copied there, for the game's own code to read back.
+    fn keep_for_the_game(dir: &std::path::Path) {
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            let from = dir.join("data/minecraft/maps");
+            for entry in std::fs::read_dir(&from).into_iter().flatten().flatten() {
+                let _ = std::fs::copy(entry.path(), std::path::Path::new(&to).join(format!("map_{}", entry.file_name().to_string_lossy())));
+            }
+        }
+    }
+
     #[test]
     fn a_locked_map_stays_as_it_is() {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
@@ -642,6 +700,42 @@ mod tests {
         shared.maps.save();
         let again = Maps::default();
         again.set_folder(&dir);
+        // Kept where and as the game keeps them: one file a map, and the last number given out.
+        let kept = dir.join("data/minecraft/maps");
+        let data = crate::nbt::read_data(&kept.join(format!("{locked}.dat"))).unwrap();
+        assert_eq!(data.get("dimension").and_then(crate::nbt::Tag::as_str), Some("minecraft:overworld"));
+        assert_eq!(data.get("locked").and_then(crate::nbt::Tag::as_number), Some(1.0));
+        assert!(matches!(data.get("colors"), Some(crate::nbt::Tag::ByteArray(c)) if c.len() == SIZE * SIZE));
+        assert_eq!(crate::nbt::read_data(&kept.join("last_id.dat")).and_then(|d| d.get("map").and_then(crate::nbt::Tag::as_int)), Some(id.max(locked)));
+        // One kept Titan's older way is read, written the new way, and the old file taken away;
+        // the next map made takes a number after it.
+        let old = dir.join("maps");
+        std::fs::create_dir_all(&old).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&64i32.to_le_bytes());
+        bytes.extend_from_slice(&(-192i32).to_le_bytes());
+        bytes.extend_from_slice(&[2, 0]);
+        bytes.extend(std::iter::repeat_n(5u8, SIZE * SIZE));
+        bytes.push(1);
+        for v in [9i32, 100, -200] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.push(1);
+        std::fs::write(old.join("map_40.bin"), bytes).unwrap();
+        std::fs::write(old.join("explored.txt"), "3 4\n").unwrap();
+        let moved = Maps::default();
+        moved.set_folder(&dir);
+        assert!(kept.join("40.dat").exists() && kept.join("explored.txt").exists() && !old.exists());
+        assert_eq!(moved.about([40].into_iter()), vec![(40, 2, true)]);
+        assert_eq!(moved.next.load(Ordering::Relaxed), 41);
+        let third = Maps::default();
+        third.set_folder(&dir);
+        {
+            let maps = third.maps.lock().unwrap();
+            assert_eq!((maps[&40].center, maps[&40].targets.clone(), maps[&40].colors[77]), ((64, -192), vec![(9, 100, -200)], 5));
+        }
+        assert!(third.taken.lock().unwrap().0.contains(&(3, 4)));
+        keep_for_the_game(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(again.about([id, locked].into_iter()), vec![(id, 0, false), (locked, 0, true)]);
     }

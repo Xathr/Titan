@@ -11,6 +11,11 @@ pub const RELEASE: Option<&str> = option_env!("TITAN_RELEASE_TAG");
 /// The version shown: the release, or the newest one with `+dev` and the commit.
 pub const VERSION: &str = env!("TITAN_VERSION");
 
+/// This build's version, as it is shown.
+pub fn version() -> &'static str {
+    VERSION
+}
+
 /// The list of releases the website keeps (the newest first).
 const LATEST: &str = "https://thetitanproject.dev/data/releases.json";
 pub const PAGE: &str = "https://thetitanproject.dev/titan/download/";
@@ -22,6 +27,13 @@ pub fn newer(answer: &str, own: &str) -> Option<String> {
     let all = value.get("releases")?.as_array()?;
     let latest = all.iter().find(|r| r["prerelease"] != true).or(all.first())?.get("tag")?.as_str()?;
     (latest != own && !latest.is_empty()).then(|| latest.to_owned())
+}
+
+/// The newer release there is, once it has been found.
+static NEWER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn found() -> Option<&'static str> {
+    NEWER.get().map(String::as_str)
 }
 
 /// Asks, in the background, and says so if there is a newer release.
@@ -39,6 +51,7 @@ pub fn check(enabled: bool) {
             }
             if let Some(latest) = newer(&body, own) {
                 tracing::info!("A newer Titan is out: {latest} (this is {own}). Get it at {PAGE}");
+                let _ = NEWER.set(latest);
             }
         })
         .ok();

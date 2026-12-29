@@ -58,6 +58,35 @@ pub fn write_translated_nbt(out: &mut Vec<u8>, key: &str, args: &[TextPart]) {
     out.write_u8(TAG_END);
 }
 
+/// Two texts of the game's own with a dash between, the second with a number in it: "Raid -
+/// Raiders Remaining: 2".
+pub fn write_counted_nbt(out: &mut Vec<u8>, first: &str, second: &str, many: u32) {
+    const TAG_COMPOUND: u8 = 10;
+    const TAG_LIST: u8 = 9;
+    const TAG_END: u8 = 0;
+    let mut lead = Vec::new();
+    write_translated_nbt(&mut lead, first, &[]);
+    // (As it stands, but for its end: more comes.)
+    lead.truncate(lead.len() - 1);
+    out.write_bytes(&lead);
+    out.write_u8(TAG_LIST);
+    out.write_u16(5);
+    out.write_bytes(b"extra");
+    out.write_u8(TAG_COMPOUND);
+    out.write_i32(2);
+    out.write_u8(TAG_STRING);
+    out.write_u16(4);
+    out.write_bytes(b"text");
+    out.write_u16(3);
+    out.write_bytes(b" - ");
+    out.write_u8(TAG_END);
+    let mut rest = Vec::new();
+    write_translated_nbt(&mut rest, second, &[TextPart::Plain(many.to_string())]);
+    // (A list's compounds are not marked as such one by one.)
+    out.write_bytes(&rest[1..]);
+    out.write_u8(TAG_END);
+}
+
 /// Appends a text component with an optional colour as a network NBT compound.
 ///
 /// Colours are the vanilla names (`"yellow"`, `"gray"`, ...). Without a colour
@@ -124,11 +153,53 @@ pub struct Run {
     pub underlined: bool,
     pub strikethrough: bool,
     pub obfuscated: bool,
+    /// Text shown in a box when the pointer rests on the run (itself with `§` codes).
+    pub hover: Option<String>,
+    /// What a click on the run does: how (`url`, `run`, `suggest` or `copy`), and with what.
+    pub click: Option<(Click, String)>,
+}
+
+/// What a click on a piece of text does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    /// Opens a web page (the game asks first).
+    Url,
+    /// Runs a command, as whoever clicks.
+    Run,
+    /// Puts a command in the chat box, to be finished.
+    Suggest,
+    Copy,
+}
+
+impl Click {
+    /// `url:https://...`, `run:/list`, `suggest:/msg ` or `copy:words`.
+    fn read(text: &str) -> Option<(Self, String)> {
+        let (how, what) = text.split_once(':')?;
+        let how = match how {
+            // (The game takes no other kind of address, and drops whoever is sent one.)
+            "url" if what.starts_with("https://") || what.starts_with("http://") => Self::Url,
+            "run" => Self::Run,
+            "suggest" => Self::Suggest,
+            "copy" => Self::Copy,
+            _ => return None,
+        };
+        Some((how, what.to_owned()))
+    }
+
+    /// The game's names for it, and for what goes with it.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Url => ("open_url", "url"),
+            Self::Run => ("run_command", "command"),
+            Self::Suggest => ("suggest_command", "command"),
+            Self::Copy => ("copy_to_clipboard", "value"),
+        }
+    }
 }
 
 impl Run {
     fn is_plain(&self) -> bool {
-        self.colour.is_none() && !(self.bold || self.italic || self.underlined || self.strikethrough || self.obfuscated)
+        self.colour.is_none() && self.hover.is_none() && self.click.is_none() && !(self.bold || self.italic || self.underlined || self.strikethrough || self.obfuscated)
     }
 }
 
@@ -150,7 +221,9 @@ pub fn ampersand(text: &str) -> String {
 /// Splits text with `§` codes into runs of one style each: `§0`-`§f` and
 /// `§#rrggbb` set the colour (and, as in the game, clear bold and the rest),
 /// `§l` `§o` `§n` `§m` `§k` are bold, italic, underlined, struck through and
-/// obfuscated, and `§r` goes back to plain.
+/// obfuscated, and `§r` goes back to plain. `§<words§>` has `words` shown in a box when the
+/// pointer rests on what follows, until an empty `§<§>`; `§[url:https://...§]` has a click on
+/// what follows open a page (or `run:` or `suggest:` a command, or `copy:` words), until `§[§]`.
 pub fn styled_runs(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut style = Run::default();
@@ -170,9 +243,22 @@ pub fn styled_runs(text: &str) -> Vec<Run> {
         let Some(&code) = chars.get(i + 1) else { break };
         flush(&mut style, &mut runs);
         i += 2;
+        if code == '<' || code == '[' {
+            // (Up to the `§>` or `§]` that closes it; left open, it takes the rest.)
+            let close = if code == '<' { '>' } else { ']' };
+            let end = (i..chars.len().saturating_sub(1)).find(|&j| chars[j] == '§' && chars[j + 1] == close).unwrap_or(chars.len());
+            let words: String = chars[i..end].iter().collect();
+            if code == '<' {
+                style.hover = (!words.is_empty()).then_some(words);
+            } else {
+                style.click = Click::read(&words);
+            }
+            i = (end + 2).min(chars.len());
+            continue;
+        }
         if code == '#' && chars.get(i..i + 6).is_some_and(|hex| hex.iter().all(char::is_ascii_hexdigit)) {
             let hex: String = chars[i..i + 6].iter().collect();
-            style = Run { colour: Some(format!("#{}", hex.to_ascii_lowercase())), ..Run::default() };
+            style = Run { colour: Some(format!("#{}", hex.to_ascii_lowercase())), hover: style.hover.take(), click: style.click.take(), ..Run::default() };
             i += 6;
             continue;
         }
@@ -182,10 +268,10 @@ pub fn styled_runs(text: &str) -> Vec<Run> {
             'n' => style.underlined = true,
             'm' => style.strikethrough = true,
             'k' => style.obfuscated = true,
-            'r' => style = Run::default(),
+            'r' => style = Run { hover: style.hover.take(), click: style.click.take(), ..Run::default() },
             other => {
                 if let Some(name) = legacy_colour(other) {
-                    style = Run { colour: Some(name.to_owned()), ..Run::default() };
+                    style = Run { colour: Some(name.to_owned()), hover: style.hover.take(), click: style.click.take(), ..Run::default() };
                 }
             }
         }
@@ -253,6 +339,29 @@ pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
                 out.write_bytes(name.as_bytes());
                 out.write_u8(1);
             }
+        }
+        if let Some((how, what)) = &run.click {
+            let (action, with) = how.names();
+            out.write_u8(TAG_COMPOUND);
+            out.write_u16(11);
+            out.write_bytes(b"click_event");
+            write_string(out, "action", action);
+            write_string(out, with, what);
+            out.write_u8(TAG_END);
+        }
+        // What is shown when the pointer rests on it: a text of its own, written the same way.
+        if let Some(hover) = &run.hover {
+            out.write_u8(TAG_COMPOUND);
+            out.write_u16(11);
+            out.write_bytes(b"hover_event");
+            write_string(out, "action", "show_text");
+            let mut shown = Vec::new();
+            write_styled_nbt(&mut shown, hover);
+            out.write_u8(shown[0]);
+            out.write_u16(5);
+            out.write_bytes(b"value");
+            out.write_bytes(&shown[1..]);
+            out.write_u8(TAG_END);
         }
         out.write_u8(TAG_END);
     }
@@ -346,6 +455,42 @@ mod tests {
         );
         assert_eq!(colour_runs("no codes"), vec![("no codes".to_owned(), None)]);
         assert_eq!(colour_runs("§aab§l§cde§"), vec![("ab".to_owned(), Some("green")), ("de".to_owned(), Some("red"))]);
+    }
+
+    #[test]
+    fn words_shown_when_the_pointer_rests() {
+        let runs = styled_runs("Plugins: §<§bWorldEdit\n§7Running§>§aWorldEdit§<§>, §cOther");
+        assert_eq!(runs.len(), 4);
+        assert_eq!((runs[0].text.as_str(), &runs[0].hover), ("Plugins: ", &None));
+        // The box stays over what follows whatever its colour, until it is closed.
+        assert_eq!((runs[1].text.as_str(), runs[1].colour.as_deref(), runs[1].hover.as_deref()), ("WorldEdit", Some("green"), Some("§bWorldEdit\n§7Running")));
+        assert!(runs[2].hover.is_none() && runs[3].hover.is_none());
+        // The console is shown the words alone.
+        assert_eq!(strip_codes("§<a box§>§aName§<§> rest"), "Name rest");
+        // Written out, the box is a text of its own under the name the game knows.
+        let mut out = Vec::new();
+        write_styled_nbt(&mut out, "§<§bBox§>§aName");
+        let has = |needle: &[u8]| out.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"hover_event") && has(b"show_text") && has(b"value") && has(b"Box"));
+    }
+
+    #[test]
+    fn words_that_can_be_clicked() {
+        let runs = styled_runs("See §<The site§>§[url:https://a.b/c§]§bhere§[§]§<§> or §[run:/list§]list§[§].");
+        assert_eq!(runs.iter().map(|r| (r.text.as_str(), r.click.as_ref().map(|c| (c.0, c.1.as_str())))).collect::<Vec<_>>(), [
+            ("See ", None),
+            ("here", Some((Click::Url, "https://a.b/c"))),
+            (" or ", None),
+            ("list", Some((Click::Run, "/list"))),
+            (".", None),
+        ]);
+        assert_eq!(runs[1].hover.as_deref(), Some("The site"));
+        // The game drops whoever is sent another kind of address, so those do nothing.
+        assert!(styled_runs("§[url:file:///etc§]x§[§]").iter().all(|r| r.click.is_none()));
+        let mut out = Vec::new();
+        write_styled_nbt(&mut out, "§[copy:words§]x");
+        let has = |needle: &[u8]| out.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"click_event") && has(b"copy_to_clipboard") && has(b"value") && has(b"words"));
     }
 
     #[test]

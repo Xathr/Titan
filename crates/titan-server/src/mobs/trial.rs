@@ -590,7 +590,6 @@ mod tests {
     use super::*;
 
     const AT: Cell = (3, -60, 3);
-    const DAY: Light = Light { darken: 0, thunder: false, moon: 0.0 };
 
     fn with_a_player() -> (std::sync::Arc<Shared>, Uuid) {
         let shared = crate::script::tests::flat(None);
@@ -611,7 +610,7 @@ mod tests {
         let State { list, rng, trials, .. } = &mut *state;
         let mut came = Vec::new();
         for now in from..from + ticks {
-            run(shared, &DAY, list, rng, trials, now);
+            run(shared, &Light::dimmed(shared, 0), list, rng, trials, now);
             came.extend(list.drain(..).map(|m| m.kind));
         }
         came
@@ -666,7 +665,7 @@ mod tests {
             let mut state = shared.mobs.state();
             let State { list, rng, trials, .. } = &mut *state;
             for now in 0..200 {
-                run(&shared, &DAY, list, rng, trials, now);
+                run(&shared, &Light::dimmed(&shared, 0), list, rng, trials, now);
             }
             assert!(list.len() == 1 && list[0].baby > 0 && list[0].marks.has(STAYS), "{} {} {}", list.len(), list[0].baby, list[0].marks.set);
             list.clear();

@@ -78,7 +78,9 @@ pub fn clear(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
         Some(w) => targets(w, ctx)?,
         None => targets("@s", ctx)?,
     };
+    // `*` stands for any item, as the game allows.
     let item = match words.get(2) {
+        Some(name) if bare(name) == "*" => None,
         Some(name) => Some(crate::drops::item_named(bare(name)).ok_or_else(|| format!("! There is no item called {name}"))?),
         None => None,
     };
@@ -254,6 +256,9 @@ pub fn spawnpoint(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     let at = (at.0.floor() + 0.5, at.1.floor(), at.2.floor() + 0.5);
     let dim = ctx.server.map_or(0, |s| s.dim);
     for (uuid, _) in &who {
+        if crate::happen::tell(crate::happen::Of::Home, || about![uuid, dim, at.0, at.1, at.2, "command"]).no() {
+            continue;
+        }
         ctx.players.set_spawn_point(*uuid, at, dim);
     }
     Ok(format!("Set the spawn point to {} {} {} for {}", at.0.floor(), at.1, at.2.floor(), if who.len() == 1 { who[0].1.clone() } else { format!("{} players", who.len()) }))
@@ -269,6 +274,7 @@ pub fn setworldspawn(words: &[&str], ctx: &Context<'_>) -> Result<String, String
     let block = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
     let dir = (!shared.config.world_dir.as_os_str().is_empty()).then_some(shared.config.world_dir.as_path());
     shared.world.move_spawn(block, dir);
+    crate::happen::later(crate::happen::Of::SpawnPoint, || about![block.0, block.1, block.2]);
     shared.players.set_spawn((f64::from(block.0) + 0.5, f64::from(block.1), f64::from(block.2) + 0.5));
     shared.players.broadcast(frame(&titan_protocol::packets::play::SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: block.0, y: block.1, z: block.2, yaw: 0.0, pitch: 0.0 }));
     Ok(format!("Set the world spawn point to {} {} {}", block.0, block.1, block.2))
@@ -308,8 +314,12 @@ fn poi_blocks(kind: &str) -> Option<&'static [&'static str]> {
 fn locate_poi(shared: &crate::state::Shared, wanted: &str, from: (f64, f64, f64)) -> Result<String, String> {
     const JOBS: [&str; 13] = ["armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "shepherd", "toolsmith", "weaponsmith"];
     let name = bare(wanted);
+    // (A data pack's tag of these, or one of the game's that a pack has changed, comes first.)
+    let packed = name.strip_prefix('#').and_then(|tag| shared.script.packs().tag("point_of_interest_type", tag));
+    let packed: Vec<String> = packed.unwrap_or_default().iter().map(|kind| bare(kind).to_owned()).collect();
     let kinds: Vec<&str> = match name {
         "" => return Err("! Usage: /locate poi <kind>, e.g. /locate poi meeting or /locate poi #village".to_owned()),
+        _ if !packed.is_empty() => packed.iter().map(String::as_str).collect(),
         "#acquirable_job_site" => JOBS.to_vec(),
         "#bee_home" => vec!["bee_nest", "beehive"],
         "#village" => JOBS.iter().copied().chain(["home", "meeting"]).collect(),
@@ -385,12 +395,18 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
             let n = number(2)?;
             let size = if how == "add" { border.shape().target + n } else { n };
             let ticks = seconds(3)?;
+            if crate::happen::tell(crate::happen::Of::Border, || about![border.shape().size(now), size, ticks]).no() {
+                return Err("! A plugin keeps the world border as it is".to_owned());
+            }
             let packet = border.resize(size, ticks, now);
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok(if ticks > 0 { format!("Growing the world border to {size:.0} block(s) wide over {} second(s)", ticks / 20) } else { format!("Set the world border to {size:.0} block(s) wide") })
         }
         Some("center") => {
             let (x, z) = (coordinate(words.get(2).ok_or("! Usage: /worldborder center <x> <z>")?, ctx.position.0)?, coordinate(words.get(3).ok_or("! Usage: /worldborder center <x> <z>")?, ctx.position.2)?);
+            if crate::happen::tell(crate::happen::Of::BorderCentre, || about![x, z]).no() {
+                return Err("! A plugin keeps the world border as it is".to_owned());
+            }
             shared.players.broadcast_everywhere(frame(&border.recenter((x, z), now)));
             Ok(format!("Set the center of the world border to {x:.1}, {z:.1}"))
         }
@@ -408,11 +424,11 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
         Some("warning") => {
             let n = number(3)? as i32;
             let packet = match words.get(2).copied() {
-                Some("distance") => border.set_warning(Some(n), None, now),
-                Some("time") => border.set_warning(None, Some(n), now),
+                Some("distance") => border.set_warning(n, false, now),
+                Some("time") => border.set_warning(n, true, now),
                 _ => return Err("! Usage: /worldborder warning <distance|time> <number>".to_owned()),
             };
-            shared.players.broadcast_everywhere(frame(&packet));
+            shared.players.broadcast_everywhere(packet);
             Ok("Set the world border warning".to_owned())
         }
         Some(other) => Err(format!("! {other}? Use get, set, add, center, damage or warning")),
@@ -500,7 +516,7 @@ pub fn bossbar(command: &str, ctx: &Context<'_>) -> Result<String, String> {
                 if let Some((entity, _)) = ctx.players.entity_of(name) {
                     let change = if saw.contains(name) {
                         match field {
-                            "name" => BossChange::Title(bar.name.clone()),
+                            "name" => BossChange::Title(bar.name.clone().into()),
                             "color" | "style" => BossChange::Style { color: bar.color, notches: bar.style },
                             _ => BossChange::Progress(bar.progress()),
                         }
@@ -568,7 +584,7 @@ mod tests {
         run("bossbar set event value 40");
         let bar = shared.bossbars.get("event").unwrap();
         assert_eq!((bar.players.clone(), bar.value, bar.name.clone()), (vec!["Amy".to_owned()], 40, "The §6Event".to_owned()));
-        assert_eq!(shared.bossbars.join_packets("amy").len(), 1);
+        assert_eq!(shared.bossbars.join_packets("amy", uuid::Uuid::from_u128(1)).len(), 1);
         assert!(run("bossbar set event color teal")[0].starts_with('!'));
         run("bossbar remove event");
         assert!(shared.bossbars.get("event").is_none());

@@ -155,7 +155,7 @@ pub struct Menu {
     pub rename: Option<String>,
     /// What an anvil's result costs in levels.
     pub cost: i32,
-    /// Set when the player cannot afford an anvil's result.
+    /// Set when the player cannot afford an anvil's result: it is shown, and stays where it is.
     pub locked: bool,
     /// Whether this click took a workstation's result.
     pub took_result: bool,
@@ -178,6 +178,8 @@ pub struct Menu {
     pub trades_made: Vec<usize>,
     /// What the slots of a block's window take, where that is not anything.
     pub rules: Rules,
+    /// What a plugin has it make instead, while the same things lie in it.
+    pub instead: Option<crate::windows::Instead>,
     /// The slot of a bundle whose player has chosen what to take out of it, and which that is.
     pub chosen: Option<(usize, i32)>,
     /// Sounds this click makes, for those near the player.
@@ -195,9 +197,16 @@ pub struct DragState {
     slots: Vec<usize>,
 }
 
+impl DragState {
+    /// How what is held is shared out (0 evenly, 1 one each, 2 filling each), and over which slots.
+    pub fn across(&self) -> (i32, Vec<usize>) {
+        (self.kind, if self.status == 1 { self.slots.clone() } else { Vec::new() })
+    }
+}
+
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), rules: Rules::Anything, chosen: None, sounds: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), rules: Rules::Anything, instead: None, chosen: None, sounds: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         if let MenuKind::Station(crate::station::Station::Loom, ..) = kind {
             menu.offered = crate::station::patterns_for(&menu.slots[2]);
         }
@@ -247,21 +256,6 @@ impl Menu {
         }
     }
 
-    pub fn armor_slot(item: i32) -> Option<usize> {
-        let name = crate::drops::item_name(item)?;
-        if name.ends_with("_helmet") || name == "turtle_helmet" || name == "carved_pumpkin" || name.ends_with("_head") || name.ends_with("_skull") {
-            Some(5)
-        } else if name.ends_with("_chestplate") || name == "elytra" {
-            Some(6)
-        } else if name.ends_with("_leggings") {
-            Some(7)
-        } else if name.ends_with("_boots") {
-            Some(8)
-        } else {
-            None
-        }
-    }
-
     fn may_place(&self, i: usize, stack: &Stack) -> bool {
         if self.is_output(i) {
             return false;
@@ -278,13 +272,13 @@ impl Menu {
             _ => {}
         }
         match self.kind {
-            MenuKind::Inventory if (5..9).contains(&i) => Self::armor_slot(stack.item) == Some(i),
+            MenuKind::Inventory if (5..9).contains(&i) => crate::uses::worn_at(stack).is_some_and(|(key, _)| usize::from(key) == i),
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             // A beacon is paid with an ingot or a gem.
             MenuKind::Station(crate::station::Station::Beacon, ..) if i == 0 => crate::drops::item_name(stack.item).is_some_and(|n| crate::script::packs::in_tag("item", "beacon_payment_items", n)),
-            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i < n => crate::station::fits(station, i, stack),
+            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography | crate::station::Station::Smithing), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
     }
@@ -296,6 +290,26 @@ impl Menu {
 
     /// Sets the result slot from what is in the grid.
     pub fn refresh_result(&mut self) {
+        self.work_out();
+        if let (Some(instead), Some(r)) = (&self.instead, self.result_slot())
+            && instead.of == self.makes_of()
+        {
+            self.cost = instead.cost.unwrap_or(self.cost);
+            self.slots[r] = instead.made.clone();
+        }
+    }
+
+    /// Which things lie in the slots the result is made of.
+    pub fn makes_of(&self) -> Vec<i32> {
+        let from = match (self.grid(), self.result_slot()) {
+            (Some((range, _)), _) => range,
+            (None, Some(r)) => 0..r,
+            (None, None) => 0..0,
+        };
+        self.slots[from].iter().map(|s| if s.is_empty() { 0 } else { s.item }).collect()
+    }
+
+    fn work_out(&mut self) {
         if let MenuKind::Station(crate::station::Station::Merchant, _, pick) = self.kind {
             self.active = self.matching_offer(pick);
             self.slots[2] = match self.active {
@@ -313,9 +327,9 @@ impl Menu {
         }
         if let MenuKind::Station(station, n, pick) = self.kind {
             if let Some(r) = self.result_slot() {
-                let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref());
+                let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref(), self.creative);
                 self.cost = cost;
-                self.slots[r] = if self.locked { Stack::EMPTY } else { made };
+                self.slots[r] = made;
             }
             return;
         }
@@ -408,7 +422,7 @@ impl Menu {
                     let with = self.slots[..n - 1].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect();
                     self.used.push((recipe, with));
                 }
-                crate::station::take(station, &mut self.slots[..n - 1]);
+                crate::station::take(station, &mut self.slots[..n - 1], self.rename.as_deref(), self.creative);
                 self.took_result = true;
             }
             if let Some((range, _)) = self.grid() {
@@ -416,7 +430,9 @@ impl Menu {
                 if let Some(recipe) = self.making.clone() {
                     self.used.push((recipe, self.slots[range.clone()].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect()));
                 }
-                for (i, left) in range.zip(left.unwrap_or_default()) {
+                // (No recipe, where a plugin has said what it makes: one of each is used.)
+                let left = left.unwrap_or_else(|| vec![Stack::EMPTY; range.len()]);
+                for (i, left) in range.zip(left) {
                     self.slots[i].split(1);
                     if left.is_empty() {
                         continue;
@@ -555,8 +571,9 @@ impl Menu {
                 0 => self.move_to(&mut moving, 9, 45, true),
                 1..=8 | 45 => self.move_to(&mut moving, 9, 45, false),
                 _ => {
-                    let armor = Self::armor_slot(moving.item).filter(|a| self.slots[*a].is_empty());
-                    match armor {
+                    // What is worn goes where it is worn, a shield to the other hand.
+                    let worn = crate::uses::worn_at(&moving).map(|(key, _)| usize::from(key)).filter(|a| self.slots[*a].is_empty());
+                    match worn {
                         Some(a) => self.move_to(&mut moving, a, a + 1, false),
                         None if i < 36 => self.move_to(&mut moving, 36, 45, false),
                         None => self.move_to(&mut moving, 9, 36, false),
@@ -577,8 +594,37 @@ impl Menu {
                 }
             }
             MenuKind::Station(station, n, _) => {
+                use crate::station::Station;
                 let inputs = if station.makes_something() { n - 1 } else { n };
-                if i < n { self.move_to(&mut moving, n, n + 36, i >= inputs) } else { self.move_to(&mut moving, 0, inputs, false) }
+                let filled = |m: &Self, s: usize| !m.slots[s].is_empty();
+                // Whether it goes in the station at all; what doesn't goes between the hotbar and the rest.
+                let goes_in = match station {
+                    Station::Merchant => false,
+                    Station::Grindstone => !(filled(self, 0) && filled(self, 1)),
+                    Station::Smithing => (0..inputs).any(|s| !filled(self, s) && self.may_place(s, &moving)),
+                    Station::Stonecutter => crate::station::fits(station, 0, &moving),
+                    Station::Beacon => !filled(self, 0) && moving.count == 1 && self.may_place(0, &moving),
+                    _ => true,
+                };
+                if i < n {
+                    self.move_to(&mut moving, n, n + 36, i >= inputs || matches!(station, Station::Enchanting | Station::Beacon))
+                } else if station == Station::Enchanting {
+                    // Lapis goes beside the item to enchant, and anything else one at a time.
+                    if self.may_place(1, &moving) {
+                        self.move_to(&mut moving, 1, 2, true)
+                    } else if filled(self, 0) {
+                        false
+                    } else {
+                        self.slots[0] = moving.split(1);
+                        true
+                    }
+                } else if goes_in {
+                    self.move_to(&mut moving, 0, inputs, false)
+                } else if i < n + 27 {
+                    self.move_to(&mut moving, n + 27, n + 36, false)
+                } else {
+                    self.move_to(&mut moving, n, n + 27, false)
+                }
             }
             MenuKind::Furnace(place) => match i {
                 2 => self.move_to(&mut moving, 3, 39, true),
@@ -620,6 +666,9 @@ impl Menu {
         }
         if self.drag.status != 0 {
             self.drag = Drag::default();
+            return;
+        }
+        if self.locked && mode != 3 && index.is_some() && index == self.result_slot() {
             return;
         }
         // What is worn under a curse of binding stays on (outside creative).
@@ -1213,5 +1262,32 @@ mod tests {
         m.carried = Stack::new(item("oak_log"), 1);
         m.click(1, 0, 0);
         assert_eq!(m.slots[0].item, item("oak_planks"));
+    }
+
+    #[test]
+    fn a_shift_click_goes_where_the_game_puts_it() {
+        use crate::station::Station;
+        let open = |station, slots: usize, first: Stack| {
+            let mut all = vec![Stack::EMPTY; slots + 36];
+            all[slots] = first;
+            Menu::new(MenuKind::Station(station, slots, 0), all, Stack::EMPTY, Stack::EMPTY, false, DragState::default())
+        };
+        // A villager's payment is never filled in: it goes between the bag and the hotbar.
+        let mut menu = open(Station::Merchant, 3, Stack::new(item("emerald"), 9));
+        menu.click(3, 0, 1);
+        assert!(menu.slots[0].is_empty() && menu.slots[3].is_empty());
+        assert!(menu.slots[30..39].iter().any(|s| s.item == item("emerald") && s.count == 9));
+        // Lapis goes to its own place on an enchanting table, and one sword to the other.
+        let mut menu = open(Station::Enchanting, 2, Stack::new(item("lapis_lazuli"), 9));
+        menu.click(2, 0, 1);
+        assert_eq!((menu.slots[0].is_empty(), menu.slots[1].count), (true, 9));
+        // A shield goes to the off hand of the player's own window.
+        let mut slots = vec![Stack::EMPTY; 46];
+        slots[9] = Stack::new(item("shield"), 1);
+        slots[10] = Stack::new(item("iron_helmet"), 1);
+        let mut menu = Menu::new(MenuKind::Inventory, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        menu.click(9, 0, 1);
+        menu.click(10, 0, 1);
+        assert_eq!((menu.slots[45].item, menu.slots[5].item), (item("shield"), item("iron_helmet")));
     }
 }

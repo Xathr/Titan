@@ -141,7 +141,7 @@ fn thing(t: crate::things::Seen, dim: u8) -> Being {
 }
 
 /// Everything but the players in a dimension, or all of one entity type.
-pub(super) fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
+pub fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
     let dim = shared.dim;
     let mut out: Vec<Being> = shared.props.seen(only).into_iter().map(|p| prop(p, dim)).collect();
     if only.is_some_and(|k| crate::props::Kind::named(k).is_some()) {
@@ -215,12 +215,29 @@ impl Range {
         self.0.is_none_or(|a| n >= a) && self.1.is_none_or(|b| n <= b)
     }
 
-    /// The same for angles, which go round.
+    /// The same for angles, which go round. An open end reaches the clamp at ±180,
+    /// not 0: `y_rotation=..0` covers the whole lower half, not just 0 degrees.
     fn holds_angle(self, n: f64) -> bool {
         let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
-        let (a, b, n) = (wrap(self.0.unwrap_or(0.0)), wrap(self.1.unwrap_or(359.0)), wrap(n));
-        if a > b { n >= a || n <= b } else { n >= a && n <= b }
+        let clamp = |a: f64| a.clamp(-180.0, 180.0);
+        let n = wrap(n);
+        match (self.0, self.1) {
+            (None, None) => true,
+            (None, Some(b)) => n <= clamp(b),
+            (Some(a), None) => n >= clamp(a),
+            (Some(a), Some(b)) => {
+                let (a, b) = (wrap(a), wrap(b));
+                if a > b { n >= a || n <= b } else { n >= a && n <= b }
+            }
+        }
     }
+}
+
+/// Whether a `type=` option lets a selector search non-player entities.
+/// `@a`, `@p` and `@r` are player-only in Java Edition: `includesEntities`
+/// stays false even when `type=cow` narrows the type filter.
+fn includes_non_players(kind: char, name: &str, no: bool) -> bool {
+    !matches!(kind, 'a' | 'p' | 'r') && name != "player" && !no
 }
 
 type Test = Box<dyn Fn(&Being) -> bool>;
@@ -320,8 +337,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
                         if name.is_empty() {
                             return Err("! type needs an entity type".to_owned());
                         }
-                        if name != "player" && !no {
-                            only_players = false;
+                        if includes_non_players(kind, &name, no) {
                             only = Some(name.clone());
                         }
                         tests.push(Box::new(move |b| (b.kind == name) != no));
@@ -455,7 +471,7 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
-    use super::title;
+    use super::{Range, includes_non_players, title};
 
     #[test]
     fn titles_survive_empty_words() {
@@ -465,5 +481,43 @@ mod tests {
         assert_eq!(title("oak_"), "Oak ");
         assert_eq!(title("a__b"), "A  B");
         assert_eq!(title(""), "");
+    }
+
+    #[test]
+    fn rotation_ranges_reach_the_open_end() {
+        let lower = Range::parse("..0").unwrap();
+        assert!(lower.holds_angle(-180.0));
+        assert!(lower.holds_angle(-45.0));
+        assert!(lower.holds_angle(0.0));
+        assert!(!lower.holds_angle(45.0));
+
+        let negative = Range::parse("..-45").unwrap();
+        assert!(negative.holds_angle(-90.0));
+        assert!(!negative.holds_angle(-10.0));
+        assert!(!negative.holds_angle(45.0));
+
+        let upper = Range::parse("90..").unwrap();
+        assert!(upper.holds_angle(120.0));
+        assert!(!upper.holds_angle(45.0));
+
+        // 270° wraps to -90°, so 90..270 is the wrapped range through 180°.
+        let wrapped = Range::parse("90..270").unwrap();
+        assert!(wrapped.holds_angle(120.0));
+        assert!(wrapped.holds_angle(-120.0));
+        assert!(!wrapped.holds_angle(0.0));
+    }
+
+    #[test]
+    fn player_selectors_stay_player_only_with_type() {
+        for kind in ['a', 'p', 'r'] {
+            assert!(!includes_non_players(kind, "cow", false));
+            assert!(!includes_non_players(kind, "player", false));
+            assert!(!includes_non_players(kind, "cow", true));
+        }
+        for kind in ['e', 'n', 's'] {
+            assert!(includes_non_players(kind, "cow", false));
+            assert!(!includes_non_players(kind, "player", false));
+            assert!(!includes_non_players(kind, "cow", true));
+        }
     }
 }

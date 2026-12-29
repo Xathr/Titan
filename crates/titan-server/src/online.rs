@@ -41,12 +41,33 @@ impl Authenticator {
         Ok(Self { session_url: session_url.trim_end_matches('/').to_owned(), agent })
     }
 
-    /// Asks the session server whether `name` has joined with this `hash`.
-    pub async fn verify(&self, name: &str, hash: &str) -> Result<Profile, AuthError> {
+    /// The account of this name, if there is one, with its skin. (Waits for the answer.)
+    pub fn by_name(&self, name: &str) -> Option<Profile> {
+        // A session server of one's own keeps the names beside it, by the usual layout.
+        let at = match self.session_url.strip_suffix("/sessionserver") {
+            Some(root) => format!("{root}/api/users/profiles/minecraft"),
+            None => "https://api.minecraftservices.com/minecraft/profile/lookup/name".to_owned(),
+        };
+        let reply = self.agent.get(&format!("{at}/{}", url_encode(name))).call().ok().filter(|r| r.status() == 200)?;
+        self.by_id(parse_profile(&reply.into_string().ok()?).ok()?.uuid)
+    }
+
+    /// The account of this id, if there is one, with its skin. (Waits for the answer.)
+    pub fn by_id(&self, id: Uuid) -> Option<Profile> {
+        let url = format!("{}/session/minecraft/profile/{}?unsigned=false", self.session_url, id.simple());
+        let reply = self.agent.get(&url).call().ok().filter(|r| r.status() == 200)?;
+        parse_profile(&reply.into_string().ok()?).ok()
+    }
+
+    /// Asks the session server whether `name` has joined with this `hash` (and `from` that address, if given).
+    pub async fn verify(&self, name: &str, hash: &str, from: Option<std::net::IpAddr>) -> Result<Profile, AuthError> {
         // A valid player name can still hold `&`, `=` and other URL punctuation
         // (printable ASCII is all the check allows), so encode both values: a raw
         // `name&serverId=` would let the name rewrite the query.
-        let url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}", self.session_url, url_encode(name), url_encode(hash));
+        let mut url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}", self.session_url, url_encode(name), url_encode(hash));
+        if let Some(from) = from {
+            url.push_str(&format!("&ip={}", url_encode(&from.to_canonical().to_string())));
+        }
         let agent = self.agent.clone();
         let reply = tokio::task::spawn_blocking(move || agent.get(&url).call().map_err(Box::new))
             .await

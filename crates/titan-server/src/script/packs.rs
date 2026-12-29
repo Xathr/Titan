@@ -6,7 +6,6 @@
 //! `/datapack disable` leaves one out, `/reload` reads them all again.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -36,14 +35,13 @@ pub struct Packs {
     pub advancements: Vec<(String, Value)>,
     /// Anything else, by the folder it is in and its name, for [`crate::extras`].
     pub others: Vec<(String, String, Value)>,
-    /// Experimental feature flags the packs in use ask for (`pack.required`
-    /// and `pack.experimental` are read by the game; flags come from
-    /// `pack.feature_flags`).
+    /// The experimental features the packs in use turn on (`features.enabled` in `pack.mcmeta`).
     pub feature_flags: Vec<String>,
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 17] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
+// (The last five are lists only the server goes by, or only the game's own screens: kept, so a pack's are not lost.)
+const TAGS: [&str; 22] = ["point_of_interest_type", "block_sound_set", "worldgen/feature", "worldgen/world_preset", "worldgen/flat_level_generator_preset", "function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
 
 /// Stands first in a tag that takes the place of the game's (`replace`).
 const INSTEAD: &str = "!";
@@ -66,7 +64,7 @@ const FORMAT: i64 = 129;
 /// as fitting: a server reads every pack in its folder, and only one that names a range
 /// this version is outside of is left out.
 fn pack_fits(path: &Path) -> bool {
-    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return true };
     let major = |v: &Value| v.as_i64().or_else(|| v.get(0)?.as_i64());
     let (low, high) = match &meta["pack"]["supported_formats"] {
@@ -77,18 +75,18 @@ fn pack_fits(path: &Path) -> bool {
     low.is_none_or(|l| l <= FORMAT) && high.is_none_or(|h| h >= FORMAT)
 }
 
-/// The experimental feature flags a pack asks for, from its `pack.mcmeta`'s
-/// `pack.feature_flags` list. Empty for an ordinary pack.
+/// The experimental features a pack turns on, from `features.enabled` in its `pack.mcmeta`.
+/// None for an ordinary pack.
 fn pack_flags(path: &Path) -> Vec<String> {
-    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return Vec::new() };
-    meta["pack"]["feature_flags"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect()
+    meta["features"]["enabled"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(super::full)).collect()
 }
 
 /// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
 /// version of the game (`overlays`) laid over the rest.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
-    let all = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let all = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let meta: Value = all.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice(raw).ok()).unwrap_or_default();
     lay_over(all, &overlays(&meta))
 }
@@ -132,6 +130,21 @@ fn lay_over(all: Vec<(String, Vec<u8>)>, folders: &[String]) -> Vec<(String, Vec
     out.into_iter().map(|((_, path), (_, raw))| (path, raw)).collect()
 }
 
+/// The game's own pack for its villager trade experiment, a file a line (`data/... json`).
+const TRADES: &str = include_str!("../../data/trade_rebalance.txt");
+
+/// Whether this world has that experiment.
+static NEW_TRADES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has the game's pack of new villager trades read with the world's, before any are.
+pub fn use_new_trades(on: bool) {
+    NEW_TRADES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn new_trades() -> bool {
+    NEW_TRADES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a file of a pack is one that may be read at all.
 fn of_use(path: &str) -> bool {
     path == "pack.mcmeta" || path.starts_with("data/") || path.split('/').nth(1) == Some("data")
@@ -153,43 +166,6 @@ fn folder(path: &Path) -> Vec<(String, Vec<u8>)> {
         }
     }
     out
-}
-
-/// The most one file in a zip may unpack to.
-const LARGEST: u64 = 16 << 20;
-
-/// The files of a zip, stored or deflated, from its list at the end.
-fn unzip(raw: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
-    let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(raw.get(at..at + 2)?.try_into().ok()?)));
-    let u32_at = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
-    let end = (0..=raw.len().checked_sub(22)?).rev().take(70_000).find(|&i| raw[i..].starts_with(b"PK\x05\x06"))?;
-    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
-    let mut out = Vec::new();
-    for _ in 0..count {
-        if !raw.get(at..)?.starts_with(b"PK\x01\x02") {
-            return None;
-        }
-        let (how, packed) = (u16_at(at + 10)?, u32_at(at + 20)?);
-        let (name, extra, note, local) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?, u32_at(at + 42)?);
-        let path = String::from_utf8_lossy(raw.get(at + 46..at + 46 + name)?).into_owned();
-        at += 46 + name + extra + note;
-        if path.ends_with('/') || !wanted(&path) {
-            continue;
-        }
-        let from = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
-        let body = raw.get(from..from + packed)?;
-        let body = match how {
-            0 => body.to_vec(),
-            8 => {
-                let mut plain = Vec::new();
-                flate2::read::DeflateDecoder::new(body).take(LARGEST).read_to_end(&mut plain).ok()?;
-                plain
-            }
-            _ => continue,
-        };
-        out.push((path, body));
-    }
-    Some(out)
 }
 
 /// A function's commands: comments and blank lines gone, lines ending in `\` joined.
@@ -215,13 +191,19 @@ impl Packs {
     /// Reads the packs in a world's folder.
     pub fn load(world: &Path) -> Self {
         let (mut this, recipes) = Self::read(world);
-        this.others = Vec::new();
+        // (What is read once at the start is let go of; the timelines are gone by while the server runs.)
+        this.others.retain(|(kind, ..)| kind == "timeline");
         crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
         this
     }
 
     /// As [`load`](Self::load), with their recipes as written and nothing done with them.
     pub fn read(world: &Path) -> (Self, BTreeMap<String, Value>) {
+        Self::read_with(world, new_trades())
+    }
+
+    /// As [`read`](Self::read), with the game's pack of new trades under the world's own or not.
+    pub fn read_with(world: &Path, new_trades: bool) -> (Self, BTreeMap<String, Value>) {
         let dir = world.join("datapacks");
         let off: Vec<String> = std::fs::read_to_string(dir.join("disabled.txt")).unwrap_or_default().lines().map(|l| l.trim().to_owned()).collect();
         let mut found: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| (e.path().is_dir() && e.path().join("pack.mcmeta").is_file()) || e.path().extension().is_some_and(|x| x == "zip")).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -229,6 +211,9 @@ impl Packs {
         let mut this = Self::default();
         let mut raw_tags: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut recipes = BTreeMap::new();
+        for (path, raw) in TRADES.lines().filter(|_| new_trades).filter_map(|l| l.split_once(' ')) {
+            this.take_in("trade_rebalance", path, raw.as_bytes(), &mut raw_tags, &mut recipes);
+        }
         for pack in found {
             // The game refuses a pack whose `pack.mcmeta` `supported_formats` does not
             // cover this version's format (or that has no `pack.mcmeta` at all): it is
@@ -253,27 +238,28 @@ impl Packs {
         (this, recipes)
     }
 
-    /// The markers the packs' timelines put on `/time set` suggestions:
-    /// `(name, ticks)`, for those with `show_in_commands`.
-    pub fn time_markers(&self) -> Vec<(String, i64)> {
+    /// The packs' timelines: each one's name, the clock it goes by, how long before it comes
+    /// round again (if it does), and the markers on it that commands may name, with their ticks.
+    #[allow(clippy::type_complexity)]
+    pub fn timelines(&self) -> Vec<(String, String, Option<i64>, Vec<(String, i64)>)> {
         let mut out = Vec::new();
         for (kind, id, json) in &self.others {
             if kind != "timeline" {
                 continue;
             }
-            let Some(markers) = json["time_markers"].as_object() else { continue };
-            for (name, marker) in markers {
+            let mut marked = Vec::new();
+            for (name, marker) in json["time_markers"].as_object().into_iter().flatten() {
                 let (ticks, shown) = match marker {
-                    Value::Number(n) => (n.as_i64(), true),
+                    Value::Number(n) => (n.as_i64(), false),
                     Value::Object(_) => (marker["ticks"].as_i64(), marker["show_in_commands"].as_bool().unwrap_or(false)),
                     _ => (None, false),
                 };
                 if let Some(ticks) = ticks.filter(|_| shown) {
-                    out.push((format!("{id}:{name}"), ticks));
+                    marked.push((if name.contains(':') { name.clone() } else { format!("minecraft:{name}") }, ticks));
                 }
             }
+            out.push((id.clone(), json["clock"].as_str().unwrap_or("minecraft:overworld").to_owned(), json["period_ticks"].as_i64(), marked));
         }
-        out.sort();
         out
     }
 
@@ -437,7 +423,7 @@ impl Packs {
     /// An ingredient, with its tag if that is one the client knows as it is.
     fn takes(&self, v: &Value) -> crate::crafting::Takes {
         let tag = v.as_str().and_then(|s| s.strip_prefix('#')).map(full).filter(|t| !self.tags.contains_key(&("item", t.clone())));
-        crate::crafting::Takes { items: self.ingredient(v), tag }
+        crate::crafting::Takes { items: self.ingredient(v), tag, ..Default::default() }
     }
 
     fn advancement(&mut self, id: &str, json: &Value) {
@@ -496,6 +482,7 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
 
 /// Whether one of the game's own tags has this in it.
 pub fn in_tag(kind: &str, tag: &str, name: &str) -> bool {
+    let tag = tag.trim_start_matches('#').trim_start_matches("minecraft:");
     game_tag(kind, tag).is_some_and(|l| l.iter().any(|n| bare(n) == name))
 }
 
@@ -513,24 +500,68 @@ pub fn item_tag(shared: &Shared, name: &str) -> Option<Vec<i32>> {
     shared.script.packs().tag("item", name).map(|l| l.iter().filter_map(|n| crate::drops::item_named(n)).collect())
 }
 
+/// Turns packs off in a world that is about to be made (`initial-disabled-packs`).
+pub fn start_without(world: &Path, packs: &[String]) {
+    let kept = world.join("datapacks").join("disabled.txt");
+    if packs.is_empty() || kept.exists() || world.join("titan.world").exists() || world.join("level.dat").exists() {
+        return;
+    }
+    let names: Vec<&str> = packs.iter().map(|p| p.trim().trim_start_matches("file/")).collect();
+    if let Err(err) = std::fs::create_dir_all(world.join("datapacks")).and_then(|()| std::fs::write(&kept, names.join("\n"))) {
+        tracing::warn!(%err, "could not turn off the data packs in disabled_packs");
+    }
+}
+
 /// `/datapack <list|enable|disable> [name]`.
 pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let script = &src.shared.script;
     let packs = script.packs();
-    let what = word(r, "list, enable or disable")?;
+    let what = word(r, "list, enable, disable or create")?;
     if what == "list" {
-        let on: Vec<&str> = packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str()).collect();
+        let own = src.shared.rules.experiments(&[]);
+        let on: Vec<&str> = own.iter().map(|e| super::bare(e)).chain(packs.list.iter().filter(|p| p.1).map(|p| p.0.as_str())).collect();
         let off: Vec<&str> = packs.list.iter().filter(|p| !p.1).map(|p| p.0.as_str()).collect();
-        return Ok((on.len() as i32, if packs.list.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
+        return Ok((on.len() as i32, if packs.list.is_empty() && on.is_empty() { "There are no data packs (they go in the world's datapacks folder)".to_owned() } else { format!("{} data pack(s) in use: §a{}§r. Not in use: §7{}", on.len(), on.join(", "), if off.is_empty() { "none".to_owned() } else { off.join(", ") }) }));
+    }
+    // `/datapack create <name> <description>`: a new, empty pack in the world's folder, in use at once.
+    if what == "create" {
+        r.space();
+        let name = r.quoted()?.map_or_else(|| word(r, "The pack's name").map(str::to_owned), Ok)?;
+        let description = crate::admin::text_of(r.rest());
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.')) {
+            return Err(format!("! Invalid characters in new pack name '{name}'"));
+        }
+        let Some(dir) = script.world() else { return Err("! This world is not saved, so it has no data packs".to_owned()) };
+        let pack = dir.join("datapacks").join(&name);
+        if pack.exists() || packs.list.iter().any(|p| p.0 == name) {
+            return Err(format!("! Pack with name '{name}' already exists"));
+        }
+        let meta = serde_json::json!({ "pack": { "description": description, "min_format": FORMAT, "max_format": FORMAT } });
+        let made = std::fs::create_dir_all(pack.join("data")).and_then(|()| std::fs::write(pack.join("pack.mcmeta"), serde_json::to_string_pretty(&meta).unwrap_or_default()));
+        if let Err(err) = made {
+            tracing::warn!(%err, "could not create the data pack {name}");
+            return Err(format!("! Can't create pack with name '{name}'. Check logs"));
+        }
+        super::function::reload(&src.shared);
+        return Ok((1, format!("Created new empty pack with name '{name}'")));
     }
     let on = match what {
         "enable" => true,
         "disable" => false,
-        other => return Err(format!("! {other}? Use list, enable or disable")),
+        other => return Err(format!("! {other}? Use list, enable, disable or create")),
     };
     r.space();
     let name = r.quoted()?.unwrap_or_else(|| r.rest().trim().to_owned());
     let name = name.strip_prefix("file/").unwrap_or(&name).to_owned();
+    // The game's own experiments are part of a world from when it is made.
+    let experiment = super::full(&name);
+    if on && crate::gamerules::EXPERIMENTS.contains(&experiment.as_str()) && !packs.list.iter().any(|p| p.0 == name) {
+        return Err(if src.shared.rules.experiments(&packs.feature_flags).contains(&experiment) {
+            format!("! Pack '{name}' is already enabled!")
+        } else {
+            format!("! Pack '{name}' cannot be enabled, since required flags are not enabled in this world: {experiment}!")
+        });
+    }
     let Some(pack) = packs.list.iter().find(|p| p.0 == name) else { return Err(format!("! Unknown data pack '{name}'")) };
     if on && script.world().is_some_and(|dir| !pack_fits(&dir.join("datapacks").join(&name))) {
         return Err(format!("! Pack '{name}' does not support this version of the game (format {FORMAT})"));

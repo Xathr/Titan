@@ -140,10 +140,9 @@ fn with_prop(spec: &str, key: &str, value: &str) -> String {
     format!("{name}[{}]", props.join(","))
 }
 
-/// Whether the game sorts a block among the full ones (they are placed first).
 /// Whether a block is a whole cube to stand against (`isCollisionShapeFullBlock`
 /// and no shape that changes): the game lists a template's whole blocks first.
-fn full_block(name: &str) -> bool {
+pub(super) fn full_block(name: &str) -> bool {
     const PARTIAL_ENDS: [&str; 34] = [
         "_slab", "_stairs", "_spike", "_wall", "_fence", "_fence_gate", "_pane", "_door", "_trapdoor", "_button", "_pressure_plate", "_sign", "_banner", "_bed", "_carpet", "torch", "lantern", "rail", "candle", "_head", "_skull", "_coral", "_coral_fan", "_sapling", "_mushroom", "_tulip", "cauldron", "anvil", "campfire", "chest", "chain", "_bars", "_rod", "_cluster",
     ];

@@ -40,9 +40,26 @@ pub fn progress_of(points: u32) -> f32 {
     (u64::from(points) - total_at(level)) as f32 / needed_for_next(level) as f32
 }
 
+/// What is left of `points` with so many levels spent: the bar stays as full as it was, and
+/// nothing is left of more levels than there were (`Player.giveExperienceLevels`).
+pub fn less(points: u32, levels: u32) -> u32 {
+    let Some(level) = level_of(points).checked_sub(levels) else { return 0 };
+    points_at(level) + (progress_of(points) * needed_for_next(level) as f32).round() as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spending_levels_leaves_the_bar_as_it_was() {
+        // Half way through level 30: half way through 27 after.
+        let half = points_at(30) + needed_for_next(30) / 2;
+        let left = less(half, 3);
+        assert_eq!(level_of(left), 27);
+        assert!((progress_of(left) - 0.5).abs() < 0.02);
+        assert_eq!((less(half, 30) > 0, less(half, 31), less(half, 0)), (true, 0, half));
+    }
 
     #[test]
     fn levels_follow_the_games_formulas() {

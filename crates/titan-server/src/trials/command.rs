@@ -763,7 +763,9 @@ pub fn test(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
                 })
             };
             let (name, lo) = holds(NEAR).or_else(|| holds(FAR)).ok_or_else(|| format!("! Can't find a test instance that contains {}, {}, {}", seen.0, seen.1, seen.2))?;
-            Ok((1, format!("Position relative to {name}: §a§l{}, {}, {}", seen.0 - lo.0, seen.1 - lo.1, seen.2 - lo.2)))
+            let within = (seen.0 - lo.0, seen.1 - lo.1, seen.2 - lo.2);
+            shared.players.send_to(being.id, crate::players::frame(&titan_protocol::packets::play::HighlightTestPos { at: seen, within }));
+            Ok((1, format!("Position relative to {name}: §a§l{}, {}, {}", within.0, within.1, within.2)))
         }
         "create" => {
             let typed = word(r, "The test's name")?;

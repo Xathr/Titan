@@ -248,6 +248,7 @@ fn number_of(v: &Value, case: &Case<'_>, whole: bool) -> f64 {
             let (times, chance) = (number(&v["n"], case, true).clamp(0.0, 1.0e6) as u32, number(&v["p"], case, false));
             f64::from((0..times).filter(|_| case.unit() < chance).count() as u32)
         }
+        Some("environment_attribute") => v["attribute"].as_str().map_or(0.0, |a| crate::environment::counted(case.shared(), a, case.cell())),
         Some("abs") => one().abs(),
         Some("negate") => -one(),
         Some("floor") => one().floor(),
@@ -362,6 +363,7 @@ fn condition(c: &Value, case: &Case<'_>) -> bool {
         Some("enchantment_active_check") => c["active"].as_bool() == Some(case.active),
         Some("killed_by_player") => case.killer.as_ref().is_some_and(|b| b.who == Who::Player),
         Some("survives_explosion") => case.blast.is_none_or(|r| case.unit() <= 1.0 / f64::from(r)),
+        Some("environment_attribute_check") => c["attribute"].as_str().is_some_and(|a| crate::environment::is(shared, a, &c["value"], case.cell())),
         Some("weather_check") => {
             let w = shared.weather();
             c["raining"].as_bool().is_none_or(|r| r == (w > 0)) && c["thundering"].as_bool().is_none_or(|t| t == (w > 1))
@@ -796,6 +798,11 @@ pub fn gift(shared: &Shared, name: &str, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case::at(shared, pos)).unwrap_or_default()
 }
 
+/// What a table gives a player who opened something with what they hold, with their luck.
+pub fn for_player(shared: &Shared, name: &str, pos: (f64, f64, f64), who: uuid::Uuid, tool: Vec<u8>) -> Vec<Vec<u8>> {
+    named(name, &Case { me: super::select::player_of(shared, who), tool: Some(tool), luck: shared.players.attribute(who, "luck"), ..Case::at(shared, pos) }).unwrap_or_default()
+}
+
 /// The same with dice that always fall the same way for a seed.
 pub fn gift_of(shared: &Shared, name: &str, seed: u64, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case { seed: Some(std::cell::Cell::new(seed)), ..Case::at(shared, pos) }).unwrap_or_default()
@@ -808,6 +815,13 @@ pub struct Fallen {
     pub cause: &'static str,
     /// Who struck the last blow, by entity id.
     pub by: Option<i32>,
+}
+
+/// What a table gives that asks about a creature (its `this`): shearing it, or a charged
+/// creeper's blast that killed it. `None` where the table is not to be had or gives nothing.
+pub fn about(shared: &Shared, name: &str, f: &Fallen) -> Option<Vec<Vec<u8>>> {
+    let case = Case { me: Some(super::select::creature(f.seen.clone(), shared.dim)), was: Some(f.nbt.clone()), cause: Some(f.cause), ..Case::at(shared, f.seen.pos) };
+    named(name, &case).filter(|given| !given.is_empty())
 }
 
 /// What a dead creature drops. (Nothing may be held of the creatures.)

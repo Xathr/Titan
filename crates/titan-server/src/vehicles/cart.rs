@@ -1,7 +1,7 @@
 //! How minecarts run (after `AbstractMinecart` and `OldMinecartBehavior`), and what those
 //! with a furnace, TNT, a hopper or a command block in them do.
 
-use titan_protocol::packets::play::{DataEntry, EntityEvent, PlayerInput};
+use titan_protocol::packets::play::{CartStep, DataEntry, EntityEvent, PlayerInput};
 use uuid::Uuid;
 
 use super::{After, Vehicle, is_rail};
@@ -25,7 +25,13 @@ type Step = (i32, i32, i32);
 
 pub struct Running {
     /// It is turned about.
-    flipped: bool,
+    pub(super) flipped: bool,
+    /// With the minecart experiment on: whether it has run at all, and was on rails last; the
+    /// way it went this tick, for players to be told, and the detector rails on it.
+    pub(super) begun: bool,
+    pub(super) on_rails: bool,
+    pub(super) steps: Vec<CartStep>,
+    pub(super) crossed: Vec<Step>,
     /// On rails that push or work it, so never at rest.
     pub keen: bool,
     /// A block shown in it other than its own, and how high.
@@ -34,11 +40,11 @@ pub struct Running {
     /// A hopper switched off by an activator rail.
     pub off: bool,
     /// Ticks until its TNT goes off (-1: it is not lit), how hard, and who lit it.
-    fuse: i32,
+    pub(super) fuse: i32,
     power: (f32, f32),
     lit_by: Option<(Uuid, i32)>,
     /// How long its furnace still burns, and which way that pushes.
-    fuel: i32,
+    pub(super) fuel: i32,
     push: (f64, f64),
     /// A command block's command, how it went, and when.
     command: String,
@@ -50,12 +56,12 @@ pub struct Running {
 
 impl Default for Running {
     fn default() -> Self {
-        Self { flipped: false, keen: false, shown: None, offset: USUAL_OFFSET, off: false, fuse: -1, power: (4.0, 1.0), lit_by: None, fuel: 0, push: (0.0, 0.0), command: String::new(), success: 0, ran: 0, own: Vec::new() }
+        Self { flipped: false, begun: false, on_rails: false, steps: Vec::new(), crossed: Vec::new(), keen: false, shown: None, offset: USUAL_OFFSET, off: false, fuse: -1, power: (4.0, 1.0), lit_by: None, fuel: 0, push: (0.0, 0.0), command: String::new(), success: 0, ran: 0, own: Vec::new() }
     }
 }
 
 /// The two ends of a rail of this shape, as steps out of its block.
-fn exits(shape: &str) -> (Step, Step) {
+pub(super) fn exits(shape: &str) -> (Step, Step) {
     const N: Step = (0, 0, -1);
     const S: Step = (0, 0, 1);
     const E: Step = (1, 0, 0);
@@ -76,7 +82,7 @@ fn exits(shape: &str) -> (Step, Step) {
 }
 
 /// The rail in a block: its state and shape.
-fn rail(shared: &Shared, x: i32, y: i32, z: i32) -> Option<(u16, &'static str)> {
+pub(super) fn rail(shared: &Shared, (x, y, z): Step) -> Option<(u16, &'static str)> {
     let blocks = shared.world.blocks();
     let state = shared.world.block_at_resident(x, y, z).filter(|s| is_rail(blocks.name_of(*s)))?;
     Some((state, blocks.property(state, "shape")?))
@@ -85,10 +91,10 @@ fn rail(shared: &Shared, x: i32, y: i32, z: i32) -> Option<(u16, &'static str)> 
 /// The spot on the track nearest a place (`getPos`).
 fn on_track(shared: &Shared, (x, y, z): V3) -> Option<V3> {
     let (cx, mut cy, cz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-    if rail(shared, cx, cy - 1, cz).is_some() {
+    if rail(shared, (cx, cy - 1, cz)).is_some() {
         cy -= 1;
     }
-    let (_, shape) = rail(shared, cx, cy, cz)?;
+    let (_, shape) = rail(shared, (cx, cy, cz))?;
     let (a, b) = exits(shape);
     let end = |s: Step| (f64::from(cx) + 0.5 + f64::from(s.0) * 0.5, f64::from(cy) + 0.0625 + f64::from(s.1) * 0.5, f64::from(cz) + 0.5 + f64::from(s.2) * 0.5);
     let (p, q) = (end(a), end(b));
@@ -118,10 +124,10 @@ impl Vehicle {
             self.vel.1 -= if self.wet { 0.005 } else { 0.04 };
         }
         let mut cell = self.cell();
-        if rail(shared, cell.0, cell.1 - 1, cell.2).is_some() {
+        if rail(shared, (cell.0, cell.1 - 1, cell.2)).is_some() {
             cell.1 -= 1;
         }
-        let found = rail(shared, cell.0, cell.1, cell.2);
+        let found = rail(shared, cell);
         let name = found.map_or("", |(state, _)| shared.world.blocks().name_of(state));
         self.cart.keen = matches!(name, "powered_rail" | "activator_rail") || self.kind == "furnace_minecart" && self.cart.fuel > 0 || self.cart.fuse >= 0;
         let mut landed = None;
@@ -154,6 +160,11 @@ impl Vehicle {
             self.cart.flipped = !self.cart.flipped;
         }
         self.rot.0 %= 360.0;
+        self.settled(shared, landed, after);
+    }
+
+    /// What is left of its tick once it has moved: `landed` is how far it fell, if it came down.
+    pub(super) fn settled(&mut self, shared: &Shared, landed: Option<f64>, after: &mut After) {
         // Water and lava round it.
         let (depths, push) = (World { shared, on_lava: false }).current(&self.area(SIZE), self.vel);
         (self.wet, self.boiling) = (depths.0 > 0.0, depths.1 > 0.0);
@@ -175,7 +186,7 @@ impl Vehicle {
     }
 
     /// The way its rider wants to go.
-    fn wish(&self, shared: &Shared) -> Option<(f64, f64)> {
+    pub(super) fn wish(&self, shared: &Shared) -> Option<(f64, f64)> {
         let who = self.driver().filter(|_| self.keys != 0)?;
         let way = |more: u8, less: u8| f64::from(u8::from(self.keys & more != 0)) - f64::from(u8::from(self.keys & less != 0));
         let (side, ahead) = (way(PlayerInput::LEFT, PlayerInput::RIGHT), way(PlayerInput::FORWARD, PlayerInput::BACKWARD));
@@ -251,7 +262,7 @@ impl Vehicle {
         if let Some(s) = [a, b].into_iter().find(|s| s.1 != 0 && here(self) == (s.0, s.2)) {
             self.pos.1 += f64::from(s.1);
         }
-        self.wear_off();
+        self.wear_off(0.96);
         let on = on_track(shared, self.pos);
         if let (Some(from), Some(to)) = (before, on) {
             let gain = (from.1 - to.1) * 0.05;
@@ -286,8 +297,8 @@ impl Vehicle {
         }
     }
 
-    /// It slows a little: more with nobody in it (`applyNaturalSlowdown`).
-    fn wear_off(&mut self) {
+    /// It slows a little: more (to `empty` of its speed) with nobody in it (`applyNaturalSlowdown`).
+    pub(super) fn wear_off(&mut self, empty: f64) {
         if self.kind == "furnace_minecart" {
             let (px, pz) = self.cart.push;
             if px * px + pz * pz > 1.0e-7 {
@@ -307,12 +318,12 @@ impl Vehicle {
                 (self.vel.0, self.vel.2) = (self.vel.0 * 0.98, self.vel.2 * 0.98);
             }
         }
-        let k = if self.riders.is_empty() { 0.96 } else { 0.997 } * if self.wet { 0.95 } else { 1.0 };
+        let k = if self.riders.is_empty() { empty } else { 0.997 } * if self.wet { 0.95 } else { 1.0 };
         self.vel = (self.vel.0 * k, 0.0, self.vel.2 * k);
     }
 
     /// Over an activator rail.
-    fn activated(&mut self, shared: &Shared, powered: bool, now: i64, after: &mut After) {
+    pub(super) fn activated(&mut self, shared: &Shared, powered: bool, now: i64, after: &mut After) {
         match self.kind {
             "hopper_minecart" => self.cart.off = powered,
             "minecart" if powered => {
@@ -499,7 +510,7 @@ impl Vehicle {
 
     pub(super) fn read_cart(&mut self, t: &Tag) {
         let c = &mut self.cart;
-        c.flipped = things::yes(t, "FlippedRotation");
+        (c.flipped, c.begun) = (things::yes(t, "FlippedRotation"), true);
         c.shown = t.get("DisplayState").map(|b| crate::anvil::States::get().lookup(b));
         c.offset = things::int(t, "DisplayOffset").unwrap_or(USUAL_OFFSET);
         c.off = things::double(t, "Enabled") == Some(0.0);
@@ -519,8 +530,9 @@ impl Vehicle {
     }
 }
 
-/// `this` cart is pushed by `other`, which ran into it (`pushOtherMinecart`).
-pub fn bump(this: &mut Vehicle, other: &mut Vehicle) {
+/// `this` cart is pushed by `other`, which ran into it (`pushOtherMinecart`); `new` with the
+/// minecart experiment on.
+pub fn bump(this: &mut Vehicle, other: &mut Vehicle, new: bool) {
     let d = (other.pos.0 - this.pos.0, other.pos.2 - this.pos.2);
     let far = d.0.hypot(d.1);
     if far * far < 1.0e-4 {
@@ -528,7 +540,7 @@ pub fn bump(this: &mut Vehicle, other: &mut Vehicle) {
     }
     // Only one ahead or behind it, not one passing by.
     let (sin, cos) = f64::from(this.rot.0).to_radians().sin_cos();
-    if ((d.0 * cos + d.1 * sin) / far).abs() < 0.8 {
+    if !new && ((d.0 * cos + d.1 * sin) / far).abs() < 0.8 {
         return;
     }
     let k = (1.0 / far).min(1.0) * 0.05 / far;

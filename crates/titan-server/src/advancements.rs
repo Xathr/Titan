@@ -18,6 +18,9 @@ struct Criterion {
     /// Groups of items, every group needing one of its items (names, or `#tags`).
     items: Vec<Vec<String>>,
     entities: Vec<String>,
+    /// What directly struck (an arrow, fireball, ...), not the player or creature behind it.
+    #[serde(default)]
+    direct: Vec<String>,
     biomes: Vec<String>,
     structures: Vec<String>,
     dimensions: Vec<String>,
@@ -41,6 +44,33 @@ struct Criterion {
     /// The effects they must all be under at once.
     #[serde(default)]
     effects: Vec<String>,
+    /// Counts distinct kinds struck (Arbalistic), not kills of one kind.
+    #[serde(default)]
+    unique: bool,
+    /// Whether the creature must be a baby, or must not be.
+    #[serde(default)]
+    baby: Option<bool>,
+    /// A hive with a lit campfire smoking it from below.
+    #[serde(default)]
+    smokey: bool,
+    /// A jukebox that actually plays a song.
+    #[serde(default)]
+    playable: bool,
+    /// The tool is enchanted with silk touch.
+    #[serde(default)]
+    silk_touch: bool,
+    /// The victim wears the illagers' ominous banner on its head.
+    #[serde(default)]
+    ominous_banner: bool,
+    /// An arrangement of blocks the game asks for (a heart between logs, a shelf and a comparator).
+    #[serde(default)]
+    arrangement: Option<String>,
+    /// What the effects came from (an axolotl); any when empty.
+    #[serde(default)]
+    sources: Vec<String>,
+    /// What rode along (a goat in a boat); any when empty.
+    #[serde(default)]
+    passengers: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -113,7 +143,7 @@ impl Advancement {
                 }),
                 _ => false,
             };
-            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), exact })
+            (name.clone(), Criterion { trigger, items, entities, direct: Vec::new(), biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, blocks: Vec::new(), state: BTreeMap::new(), tables: Vec::new(), at_least: None, effects: Vec::new(), unique: false, baby: None, smokey: false, playable: false, silk_touch: false, ominous_banner: false, arrangement: None, sources: Vec::new(), passengers: Vec::new(), exact })
         }).collect();
         let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
         Self {
@@ -320,6 +350,8 @@ impl Tree {
 pub struct Event<'a> {
     pub item: Option<&'a str>,
     pub entity: Option<&'a str>,
+    /// What directly struck, where it was not the player (an arrow, fireball, ...).
+    pub direct: Option<&'a str>,
     pub biome: Option<&'a str>,
     pub structure: Option<&'a str>,
     pub dimension: Option<&'a str>,
@@ -336,6 +368,24 @@ pub struct Event<'a> {
     pub table: Option<&'a str>,
     /// How much of something (a beacon's levels).
     pub amount: Option<f64>,
+    /// The amount is a count of distinct kinds, not of one kind.
+    pub unique: bool,
+    /// Whether the creature was a baby (none where it is not about a creature).
+    pub baby: Option<bool>,
+    /// A hive under a lit campfire.
+    pub smokey: bool,
+    /// A jukebox with something to play.
+    pub playable: bool,
+    /// The tool in hand carries silk touch.
+    pub silk_touch: bool,
+    /// The victim wore an ominous banner.
+    pub ominous_banner: bool,
+    /// A named block arrangement.
+    pub arrangement: Option<&'a str>,
+    /// What an effect came from.
+    pub source: Option<&'a str>,
+    /// A creature riding along.
+    pub passenger: Option<&'a str>,
 }
 
 /// Each player's met criteria: advancement, criterion, when (milliseconds).
@@ -383,8 +433,8 @@ impl Criterion {
             return false;
         }
         let any = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| matches(w, g)));
-        if trigger == "effects_changed" {
-            return !self.effects.is_empty() && self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
+        if trigger == "effects_changed" && !self.effects.is_empty() {
+            return self.effects.iter().all(|wanted| e.inventory.contains(&wanted.as_str()));
         }
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
@@ -408,9 +458,25 @@ impl Criterion {
         if !any(&self.tables, e.table) || self.at_least.is_some_and(|least| e.amount.is_none_or(|a| a < least)) {
             return false;
         }
+        if self.unique && !e.unique {
+            return false;
+        }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
-        let entity_ok = self.entities.is_empty() || e.entity.is_some_and(|g| self.entities.iter().any(|w| w.strip_prefix('#').map_or(w == g, |tag| crate::script::packs::in_tag("entity_type", tag, g))));
-        item_ok && entity_ok && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
+        let named = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| w.strip_prefix('#').map_or(w == g, |tag| crate::script::packs::in_tag("entity_type", tag, g))));
+        let entity_ok = named(&self.entities, e.entity);
+        let direct_ok = named(&self.direct, e.direct);
+        if self.baby.is_some_and(|want| e.baby != Some(want)) {
+            return false;
+        }
+        if (self.smokey && !e.smokey) || (self.playable && !e.playable) || (self.silk_touch && !e.silk_touch) || (self.ominous_banner && !e.ominous_banner) {
+            return false;
+        }
+        if self.arrangement.is_some() && self.arrangement.as_deref() != e.arrangement {
+            return false;
+        }
+        let source_ok = named(&self.sources, e.source);
+        let passenger_ok = named(&self.passengers, e.passenger);
+        item_ok && entity_ok && direct_ok && source_ok && passenger_ok && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
     }
 }
 
@@ -484,7 +550,7 @@ impl Advancements {
     }
 
     pub fn set_folder(&self, world: &std::path::Path) {
-        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("advancements"));
+        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("players/advancements"));
     }
 
     fn with_player<R>(&self, player: Uuid, f: impl FnOnce(&mut Progress) -> R) -> R {
@@ -902,9 +968,226 @@ mod tests {
         adv.trigger(p, "entity_hurt_player", &Event::default());
         adv.trigger(p, "item_durability_changed", &Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
         assert!(has(&adv, "story/deflect_arrow") && has(&adv, "nether/ride_strider"));
-        // What the server cannot tell is never granted by itself.
-        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), ..Default::default() });
-        assert!(!has(&adv, "husbandry/kill_axolotl_target") && !has(&adv, "adventure/spyglass_at_parrot"));
+        // Channeled lightning frightens only villagers it strikes.
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("zombie"), ..Default::default() });
+        assert!(!has(&adv, "adventure/very_very_frightening"));
+        adv.trigger(p, "channeled_lightning", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/very_very_frightening"));
+        // Walking quietly near a listening sculk sensor or warden.
+        adv.trigger(p, "avoid_vibration", &Event::default());
+        assert!(has(&adv, "adventure/avoid_vibration"));
+        // A hundred damage in one mace smash earns Overkill, over and over.
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(99.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/overoverkill"));
+        adv.trigger(p, "player_hurt_entity", &Event { amount: Some(100.0), ..Default::default() });
+        assert!(has(&adv, "adventure/overoverkill"));
+        // Looking through a spyglass at the three creatures it asks about.
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ghast"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_ghast") && !has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("stick"), entity: Some("parrot"), ..Default::default() });
+        assert!(!has(&adv, "adventure/spyglass_at_parrot"));
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("parrot"), ..Default::default() });
+        adv.trigger(p, "using_item", &Event { item: Some("spyglass"), entity: Some("ender_dragon"), ..Default::default() });
+        assert!(has(&adv, "adventure/spyglass_at_parrot") && has(&adv, "adventure/spyglass_at_dragon"));
+        // A trade high above the world: at build limit 319, not just below it.
+        adv.trigger(p, "villager_trade", &Event { amount: Some(318.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/trade_at_world_height"));
+        adv.trigger(p, "villager_trade", &Event { amount: Some(319.0), ..Default::default() });
+        assert!(has(&adv, "adventure/trade_at_world_height"));
+        // A player picking up what an allay threw them.
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_item_to_player"));
+        adv.trigger(p, "thrown_item_picked_up_by_player", &Event { item: Some("bread"), entity: Some("allay"), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_item_to_player"));
+        // An allay bringing cake to a note block.
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("bread"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("stone"))), ..Default::default() });
+        assert!(!has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        adv.trigger(p, "allay_drop_item_on_block", &Event { item: Some("cake"), block: Some((&blocks, on("note_block"))), ..Default::default() });
+        assert!(has(&adv, "husbandry/allay_deliver_cake_to_note_block"));
+        // Falling seven blocks after a wind charge launched you.
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("breeze_wind_charge"), amount: Some(8.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(6.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/who_needs_rockets"));
+        adv.trigger(p, "fall_after_explosion", &Event { entity: Some("wind_charge"), amount: Some(7.1), ..Default::default() });
+        assert!(has(&adv, "adventure/who_needs_rockets"));
+        // Fifty blocks ridden on a strider in overworld lava.
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(49.9), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("the_nether"), entity: Some("strider"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("pig"), ..Default::default() });
+        assert!(!has(&adv, "nether/ride_strider_in_overworld_lava"));
+        adv.trigger(p, "ride_entity_in_lava", &Event { amount: Some(50.1), dimension: Some("overworld"), entity: Some("strider"), ..Default::default() });
+        assert!(has(&adv, "nether/ride_strider_in_overworld_lava"));
+        // A lightning strike with a villager standing by, and no fire.
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("cow"), ..Default::default() });
+        assert!(!has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
+        adv.trigger(p, "lightning_strike", &Event { entity: Some("villager"), ..Default::default() });
+        assert!(has(&adv, "adventure/lightning_rod_with_villager_no_fire"));
+        // Powder snow only counts when stepped on in leather boots.
+        adv.trigger(p, "location", &Event { item: Some("iron_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(!has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
+        adv.trigger(p, "location", &Event { item: Some("leather_boots"), block: Some((&blocks, on("powder_snow"))), ..Default::default() });
+        assert!(has(&adv, "adventure/walk_on_powder_snow_with_leather_boots"));
+        // One crossbow bolt: five kinds killed (not five of one kind) earns Arbalistic,
+        // two phantoms earn Two Birds, and a pillager earns Who's the Pillager Now.
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), amount: Some(5.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/arbalistic"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), amount: Some(5.0), unique: true, ..Default::default() });
+        assert!(has(&adv, "adventure/arbalistic"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("phantom"), amount: Some(1.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/two_birds_one_arrow"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("phantom"), amount: Some(2.0), ..Default::default() });
+        assert!(has(&adv, "adventure/two_birds_one_arrow"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("bow"), entity: Some("pillager"), ..Default::default() });
+        assert!(!has(&adv, "adventure/whos_the_pillager_now"));
+        adv.trigger(p, "killed_by_arrow", &Event { item: Some("crossbow"), entity: Some("pillager"), ..Default::default() });
+        assert!(has(&adv, "adventure/whos_the_pillager_now"));
+        // A killing blow by the right projectile, to the right creature, in the right place.
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("breeze"), direct: Some("arrow"), ..Default::default() });
+        assert!(!has(&adv, "adventure/blowback"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("breeze"), direct: Some("breeze_wind_charge"), ..Default::default() });
+        assert!(has(&adv, "adventure/blowback"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), direct: Some("arrow"), ..Default::default() });
+        assert!(!has(&adv, "nether/return_to_sender"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), direct: Some("fireball"), ..Default::default() });
+        assert!(has(&adv, "nether/return_to_sender"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("frostbite"), direct: Some("snowball"), ..Default::default() });
+        assert!(!has(&adv, "adventure/what_goes_around_comes_around"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("frostbite"), direct: Some("ice_ball"), ..Default::default() });
+        assert!(has(&adv, "adventure/what_goes_around_comes_around"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), dimension: Some("the_nether"), ..Default::default() });
+        assert!(!has(&adv, "nether/uneasy_alliance"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("ghast"), dimension: Some("overworld"), ..Default::default() });
+        assert!(has(&adv, "nether/uneasy_alliance"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("skeleton"), direct: Some("arrow"), amount: Some(49.9), ..Default::default() });
+        assert!(!has(&adv, "adventure/sniper_duel"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("skeleton"), direct: Some("arrow"), amount: Some(50.1), ..Default::default() });
+        assert!(has(&adv, "adventure/sniper_duel"));
+        adv.trigger(p, "spear_mobs", &Event { amount: Some(4.0), ..Default::default() });
+        assert!(!has(&adv, "adventure/spear_many_mobs"));
+        adv.trigger(p, "spear_mobs", &Event { amount: Some(5.0), ..Default::default() });
+        assert!(has(&adv, "adventure/spear_many_mobs"));
+        // An effect that did not come from an axolotl does not count.
+        adv.trigger(p, "effects_changed", &Event::default());
+        assert!(!has(&adv, "husbandry/kill_axolotl_target"));
+    }
+
+    #[test]
+    fn new_conditions_check_what_they_ask_for() {
+        let adv = Advancements::default();
+        let blocks = crate::world::WorldBlocks::load();
+        let on = |spec: &str| blocks.parse_state(spec).unwrap();
+        let has = |p: Uuid, id: &str| adv.with_player(p, |progress| progress.get(id).is_some_and(|met| !met.is_empty()));
+
+        // feed_snifflet: a baby sniffer and its food, not a grown one.
+        let p = Uuid::from_u128(30);
+        adv.trigger(p, "player_interacted_with_entity", &Event { item: Some("torchflower_seeds"), entity: Some("sniffer"), baby: Some(false), ..Default::default() });
+        assert!(!has(p, "husbandry/feed_snifflet"));
+        adv.trigger(p, "player_interacted_with_entity", &Event { item: Some("torchflower_seeds"), entity: Some("sniffer"), baby: Some(true), ..Default::default() });
+        assert!(has(p, "husbandry/feed_snifflet"));
+
+        // distract_piglin: grown piglins only, by a thrown item or directly.
+        let a = Uuid::from_u128(31);
+        adv.trigger(a, "thrown_item_picked_up_by_entity", &Event { item: Some("gold_ingot"), entity: Some("piglin"), baby: Some(true), ..Default::default() });
+        assert!(!has(a, "nether/distract_piglin"));
+        adv.trigger(a, "thrown_item_picked_up_by_entity", &Event { item: Some("gold_ingot"), entity: Some("piglin"), baby: Some(false), ..Default::default() });
+        assert!(has(a, "nether/distract_piglin"));
+        let a = Uuid::from_u128(32);
+        adv.trigger(a, "player_interacted_with_entity", &Event { item: Some("gold_ingot"), entity: Some("piglin"), baby: Some(true), ..Default::default() });
+        assert!(!has(a, "nether/distract_piglin"));
+        adv.trigger(a, "player_interacted_with_entity", &Event { item: Some("gold_ingot"), entity: Some("piglin"), baby: Some(false), ..Default::default() });
+        assert!(has(a, "nether/distract_piglin"));
+
+        // uh_oh: an adult sulfur cube and an explosive.
+        let p = Uuid::from_u128(33);
+        adv.trigger(p, "player_interacted_with_entity", &Event { item: Some("tnt"), entity: Some("sulfur_cube"), baby: Some(true), ..Default::default() });
+        assert!(!has(p, "husbandry/uh_oh"));
+        adv.trigger(p, "player_interacted_with_entity", &Event { item: Some("tnt"), entity: Some("sulfur_cube"), baby: Some(false), ..Default::default() });
+        assert!(has(p, "husbandry/uh_oh"));
+        let p = Uuid::from_u128(34);
+        adv.trigger(p, "thrown_item_picked_up_by_entity", &Event { item: Some("tnt"), entity: Some("sulfur_cube"), ..Default::default() });
+        assert!(!has(p, "husbandry/uh_oh"));
+        adv.trigger(p, "thrown_item_picked_up_by_entity", &Event { item: Some("tnt"), entity: Some("sulfur_cube"), baby: Some(false), ..Default::default() });
+        assert!(has(p, "husbandry/uh_oh"));
+
+        // ride_a_boat_with_a_goat: a boat, not a chest boat, carrying a goat.
+        let p = Uuid::from_u128(35);
+        adv.trigger(p, "started_riding", &Event { entity: Some("oak_chest_boat"), passenger: Some("goat"), ..Default::default() });
+        assert!(!has(p, "husbandry/ride_a_boat_with_a_goat"));
+        adv.trigger(p, "started_riding", &Event { entity: Some("oak_boat"), ..Default::default() });
+        assert!(!has(p, "husbandry/ride_a_boat_with_a_goat"));
+        adv.trigger(p, "started_riding", &Event { entity: Some("oak_boat"), passenger: Some("goat"), ..Default::default() });
+        assert!(has(p, "husbandry/ride_a_boat_with_a_goat"));
+
+        // safely_harvest_honey: a glass bottle, a hive, and a campfire's smoke.
+        let p = Uuid::from_u128(36);
+        let harvest = |smokey: bool, item: &'static str| Event { item: Some(item), block: Some((&blocks, on("bee_nest"))), smokey, ..Default::default() };
+        adv.trigger(p, "item_used_on_block", &harvest(false, "glass_bottle"));
+        assert!(!has(p, "husbandry/safely_harvest_honey"));
+        adv.trigger(p, "item_used_on_block", &harvest(true, "stick"));
+        assert!(!has(p, "husbandry/safely_harvest_honey"));
+        adv.trigger(p, "item_used_on_block", &harvest(true, "glass_bottle"));
+        assert!(has(p, "husbandry/safely_harvest_honey"));
+
+        // play_jukebox_in_meadows: a playable record in a jukebox in a meadow.
+        let p = Uuid::from_u128(37);
+        let play = |biome: &'static str, playable: bool| Event { block: Some((&blocks, on("jukebox"))), biome: Some(biome), playable, ..Default::default() };
+        adv.trigger(p, "item_used_on_block", &play("meadow", false));
+        assert!(!has(p, "adventure/play_jukebox_in_meadows"));
+        adv.trigger(p, "item_used_on_block", &play("plains", true));
+        assert!(!has(p, "adventure/play_jukebox_in_meadows"));
+        adv.trigger(p, "item_used_on_block", &play("meadow", true));
+        assert!(has(p, "adventure/play_jukebox_in_meadows"));
+
+        // silk_touch_nest: three bees, silk touch, and a bee nest (not a beehive).
+        let p = Uuid::from_u128(38);
+        let nest = |block: &'static str, bees: f64, silk: bool| Event { block: Some((&blocks, on(block))), amount: Some(bees), silk_touch: silk, ..Default::default() };
+        adv.trigger(p, "bee_nest_destroyed", &nest("bee_nest", 2.0, true));
+        assert!(!has(p, "husbandry/silk_touch_nest"));
+        adv.trigger(p, "bee_nest_destroyed", &nest("bee_nest", 3.0, false));
+        assert!(!has(p, "husbandry/silk_touch_nest"));
+        adv.trigger(p, "bee_nest_destroyed", &nest("beehive", 3.0, true));
+        assert!(!has(p, "husbandry/silk_touch_nest"));
+        adv.trigger(p, "bee_nest_destroyed", &nest("bee_nest", 3.0, true));
+        assert!(has(p, "husbandry/silk_touch_nest"));
+
+        // voluntary_exile: a raider wearing the ominous banner.
+        let p = Uuid::from_u128(39);
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("pillager"), ..Default::default() });
+        assert!(!has(p, "adventure/voluntary_exile"));
+        adv.trigger(p, "player_killed_entity", &Event { entity: Some("pillager"), ominous_banner: true, ..Default::default() });
+        assert!(has(p, "adventure/voluntary_exile"));
+
+        // kill_axolotl_target: regeneration from an axolotl.
+        let p = Uuid::from_u128(40);
+        adv.trigger(p, "effects_changed", &Event { source: Some("zombie"), ..Default::default() });
+        assert!(!has(p, "husbandry/kill_axolotl_target"));
+        adv.trigger(p, "effects_changed", &Event { source: Some("axolotl"), ..Default::default() });
+        assert!(has(p, "husbandry/kill_axolotl_target"));
+
+        // heart_transplanter and read_power_of_chiseled_bookshelf: named arrangements.
+        let p = Uuid::from_u128(41);
+        let placed = |spec: &str, arrangement: Option<&'static str>| Event { block: Some((&blocks, on(spec))), arrangement, ..Default::default() };
+        adv.trigger(p, "placed_block", &placed("pale_oak_log[axis=y]", None));
+        assert!(!has(p, "adventure/heart_transplanter"));
+        adv.trigger(p, "placed_block", &placed("pale_oak_log[axis=y]", Some("heart_line")));
+        assert!(has(p, "adventure/heart_transplanter"));
+        let p = Uuid::from_u128(42);
+        adv.trigger(p, "placed_block", &placed("chiseled_bookshelf", None));
+        assert!(!has(p, "adventure/read_power_of_chiseled_bookshelf"));
+        adv.trigger(p, "placed_block", &placed("chiseled_bookshelf", Some("powers_shelf")));
+        assert!(has(p, "adventure/read_power_of_chiseled_bookshelf"));
+
+        // repair_wolf_armor: an armadillo scute on a wolf.
+        let p = Uuid::from_u128(43);
+        adv.trigger(p, "player_interacted_with_entity", &Event { entity: Some("wolf"), item: Some("stick"), ..Default::default() });
+        assert!(!has(p, "husbandry/repair_wolf_armor"));
+        adv.trigger(p, "player_interacted_with_entity", &Event { entity: Some("wolf"), item: Some("armadillo_scute"), baby: Some(false), ..Default::default() });
+        assert!(has(p, "husbandry/repair_wolf_armor"));
     }
 
     #[test]

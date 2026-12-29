@@ -60,6 +60,11 @@ struct Spear {
 const THROWS_AT: f64 = 5.1;
 const HURTS_AT: f64 = 4.6;
 
+/// A trident is thrown once it has been drawn for ten ticks (`TridentItem.THROW_THRESHOLD_TIME`).
+fn trident_drawn(ticks: f64) -> bool {
+    ticks.round() >= 10.0
+}
+
 fn spear(item: &str) -> Option<Spear> {
     let (delay, unseats, throws, hurts, harm) = match item.strip_suffix("_spear")? {
         "wooden" => (15, (100, 14.0), 200, 300, 0.7),
@@ -212,7 +217,7 @@ impl Weapons {
         let ticks = u.since.elapsed().as_secs_f64() * 20.0;
         let done = match name_in(&stack) {
             "bow" => self.shoot_bow(shared, &me, u.key, &stack, ticks),
-            "trident" => ticks >= 9.0 && self.throw_trident(shared, &me, u.key, &stack),
+            "trident" => trident_drawn(ticks) && self.throw_trident(shared, &me, u.key, &stack),
             _ => false,
         };
         if done {
@@ -225,6 +230,9 @@ impl Weapons {
         let t = ticks / 20.0;
         let pull = ((t * t + t * 2.0) / 3.0).min(1.0);
         if pull < 0.1 {
+            return false;
+        }
+        if crate::happen::tell(crate::happen::Of::Bow, || about![me.uuid, pull, crate::java::looks::item(&bow.to_raw())]).no() {
             return false;
         }
         let selected = if key == 45 { shared.players.selected_of(me.uuid) } else { key - 36 };
@@ -245,6 +253,9 @@ impl Weapons {
     fn throw_trident(&self, shared: &Shared, me: &Being, key: u8, trident: &Stack) -> bool {
         let strength = of_item(shared, trident, "trident_spin_attack_strength", 0.0, None);
         if nearly_broken(trident) || strength > 0.0 && (!soaked(shared, me.pos) || shared.mount_of(me.uuid).is_some()) {
+            return false;
+        }
+        if strength > 0.0 && crate::happen::tell(crate::happen::Of::Riptide, || about![me.uuid, crate::java::looks::item(&trident.to_raw())]).no() {
             return false;
         }
         let sound = highest_of_list(trident, "trident_sound").and_then(|s| s.as_str().or_else(|| s["sound_id"].as_str())).unwrap_or("item.trident.throw").trim_start_matches("minecraft:").to_owned();
@@ -415,6 +426,7 @@ impl Weapons {
         let along = |v: Vec3| (way.0 * v.0 + way.1 * v.1 + way.2 * v.2) * 20.0;
         let speed = along(me.goes.speed);
         let mut struck = false;
+        let mut hits: Vec<i32> = Vec::new();
         for victim in reached(shared, me) {
             {
                 let mut users = self.users();
@@ -432,8 +444,16 @@ impl Weapons {
             let hurts = ticks <= s.hurts && closing >= HURTS_AT;
             if unseats || throws || hurts {
                 let damage = 1.0 + (closing * s.harm).floor() as f32;
-                struck |= stab(shared, me, &victim, stack, damage, hurts, throws, unseats);
+                if stab(shared, me, &victim, stack, damage, hurts, throws, unseats) {
+                    struck = true;
+                    if !hits.contains(&victim.id) {
+                        hits.push(victim.id);
+                    }
+                }
             }
+        }
+        if hits.len() >= 5 {
+            crate::advancements::award(shared, me.uuid, "spear_mobs", &crate::advancements::Event { amount: Some(hits.len() as f64), ..Default::default() });
         }
         if struck {
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntityEvent { entity_id: me.id, event: 2 }), me.pos.0.floor() as i32, me.pos.2.floor() as i32);
@@ -447,8 +467,17 @@ impl Weapons {
         let name = name_in(&stack);
         let Some(me) = select::player_of(shared, slot.uuid()).filter(|_| spear(name).is_some()) else { return false };
         let mut struck = false;
+        let mut hits: Vec<i32> = Vec::new();
         for victim in reached(shared, &me) {
-            struck |= stab(shared, &me, &victim, &stack, damage, true, true, false);
+            if stab(shared, &me, &victim, &stack, damage, true, true, false) {
+                struck = true;
+                if !hits.contains(&victim.id) {
+                    hits.push(victim.id);
+                }
+            }
+        }
+        if hits.len() >= 5 {
+            crate::advancements::award(shared, slot.uuid(), "spear_mobs", &crate::advancements::Event { amount: Some(hits.len() as f64), ..Default::default() });
         }
         crate::powers::thrust(shared, me.id, &stack);
         if struck {
@@ -513,6 +542,14 @@ fn carried_along(me: &Being, v: Vec3) -> Vec3 {
     (v.0 + s.0, v.1 + if me.goes.on_ground { 0.0 } else { s.1 }, v.2 + s.2)
 }
 
+/// How something a player throws leaves them (`Projectile.shootFromRotation`): from their eyes, the
+/// way they look and `lift` degrees off that upward, with their own speed added.
+pub fn thrown_from(shared: &Shared, me: &Being, (yaw, pitch): (f32, f32), lift: f32, power: f64) -> (Vec3, Vec3) {
+    let level = look(yaw, pitch);
+    let dir = (level.0, look(yaw, pitch + lift).1, level.2);
+    (eyes(me), carried_along(me, crate::arrows::scattered(shared, dir, power, 1.0)))
+}
+
 /// A player throws a wind charge the way they look.
 pub fn throw_wind(shared: &Shared, me: &Being) {
     let vel = carried_along(me, crate::arrows::scattered(shared, look(me.rot.0, me.rot.1), 1.5, 1.0));
@@ -529,6 +566,14 @@ fn soaked(shared: &Shared, at: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trident_needs_ten_ticks_of_draw_before_it_throws() {
+        assert!(!trident_drawn(0.0));
+        assert!(!trident_drawn(9.0));
+        assert!(trident_drawn(10.0));
+        assert!(trident_drawn(20.0));
+    }
 
     #[test]
     fn three_bolts_go_straight_and_to_either_side() {

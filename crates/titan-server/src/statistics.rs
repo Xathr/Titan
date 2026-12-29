@@ -43,6 +43,12 @@ pub mod custom {
     pub const SWIM_ONE_CM: i32 = 20;
     pub const JUMP: i32 = 23;
     pub const DAMAGE_DEALT: i32 = 25;
+    /// What a player's blows lost to the absorption hearts of whoever they struck, and to a creature's Resistance.
+    pub const DAMAGE_DEALT_ABSORBED: i32 = 26;
+    pub const DAMAGE_DEALT_RESISTED: i32 = 27;
+    /// What absorption hearts soaked up, and what the Resistance effect left off a hurt.
+    pub const DAMAGE_ABSORBED: i32 = 30;
+    pub const DAMAGE_RESISTED: i32 = 31;
     pub const DAMAGE_TAKEN: i32 = 28;
     pub const DEATHS: i32 = 32;
     pub const MOB_KILLS: i32 = 33;
@@ -92,7 +98,7 @@ pub fn block_id(state: u16) -> Option<i32> {
 
 impl Statistics {
     pub fn set_folder(&self, world: &std::path::Path) {
-        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("stats"));
+        *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("players/stats"));
     }
 
     fn sheets(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Sheet>> {
@@ -107,7 +113,11 @@ impl Statistics {
         let mut sheets = self.sheets();
         let sheet = sheets.entry(player).or_insert_with(|| self.read(player));
         let v = sheet.entry((kind, what)).or_default();
+        let was = *v;
         *v = v.saturating_add(amount);
+        if crate::happen::wanted(crate::happen::Of::Statistic) {
+            crate::happen::later(crate::happen::Of::Statistic, || about![player, criterion(kind, what).unwrap_or_default(), was, *v]);
+        }
         drop(sheets);
         self.note(player, (kind, what), amount, false);
     }
@@ -314,6 +324,9 @@ mod tests {
 
     #[test]
     fn blocks_are_numbered_by_their_states_and_statistics_are_kept() {
+        assert_eq!(custom_name(custom::DAMAGE_ABSORBED), Some("damage_absorbed"));
+        assert_eq!(custom_name(custom::DAMAGE_RESISTED), Some("damage_resisted"));
+        assert_eq!(custom_name(custom::DAMAGE_TAKEN), Some("damage_taken"));
         assert_eq!(block_id_by_name("stone"), Some(1));
         assert_eq!(block_id_by_name("grass_block"), Some(8));
         assert_eq!(block_name(8).as_deref(), Some("grass_block"));

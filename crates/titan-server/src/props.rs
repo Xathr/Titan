@@ -39,6 +39,7 @@ pub enum Kind {
     Item,
     Block,
     Interaction,
+    Cushion,
 }
 
 /// The names of every kind of thing that stands or hangs.
@@ -47,7 +48,7 @@ pub fn kind_names() -> Vec<&'static str> {
 }
 
 /// Each kind's name and its number among the game's entity types.
-const KINDS: [(Kind, &str, i32); 8] = [
+const KINDS: [(Kind, &str, i32); 9] = [
     (Kind::Frame, "item_frame", 76),
     (Kind::GlowFrame, "glow_item_frame", 62),
     (Kind::Painting, "painting", 96),
@@ -56,6 +57,7 @@ const KINDS: [(Kind, &str, i32); 8] = [
     (Kind::Item, "item_display", 75),
     (Kind::Block, "block_display", 15),
     (Kind::Interaction, "interaction", 72),
+    (Kind::Cushion, "cushion", 33),
 ];
 
 impl Kind {
@@ -73,6 +75,11 @@ impl Kind {
 
     fn frame(self) -> bool {
         matches!(self, Kind::Frame | Kind::GlowFrame)
+    }
+
+    /// Whether whatever breaks it leaves the thing itself, as an item.
+    fn whole(self) -> bool {
+        self.hangs() || self == Kind::Cushion
     }
 
     fn hangs(self) -> bool {
@@ -396,6 +403,9 @@ fn settled(kind: Kind, t: &Tag) -> Fields {
             let states = crate::anvil::States::get();
             put("block_state", states.entry(t.get("block_state").map_or(0, |b| states.lookup(b))));
         }
+        Kind::Cushion => {
+            put("color", one_of(t, "color", &crate::components::DYES));
+        }
         Kind::Interaction => {
             put("width", float("width", 1.0));
             put("height", float("height", 1.0));
@@ -569,6 +579,7 @@ mod serial {
     pub const DIRECTION: i32 = 12;
     pub const BLOCK: i32 = 14;
     pub const PAINTING: i32 = 34;
+    pub const DYE: i32 = 43;
     pub const VECTOR: i32 = 39;
     pub const QUATERNION: i32 = 40;
 }
@@ -615,6 +626,9 @@ fn shown(kind: Kind, f: &Fields, facing: u8, burning: bool) -> Vec<Shown> {
             put(8, FLOAT, floats(&[fraction(f, "width")]));
             put(9, FLOAT, floats(&[fraction(f, "height")]));
             put(10, BOOL, vec![u8::from(is(f, "response"))]);
+        }
+        Kind::Cushion => {
+            put(8, DYE, var(dyed(f) as i32));
         }
         Kind::Text | Kind::Item | Kind::Block => {
             for (at, k) in [(START, "start_interpolation"), (9, "interpolation_duration"), (10, "teleport_duration"), (22, "glow_color_override")] {
@@ -708,6 +722,7 @@ impl Prop {
             Kind::Stand => (0.5, 1.975),
             Kind::Interaction => (f64::from(fraction(&self.nbt, "width")).max(0.0), f64::from(fraction(&self.nbt, "height")).max(0.0)),
             Kind::Text | Kind::Item | Kind::Block => (0.0, 0.0),
+            Kind::Cushion => (1.0, 0.25),
             _ => (0.5, 0.5),
         }
     }
@@ -751,8 +766,15 @@ impl Prop {
         shown(self.kind, &self.nbt, self.facing, self.fire > 0)
     }
 
-    /// Everything a player who comes to see it is sent.
+    /// Everything a player who comes to see it is sent, taken in at one go.
     fn packets(&self, out: &mut Vec<u8>) {
+        let _ = titan_protocol::packets::play::bundled(out, |out| {
+            self.all_packets(out);
+            Ok(())
+        });
+    }
+
+    fn all_packets(&self, out: &mut Vec<u8>) {
         let _ = titan_protocol::encode_typed(out, &self.spawn());
         let usual = usual(self.kind);
         let entries = self.shown().into_iter().zip(usual).filter(|(a, b)| a != *b).map(|(a, _)| DataEntry::Raw(a.0, a.1, a.2)).collect::<Vec<_>>();
@@ -941,11 +963,11 @@ fn there(shared: &Shared, b: &Aabb) -> bool {
 
 /// The slot something would be worn or held in, by the number packets give it.
 fn slot_for(stack: &[u8]) -> usize {
-    let Some(item) = crate::container::item_of(stack) else { return 0 };
-    if crate::drops::item_name(item) == Some("shield") {
-        return 1;
+    match crate::uses::worn_at(&crate::menu::Stack::from_raw(stack)) {
+        Some((45, _)) => 1,
+        Some((key, _)) => 10 - usize::from(key),
+        None => 0,
     }
-    crate::menu::Menu::armor_slot(item).map_or(0, |s| 10 - s)
 }
 
 impl Props {
@@ -989,7 +1011,7 @@ impl Props {
                     list.add(Prop::new(shared, kind, at, (0.0, 0.0), &t));
                 }
             }
-            for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
                 if !entry.file_name().to_string_lossy().ends_with(".mca") {
                     continue;
                 }
@@ -1274,6 +1296,13 @@ impl Props {
     // ---- commands ----
 
     /// All there are (of one kind, if asked), for selectors.
+    /// The armor stands that press what they stand on, with how wide and high each is (one that
+    /// only marks a place presses nothing).
+    pub fn stands(&self) -> Vec<(i32, V3, f64, f64)> {
+        let list = self.list();
+        list.all.values().filter(|p| p.kind == Kind::Stand && !is(&p.nbt, "Marker")).map(|p| (p.id, p.pos, p.size().0, p.size().1)).collect()
+    }
+
     pub fn seen(&self, only: Option<&str>) -> Vec<Seen> {
         let list = self.list();
         list.all.values().filter(|p| only.is_none_or(|k| k == p.kind.name())).map(|p| see(&list, p)).collect()
@@ -1324,6 +1353,11 @@ impl Props {
         true
     }
 
+    /// Whether it is a cushion.
+    pub fn soft(&self, id: i32) -> bool {
+        self.list().all.get(&id).is_some_and(|p| p.kind == Kind::Cushion)
+    }
+
     /// Seats a player on one (`/ride`).
     pub fn seat(&self, shared: &Shared, rider: (Uuid, i32), id: i32) -> bool {
         {
@@ -1341,7 +1375,9 @@ impl Props {
 
     /// Where the player who rides one is.
     pub fn ridden_by(&self, rider: Uuid) -> Option<V3> {
-        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2))
+        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| {
+            (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2)
+        })
     }
 
     /// The player gets off. Returns where they should stand.
@@ -1350,6 +1386,9 @@ impl Props {
             let mut list = self.list();
             let p = list.all.values_mut().find(|p| p.rider.is_some_and(|r| r.0 == rider))?;
             p.rider = None;
+            if p.kind == Kind::Cushion {
+                p.sound(shared, "entity.cushion.get_up", 1.0, 1.0);
+            }
             (p.id, (p.pos.0, p.pos.1 + p.size().1, p.pos.2))
         };
         self.tell_riders(shared, id);
@@ -1410,6 +1449,26 @@ impl Props {
         true
     }
 
+    /// A cushion laid on top of a block, at the height clicked (`CushionItem.useOn`). True if it lies there now.
+    pub fn lay(&self, shared: &Shared, stack: &[u8], cell: Pos, height: f64, yaw: f32) -> bool {
+        let Some(colour) = crate::container::item_of(stack).and_then(crate::drops::item_name).and_then(|n| n.strip_suffix("_cushion")) else { return false };
+        self.load(shared);
+        let mut tag = own_data(stack);
+        if let Tag::Compound(f) = &mut tag {
+            put(f, "color", Tag::String(colour.to_owned()));
+        }
+        let world = World { shared, on_lava: false };
+        let p = Prop::new(shared, Kind::Cushion, (f64::from(cell.0) + 0.5, height, f64::from(cell.2) + 0.5), (((yaw / 90.0).round() * 90.0).rem_euclid(360.0), 0.0), &tag);
+        let area = p.bounds();
+        let foot = Aabb { min: area.min, max: [area.max[0], area.min[1] + 1.0 / 64.0, area.max[2]] };
+        if !lies_on(&world, &area) || filled(&world, &foot) || self.list().near(&area).any(|o| o.kind == Kind::Cushion && overlap(&o.bounds(), &area)) {
+            return false;
+        }
+        p.sound(shared, "entity.cushion.place", 0.75, 0.8);
+        self.put_up(shared, p);
+        true
+    }
+
     /// A dispenser dresses an armor stand in front of it, where it has nothing on yet.
     pub fn dress(&self, shared: &Shared, front: Pos, key: u8, stack: &[u8]) -> bool {
         self.load(shared);
@@ -1462,6 +1521,17 @@ impl Props {
         if far(feet, p.pos) {
             return Some(Used::Pass);
         }
+        if p.kind == Kind::Cushion {
+            // A player sits down on it, unless somebody does already.
+            drop(list);
+            let me = shared.players.entity_id_of(who)?;
+            if self.seat(shared, (who, me), id)
+                && let Some(p) = self.list().all.get(&id)
+            {
+                p.sound(shared, "entity.cushion.sit", 1.0, 1.0);
+            }
+            return Some(Used::Kept);
+        }
         let used = p.change(shared, |p| match p.kind {
             Kind::Interaction => {
                 put(&mut p.nbt, "interaction", compound([("player", uuid_tag(who)), ("timestamp", Tag::Long(now))]));
@@ -1501,6 +1571,14 @@ impl Props {
         let mut list = self.list();
         let p = list.all.get_mut(&id)?;
         if far(feet, p.pos) {
+            return Some(false);
+        }
+        if p.kind == Kind::Cushion {
+            // One blow does for it. (Nobody breaks one in adventure mode.)
+            if mode != 2 && (creative || !is(&p.nbt, "Invulnerable")) {
+                drop(list);
+                self.fell(shared, id, !creative, false);
+            }
             return Some(false);
         }
         if p.kind == Kind::Interaction {
@@ -1557,7 +1635,7 @@ impl Props {
     /// `/damage` on one, which anything at all brings a hanging one down with (a stand only
     /// minds blows, fire and explosions). False if it cannot be hurt.
     pub fn harm(&self, shared: &Shared, id: i32) -> bool {
-        if !self.list().all.get(&id).is_some_and(|p| p.kind.hangs() && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed")) {
+        if !self.list().all.get(&id).is_some_and(|p| p.kind.whole() && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed")) {
             return false;
         }
         self.fell(shared, id, true, true);
@@ -1578,14 +1656,27 @@ impl Props {
                 let (w, h) = p.size();
                 crate::particles::show_with(shared, particle, block, (p.pos.0, p.pos.1 + h * 2.0 / 3.0, p.pos.2), ((w / 4.0) as f32, (h / 4.0) as f32, (w / 4.0) as f32), 0.05, 10);
             }
+        } else if p.kind == Kind::Cushion {
+            p.sound(shared, "entity.cushion.break", 1.0, 1.0);
+            if let (Some(particle), Some(wool)) = (crate::particles::id("block"), shared.world.blocks().state_of(&format!("{}_wool", crate::components::DYES[dyed(&p.nbt)]))) {
+                use titan_protocol::WriteExt;
+                let mut block = Vec::new();
+                block.write_varint(i32::from(wool));
+                crate::particles::show_with(shared, particle, block, (p.pos.0, p.pos.1 + 0.25 * 2.0 / 3.0, p.pos.2), (0.25, 0.0625, 0.25), 0.05, 10);
+            }
         } else if p.kind.hangs() && (drops || p.kind.frame()) {
             p.sound(shared, &format!("entity.{}.break", p.kind.name()), 1.0, 1.0);
         }
-        if is(&p.nbt, "Fixed") || (p.kind.hangs() && !drops) {
+        if is(&p.nbt, "Fixed") || (p.kind.whole() && !drops) {
             return;
         }
         if itself {
-            if let Some(item) = crate::drops::item_named(p.kind.name()) {
+            let drop_name = if p.kind == Kind::Cushion {
+                format!("{}_cushion", crate::components::DYES[dyed(&p.nbt)])
+            } else {
+                p.kind.name().to_owned()
+            };
+            if let Some(item) = crate::drops::item_named(&drop_name) {
                 let mut stack = crate::menu::Stack::from_raw(&crate::drops::stack_of(item, 1));
                 if let Some(name) = get(&p.nbt, "CustomName") {
                     stack.data = crate::components::from_nbt(Some(&compound([("minecraft:custom_name", name.clone())])));
@@ -1614,10 +1705,10 @@ impl Props {
         let hit: Vec<(i32, bool)> = self
             .list()
             .near(&area)
-            .filter(|p| (p.kind.hangs() || p.kind == Kind::Stand) && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed"))
+            .filter(|p| (p.kind.whole() || p.kind == Kind::Stand) && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed"))
             .filter(|p| p.kind != Kind::Stand || !(is(&p.nbt, "Invisible") || is(&p.nbt, "Marker")))
             .filter(|p| ((p.pos.0 - center.0).powi(2) + (p.pos.1 - center.1).powi(2) + (p.pos.2 - center.2).powi(2)).sqrt() <= reach)
-            .map(|p| (p.id, p.kind.hangs()))
+            .map(|p| (p.id, p.kind.whole()))
             .collect();
         for (id, hangs) in hit {
             self.fell(shared, id, hangs, true);
@@ -1626,16 +1717,20 @@ impl Props {
 
     /// Something in flight at `at`: knocks out a frame's item, brings down what hangs, breaks
     /// a stand. True if it hit one.
-    pub fn struck(&self, shared: &Shared, at: V3) -> bool {
+    /// `spared` is asked, by its number, whether something is not to be hurt.
+    pub fn struck(&self, shared: &Shared, at: V3, spared: impl FnOnce(i32) -> bool) -> bool {
         let (id, frame, hangs) = {
             let list = self.list();
             let spot = Aabb { min: [at.0 - 0.3, at.1 - 0.3, at.2 - 0.3], max: [at.0 + 0.3, at.1 + 0.3, at.2 + 0.3] };
-            let Some(p) = list.near(&spot).find(|p| (p.kind.hangs() || (p.kind == Kind::Stand && !is(&p.nbt, "Marker"))) && overlap(&p.bounds(), &spot)) else { return false };
+            let Some(p) = list.near(&spot).find(|p| (p.kind.whole() || (p.kind == Kind::Stand && !is(&p.nbt, "Marker"))) && overlap(&p.bounds(), &spot)) else { return false };
             if is(&p.nbt, "Fixed") || is(&p.nbt, "Invulnerable") || (p.kind == Kind::Stand && is(&p.nbt, "Invisible")) {
                 return true;
             }
-            (p.id, p.kind.frame() && get(&p.nbt, "Item").is_some(), p.kind.hangs())
+            (p.id, p.kind.frame() && get(&p.nbt, "Item").is_some(), p.kind.whole())
         };
+        if spared(id) {
+            return false;
+        }
         if frame {
             let item = self.stack(id, 0);
             self.set_stack(shared, id, 0, &[0]);
@@ -1706,6 +1801,14 @@ impl Props {
                     if turn % HANG_CHECK == 0 && !is(&p.nbt, "Fixed") {
                         hanging.push(p.id);
                     }
+                } else if p.kind == Kind::Cushion && turn % 100 == 0 && shared.world.is_resident(chunk(p.pos).0, chunk(p.pos).1) {
+                    // Every five seconds it looks whether it still lies on something, and out of fire.
+                    let area = p.bounds();
+                    let world = World { shared, on_lava: false };
+                    let held = lies_on(&world, &area) && !world.holds_any(&area, &["fire", "soul_fire"]);
+                    if !held {
+                        broken.push(p.id);
+                    }
                 } else if p.kind == Kind::Stand && (!p.resting || p.fire > 0 || turn % STAND_CHECK == 0) && p.mount.is_none() && shared.world.is_resident(chunk(p.pos).0, chunk(p.pos).1) {
                     match stand(shared, p, turn) {
                         Fate::Stands => {}
@@ -1724,7 +1827,7 @@ impl Props {
             }
         }
         for id in broken {
-            let hangs = self.list().all.get(&id).is_some_and(|p| p.kind.hangs());
+            let hangs = self.list().all.get(&id).is_some_and(|p| p.kind.whole());
             self.fell(shared, id, hangs, true);
         }
         for id in falls {
@@ -1919,6 +2022,25 @@ fn notice(shared: &Shared, framed: Option<Pos>) {
     if let Some(at) = framed {
         shared.redstone.changed(at);
     }
+}
+
+/// The number of the colour a cushion has.
+fn dyed(f: &Fields) -> usize {
+    match get(f, "color") {
+        Some(Tag::String(c)) => crate::components::DYES.iter().position(|d| d == c).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Whether a cushion there has something under it and is not walled in (`Cushion.wouldSurviveAt`).
+fn lies_on(world: &World<'_>, area: &Aabb) -> bool {
+    let under = Aabb { min: [area.min[0] + 1e-7, area.min[1] - 1.0 / 64.0, area.min[2] + 1e-7], max: [area.max[0] - 1e-7, area.min[1], area.max[2] - 1e-7] };
+    world.collides(&under) && !filled(world, area)
+}
+
+/// Whether one block fills the whole of a box.
+fn filled(world: &World<'_>, area: &Aabb) -> bool {
+    world.colliders(area).iter().any(|b| (0..3).all(|i| b.min[i] <= area.min[i] + 1e-6 && b.max[i] >= area.max[i] - 1e-6))
 }
 
 fn far(feet: V3, at: V3) -> bool {
@@ -2123,6 +2245,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cushion_lies_on_something_seats_one_and_comes_back_in_its_colour() {
+        let shared = flat(None);
+        let slot = shared.players.reserve(ME.0, "Sitter", 0).unwrap();
+        wall(&shared, (0, -60, 0), (0, -60, 0));
+        let red = stack("red_cushion", 1);
+        assert!(!shared.props.lay(&shared, &red, (3, -58, 1), -58.0, 0.0), "nothing under it");
+        assert!(!shared.props.lay(&shared, &red, (0, -60, 0), -60.0, 0.0), "inside a stone");
+        assert!(shared.props.lay(&shared, &red, (0, -59, 0), -59.0, 80.0));
+        assert!(!shared.props.lay(&shared, &red, (0, -59, 0), -59.0, 0.0), "one is there");
+        let id = only(&shared, "cushion");
+        let nbt = shared.props.nbt_of(id).unwrap();
+        assert_eq!(nbt.get("color"), Some(&Tag::String("red".to_owned())));
+        assert_eq!(shared.props.seen(None)[0].rot.0, 90.0);
+        let sit = || shared.props.interact(&shared, id, &[0], (0.0, 0.0, 0.0), ME, false);
+        assert_eq!(sit(), Some(Used::Kept));
+        assert_eq!(shared.props.mount_id(ME.0), Some(id));
+        assert_eq!(shared.props.seen(None)[0].riders, [slot.entity_id()], "everyone is told who sits there");
+        assert_eq!(shared.props.dismount(&shared, ME.0), Some((0.5, -58.75, 0.5)));
+        shared.props.attack(&shared, id, ME, 2);
+        assert_eq!(shared.props.seen(None).len(), 1, "not in adventure mode");
+        shared.props.attack(&shared, id, ME, 0);
+        assert_eq!((shared.props.seen(None).len(), lying(&shared)), (0, vec!["red_cushion".to_owned()]));
+        // With what it lies on gone, it falls within five seconds.
+        assert!(shared.props.lay(&shared, &red, (0, -59, 0), -59.0, 0.0));
+        shared.edit_block((0, -60, 0), 0).unwrap();
+        (0..=100).for_each(|t| shared.props.tick(&shared, t));
+        assert_eq!((shared.props.seen(None).len(), lying(&shared)), (0, vec!["red_cushion".to_owned()]));
+        std::mem::forget(slot);
+    }
+
+    #[test]
     fn a_frame_takes_an_item_turns_it_and_gives_it_back() {
         let shared = flat(None);
         wall(&shared, (0, -60, 0), (0, -59, 0));
@@ -2294,8 +2447,9 @@ mod tests {
             rest = &rest[at + size..];
             n += 1;
         }
-        // Eight made, all eight with something to say of themselves, one with things on.
-        assert_eq!(n, 17);
+        // Eight made, all eight with something to say of themselves, one with things on, and each
+        // between two marks that have it taken in at one go.
+        assert_eq!(n, 17 + 16);
         if let Ok(keep) = std::env::var("KEEP_PACKETS") {
             std::fs::write(keep, hex).unwrap();
         }

@@ -119,7 +119,7 @@ fn throw(shared: &Shared, m: &Mob, stack: Vec<u8>, to: V3) {
     let d = (to.0 - m.pos.0, to.1 - m.pos.1, to.2 - m.pos.2);
     let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
     let k = if far < 1e-5 { 0.0 } else { 1.0 / far };
-    shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), from, (d.0 * k * 0.2, d.1 * k * 0.3, d.2 * k * 0.2), stack, 10);
+    shared.drops.spawn_thrown_by(&shared.players, shared.next_entity_id(), from, (d.0 * k * 0.2, d.1 * k * 0.3, d.2 * k * 0.2), stack, 10, "allay");
 }
 
 /// A tick of an allay: what it does, and its flight.
@@ -166,11 +166,23 @@ pub(super) fn fly(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         let eye = (m.pos.0, m.pos.1 + 0.36, m.pos.2);
         seen = shared.drops.nearest_like(m.pos, (32.0, 16.0), false, |s| wants(m, &held, s)).map(|(_, at, _)| at).filter(|at| in_sight(shared, eye, (at.0, at.1 + 0.2, at.2)));
     }
+    let note_target = m.view.allay.note.map(|(at, _)| at).filter(|&at| block_here(shared, at.0, at.1, at.2) == "note_block");
     let home = delivers_to(shared, m);
     if let (Some(stack), Some(to)) = (gathered(m).cloned(), home) {
         // By whom it brings them to, it throws them over one at a time.
         if d2(to, (m.pos.0, m.pos.1 + 0.36, m.pos.2)) < 9.0 {
             if let Some(one) = crate::drops::with_count(&stack, 1) {
+                // Delivering to a note block tells the allay's player (`allay_drop_item_on_block`).
+                if let Some(at) = note_target
+                    && let Some(owner) = m.owner
+                    && let Some(player) = shared.players.friend(owner)
+                    && d2(player, m.pos) < 64.0 * 64.0
+                    && let Some(state) = shared.world.block_at(at.0, at.1, at.2)
+                    && let Some(item) = crate::container::item_of(&one).and_then(crate::drops::item_name)
+                {
+                    let blocks = shared.world.blocks();
+                    crate::advancements::award(shared, owner, "allay_drop_item_on_block", &crate::advancements::Event { item: Some(item), block: Some((blocks, state)), ..Default::default() });
+                }
                 throw(shared, m, one, (to.0, to.1 + 1.0, to.2));
             }
             let left = crate::drops::count_of(&stack).saturating_sub(1);

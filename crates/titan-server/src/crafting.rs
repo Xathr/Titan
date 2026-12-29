@@ -6,7 +6,8 @@
 //! packs' recipes are read the same way and take the place of the game's of
 //! the same name.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
@@ -20,6 +21,8 @@ pub struct Takes {
     pub items: Vec<i32>,
     /// The tag it is written as, if it is one of the game's as the client has it.
     pub tag: Option<String>,
+    /// Only stacks with just this data (a Java plugin's own items): each item, and what it has.
+    pub exact: Vec<(i32, Vec<u8>)>,
 }
 
 impl Takes {
@@ -28,8 +31,16 @@ impl Takes {
     }
 
     fn fits(&self, stack: &Stack) -> bool {
-        !stack.is_empty() && self.has(stack.item)
+        !stack.is_empty() && self.has(stack.item) && (self.exact.is_empty() || {
+            let data = plain(&stack.data);
+            self.exact.iter().any(|(item, own)| *item == stack.item && *own == data)
+        })
     }
+}
+
+/// A stack's data written in the one way, to be held against another's.
+fn plain(data: &[u8]) -> Vec<u8> {
+    Patch::of(data).map_or_else(|| data.to_vec(), |p| p.to_bytes())
 }
 
 type Slot = Arc<Takes>;
@@ -162,6 +173,23 @@ pub struct Table {
 }
 
 impl Table {
+    /// Whether some smithing recipe takes this as its template (0), what is worked on (1) or what is added (2).
+    pub fn smithed_with(&self, place: usize, stack: &Stack) -> bool {
+        self.smithing.iter().map(|i| &self.list[*i].kind).any(|kind| {
+            let (template, base, addition) = match kind {
+                Kind::Upgrade { template, base, addition } => (template.as_ref(), base, addition.as_ref()),
+                Kind::Trim { template, base, addition, .. } => (Some(template), base, Some(addition)),
+                _ => return false,
+            };
+            [template, Some(base), addition].get(place).copied().flatten().is_some_and(|t| t.fits(stack))
+        })
+    }
+
+    /// Whether a stonecutter cuts this.
+    pub fn cut(&self, stack: &Stack) -> bool {
+        self.cuts.iter().any(|i| matches!(&self.list[*i].kind, Kind::Cut(from) if from.fits(stack)))
+    }
+
     fn new(list: Vec<Arc<Recipe>>, version: u32) -> Self {
         let mut this = Self { list, version, ..Self::default() };
         for (i, r) in this.list.iter().enumerate() {
@@ -238,10 +266,10 @@ fn own() -> &'static Arc<Table> {
 fn game_takes(v: &Value) -> Takes {
     match v {
         Value::String(s) => match s.strip_prefix('#') {
-            Some(tag) => Takes { items: crate::script::game_item_tag(tag).unwrap_or_default(), tag: Some(format!("minecraft:{tag}")) },
-            None => Takes { items: crate::drops::item_named(s).into_iter().collect(), tag: None },
+            Some(tag) => Takes { items: crate::script::game_item_tag(tag).unwrap_or_default(), tag: Some(format!("minecraft:{tag}")), ..Takes::default() },
+            None => Takes { items: crate::drops::item_named(s).into_iter().collect(), ..Takes::default() },
         },
-        Value::Array(list) => Takes { items: list.iter().flat_map(|v| game_takes(v).items).collect(), tag: None },
+        Value::Array(list) => Takes { items: list.iter().flat_map(|v| game_takes(v).items).collect(), ..Takes::default() },
         _ => Takes::default(),
     }
 }
@@ -249,25 +277,58 @@ fn game_takes(v: &Value) -> Takes {
 /// The recipes with the data packs' among them, if there are any.
 static WITH_PACKS: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 
+/// What Java plugins made of the recipes: theirs, and the names of those they took out.
+static PLUGINS: RwLock<(Vec<Arc<Recipe>>, BTreeSet<String>)> = RwLock::new((Vec::new(), BTreeSet::new()));
+/// They have changed since the table was last put together. (A plugin adds hundreds in a row.)
+static STALE: AtomicBool = AtomicBool::new(false);
+
+/// A Java plugin's recipe: `json` as a data pack has it, and what it makes, a stack in full.
+pub fn plugin_recipe(id: &str, json: &Value, made: &Stack) -> bool {
+    let mut takes = |v: &Value| {
+        let mut out = game_takes(&v["any"]);
+        for one in v["exact"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let stack = Stack::from_raw(&crate::java::stack_of(one));
+            if !stack.is_empty() {
+                out.items.push(stack.item);
+                out.exact.push((stack.item, plain(&stack.data)));
+            }
+        }
+        (!out.items.is_empty()).then(|| Arc::new(out))
+    };
+    let Some(mut r) = parse(id, json, &mut takes) else { return false };
+    r.made = Made { item: Some(made.item), count: made.count, data: Patch::of(&made.data).unwrap_or_default() };
+    let mut kept = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+    kept.0.retain(|o| o.id != r.id);
+    kept.1.remove(&*r.id);
+    kept.0.push(Arc::new(r));
+    STALE.store(true, Ordering::Release);
+    true
+}
+
+/// A Java plugin takes a recipe out; true if there was one.
+pub fn drop_recipe(id: &str) -> bool {
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    let there = table().named(id).is_some();
+    if there {
+        let mut kept = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+        kept.0.retain(|o| &*o.id != id);
+        kept.1.insert(id.to_owned());
+        STALE.store(true, Ordering::Release);
+    }
+    there
+}
+
 pub fn table() -> Arc<Table> {
+    if STALE.swap(false, Ordering::AcqRel) {
+        let list = PACKS.read().unwrap_or_else(|e| e.into_inner()).clone();
+        put_together(&list);
+    }
     WITH_PACKS.read().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap_or_else(|| own()).clone()
 }
 
 /// Puts data packs' recipes among the game's, those of the same name in place of them.
 pub fn set_pack_recipes(packs: Vec<Recipe>) {
-    let mut kept = WITH_PACKS.write().unwrap_or_else(|e| e.into_inner());
-    // Most worlds have none, and leave this as it is.
-    if packs.is_empty() && kept.is_none() {
-        return;
-    }
-    let version = kept.as_ref().map_or(0, |t| t.version) + 1;
-    let mut all: BTreeMap<(String, String), Arc<Recipe>> = BTreeMap::new();
-    // By name, then by whose it is, as the game orders them.
-    let place = |id: &str| id.split_once(':').map_or_else(|| (id.to_owned(), "minecraft".to_owned()), |(space, name)| (name.to_owned(), space.to_owned()));
-    for r in &own().list {
-        all.insert(place(&r.id), r.clone());
-    }
-    for mut r in packs {
+    let packs: Vec<Arc<Recipe>> = packs.into_iter().map(|mut r| {
         // What unlocks one of the game's still does.
         if let Some(i) = own().named(&r.id)
             && let old = &own().list[i]
@@ -280,8 +341,33 @@ pub fn set_pack_recipes(packs: Vec<Recipe>) {
                 Unlock::InWater => Unlock::InWater,
             }).collect();
         }
-        all.insert(place(&r.id), Arc::new(r));
+        Arc::new(r)
+    }).collect();
+    put_together(&packs);
+    *PACKS.write().unwrap_or_else(|e| e.into_inner()) = packs;
+}
+
+/// The data packs' own.
+static PACKS: RwLock<Vec<Arc<Recipe>>> = RwLock::new(Vec::new());
+
+fn put_together(packs: &[Arc<Recipe>]) {
+    let plugins = PLUGINS.read().unwrap_or_else(|e| e.into_inner());
+    let mut kept = WITH_PACKS.write().unwrap_or_else(|e| e.into_inner());
+    // Most worlds have none, and leave this as it is.
+    if packs.is_empty() && plugins.0.is_empty() && plugins.1.is_empty() && kept.is_none() {
+        return;
     }
+    let version = kept.as_ref().map_or(0, |t| t.version) + 1;
+    let mut all: BTreeMap<(String, String), Arc<Recipe>> = BTreeMap::new();
+    // By name, then by whose it is, as the game orders them.
+    let place = |id: &str| id.split_once(':').map_or_else(|| (id.to_owned(), "minecraft".to_owned()), |(space, name)| (name.to_owned(), space.to_owned()));
+    for r in &own().list {
+        all.insert(place(&r.id), r.clone());
+    }
+    for r in packs.iter().chain(&plugins.0) {
+        all.insert(place(&r.id), r.clone());
+    }
+    all.retain(|_, r| !plugins.1.contains(&*r.id));
     *kept = Some(Arc::new(Table::new(all.into_values().collect(), version)));
 }
 
@@ -382,12 +468,12 @@ pub fn parse(id: &str, r: &Value, takes: &mut dyn FnMut(&Value) -> Option<Slot>)
 }
 
 /// Whether the items can be matched one to one with the ingredients' choices.
-fn assign(items: &[i32], cells: &[Slot], used: &mut [bool], at: usize) -> bool {
+fn assign(items: &[&Stack], cells: &[Slot], used: &mut [bool], at: usize) -> bool {
     if at == items.len() {
         return true;
     }
     for (i, cell) in cells.iter().enumerate() {
-        if !used[i] && cell.has(items[at]) {
+        if !used[i] && cell.fits(items[at]) {
             used[i] = true;
             if assign(items, cells, used, at + 1) {
                 return true;
@@ -548,8 +634,7 @@ impl Recipe {
                 if cells.len() != input.filled.len() {
                     return None;
                 }
-                let items: Vec<i32> = input.filled.iter().map(|s| s.item).collect();
-                assign(&items, cells, &mut vec![false; cells.len()], 0).then(|| made.stack())
+                assign(&input.filled, cells, &mut vec![false; cells.len()], 0).then(|| made.stack())
             }
             Kind::Transmute { input: from, material, min, max, add } => {
                 if !(min + 1..=max + 1).contains(&input.filled.len()) {
@@ -970,6 +1055,27 @@ mod tests {
         assert!(place(&mut bag, &mut grid, 3, None, &recipe("furnace"), false, false));
         assert!(grid.iter().all(Stack::is_empty));
         assert_eq!(bag.slots.iter().filter(|s| s.item == item("oak_planks")).map(|s| s.count).sum::<i32>(), 10);
+        assert!(bag.dropped.is_empty());
+    }
+
+    #[test]
+    fn a_named_item_in_the_grid_is_not_counted_as_a_plain_ingredient() {
+        use crate::recipebook::{Bag, place};
+        let table = own();
+        let recipe = |n: &str| table.list[table.named(n).unwrap()].clone();
+        let oak = item("oak_planks");
+        let stick = item("stick");
+        let mut bag = Bag { slots: vec![Stack::EMPTY; 37], selected: 0, dropped: Vec::new() };
+        bag.slots[0] = Stack::new(oak, 2);
+        bag.slots[1] = Stack::new(stick, 2);
+        let mut grid = vec![Stack::EMPTY; 9];
+        grid[0] = crate::enchant::with_name(&Stack::new(oak, 1), Some("Odd"));
+        // Only two plain planks are available, so the recipe is shown as a ghost instead
+        // of laying out a half-filled grid with the named plank counted twice.
+        assert!(place(&mut bag, &mut grid, 3, None, &recipe("wooden_pickaxe"), false, false));
+        assert!(grid.iter().all(Stack::is_empty));
+        assert_eq!(bag.slots.iter().filter(|s| s.item == oak).map(|s| s.count).sum::<i32>(), 3);
+        assert!(bag.slots.iter().any(|s| crate::enchant::name(s).as_deref() == Some("Odd")));
         assert!(bag.dropped.is_empty());
     }
 

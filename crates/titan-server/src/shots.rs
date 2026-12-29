@@ -327,9 +327,11 @@ impl Shots {
         let dir = norm((s.pos.0 - eye.0, s.pos.1 - eye.1, s.pos.2 - eye.2));
         s.vel = (dir.0 * speed, dir.1 * speed, dir.2 * speed);
         s.returned = Some(by);
-        let (id, pos, vel) = (s.id, s.pos, s.vel);
+        let (id, pos, vel, power) = (s.id, s.pos, s.vel, s.push);
         drop(list);
-        shared.players.broadcast_near(frame(&SetEntityMotion { entity_id: id, velocity: vel }), pos.0.floor() as i32, pos.2.floor() as i32);
+        let (x, z) = (pos.0.floor() as i32, pos.2.floor() as i32);
+        shared.players.broadcast_near(frame(&SetEntityMotion { entity_id: id, velocity: vel }), x, z);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::ProjectilePower { entity_id: id, power }), x, z);
         true
     }
 
@@ -396,12 +398,23 @@ impl Shots {
         for ((kind, power), at, player, creature, returned, owner) in landed {
             // (A shulker's bullet and a llama's spit break nothing.)
             if player.is_none() && creature.is_none() && !matches!(kind, Kind::Bullet | Kind::Spit) {
-                crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), at, returned.map(|r| r.0));
+                let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+                crate::building::hit_by_projectile(shared, cell, at, returned.map(|r| r.0));
+                // (Fireballs burn; skulls, gusts and a dragon's breath do not.)
+                if matches!(kind, Kind::Fireball | Kind::Small) {
+                    crate::building::hit_by_fire(shared, cell, (-1, "fireball", at), returned.map(|r| r.0), owner);
+                }
             }
-            let (cause, what) = kind.harm();
-            // (What a player threw or turned back is as hard whatever the difficulty.)
+            let (cause, what) = match kind.harm() {
+                // Nobody's: a dispenser's fireball, or a skull whose wither is not about.
+                ("fireball", what) if returned.is_none() && owner == 0 => ("unattributed_fireball", what),
+                ("wither_skull", what) if returned.is_none() && owner == 0 => ("magic", what),
+                known => known,
+            };
+            let setter = returned.map_or(if owner == 0 { crate::explosion::Setter::Nobody } else { crate::explosion::Setter::Creature(owner) }, crate::explosion::Setter::Player);
+            // (What a player threw or turned back is as hard whatever the difficulty, and so is nobody's.)
             let hit = |p: Uuid, amount: f32| {
-                let (amount, by) = returned.map_or((shared.rules.monster_damage(amount), owner), |r| (amount, r.1));
+                let (amount, by) = returned.map_or((if owner == 0 { amount } else { shared.rules.monster_damage(amount) }, owner), |r| (amount, r.1));
                 shared.players.strike(p, crate::players::Blow { amount, cause, by, direct: Some(what), push: Some((0.0, 0.0)), ..Default::default() });
             };
             match kind {
@@ -410,16 +423,16 @@ impl Shots {
                         hit(p, 6.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 6.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 6.0, (cause, what));
                     }
-                    crate::explosion::explode(shared, at, power, crate::explosion::By::Monster);
+                    crate::explosion::explode_as(shared, at, power, crate::explosion::By::Monster, setter, "fireball");
                     // It leaves fires round where it went off.
                     if griefing {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
                         for (i, d) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
                             if i == 0 || shared.drops.roll() < 0.3 {
                                 for y in (c.1 - 2..=c.1 + 1).rev() {
-                                    if crate::fire::light(shared, (c.0 + d.0, y, c.2 + d.1)) {
+                                    if crate::fire::light(shared, (c.0 + d.0, y, c.2 + d.1), "FIREBALL", None) {
                                         break;
                                     }
                                 }
@@ -432,17 +445,18 @@ impl Shots {
                         hit(p, 5.0);
                         shared.players.ignite(p, 5);
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 5.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 5.0, (cause, what));
                     } else if griefing {
                         // Where it struck a block it lights fire, on the side it came from.
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-                        let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2)));
+                        let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2), "FIREBALL", None));
                     }
                 }
                 Kind::Breath => shared.clouds.burst(shared, at, owner),
                 Kind::WitherSkull => {
+                    let hard = if cause == "magic" { 5.0 } else { 8.0 };
                     if let Some(p) = player {
-                        hit(p, 8.0);
+                        hit(p, hard);
                         // Withering: ten seconds on normal, forty on hard.
                         let ticks = match shared.rules.difficulty() {
                             2 => 200,
@@ -450,31 +464,32 @@ impl Shots {
                             _ => 0,
                         };
                         if ticks > 0 {
-                            shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 1, ticks });
+                            shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 1, ticks, how: 0 });
                         }
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 8.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), hard, (cause, what));
                     }
-                    crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
+                    crate::explosion::explode_as(shared, at, 1.0, crate::explosion::By::Monster, setter, "wither_skull");
                 }
                 Kind::WindCharge | Kind::PlayerWind => {
                     if let Some(p) = player {
                         hit(p, 1.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 1.0, kind.harm());
                     }
                     let mine = kind == Kind::PlayerWind;
                     let (radius, push, sound) = if mine { (1.2, 1.22, "entity.wind_charge.wind_burst") } else { (3.0, 1.0, "entity.breeze.wind_burst") };
-                    crate::explosion::burst(shared, at, radius, &crate::explosion::Burst { by: returned, soft: mine, ..crate::explosion::Burst::of_wind(push, sound) });
+                    let cause = if mine { Some("wind_charge") } else { Some("breeze_wind_charge") };
+                    crate::explosion::burst(shared, at, radius, &crate::explosion::Burst { by: returned, soft: mine, cause, ..crate::explosion::Burst::of_wind(push, sound) });
                 }
                 Kind::Bullet => {
                     if let Some(p) = player {
                         hit(p, 4.0);
-                        shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200 });
+                        shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200, how: 0 });
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 4.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 4.0, kind.harm());
                     }
                     sound(shared, "entity.shulker_bullet.hit", at);
                     crate::particles::show(shared, "explosion", at, (0.0, 0.0, 0.0), 0.0, 1);
@@ -484,7 +499,7 @@ impl Shots {
                         hit(p, 1.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 1.0, kind.harm());
                     }
                 }
             }

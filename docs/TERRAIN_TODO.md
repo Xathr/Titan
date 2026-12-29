@@ -4,13 +4,14 @@ Titan generates the world the way Minecraft 26.4 does, checked block for block
 against the game's own code (see `docs/VERIFYING.md`). The checks cover the
 terrain shape, caves, canyons, aquifers, the surface and every feature listed
 as done below, over about 4,700 chunks of real terrain on 5 seeds, including
-every biome.
+every biome. The nether (1,476 chunks) and the end (2,160 chunks) are checked the
+same way. Every chunk compared is the same.
 
 ## Done and checked against the game
 
 Ores, clay and other disks, springs, lava lakes, forest rocks, ice spikes,
-icebergs, blue ice, amethyst geodes, monster rooms (chests and spawners are
-placed empty), dripstone, icicles and sulfur spikes (single, clusters and the
+icebergs, blue ice, amethyst geodes, monster rooms (with their chests' loot and what the
+spawner makes), dripstone, icicles and sulfur spikes (single, clusters and the
 large columns), cave vines, glow lichen, vines, bamboo, kelp, seagrass, sea
 pickles, underwater magma, snow layers, ice crystals, spore blossoms, mushrooms,
 sugar cane, cacti, lily pads, melons, flowers and grass, snow and ice on the
@@ -41,12 +42,6 @@ each dimension (`*_features_are_all_known`) fails if one is not.
 
 ## Known differences
 
-- The sculk that creeps over an ancient city can differ from the game's where
-  it crosses a chunk border.
-- Two chunks in the 4,707 differ before any feature runs: 18 packed ice
-  blocks that the game makes snow blocks (seed -99, chunk 71 -51) and one
-  cave block at a chunk edge (seed 4242, chunk -135 257). Listed in
-  `ore_features_match_the_game` as known.
 - Cherry trees follow the game's data file, where the chance of a missing
   corner leaf is 0.25. (The game's code says 0.5, but the game loads the
   file.) The checking program is set to the file's value.

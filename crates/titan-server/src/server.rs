@@ -58,7 +58,7 @@ impl Server {
         } else {
             format!("saved in \"{}\", {} saved regions (read when needed)", config.world_dir.display(), self.shared.world.unloaded_regions())
         };
-        let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
+        let world = format!("{} (seed {}), {world}", self.shared.world.kind().shown(), self.shared.world.seed() as i64);
         match self.local_addr() {
             Ok(addr) => info!("§aReady§r on §f{addr}§r - up to §f{}§r players, view distance §f{}", config.max_players, config.view_distance),
             Err(_) => info!("Ready"),
@@ -103,10 +103,15 @@ impl Server {
                 () = self.shared.save_requested.notified() => {
                     info!("Saving the game...");
                     save_world(&self.shared, true).await;
+                    crate::happen::later(crate::happen::Of::Saved, String::new);
                     info!("Saved the game");
                 }
                 line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {
-                    Some(line) => run_console_command(&self.shared, &line),
+                    Some(line) => {
+                        if let Some(line) = crate::java::heard::typed(&line) {
+                            run_console_command(&self.shared, &line);
+                        }
+                    }
                     // The console was closed (the server runs without one): carry on without it.
                     None => console = None,
                 },
@@ -154,7 +159,9 @@ pub(crate) fn run_console_command(shared: &Shared, line: &str) {
         op: true,
         source: None,
     };
-    for answer in crate::commands::run(command, &ctx) {
+    let answers = crate::commands::run(command, &ctx);
+    crate::commands::told(shared, crate::commands::CONSOLE, command, &answers, shared.config.broadcast_console_to_ops);
+    for answer in answers {
         match (answer.strip_prefix("# "), answer.strip_prefix("! ")) {
             (Some(heading), _) => info!("§6{heading}"),
             (_, Some(problem)) => info!("§c{problem}"),
@@ -207,7 +214,13 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 
 /// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
 /// that need it now.
-async fn save_world(shared: &Arc<Shared>, all: bool) {
+pub async fn save_world(shared: &Arc<Shared>, all: bool) {
+    // (Nothing is written as on its way to somewhere: what pistons are moving is put down first.)
+    if all {
+        for dim in shared.dimensions() {
+            crate::redstone::settle_moves(&dim);
+        }
+    }
     for dim in shared.dimensions() {
         if let Err(err) = dim.portals.save() {
             error!(%err, "could not save the list of portals");
@@ -239,6 +252,11 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
     shared.script.save();
     shared.scoreboard.save();
     shared.skies.save();
+    shared.clocks.save(shared.world_ticks());
+    shared.border.save_now(shared.world_ticks());
+    for dim in shared.dimensions() {
+        dim.raids.save();
+    }
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.
@@ -247,6 +265,14 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
         let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).collect();
         if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
             error!(%err, "could not save the creatures of structures");
+        }
+    }
+    if !shared.config.world_dir.as_os_str().is_empty() && crate::stats::disk_free(&shared.config.world_dir).is_some_and(|left| left < 64 << 20) {
+        tracing::warn!("Low disk space! Might not be able to save the world.");
+        for name in shared.players.names().into_iter().filter(|n| crate::access::op_level(n) >= 3) {
+            if let Some((id, _)) = shared.players.entity_of(&name) {
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::LowDiskSpace));
+            }
         }
     }
     let world = shared.clone();
@@ -1573,7 +1599,7 @@ mod tests {
             }
         }
         shared.edit_many(&frame);
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (11, -61, 20), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (11, -61, 20), 1, None));
         let inside = [(11, -60, 20), (12, -60, 20), (11, -58, 20), (12, -58, 20)];
         for p in inside {
             assert_eq!(name(p), "nether_portal", "{p:?}");
@@ -1585,7 +1611,7 @@ mod tests {
             assert_eq!(name(p), "air", "{p:?}");
         }
         shared.edit_block((10, -59, 20), obsidian).unwrap();
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (12, -61, 20), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (12, -61, 20), 1, None));
         assert_eq!(name((12, -59, 20)), "nether_portal");
         // Through it: a portal is made in the nether near x/8, z/8.
         let (a, b) = (shared.clone(), nether.clone());
@@ -1701,7 +1727,7 @@ mod tests {
                 }
             }
             dim.edit_many(&frame);
-            assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1));
+            assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1, None));
         };
         build(&shared, 11, -60, 20);
         let s = login_and_join(addr, "Traveller").await;
@@ -1820,7 +1846,7 @@ mod tests {
         let blocks = shared.world.blocks();
         let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
         // On the top face of the grass at (50, -61, 50).
-        assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1));
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1, None));
         assert_eq!(name((50, -60, 50)), "fire");
         assert_eq!(crate::fire::heat(&shared, (50, -60, 50)), 1.0);
         // On grass it goes out once it is old enough, which its turns decide by chance: far
@@ -1833,7 +1859,7 @@ mod tests {
             crate::fire::tick(&shared, (50, -60, 50), fire);
         }
         assert_eq!(name((50, -60, 50)), "air", "it went out");
-        assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1), "a stick lights nothing");
+        assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1, None), "a stick lights nothing");
     }
 
     /// Sand put in mid-air falls to the ground, and sand above it follows.
@@ -1962,18 +1988,15 @@ mod tests {
         let mut s = login_and_join(addr, "Alice").await;
         command(&mut s, "gamemode survival").await;
         wait_for_chat(&mut s, "Survival").await;
-        // Grass takes 0.9 s by hand. Finishing at once is refused: the block is shown again.
+        // Grass takes 0.9 s by hand. Finished at once, it breaks all the same, but only when its
+        // time has come.
         let grass = (0, -61, 1);
+        let started = std::time::Instant::now();
         dig(&mut s, 0, grass, 1).await;
         dig(&mut s, 3, grass, 2).await;
         let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
-        assert_ne!(block_update(&body), (grass, 0), "too early: still grass");
-        // Starting again and waiting long enough breaks it.
-        dig(&mut s, 0, grass, 3).await;
-        tokio::time::sleep(Duration::from_millis(750)).await;
-        dig(&mut s, 3, grass, 4).await;
-        let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
         assert_eq!(block_update(&body), (grass, 0));
+        assert!(started.elapsed() >= Duration::from_millis(850), "{:?}", started.elapsed());
         // Dirt lies where the grass was, and walking up to it puts it in the hotbar.
         let (id, _) = next_of(&mut s, &[SpawnItem::ID]).await;
         assert_eq!(id, SpawnItem::ID);
@@ -2108,7 +2131,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_click_that_claims_items_from_nowhere_is_corrected() {
-        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen, SetCursorItem};
         let (addr, _shutdown) = start().await;
         let mut s = login_and_join(addr, "Alice").await;
         pick_item(&mut s, 36, crate::drops::item_named("chest").unwrap()).await;
@@ -2122,9 +2145,8 @@ mod tests {
         // A dishonest client clicks an empty chest slot and says 64 diamonds are now on its cursor.
         let diamond = crate::drops::item_named("diamond").unwrap();
         click(&mut s, window, 0, &[], Some((diamond, 64))).await;
-        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
-        let (_, stacks) = window_contents(&body);
-        assert!(stacks.iter().flatten().all(|(item, _)| *item != diamond), "the server shows the window as it is: no diamonds");
+        let (_, body) = next_of(&mut s, &[SetCursorItem::ID]).await;
+        assert_eq!(body, [0], "the server shows the cursor as it is: no diamonds");
     }
 
     #[tokio::test]
@@ -2136,6 +2158,7 @@ mod tests {
         let mut bob = login_and_join(addr, "Bob").await;
         let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
         let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        write_packet(&mut bob, titan_protocol::packets::play::serverbound::PLAYER_LOADED, &[]).await.unwrap();
         for s in [&mut alice, &mut bob] {
             command(s, "gamemode survival").await;
             wait_for_chat(s, "Survival").await;
@@ -2213,6 +2236,7 @@ mod tests {
         let mut bob = login_and_join(addr, "Bob").await;
         let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
         let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        write_packet(&mut bob, titan_protocol::packets::play::serverbound::PLAYER_LOADED, &[]).await.unwrap();
         pick_item(&mut alice, 36, crate::drops::item_named("iron_sword").unwrap()).await;
         select_slot(&mut alice, 0).await;
         // Bob heals nothing back meanwhile.
@@ -2882,10 +2906,10 @@ mod tests {
         dig(&mut s, 0, (1, -61, 0), 2).await;
         updates_until_ack(&mut s).await;
         assert_eq!(shared.world.block_at(3, -60, 0), Some(1));
-        assert!(!dir.join("region").join("r.0.0.mca").exists(), "nothing is written until a save");
+        assert!(!crate::layout::land(&dir).join("region").join("r.0.0.mca").exists(), "nothing is written until a save");
         stop.send(()).unwrap();
         finished.await.unwrap(); // shutting down saves
-        assert!(dir.join("region").join("r.0.0.mca").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca").exists());
 
         // Second run, same directory: the changes are still there.
         let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
@@ -2914,7 +2938,7 @@ mod tests {
         assert_eq!(shared.world.edited_chunks(), 1);
 
         // Within a couple of seconds the autosave has written it, with the server still running.
-        let region = dir.join("region").join("r.0.0.mca");
+        let region = crate::layout::land(&dir).join("region").join("r.0.0.mca");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !region.exists() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2931,12 +2955,12 @@ mod tests {
         let dir = temp_world("damaged");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("titan.game"), titan_protocol::GAME_VERSION).unwrap();
-        std::fs::create_dir_all(dir.join("region")).unwrap();
-        std::fs::write(dir.join("region").join("r.0.0.mca"), b"this is not a region file").unwrap();
+        std::fs::create_dir_all(crate::layout::land(&dir).join("region")).unwrap();
+        std::fs::write(crate::layout::land(&dir).join("region").join("r.0.0.mca"), b"this is not a region file").unwrap();
         let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
         assert_eq!(shared.world.block_at(0, -61, 0), Some(9), "the damaged file is ignored");
         assert_eq!(shared.world.edited_chunks(), 0);
-        assert!(dir.join("region").join("r.0.0.mca.corrupt").exists(), "and kept aside for inspection");
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca.corrupt").exists(), "and kept aside for inspection");
         stop.send(()).unwrap();
         finished.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3405,12 +3429,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_may_keep_out_of_lists_refuse_transfers_and_force_a_game_mode() {
+        let config = Config { server_list: false, accept_transfers: false, force_gamemode: true, default_gamemode: "adventure".into(), rate_limit: 30, ..test_config() };
+        let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
+        let (addr, shared) = (server.local_addr().unwrap(), server.shared.clone());
+        tokio::spawn(server.run(std::future::pending()));
+        // Neither list gets a word.
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Status).await;
+        assert!(read_packet(&mut s).await.is_err());
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut old = TcpStream::connect(addr).await.unwrap();
+        let _ = old.write_all(&[0xFE, 0x01]).await;
+        let mut heard = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), old.read_to_end(&mut heard)).await;
+        assert!(heard.is_empty());
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Transfer).await;
+        assert!(String::from_utf8_lossy(&read_packet(&mut s).await.unwrap().body).contains("does not accept transfers"));
+        let mut amy = login_and_join(addr, "Amy").await;
+        let mode = || shared.players.game_mode_of(shared.players.uuid_of("Amy").unwrap().0);
+        assert_eq!(mode(), Some(2));
+        // `/defaultgamemode` puts those who are on in it too.
+        run_console_command(&shared, "defaultgamemode creative");
+        assert_eq!(mode(), Some(1));
+        // More packets than are allowed.
+        for i in 0..400 {
+            if write_packet(&mut amy, titan_protocol::packets::play::serverbound::CHUNK_BATCH_RECEIVED, &1.0f32.to_be_bytes()).await.is_err() {
+                break;
+            }
+            if i % 20 == 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        assert!(!next_with_id(&mut amy, PlayDisconnect::ID).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn spam_is_dropped_then_punished_and_others_never_see_it() {
         let (addr, _shutdown) = start().await;
         let mut spammer = login_and_join(addr, "Spammer").await;
         let mut witness = login_and_join(addr, "Witness").await;
 
-        // Fire 40 messages as fast as possible.
+        // Fire 40 messages as fast as possible: the tenth is one too many.
         for i in 0..40 {
             let (id, body) = chat_packet(&format!("spam{i}"));
             if write_packet(&mut spammer, id, &body).await.is_err() {
@@ -3418,8 +3479,7 @@ mod tests {
             }
         }
 
-        // The spammer is warned, then disconnected.
-        wait_for_chat(&mut spammer, "too quickly").await;
+        // The spammer is disconnected.
         assert!(!next_with_id(&mut spammer, PlayDisconnect::ID).await.is_empty());
 
         // The witness saw only the allowed burst, never the flood.
@@ -3432,7 +3492,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 5, "exactly the burst allowance reaches other players");
+        assert_eq!(seen, 9, "exactly the burst allowance reaches other players");
     }
 
     #[tokio::test]
@@ -3483,7 +3543,8 @@ mod tests {
     #[tokio::test]
     async fn the_tick_loop_sleeps_without_players() {
         let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
-        let config = test_config();
+        // (A second of twenty ticks, here of five milliseconds.)
+        let config = Config { pause_when_empty_seconds: 1, ..test_config() };
         let server = Server::bind_with_timing(config, timing).await.unwrap();
         let addr = server.local_addr().unwrap();
         let shared = server.shared.clone();
@@ -3492,15 +3553,15 @@ mod tests {
             let _ = rx.await;
         }));
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(shared.world_ticks(), 0, "no players, no ticks");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(shared.world_ticks(), 20, "it rests a second after the last player");
 
         let s = login_and_join(addr, "Waker").await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(shared.world_ticks() > 5, "ticking with a player: {}", shared.world_ticks());
+        assert!(shared.world_ticks() > 25, "ticking with a player: {}", shared.world_ticks());
 
         drop(s);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         let parked = shared.world_ticks();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(shared.world_ticks(), parked, "parked again after the player left");

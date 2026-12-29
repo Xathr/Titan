@@ -58,6 +58,12 @@ pub mod serverbound {
     /// Writing in a book, or signing it.
     pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
+    /// The debug screen's ping graph asks how long an answer takes: a number to send back.
+    pub const PING_REQUEST: i32 = 0x26;
+    /// What the debug screen wants to be told of (the server's tick times, for its graph).
+    pub const DEBUG_SUBSCRIPTION_REQUEST: i32 = 0x17;
+    /// The advancements screen was opened at a tab, or shut.
+    pub const SEEN_ADVANCEMENTS: i32 = 0x33;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
     pub const MOVE_PLAYER_ROT: i32 = 0x20;
@@ -104,11 +110,226 @@ pub mod serverbound {
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
+    /// A batch of chunks was taken in, and how many a tick the game would like from now on.
+    pub const CHUNK_BATCH_RECEIVED: i32 = 0x0B;
+    /// The world has come up on the player's screen.
+    pub const PLAYER_LOADED: i32 = 0x2C;
     pub const SELECT_TRADE: i32 = 0x34;
     pub const PLACE_RECIPE: i32 = 0x27;
     pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
     pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
 }
+
+/// Clientbound, Play state, ID 0x26 (Add Transient Block): a falling block came down as this
+/// block, which the game draws at once, before it has made the ground there anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddTransientBlock {
+    pub pos: (i32, i32, i32),
+    pub state: i32,
+}
+
+impl Packet for AddTransientBlock {
+    const ID: i32 = 0x26;
+}
+
+impl Encode for AddTransientBlock {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_varint(self.state);
+    }
+}
+
+/// Clientbound, Play state, ID 0x3B (Move Vehicle): puts what the player rides back where the
+/// server has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveVehicle {
+    pub pos: (f64, f64, f64),
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for MoveVehicle {
+    const ID: i32 = 0x3B;
+}
+
+impl Encode for MoveVehicle {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.pos.0);
+        out.write_f64(self.pos.1);
+        out.write_f64(self.pos.2);
+        out.write_f32(self.yaw);
+        out.write_f32(self.pitch);
+    }
+}
+
+/// Clientbound, Play state, ID 0x45 (Enter Combat): a creature or player has hurt them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnterCombat;
+
+impl Packet for EnterCombat {
+    const ID: i32 = 0x45;
+}
+
+impl Encode for EnterCombat {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Play state, ID 0x44 (End Combat), with how long it went on, in ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndCombat {
+    pub ticks: i32,
+}
+
+impl Packet for EndCombat {
+    const ID: i32 = 0x44;
+}
+
+impl Encode for EndCombat {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.ticks);
+    }
+}
+
+/// Clientbound, Play state, ID 0x49 (Look At): turns the player to face a spot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookAt {
+    /// Whether from their eyes; from their feet otherwise.
+    pub eyes: bool,
+    pub at: (f64, f64, f64),
+    /// The entity faced, if it is one, and whether its eyes are.
+    pub entity: Option<(i32, bool)>,
+}
+
+impl Packet for LookAt {
+    const ID: i32 = 0x49;
+}
+
+impl Encode for LookAt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(i32::from(self.eyes));
+        out.write_f64(self.at.0);
+        out.write_f64(self.at.1);
+        out.write_f64(self.at.2);
+        out.write_bool(self.entity.is_some());
+        if let Some((id, eyes)) = self.entity {
+            out.write_varint(id);
+            out.write_varint(i32::from(eyes));
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x4B (Player Rotation): turns the player where they stand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnPlayer {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for TurnPlayer {
+    const ID: i32 = 0x4B;
+}
+
+impl Encode for TurnPlayer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.yaw);
+        out.write_bool(false);
+        out.write_f32(self.pitch);
+        out.write_bool(false);
+    }
+}
+
+/// Clientbound, Play state, ID 0x8B (Projectile Power): how much a fireball speeds up by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectilePower {
+    pub entity_id: i32,
+    pub power: f64,
+}
+
+impl Packet for ProjectilePower {
+    const ID: i32 = 0x8B;
+}
+
+impl Encode for ProjectilePower {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_f64(self.power);
+    }
+}
+
+/// Clientbound, Play state, ID 0x34 (Low Disk Space Warning), for operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowDiskSpace;
+
+impl Packet for LowDiskSpace {
+    const ID: i32 = 0x34;
+}
+
+impl Encode for LowDiskSpace {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Play state, ID 0x2A (Game Test Highlight Position): marks a block with where it
+/// is within its test (`/test pos`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighlightTestPos {
+    pub at: (i32, i32, i32),
+    pub within: (i32, i32, i32),
+}
+
+impl Packet for HighlightTestPos {
+    const ID: i32 = 0x2A;
+}
+
+impl Encode for HighlightTestPos {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.at.0, self.at.1, self.at.2));
+        out.write_i64(pack_position(self.within.0, self.within.1, self.within.2));
+    }
+}
+
+/// What one of the game's debug overlays shows: a value belonging to a block, chunk or entity,
+/// or something that just happened (Debug Block Value 0x1B, Debug Chunk Value 0x1C, Debug
+/// Entity Value 0x1D and Debug Event 0x1E, all Clientbound in the Play state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverlayAt {
+    Block((i32, i32, i32)),
+    Chunk((i32, i32)),
+    Entity(i32),
+    Event,
+}
+
+/// A whole packet for a debug overlay, id and all: `overlay` is its number in the game's list,
+/// and `value` what it shows as that overlay has it, or `None` where there is nothing now.
+pub fn overlay_packet(at: OverlayAt, overlay: i32, value: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + value.map_or(0, <[u8]>::len));
+    let id = match at {
+        OverlayAt::Block((x, y, z)) => {
+            out.write_i64(pack_position(x, y, z));
+            0x1B
+        }
+        OverlayAt::Chunk((x, z)) => {
+            // (One long: x in the low half, z in the high one.)
+            out.write_i64((i64::from(x) & 0xFFFF_FFFF) | (i64::from(z) << 32));
+            0x1C
+        }
+        OverlayAt::Entity(id) => {
+            out.write_varint(id);
+            0x1D
+        }
+        OverlayAt::Event => 0x1E,
+    };
+    out.write_varint(overlay);
+    if at != OverlayAt::Event {
+        out.write_bool(value.is_some());
+    }
+    out.write_bytes(value.unwrap_or_default());
+    let mut framed = Vec::with_capacity(out.len() + 4);
+    crate::encode_frame(&mut framed, id, &out).expect("a small packet");
+    framed
+}
+
+/// The Play state's Update Tags, ID 0x8A, whose body is that of the Configuration state's.
+pub const UPDATE_TAGS_ID: i32 = 0x8A;
 
 /// A plugin message the server sends: a channel and its bytes, as a plugin of
 /// the game's server would send. Clientbound ID 0x19; the serverbound one is
@@ -196,6 +417,10 @@ pub struct LoginPlay {
     pub sea_level: i32,
     /// Where the player last died: the dimension and the block (a recovery compass points there).
     pub last_death: Option<(String, (i32, i32, i32))>,
+    /// Whether players' accounts are checked.
+    pub online_mode: bool,
+    /// Whether chat that is not signed is refused.
+    pub enforces_secure_chat: bool,
 }
 
 impl Packet for LoginPlay {
@@ -225,8 +450,8 @@ impl Encode for LoginPlay {
         write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
-        out.write_bool(false); // online mode
-        out.write_bool(false); // enforces secure chat
+        out.write_bool(self.online_mode);
+        out.write_bool(self.enforces_secure_chat);
     }
 }
 
@@ -267,7 +492,7 @@ impl Encode for GameEvent {
     }
 }
 
-/// Clientbound, Play state, ID 0x60 (Set Center Chunk).
+/// Clientbound, Play state, ID 0x61 (Set Center Chunk).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetCenterChunk {
     pub x: i32,
@@ -282,6 +507,25 @@ impl Encode for SetCenterChunk {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.x);
         out.write_varint(self.z);
+    }
+}
+
+/// Clientbound, Play state, ID 0x27 (Forget Level Chunk): unload one chunk on the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgetLevelChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Packet for ForgetLevelChunk {
+    const ID: i32 = 0x27;
+}
+
+impl Encode for ForgetLevelChunk {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // `ChunkPos.asLong`: x in the lower half, z in the upper half (as in `ChunkBiomes`).
+        let pos = (i64::from(self.x) & 0xFFFF_FFFF) | (i64::from(self.z) << 32);
+        out.write_i64(pos);
     }
 }
 
@@ -432,6 +676,10 @@ impl Encode for ChunkBatchFinished {
 /// Clientbound, Play state, ID 0x2E (Chunk Data and Update Light).
 pub const LEVEL_CHUNK_WITH_LIGHT_ID: i32 = 0x2F;
 
+/// Clientbound, Play state, ID 0x32 (Update Light): `chunk_x: VarInt`,
+/// `chunk_z: VarInt`, `light_data: ClientboundLightUpdatePacketData`.
+pub const LIGHT_UPDATE_ID: i32 = 0x32;
+
 /// Clientbound, Play state, ID 0x41 (Player Abilities).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerAbilities {
@@ -556,6 +804,30 @@ impl Encode for PlayerInfoUpdate {
     }
 }
 
+/// The same packet, for what the list of players calls somebody (`§` codes and all; `None` for their own name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerListName {
+    pub player: Uuid,
+    pub name: Option<String>,
+}
+
+impl Packet for PlayerListName {
+    const ID: i32 = PlayerInfoUpdate::ID;
+}
+
+impl Encode for PlayerListName {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // UPDATE_DISPLAY_NAME (5) alone.
+        out.write_u8(1 << 5);
+        out.write_varint(1);
+        out.write_uuid(self.player);
+        out.write_bool(self.name.is_some());
+        if let Some(name) = &self.name {
+            text::write_styled_nbt(out, name);
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x46 (Player Info Remove).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInfoRemove {
@@ -621,9 +893,9 @@ impl Encode for SystemChat {
 
 /// Clientbound, Play state, ID 0x73 (Update Time).
 ///
-/// Since 26.1 time is driven by world clocks: a map from clock to its state.
-/// Titan runs a single clock, the overworld's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Since 26.1 time is driven by world clocks: a map from clock to its state
+/// (the overworld's, the End's, and those of data packs).
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetTime {
     /// Ticks the world has been running.
     pub game_time: i64,
@@ -633,6 +905,10 @@ pub struct SetTime {
     pub clock_ticks: i64,
     /// Clock speed: 1.0 runs at normal speed, 0.0 stops it.
     pub rate: f32,
+    /// The part of a tick the clock has run on (when it runs at a rate that is not whole).
+    pub partial: f32,
+    /// The other clocks: the index, ticks, part of a tick and rate of each.
+    pub others: Vec<(i32, i64, f32, f32)>,
 }
 
 impl Packet for SetTime {
@@ -642,11 +918,17 @@ impl Packet for SetTime {
 impl Encode for SetTime {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_i64(self.game_time);
-        out.write_varint(1); // one clock
+        out.write_varint(1 + self.others.len() as i32);
         out.write_varint(self.clock);
         out.write_varlong(self.clock_ticks);
-        out.write_f32(0.0); // partial tick
+        out.write_f32(self.partial);
         out.write_f32(self.rate);
+        for &(clock, ticks, partial, rate) in &self.others {
+            out.write_varint(clock);
+            out.write_varlong(ticks);
+            out.write_f32(partial);
+            out.write_f32(rate);
+        }
     }
 }
 
@@ -761,7 +1043,47 @@ impl Encode for MoveEntityPosRot {
     }
 }
 
-/// Clientbound, Play state, ID 0x39 (Update Entity Rotation).
+/// A stretch of the way a minecart went in a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CartStep {
+    pub pos: (f64, f64, f64),
+    pub velocity: (f64, f64, f64),
+    pub yaw: f32,
+    pub pitch: f32,
+    /// How much of the time it took, against the others.
+    pub weight: f32,
+}
+
+/// Clientbound, Play state, ID 0x39 (Move Minecart Along Track): the way a minecart went, with
+/// the minecart experiment on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveMinecart {
+    pub entity_id: i32,
+    pub steps: Vec<CartStep>,
+}
+
+impl Packet for MoveMinecart {
+    const ID: i32 = 0x39;
+}
+
+impl Encode for MoveMinecart {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(self.steps.len() as i32);
+        for step in &self.steps {
+            for (x, y, z) in [step.pos, step.velocity] {
+                out.write_f64(x);
+                out.write_f64(y);
+                out.write_f64(z);
+            }
+            out.write_u8(pack_angle(step.yaw));
+            out.write_u8(pack_angle(step.pitch));
+            out.write_f32(step.weight);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x3A (Update Entity Rotation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveEntityRot {
     pub entity_id: i32,
@@ -2774,6 +3096,137 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state, ID 0x54 (Post Effects): the screen effects a player's game is to
+/// draw with (shaders, by name), all of them at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostEffects {
+    pub effects: Vec<String>,
+}
+
+impl Packet for PostEffects {
+    const ID: i32 = 0x54;
+}
+
+impl Encode for PostEffects {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.effects.len() as i32);
+        for effect in &self.effects {
+            out.write_string(effect);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x40 (Pong Response): the number a ping request carried, back again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PongResponse {
+    pub time: i64,
+}
+
+impl Packet for PongResponse {
+    const ID: i32 = 0x40;
+}
+
+impl Encode for PongResponse {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(self.time);
+    }
+}
+
+/// Clientbound, Play state, ID 0x1F (Debug Sample): how long the server's last tick took, in
+/// nanoseconds, for the debug screen's graph: all of it, the tick itself, tasks run between
+/// ticks, and what was left of the fifty milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugSample {
+    pub sample: [i64; 4],
+}
+
+impl Packet for DebugSample {
+    const ID: i32 = 0x1F;
+}
+
+impl Encode for DebugSample {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sample.len() as i32);
+        for nanos in self.sample {
+            out.write_i64(nanos);
+        }
+        out.write_varint(0); // the kind of sample: tick time
+    }
+}
+
+/// Clientbound, Play state, ID 0x58 (Select Advancements Tab): the tab the advancements
+/// screen opens at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectAdvancementsTab {
+    pub tab: Option<String>,
+}
+
+impl Packet for SelectAdvancementsTab {
+    const ID: i32 = 0x58;
+}
+
+impl Encode for SelectAdvancementsTab {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_bool(self.tab.is_some());
+        if let Some(tab) = &self.tab {
+            out.write_string(tab);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x59 (Server Data): the server's message of the day and its
+/// icon (a PNG), for a game that is on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerData {
+    pub motd: String,
+    pub icon: Option<Vec<u8>>,
+}
+
+impl Packet for ServerData {
+    const ID: i32 = 0x59;
+}
+
+impl Encode for ServerData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.motd);
+        out.write_bool(self.icon.is_some());
+        if let Some(icon) = &self.icon {
+            out.write_varint(icon.len() as i32);
+            out.extend_from_slice(icon);
+        }
+    }
+}
+
+/// How the number beside a scoreboard line shows, when not as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NumberFormat {
+    /// Not at all.
+    Blank,
+    /// In a style: the style as NBT, as it goes on the wire.
+    Styled(Vec<u8>),
+    /// As these words in its place.
+    Fixed(String),
+}
+
+impl NumberFormat {
+    /// Writes one that may be there.
+    pub fn write(format: Option<&Self>, out: &mut Vec<u8>) {
+        out.write_bool(format.is_some());
+        match format {
+            Some(Self::Blank) => out.write_varint(0),
+            Some(Self::Styled(style)) => {
+                out.write_varint(1);
+                out.extend_from_slice(style);
+            }
+            Some(Self::Fixed(words)) => {
+                out.write_varint(2);
+                text::write_styled_nbt(out, words);
+            }
+            None => {}
+        }
+    }
+}
+
 /// Clientbound, Play state (Set Objective): a scoreboard objective added (method 0), removed (1) or changed (2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetObjective {
@@ -2782,6 +3235,8 @@ pub struct SetObjective {
     pub display: String,
     /// Shown as hearts rather than a number.
     pub hearts: bool,
+    /// How its numbers show, unless a line says otherwise.
+    pub format: Option<NumberFormat>,
 }
 
 impl Packet for SetObjective {
@@ -2795,7 +3250,7 @@ impl Encode for SetObjective {
         if self.method != 1 {
             text::write_styled_nbt(out, &self.display);
             out.write_varint(i32::from(self.hearts));
-            out.write_bool(false); // no number format
+            NumberFormat::write(self.format.as_ref(), out);
         }
     }
 }
@@ -2806,6 +3261,10 @@ pub struct SetScore {
     pub owner: String,
     pub objective: String,
     pub score: i32,
+    /// Words shown for the line in place of the holder's name.
+    pub shown: Option<String>,
+    /// How this line's number shows.
+    pub format: Option<NumberFormat>,
 }
 
 impl Packet for SetScore {
@@ -2817,8 +3276,11 @@ impl Encode for SetScore {
         out.write_string(&self.owner);
         out.write_string(&self.objective);
         out.write_varint(self.score);
-        out.write_bool(false); // no display name of its own
-        out.write_bool(false); // no number format
+        out.write_bool(self.shown.is_some());
+        if let Some(shown) = &self.shown {
+            text::write_styled_nbt(out, shown);
+        }
+        NumberFormat::write(self.format.as_ref(), out);
     }
 }
 
@@ -2942,6 +3404,8 @@ pub struct InitializeBorder {
     pub size: f64,
     pub target: f64,
     pub ticks: i64,
+    /// The farthest from the middle of the world it can ever be.
+    pub most: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
 }
@@ -2957,7 +3421,7 @@ impl Encode for InitializeBorder {
         out.write_f64(self.size);
         out.write_f64(self.target);
         out.write_varlong(self.ticks);
-        out.write_varint(29_999_984);
+        out.write_varint(self.most);
         out.write_varint(self.warning_blocks);
         out.write_varint(self.warning_time);
     }
@@ -2977,6 +3441,50 @@ impl Encode for SetBorderCenter {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_f64(self.center.0);
         out.write_f64(self.center.1);
+    }
+}
+
+/// Clientbound, Play state, ID 0x5D (Set Border Size): the border is this wide at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderSize(pub f64);
+
+impl Packet for SetBorderSize {
+    const ID: i32 = 0x5D;
+}
+
+impl Encode for SetBorderSize {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x5E (Set Border Warning Delay): how many seconds before a
+/// shrinking border comes their screen turns red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBorderWarningDelay(pub i32);
+
+impl Packet for SetBorderWarningDelay {
+    const ID: i32 = 0x5E;
+}
+
+impl Encode for SetBorderWarningDelay {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x5F (Set Border Warning Distance): how many blocks from the
+/// border it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetBorderWarningDistance(pub i32);
+
+impl Packet for SetBorderWarningDistance {
+    const ID: i32 = 0x5F;
+}
+
+impl Encode for SetBorderWarningDistance {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
     }
 }
 
@@ -3032,6 +3540,79 @@ impl Encode for SystemChatNbt {
         out.extend_from_slice(&self.nbt);
         out.write_bool(self.overlay);
     }
+}
+
+/// Clientbound, Play state, ID 0x5A (Set Action Bar Text): the line over the hotbar, its text's
+/// NBT ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetActionBarNbt(pub Vec<u8>);
+
+impl Packet for SetActionBarNbt {
+    const ID: i32 = 0x5A;
+}
+
+impl Encode for SetActionBarNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x22 (Disguised Chat): something said that no player signed, shown
+/// the way a chat type has it. The texts' NBT is ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisguisedChat {
+    pub message: Vec<u8>,
+    /// The chat type's number in its registry.
+    pub chat_type: i32,
+    pub name: Vec<u8>,
+}
+
+impl Packet for DisguisedChat {
+    const ID: i32 = 0x22;
+}
+
+impl Encode for DisguisedChat {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.message);
+        out.write_varint(self.chat_type + 1); // (a holder: 0 would be one written out)
+        out.extend_from_slice(&self.name);
+        out.write_bool(false); // no one it is said to
+    }
+}
+
+/// Clientbound, Play state, ID 0x63 (Set Cursor Item): the stack a player holds on the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCursorItem(pub Vec<u8>);
+
+impl Packet for SetCursorItem {
+    const ID: i32 = 0x63;
+}
+
+impl Encode for SetCursorItem {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x00 (Bundle Delimiter): everything between two of these is taken
+/// in at one go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleDelimiter;
+
+impl Packet for BundleDelimiter {
+    const ID: i32 = 0x00;
+}
+
+impl Encode for BundleDelimiter {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Has a player's game take in the packets `write` adds to `out` at one go, so that nothing is
+/// seen half there. (Not to be put inside another.)
+pub fn bundled(out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>) -> Result<()>) -> Result<()> {
+    crate::encode_typed(out, &BundleDelimiter)?;
+    write(out)?;
+    crate::encode_typed(out, &BundleDelimiter)
 }
 
 /// A title whose text's NBT is ready made.
@@ -3446,6 +4027,25 @@ impl Packet for SetEntityMotion {
     const ID: i32 = 0x68;
 }
 
+/// Clientbound, Play state, ID 0x02 (Add Entity Motion): a push on top of how it moves already, in
+/// blocks a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AddEntityMotion {
+    pub entity_id: i32,
+    pub push: (f64, f64, f64),
+}
+
+impl Packet for AddEntityMotion {
+    const ID: i32 = 0x02;
+}
+
+impl Encode for AddEntityMotion {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        write_lp_vec3(out, self.push);
+    }
+}
+
 /// Writes a vector the compact way 26.x does: three 15-bit parts scaled by a
 /// whole number, or a single zero byte for no movement.
 pub fn write_lp_vec3(out: &mut Vec<u8>, (x, y, z): (f64, f64, f64)) {
@@ -3847,12 +4447,39 @@ pub enum BossChange {
     /// Shows the bar: its title, how full, its colour (5 purple), and its flags
     /// (1 darkens the sky, 2 plays boss music, 4 makes fog).
     /// `notches` is how the bar is divided: 0 not at all, then 6, 10, 12 or 20 parts.
-    Add { title: String, progress: f32, color: i32, notches: i32, flags: u8 },
+    Add { title: Title, progress: f32, color: i32, notches: i32, flags: u8 },
     Remove,
     Progress(f32),
-    Title(String),
+    Title(Title),
     /// The colour (0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white) and the notches.
     Style { color: i32, notches: i32 },
+}
+
+/// What a bar says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Title {
+    /// As written.
+    Text(String),
+    /// In the player's own language.
+    Key(String),
+    /// Two such with a dash between, the second telling how many.
+    Count(&'static str, &'static str, u32),
+}
+
+impl From<String> for Title {
+    fn from(text: String) -> Self {
+        Title::Text(text)
+    }
+}
+
+impl Title {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Title::Text(text) => crate::text::write_component_nbt(out, text, None),
+            Title::Key(key) => crate::text::write_translated_nbt(out, key, &[]),
+            Title::Count(first, second, many) => crate::text::write_counted_nbt(out, first, second, *many),
+        }
+    }
 }
 
 impl Packet for BossEvent {
@@ -3865,7 +4492,7 @@ impl Encode for BossEvent {
         match &self.change {
             BossChange::Add { title, progress, color, notches, flags } => {
                 out.write_varint(0);
-                crate::text::write_component_nbt(out, title, None);
+                title.write(out);
                 out.write_f32(*progress);
                 out.write_varint(*color);
                 out.write_varint(*notches);
@@ -3878,7 +4505,7 @@ impl Encode for BossEvent {
             }
             BossChange::Title(title) => {
                 out.write_varint(3);
-                crate::text::write_component_nbt(out, title, None);
+                title.write(out);
             }
             BossChange::Style { color, notches } => {
                 out.write_varint(4);
@@ -4685,5 +5312,20 @@ mod map_maker_tests {
             SpectatorAction::decode(&mut Reader::new(&out)).unwrap().entity_id
         };
         assert_eq!((read(0), read(1), read(78)), (None, Some(0), Some(77)));
+    }
+}
+
+#[cfg(test)]
+mod cart_tests {
+    use super::*;
+
+    /// (These bytes were read back by the game's own code.)
+    #[test]
+    fn the_way_a_minecart_went_is_written_as_the_game_reads_it() {
+        let step = |pos, yaw, pitch, weight| CartStep { pos, velocity: (0.4, 0.0, 0.0), yaw, pitch, weight };
+        let mut out = Vec::new();
+        MoveMinecart { entity_id: 7, steps: vec![step((1.5, -59.9, 0.5), 90.0, -45.0, 0.25), step((2.0, -59.0, 0.5), 0.0, 0.0, 1.0)] }.encode(&mut out);
+        let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "07023ff8000000000000c04df333333333333fe00000000000003fd999999999999a0000000000000000000000000000000040e03e8000004000000000000000c04d8000000000003fe00000000000003fd999999999999a0000000000000000000000000000000000003f800000");
     }
 }

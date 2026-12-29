@@ -1,7 +1,8 @@
 //! What commands keep: tags on players, `/data` storage, markers, scheduled
 //! functions, chunks kept loaded, stopwatches and the tick rate.
 //!
-//! It is saved in `commands.dat` in the world folder, and storage where the
+//! It is saved in `commands.dat` in the world folder; what the game keeps too (scheduled
+//! functions, forced chunks, stopwatches, random sequences) in the game's files, and storage where the
 //! game keeps it (`data/<namespace>/command_storage.dat`), so a data pack's own
 //! data goes with the world.
 
@@ -105,7 +106,7 @@ impl TickRate {
 }
 
 /// The attributes `/attribute` can change on a creature. (Players have them all.)
-const OF_CREATURES: [&str; 4] = ["movement_speed", "scale", "max_health", "name_tag_distance"];
+const OF_CREATURES: [&str; 10] = ["movement_speed", "scale", "max_health", "name_tag_distance", "spawn_reinforcements", "tempt_range", "follow_range", "knockback_resistance", "attack_damage", "armor"];
 
 #[derive(Default)]
 struct Kept {
@@ -120,6 +121,67 @@ struct Kept {
     stopwatches: HashMap<String, (Instant, Duration)>,
     /// How players show on locator bars, where `/waypoint` changed it.
     icons: HashMap<Uuid, crate::locator::Icon>,
+    sequences: super::sequences::Sequences,
+}
+
+/// The game's own files for what it keeps of this, in the world folder and in a dimension's.
+const SCHEDULED: &str = "data/minecraft/scheduled_events.dat";
+const STOPWATCHES: &str = "data/minecraft/stopwatches.dat";
+const SEQUENCES: &str = "data/minecraft/random_sequences.dat";
+const TICKETS: &str = "data/minecraft/chunk_tickets.dat";
+
+impl Kept {
+    /// Takes in what the game's files say.
+    fn take_in_from_game(&mut self, world: &std::path::Path) {
+        use crate::nbt::read_data;
+        for event in read_data(&world.join(SCHEDULED)).iter().filter_map(|d| d.get("events")?.as_list()).flatten() {
+            let Some(call) = event.get("callback") else { continue };
+            if let (Some(at), Some(id)) = (event.get("trigger_time").and_then(Tag::as_number), call.get("id").and_then(Tag::as_str)) {
+                let tag = call.get("type").and_then(Tag::as_str).is_some_and(|t| t.ends_with("function_tag"));
+                self.schedule.push((at as i64, if tag { format!("#{}", super::full(id)) } else { super::full(id) }));
+            }
+        }
+        if let Some(Tag::Compound(all)) = read_data(&world.join(STOPWATCHES)).as_ref().and_then(|d| d.get("stopwatches")) {
+            for (id, ms) in all {
+                self.stopwatches.insert(id.clone(), (Instant::now(), Duration::from_millis(snbt::number(ms).unwrap_or(0.0).max(0.0) as u64)));
+            }
+        }
+        if let Some(all) = read_data(&world.join(SEQUENCES)) {
+            self.sequences = super::sequences::Sequences::from_tag(&all);
+        }
+        for dim in (0..3).chain(crate::land::worlds().map(|w| w.0)) {
+            for ticket in read_data(&land_of(world, dim).join(TICKETS)).iter().filter_map(|d| d.get("tickets")?.as_list()).flatten() {
+                if let (Some("minecraft:forced"), Some(Tag::IntArray(at))) = (ticket.get("type").and_then(Tag::as_str), ticket.get("chunk_pos")) {
+                    if let [x, z] = at[..] {
+                        self.forced.insert((dim, x, z));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes them. (One with nothing in it only where there is one already.)
+    fn to_game(&self, world: &std::path::Path) -> std::io::Result<()> {
+        let write = |path: PathBuf, empty: bool, data: Tag| if empty && !path.exists() { Ok(()) } else { crate::nbt::save_data(&path, data) };
+        let events = self.schedule.iter().map(|(at, id)| {
+            let (kind, name) = id.strip_prefix('#').map_or(("minecraft:function", id.as_str()), |tag| ("minecraft:function_tag", tag));
+            compound([("trigger_time", Tag::Long(*at)), ("id", Tag::String(id.clone())), ("callback", compound([("type", Tag::String(kind.to_owned())), ("id", Tag::String(name.to_owned()))]))])
+        });
+        write(world.join(SCHEDULED), self.schedule.is_empty(), compound([("events", Tag::List(events.collect()))]))?;
+        let watches = self.stopwatches.iter().map(|(id, (from, had))| (id.clone(), Tag::Long((*had + from.elapsed()).as_millis() as i64)));
+        write(world.join(STOPWATCHES), self.stopwatches.is_empty(), compound([("stopwatches", Tag::Compound(watches.collect()))]))?;
+        write(world.join(SEQUENCES), self.sequences.is_plain(), self.sequences.to_tag())?;
+        for dim in (0..3).chain(crate::land::worlds().map(|w| w.0)) {
+            // (Level 31 is that of a chunk whose creatures move: `ChunkMap.FORCED_TICKET_LEVEL`.)
+            let all: Vec<Tag> = self.forced.iter().filter(|f| f.0 == dim).map(|f| compound([("chunk_pos", Tag::IntArray(vec![f.1, f.2])), ("type", Tag::String("minecraft:forced".to_owned())), ("level", Tag::Int(31))])).collect();
+            write(land_of(world, dim).join(TICKETS), all.is_empty(), compound([("tickets", Tag::List(all))]))?;
+        }
+        Ok(())
+    }
+}
+
+fn land_of(world: &std::path::Path, dim: u8) -> PathBuf {
+    crate::layout::land(&crate::state::folder_of(world, dim))
 }
 
 /// What commands keep, the same for every dimension.
@@ -208,6 +270,7 @@ impl Script {
     pub fn load(folder: Option<PathBuf>, next_id: &dyn Fn() -> i32) -> Self {
         let mut kept = Kept::default();
         if let Some(dir) = &folder {
+            kept.take_in_from_game(dir);
             if let Some(root) = read_file(&dir.join("commands.dat")) {
                 let list = |key: &str| root.get(key).and_then(Tag::as_list).unwrap_or(&[]).to_vec();
                 if let Some(Tag::Compound(players)) = root.get("tags") {
@@ -224,6 +287,7 @@ impl Script {
                     let uuid = Uuid::from_u128(u.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)));
                     kept.markers.push(Marker { id: next_id(), uuid, dim: m.get("Dim").and_then(Tag::as_int).unwrap_or(0) as u8, pos: (x, y, z), rot: (rot.first().copied().unwrap_or(0.0) as f32, rot.get(1).copied().unwrap_or(0.0) as f32), nbt: m.get("nbt").cloned().unwrap_or_else(|| Tag::Compound(Vec::new())) });
                 }
+                // (Those that follow were kept here once, by older versions.)
                 for s in list("schedule") {
                     if let (Some(Tag::Long(at)), Some(id)) = (s.get("at"), s.get("function").and_then(Tag::as_str)) {
                         kept.schedule.push((*at, id.to_owned()));
@@ -324,8 +388,6 @@ impl Script {
         let root = compound([
             ("tags", Tag::Compound(kept.tags.iter().filter(|(_, t)| !t.is_empty()).map(|(id, t)| (id.to_string(), Tag::List(t.iter().cloned().map(Tag::String).collect()))).collect())),
             ("markers", Tag::List(markers)),
-            ("schedule", Tag::List(kept.schedule.iter().map(|(at, id)| compound([("at", Tag::Long(*at)), ("function", Tag::String(id.clone()))])).collect())),
-            ("forced", Tag::List(kept.forced.iter().map(|(d, x, z)| Tag::IntArray(vec![i32::from(*d), *x, *z])).collect())),
             ("attributes", Tag::List(kept.attributes.iter().flat_map(|(who, all)| all.iter().map(|(name, a)| {
                 let mut f = vec![("who".to_owned(), ints(*who)), ("id".to_owned(), Tag::String(ATTRIBUTES[*name].name.to_owned())), ("laid".to_owned(), Tag::List(a.laid.iter().map(|l| compound([("id", Tag::String(l.0.clone())), ("amount", Tag::Double(l.1)), ("operation", Tag::Int(l.2))])).collect()))];
                 f.extend(a.base.map(|b| ("base".to_owned(), Tag::Double(b))));
@@ -336,7 +398,6 @@ impl Script {
                 f.extend(icon.color.map(|c| ("color".to_owned(), Tag::Int(c))));
                 (who.to_string(), Tag::Compound(f))
             }).collect())),
-            ("stopwatches", Tag::Compound(kept.stopwatches.iter().map(|(id, (from, had))| (id.clone(), Tag::Long((*had + from.elapsed()).as_millis() as i64))).collect())),
         ]);
         let mut spaces: BTreeMap<&str, Vec<(String, Tag)>> = BTreeMap::new();
         for (id, tag) in &kept.storage {
@@ -344,7 +405,7 @@ impl Script {
                 spaces.entry(space).or_default().push((path.to_owned(), tag.clone()));
             }
         }
-        let mut wrote = write_file(&dir.join("commands.dat"), &root);
+        let mut wrote = write_file(&dir.join("commands.dat"), &root).and(kept.to_game(dir));
         for (space, all) in spaces {
             let tag = compound([("data", compound([("contents", Tag::Compound(all))])), ("DataVersion", Tag::Int(crate::anvil::DATA_VERSION))]);
             wrote = wrote.and(write_file(&dir.join("data").join(space).join("command_storage.dat"), &tag));
@@ -353,6 +414,11 @@ impl Script {
             self.dirty.store(true, Ordering::Relaxed);
             tracing::error!(%err, "could not save what commands keep; will try again");
         }
+    }
+
+    /// Asks for or changes `/random`'s sequences.
+    pub fn sequences<R>(&self, f: impl FnOnce(&mut super::sequences::Sequences) -> R) -> R {
+        self.change(|k| f(&mut k.sequences))
     }
 
     pub fn tags_of(&self, player: Uuid) -> Vec<String> {
@@ -767,4 +833,41 @@ pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32
         script.change(|k| k.attributes.get_mut(&b.uuid).map(|a| a.remove(&which)));
     }
     Ok((1, line))
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    #[test]
+    fn what_the_game_keeps_too_is_in_the_games_files() {
+        let dir = std::env::temp_dir().join(format!("titan-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // As an older version kept them, all in one file.
+        let old = snbt::parse("{schedule:[{at:900L,function:\"a:b\"}],forced:[[I;0,3,-4],[I;1,5,6]],stopwatches:{\"a:watch\":1500L}}").unwrap();
+        write_file(&dir.join("commands.dat"), &old).unwrap();
+        let script = Script::load(Some(dir.clone()), &|| 1);
+        script.plan(1000, "#a:all", true);
+        let rolled = script.sequences(|s| s.between("a:dice", 5, 1, 1000));
+        script.save();
+        let read = |path: &std::path::Path| crate::nbt::read_data(path).unwrap();
+        assert_eq!(read(&dir.join(SCHEDULED)), snbt::parse("{events:[{trigger_time:900L,id:\"a:b\",callback:{type:\"minecraft:function\",id:\"a:b\"}},{trigger_time:1000L,id:\"#a:all\",callback:{type:\"minecraft:function_tag\",id:\"a:all\"}}]}").unwrap());
+        assert_eq!(read(&dir.join(crate::layout::OVERWORLD).join(TICKETS)), snbt::parse("{tickets:[{chunk_pos:[I;3,-4],type:\"minecraft:forced\",level:31}]}").unwrap());
+        assert_eq!(read(&dir.join(crate::layout::NETHER).join(TICKETS)).get("tickets").and_then(Tag::as_list).map(<[Tag]>::len), Some(1));
+        assert!(!dir.join(crate::layout::END).join(TICKETS).exists(), "none there, and no file for it");
+        if let Some(to) = std::env::var_os("TITAN_KEEP_SAVED") {
+            for file in [SCHEDULED, STOPWATCHES, SEQUENCES] {
+                let _ = std::fs::copy(dir.join(file), std::path::Path::new(&to).join(std::path::Path::new(file).file_name().unwrap()));
+            }
+            let _ = std::fs::copy(dir.join(crate::layout::OVERWORLD).join(TICKETS), std::path::Path::new(&to).join("chunk_tickets.dat"));
+        }
+        // Read back, once each, from the game's files alone.
+        let again = Script::load(Some(dir.clone()), &|| 1);
+        assert_eq!((again.forced(0), again.forced(1)), (vec![(3, -4)], vec![(5, 6)]));
+        assert_eq!(again.due(2000), ["a:b", "#a:all"]);
+        assert!(again.kept().stopwatches["a:watch"].1 >= Duration::from_millis(1500));
+        assert_eq!(again.sequences(|s| (s.names(), { s.reset("a:dice", 5, None); s.between("a:dice", 5, 1, 1000) })), (vec!["a:dice".to_owned()], rolled));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

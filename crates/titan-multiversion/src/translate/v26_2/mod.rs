@@ -345,6 +345,25 @@ fn _data_used() -> usize {
 mod capture_replay {
     use super::*;
 
+    #[test]
+    fn a_teleport_answer_has_where_but_not_whether_on_ground() {
+        let mut step = V26_3To26_2::new();
+        let mut ack = Writer::new();
+        ack.varint(7);
+        let mut out = Vec::new();
+        step.serverbound(State::Play, &mut Packet::new(ids::old::S_ACCEPT_TELEPORTATION, ack.into_inner()), &mut out).unwrap();
+        assert!(out.is_empty());
+
+        let mut pos = Writer::new();
+        pos.raw(&[0; 24]).raw(&[0; 8]).u8(1); // x y z yaw pitch on_ground
+        step.serverbound(State::Play, &mut Packet::new(ids::old::S_MOVE_PLAYER_POS_ROT, pos.into_inner()), &mut out).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, new::S_ACCEPT_TELEPORTATION);
+        let mut r = Reader::new(&out[0].payload);
+        assert_eq!(r.varint().unwrap(), 7);
+        assert_eq!(r.remaining().len(), 24 + 8, "the newer packet has no place for it");
+    }
+
     /// Replays item packets captured from a real Pumpkin server (MULTIVERSION_ITEMS=file, records
     /// of big-endian id, length, payload) and reports any the repair leaves unreadable.
     #[test]

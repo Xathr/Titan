@@ -201,14 +201,19 @@ pub fn packet(center: (f64, f64, f64), power: f32, block_count: i32) -> Vec<u8> 
 /// What set an explosion off, which decides whether blocks go and how much of them is left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
-    /// A bed or an end crystal.
+    /// An end crystal.
     Block,
+    /// A bed or a respawn anchor used where it cannot be: its harm is its own kind
+    /// (`bad_respawn_point`), so its victims are said to have been killed by intentional game design.
+    Bed,
     /// A creeper, a ghast's fireball, a wither: these leave the blocks alone with mob
     /// griefing off, and hurt players more or less with the difficulty.
     Monster,
     Tnt,
     /// A TNT minecart, which leaves the rails whole.
     Cart,
+    /// One that hurts and throws, and leaves the blocks alone (a plugin's).
+    Air,
 }
 
 /// An explosion: blocks go (dropping what they drop), TNT caught in it is
@@ -219,12 +224,42 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
 
 /// One that somebody set off: harm it does is theirs.
 pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, who: Option<(uuid::Uuid, i32)>) {
+    let kind = match by {
+        By::Block => "end_crystal",
+        By::Bed => "",
+        By::Monster => "creeper",
+        By::Tnt => "tnt",
+        By::Cart => "tnt_minecart",
+        By::Air => "",
+    };
+    explode_as(shared, center, power, by, who.map_or(Setter::Nobody, Setter::Player), kind);
+}
+
+/// Whose explosion one is: a player's (their TNT, or a fireball they turned back), or a
+/// creature's, by its id (its own blast, or what it shot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setter {
+    Nobody,
+    Player((uuid::Uuid, i32)),
+    Creature(i32),
+}
+
+/// One whose kind of entity is said (nothing for a block), for plugins that ask what went off.
+pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, setter: Setter, kind: &str) {
+    // (A bed's, or a respawn anchor's, leaves fires behind.)
+    explode_lit(shared, center, power, by == By::Bed, by, setter, kind);
+}
+
+/// The same, leaving fires where it has been if `fire`.
+pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: bool, by: By, setter: Setter, kind: &str) {
     use crate::gamerules::rule;
+    let Some(power) = crate::happen::tell(crate::happen::Of::Prime, || about![shared.dim, kind, center.0, center.1, center.2, power]).number(power) else { return };
     let by_monster = by == By::Monster;
-    let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
+    let who = if let Setter::Player(p) = setter { Some(p) } else { None };
+    let breaks_blocks = by != By::Air && (!by_monster || shared.rules.on(rule::MOB_GRIEFING));
     // With decay, only one item in `power` is left.
     let decays = shared.rules.on(match by {
-        By::Block => rule::BLOCK_EXPLOSION_DROP_DECAY,
+        By::Block | By::Bed | By::Air => rule::BLOCK_EXPLOSION_DROP_DECAY,
         By::Monster => rule::MOB_EXPLOSION_DROP_DECAY,
         By::Tnt | By::Cart => rule::TNT_EXPLOSION_DROP_DECAY,
     });
@@ -235,10 +270,14 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         let rail = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| crate::vehicles::is_rail(blocks.name_of(s)));
         hit.retain(|p| !rail(*p) && !rail((p.0, p.1 + 1, p.2)));
     }
+    if let Some(kept) = crate::java::exploding(shared.dim, kind, center, power, &hit) {
+        hit = kept;
+    }
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // Everyone near enough is hurt and pushed away, while the blocks still stand.
-    let harm = Harm { cause: if who.is_some() { "player_explosion" } else { "explosion" }, monster: by_monster };
-    blow(shared, center, power, Some(&harm), 1.0, who, false);
+    // (`player_explosion` is what the game calls anyone's, a creeper's too: `DamageSources.explosion`.)
+    let harm = if by == By::Bed { "bad_respawn_point" } else if setter == Setter::Nobody { "explosion" } else { "player_explosion" };
+    blow(shared, center, power, Some(harm), 1.0, setter, false, None);
     if breaks_blocks {
         shared.props.blast(shared, center, power);
     }
@@ -252,7 +291,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         }
         if name == "tnt" {
             let _ = shared.edit_block(*pos, 0);
-            prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, who.map_or(0, |w| w.1));
+            prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, who.map_or(0, |w| w.1), Some("explosion"));
             continue;
         }
         let kept = crate::building::kept_by(shared, *pos, Some(state));
@@ -267,6 +306,10 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
         crate::nature::creeping::broken_open(shared, *pos, shared.world.blocks().name_of(state), None);
+        // (A creaking heart that grew in the world gives the player who blew it up its experience.)
+        if name == "creaking_heart" && who.is_some() && blocks.property(state, "natural") == Some("true") {
+            shared.orbs.drop_xp(shared, at, 20 + crate::enchant::chance(5));
+        }
         for stack in crate::script::loot::block(shared, *pos, state, None, kept, decays.then_some(power)) {
             // What is all alike goes together.
             if let Some(item) = crate::container::item_of(&stack).filter(|i| stack == crate::drops::stack_of(*i, crate::drops::count_of(&stack))) {
@@ -280,6 +323,9 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
             shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
         }
     }
+    for pos in hit.iter().filter(|_| fire && crate::enchant::chance(3) == 0) {
+        crate::fire::put(shared, *pos, "EXPLOSION");
+    }
     for (item, mut count) in loot {
         let most = crate::iteminfo::max_stack(item);
         while count > 0 {
@@ -289,13 +335,6 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
             count -= n;
         }
     }
-}
-
-/// What an explosion does to those it hurts.
-struct Harm {
-    cause: &'static str,
-    /// Whether it hurts more or less with the difficulty.
-    monster: bool,
 }
 
 /// How much of a body from `lo` to `hi` an explosion at `center` has a clear way to
@@ -335,7 +374,13 @@ fn open_way(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool
 }
 
 /// Hurts and throws players and creatures as an explosion does (`ServerExplosion.hurtEntities`).
-fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool) {
+#[allow(clippy::too_many_arguments)]
+fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&'static str>, push: f64, setter: Setter, soft: bool, cause: Option<&'static str>) {
+    let (by, striker) = match setter {
+        Setter::Player(p) => (Some(p), p.1),
+        Setter::Creature(id) => (None, id),
+        Setter::Nobody => (None, 0),
+    };
     let reach = f64::from(power) * 2.0;
     if reach <= 0.0 {
         return;
@@ -356,9 +401,11 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
     for (uuid, at) in shared.players.targets_all() {
         let Some((damage, thrown)) = caught(at, 1.62, 0.6, 1.8) else { continue };
         let Some(me) = crate::script::select::player_of(shared, uuid).filter(|p| p.mode != 3) else { continue };
+        shared.players.note_explosion_impact(uuid, at, cause);
         if let Some(harm) = harm {
-            let damage = if harm.monster { shared.rules.monster_damage(damage) } else { damage };
-            shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm.cause, by: by.map_or(0, |b| b.1), ..Default::default() });
+            // An explosion hurts more or less with the difficulty, whoever set it off.
+            let damage = if matches!(harm, "explosion" | "player_explosion" | "bad_respawn_point") { shared.rules.monster_damage(damage) } else { damage };
+            shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm, by: striker, ..Default::default() });
         }
         // (Whoever flies in creative is not thrown.)
         if !(me.mode == 1 && me.goes.flying) {
@@ -366,13 +413,13 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
             if soft {
                 shared.players.soften(uuid);
             }
-            shared.players.fling(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
+            shared.players.push(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
         }
     }
     for m in shared.mobs.seen() {
         let Some((damage, thrown)) = caught(m.pos, m.eye, m.size.0, m.size.1) else { continue };
         if let Some(harm) = harm {
-            shared.mobs.harm(shared, m.id, damage, harm.cause, by, Some(center));
+            shared.mobs.harm(shared, m.id, damage, harm, by, Some(center));
         }
         shared.mobs.fling(m.id, thrown);
     }
@@ -406,13 +453,15 @@ pub struct Burst {
     pub by: Option<(uuid::Uuid, i32)>,
     /// Whether those it throws come down unharmed, to where they were.
     pub soft: bool,
+    /// The entity type that set it off, for `fall_after_explosion`.
+    pub cause: Option<&'static str>,
 }
 
 impl Burst {
     /// A wind charge's, which pushes this hard.
     pub fn of_wind(push: f64, sound: &str) -> Self {
         let immune = crate::script::game_block_tag("blocks_wind_charge_explosions").into_iter().collect();
-        Self { harms: None, push, immune, blocks: Touch::Trigger, fire: false, particle: Some("gust_emitter_small".to_owned()), large: Some("gust_emitter_large".to_owned()), sound: Some(sound.to_owned()), by: None, soft: false }
+        Self { harms: None, push, immune, blocks: Touch::Trigger, fire: false, particle: Some("gust_emitter_small".to_owned()), large: Some("gust_emitter_large".to_owned()), sound: Some(sound.to_owned()), by: None, soft: false, cause: None }
     }
 }
 
@@ -426,7 +475,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
         let pitch = (1.0 + (shared.drops.roll() - shared.drops.roll()) as f32 * 0.2) * 0.7;
         crate::sounds::play(shared, sound, titan_protocol::packets::play::sound_source::BLOCKS, center, 4.0, pitch);
     }
-    blow(shared, center, power, how.harms.map(|cause| Harm { cause, monster: false }).as_ref(), how.push, how.by, how.soft);
+    blow(shared, center, power, how.harms, how.push, how.by.map_or(Setter::Nobody, Setter::Player), how.soft, how.cause);
     let blocks = shared.world.blocks();
     for pos in &hit {
         let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| !blocks.is_air(*s)) else { continue };
@@ -445,7 +494,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
         } else if crate::mining::breakable(name) {
             if name == "tnt" {
                 let _ = shared.edit_block(*pos, 0);
-                prime(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64);
+                prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, 0, Some("explosion"));
                 continue;
             }
             let fallen = crate::script::loot::block(shared, *pos, state, None, None, Some(power));
@@ -459,7 +508,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
     if how.fire {
         for pos in hit {
             if crate::enchant::chance(3) == 0 {
-                crate::fire::put(shared, pos);
+                crate::fire::put(shared, pos, "EXPLOSION");
             }
         }
     }
@@ -467,13 +516,13 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
 
 /// Lights TNT at `pos` (the block is already gone): it flashes, then goes off after `fuse` ticks.
 pub fn prime(shared: &Shared, pos: Pos, fuse: i64) {
-    prime_by(shared, pos, fuse, 0);
+    prime_by(shared, pos, fuse, 0, None);
 }
 
-/// The same, lit by somebody (by their entity id).
-pub fn prime_by(shared: &Shared, pos: Pos, fuse: i64, owner: i32) {
+/// The same, lit by somebody (by their entity id), and by what, for plugins to have a say.
+pub fn prime_by(shared: &Shared, pos: Pos, fuse: i64, owner: i32, why: Option<&str>) {
     // With the rule off TNT does nothing; it is put back.
-    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
+    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) || why.is_some_and(|why| crate::happen::tell(crate::happen::Of::TntLit, || about![shared.dim, pos.0, pos.1, pos.2, why]).no()) {
         if let Some(tnt) = shared.world.blocks().state_of("tnt") {
             let _ = shared.edit_block(pos, tnt);
         }
@@ -500,7 +549,7 @@ pub fn ignite(shared: &Shared, held: &str, pos: Pos) -> bool {
         return true;
     }
     if shared.edit_block(pos, 0).is_ok() {
-        prime(shared, pos, FUSE);
+        prime_by(shared, pos, FUSE, 0, Some("player"));
     }
     true
 }

@@ -327,28 +327,62 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         let mut chatted = o.chat.is_none();
         let mut in_world = false;
         // For reading back what the server sends when things are opened: the blocks named in
-        // the file `TITAN_BOT_USE` (a line each, `x y z`) are used one after another, and with
+        // the file `TITAN_BOT_USE` (a line each, `x y z`; `dig x y z` to hit one instead, and
+        // `hold 0 0 n` to take hotbar slot n in hand, `item yaw pitch 0` to use what is in hand
+        // looking that way, `strike 0 0 0` to hit the entity that appeared last,
+        // `write x y z` to write on a sign, `move x y z` to stand in the
+        // middle of a block, `air x y z` to hang there) are used one after another, and with
         // `TITAN_BOT_INTERACT` set every entity that appears is used once as well. Whatever
         // opens is closed before the next.
-        let mut to_do: std::collections::VecDeque<Result<(i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
+        let mut to_do: std::collections::VecDeque<Result<(char, i32, i32, i32), i32>> = std::env::var_os("TITAN_BOT_USE")
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|text| text.lines().filter_map(|l| { let mut n = l.split_whitespace().filter_map(|w| w.parse().ok()); Some(Ok((n.next()?, n.next()?, n.next()?))) }).collect())
+            .map(|text| text.lines().filter_map(|l| { let what = l.trim().chars().next().filter(|c| c.is_alphabetic()).unwrap_or('u'); let mut n = l.split_whitespace().filter_map(|w| w.parse().ok()); Some(Ok((what, n.next()?, n.next()?, n.next()?))) }).collect())
             .unwrap_or_default();
         let interacts = std::env::var_os("TITAN_BOT_INTERACT").is_some();
         let mut open: Option<i32> = None;
+        let mut last_seen = 0;
 
         loop {
             tokio::select! {
                 packet = r.next_packet() => {
                     let packet = packet?;
                     record('P', &packet);
-                    if packet.id == 1 && interacts {
+                    if packet.id == 1 {
                         if let Ok(id) = Reader::new(&packet.body).read_varint() {
-                            to_do.push_back(Err(id));
+                            last_seen = id;
+                            if interacts {
+                                to_do.push_back(Err(id));
+                            }
                         }
+                    }
+                    if packet.id == 0x10 && std::env::var_os("TITAN_BOT_SUGGEST").is_some() {
+                        let mut r = Reader::new(&packet.body);
+                        let (asked, start, length, count) = (r.read_varint()?, r.read_varint()?, r.read_varint()?, r.read_varint()?);
+                        let mut words = Vec::new();
+                        for _ in 0..count {
+                            words.push(r.read_string(32767)?);
+                            if r.read_bool()? {
+                                break;
+                            }
+                        }
+                        println!("{} was offered (asked {asked}, from {start} for {length}): {}", o.name, words.join(", "));
                     }
                     if packet.id == 61 {
                         open = Reader::new(&packet.body).read_varint().ok();
+                        // `TITAN_BOT_CLICK` (slots with commas between) has each of them left-clicked in whatever window opens.
+                        if let (Some(window), Some(slots)) = (open, std::env::var("TITAN_BOT_CLICK").ok()) {
+                            for place in slots.split(',').filter_map(|w| w.trim().parse::<i16>().ok()) {
+                                let mut click = Vec::new();
+                                click.write_varint(window);
+                                click.write_varint(0); // the state the window is in
+                                click.extend_from_slice(&place.to_be_bytes());
+                                click.push(0); // the left button
+                                click.write_varint(0); // an ordinary click
+                                click.write_varint(0); // no slots said to have changed
+                                click.push(0); // nothing on the cursor
+                                send_raw(&mut w, 0x12, &click).await?;
+                            }
+                        }
                     }
                     match packet.id {
                         PLAY_START_CONFIGURATION => {
@@ -419,7 +453,44 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                         } else if let Some(next) = to_do.pop_front() {
                             let mut body = Vec::new();
                             match next {
-                                Ok((x, y, z)) => {
+                                Ok(('h', _, _, slot)) => {
+                                    body.extend_from_slice(&(slot as i16).to_be_bytes());
+                                    send_raw(&mut w, serverbound::SET_CARRIED_ITEM, &body).await?;
+                                }
+                                Ok(('i', yaw, pitch, _)) => {
+                                    body.write_varint(0);
+                                    body.write_varint(steps as i32);
+                                    body.write_f32(yaw as f32);
+                                    body.write_f32(pitch as f32);
+                                    send_raw(&mut w, serverbound::USE_ITEM, &body).await?;
+                                }
+                                Ok((how @ ('m' | 'a'), x, y, z)) => {
+                                    for part in [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5] {
+                                        body.write_f64(part);
+                                    }
+                                    body.write_u8(u8::from(how == 'm')); // on the ground
+                                    send_raw(&mut w, serverbound::MOVE_PLAYER_POS, &body).await?;
+                                }
+                                Ok(('w', x, y, z)) => {
+                                    body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+                                    for line in ["hello", "there", "", "end"] {
+                                        body.write_string(line);
+                                    }
+                                    body.write_bool(true);
+                                    send_raw(&mut w, serverbound::SIGN_UPDATE, &body).await?;
+                                }
+                                Ok(('s', ..)) => {
+                                    body.write_varint(last_seen);
+                                    send_raw(&mut w, serverbound::ATTACK, &body).await?;
+                                }
+                                Ok(('d', x, y, z)) => {
+                                    body.write_varint(0); // starts to break it (in creative mode, breaks it)
+                                    body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+                                    body.write_u8(1); // from above
+                                    body.write_varint(steps as i32);
+                                    send_raw(&mut w, serverbound::PLAYER_ACTION, &body).await?;
+                                }
+                                Ok((_, x, y, z)) => {
                                     body.write_varint(0);
                                     body.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
                                     body.write_varint(1);
@@ -443,14 +514,40 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     if o.swing && steps % 20 == 0 {
                         send_raw(&mut w, serverbound::PUNCH, &[]).await?;
                     }
+                    // `TITAN_BOT_SUGGEST` (a line as it stands while typing) asks once what may be typed next.
+                    if steps == 50 {
+                        if let Ok(typed) = std::env::var("TITAN_BOT_SUGGEST") {
+                            let mut body = Vec::new();
+                            body.write_varint(7);
+                            body.write_string(&typed);
+                            send_raw(&mut w, 0x0F, &body).await?;
+                        }
+                    }
                     // Commands, one every two seconds (several may be given, split by `;`).
                     if let Some(line) = o.chat.as_deref().filter(|c| c.starts_with('/') && c.contains(';')) {
                         chatted = true;
                         let index = steps.checked_sub(60).filter(|s| s % 40 == 0).map(|s| (s / 40) as usize);
                         if let Some(command) = index.and_then(|i| line.split(';').nth(i)) {
                             let mut body = Vec::new();
-                            body.write_string(command.trim().trim_start_matches('/'));
-                            send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                            let command = command.trim();
+                            match command.strip_prefix('/') {
+                                // (Only the slash that makes it a command: some plugins' commands begin with one of their own.)
+                                Some(command) => {
+                                    body.write_string(command);
+                                    send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                                }
+                                // Without one it is said in chat, unsigned.
+                                None => {
+                                    body.write_string(command);
+                                    body.write_i64(0);
+                                    body.write_i64(0);
+                                    body.write_bool(false);
+                                    body.write_varint(0);
+                                    body.write_bytes(&[0, 0, 0]);
+                                    body.write_u8(0);
+                                    send_raw(&mut w, serverbound::CHAT, &body).await?;
+                                }
+                            }
                         }
                     }
                     if o.idle {

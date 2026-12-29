@@ -17,12 +17,21 @@ pub enum Wear {
 
 /// Wears a stack by `amount` uses, less those its enchantments (unbreaking) spare it.
 pub fn wear(shared: &Shared, stack: &[u8], amount: u32) -> Wear {
+    wear_of(shared, stack, amount, None)
+}
+
+/// The same for what is in a slot of a player's, which plugins hear of.
+pub fn wear_of(shared: &Shared, stack: &[u8], amount: u32, who: Option<(uuid::Uuid, u8)>) -> Wear {
     let stack = crate::menu::Stack::from_raw(stack);
     if stack.is_empty() || !crate::enchant::understood(&stack) {
         return Wear::Same;
     }
     let Some(max) = crate::iteminfo::uses(&stack) else { return Wear::Same };
     let used = crate::powers::of_item(shared, &stack, "item_damage", f64::from(amount), None).max(0.0) as u32;
+    let used = match who {
+        Some((who, key)) if used > 0 => crate::happen::tell(crate::happen::Of::ItemDamage, || about![who, key, used, crate::java::looks::item(&stack.to_raw())]).number(used).unwrap_or(0),
+        _ => used,
+    };
     if used == 0 {
         return Wear::Same;
     }
@@ -42,7 +51,7 @@ pub fn change(shared: &Shared, who: uuid::Uuid, key: u8, by: i32) -> Wear {
     }
     let Some(was) = shared.players.slot_of(who, key) else { return Wear::Same };
     let done = if by > 0 {
-        wear(shared, &was, by as u32)
+        wear_of(shared, &was, by as u32, Some((who, key)))
     } else {
         let stack = crate::menu::Stack::from_raw(&was);
         Wear::Worn(crate::enchant::with_damage(&stack, crate::enchant::damage(&stack).saturating_sub(by.unsigned_abs())).to_raw())
@@ -52,6 +61,7 @@ pub fn change(shared: &Shared, who: uuid::Uuid, key: u8, by: i32) -> Wear {
         Wear::Worn(stack) => shared.players.set_worn(who, key, stack),
         Wear::Broken => {
             shared.players.set_worn(who, key, &[0]);
+            crate::happen::tell(crate::happen::Of::ItemBreak, || about![who, key, crate::java::looks::item(&was)]);
             shared.statistics.item(who, crate::statistics::kind::BROKEN, crate::container::item_of(&was), 1);
             // Which thing broke: the one in hand, the off hand's, or a piece of armour.
             let event = match key {

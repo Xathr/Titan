@@ -47,6 +47,19 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
                     snbt::put(&mut f, "SelectedItem", Tag::Compound(item));
                 }
             }
+            let waiting = home.players.effects_waiting(b.uuid);
+            if !waiting.is_empty() {
+                let mut now: Vec<crate::effects::Effect> = f.iter().find(|(k, _)| k == "active_effects").and_then(|(_, t)| t.as_list()).unwrap_or(&[]).iter().filter_map(crate::effects::Effect::from_nbt).collect();
+                for e in waiting {
+                    if e.id == 255 {
+                        now.clear();
+                    } else if e.ticks == 0 || !now.iter().any(|n| n.id == e.id && n.amplifier > e.amplifier) {
+                        now.retain(|n| n.id != e.id);
+                        now.extend((e.ticks != 0).then_some(e));
+                    }
+                }
+                snbt::put(&mut f, "active_effects", Tag::List(now.iter().filter_map(|e| e.to_nbt()).collect()));
+            }
             if !b.tags.is_empty() {
                 snbt::put(&mut f, "Tags", Tag::List(b.tags.iter().cloned().map(Tag::String).collect()));
             }
@@ -157,8 +170,19 @@ pub fn block_nbt(shared: &crate::state::Shared, at: Cell) -> Option<Tag> {
     let name = |p: Cell| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
     crate::blockuse::settle(shared, at);
     let int = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_int);
-    let tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2)).or_else(|| shared.world.generated_cage(at))?;
+    let tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2)).or_else(|| shared.world.generated_cage(at)).or_else(|| bare(at, name(at)?))?;
     Some(without_ours(tag))
+}
+
+/// What a block that has had nothing done to it keeps: a new spawner its paces, others their kind and place.
+fn bare(at: Cell, name: &str) -> Option<Tag> {
+    let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", crate::blockentity::id_of(name)?.trim_start_matches("minecraft:"))))];
+    tag.extend([("x", at.0), ("y", at.1), ("z", at.2)].map(|(k, v)| (k.to_owned(), Tag::Int(v))));
+    if name == "spawner" {
+        tag.extend([("Delay", 20), ("MinSpawnDelay", 200), ("MaxSpawnDelay", 800), ("SpawnCount", 4), ("MaxNearbyEntities", 6), ("RequiredPlayerRange", 16), ("SpawnRange", 4)].map(|(k, v)| (k.to_owned(), Tag::Short(v))));
+        tag.push(("SpawnPotentials".to_owned(), Tag::List(Vec::new())));
+    }
+    Some(Tag::Compound(tag))
 }
 
 /// The same for every block of a box that has any.
@@ -356,8 +380,14 @@ fn values(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Tag>> {
         super::end(r)?;
         return Ok(vec![tag]);
     }
+    // A number worked out as loot tables work theirs out: kept as an int, or a float.
+    if how == "compute" {
+        let (value, whole, _) = super::deeds::computed(src, r)?;
+        super::end(r)?;
+        return Ok(vec![if whole { Tag::Int(value as i32) } else { Tag::Float(value as f32) }]);
+    }
     if !matches!(how, "from" | "string") {
-        return Err(format!("! {how}? Use value, from or string"));
+        return Err(format!("! {how}? Use value, from, string or compute"));
     }
     let kind = word(r, "block, entity or storage")?;
     let from = Place::read(src, kind, r)?;

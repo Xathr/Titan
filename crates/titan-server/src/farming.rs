@@ -73,6 +73,7 @@ pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
     let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return };
     // The first always takes.
     let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
+    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&crate::drops::item_named(held).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1))), u8::from(rose)]).number(u8::from(rose)).unwrap_or(0) > 0 && level < 7;
     if rose {
         let _ = shared.edit_block(at, blocks.changed(state, &[("level", &(level + 1).to_string())]));
         // A seventh level is ready a second later.
@@ -128,21 +129,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
         }
     };
     // Swaps the held item for another (a bucket for a full one, a bottle for a potion).
-    let swap = |into: Vec<u8>| {
-        if creative {
-            return;
-        }
-        let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        if crate::container::item_of(&left).is_none() {
-            slot.record_stack(36 + i16::from(slot.selected_hotbar()), &into);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: into }));
-        } else {
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }));
-            if !slot.give(&into) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), into);
-            }
-        }
-    };
+    let swap = |into: Vec<u8>| crate::building::fill_held(shared, slot, into);
     let stack = |name: &str| crate::drops::item_named(name).map(|i| crate::drops::stack_of(i, 1));
     match name {
         "composter" => {
@@ -165,68 +152,92 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             Some(true)
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
-            let level = if name == "water_cauldron" { int("level") } else { 0 };
+            let level = int("level");
+            // What is in it changes, unless a plugin would not have it.
+            macro_rules! to {
+                ($state:expr, $why:expr) => {{
+                    let to = $state;
+                    if crate::happen::tell(crate::happen::Of::Cauldron, || about![shared.dim, click.pos.0, click.pos.1, click.pos.2, blocks.describe(to), $why, slot.uuid()]).no() {
+                        return Some(true);
+                    }
+                    set(to);
+                }};
+            }
             match (name, held) {
-                ("cauldron", "water_bucket") => {
-                    set(blocks.parse_state("water_cauldron[level=3]").ok()?);
+                // A full bucket goes in whatever was in it before; lava and powder snow not under water.
+                (_, "water_bucket" | "lava_bucket" | "powder_snow_bucket") => {
+                    let under = shared.world.block_at(click.pos.0, click.pos.1 + 1, click.pos.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    if held != "water_bucket" && under {
+                        return Some(true);
+                    }
+                    let (into, sound) = match held {
+                        "water_bucket" => ("water_cauldron[level=3]", "item.bucket.empty"),
+                        "lava_bucket" => ("lava_cauldron", "item.bucket.empty_lava"),
+                        _ => ("powder_snow_cauldron[level=3]", "item.bucket.empty_powder_snow"),
+                    };
+                    to!(blocks.parse_state(into).ok()?, "bucket_empty");
                     swap(stack("bucket")?);
-                    play(shared, "item.bucket.empty", click.pos);
+                    play(shared, sound, click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
-                ("cauldron", "lava_bucket") => {
-                    set(blocks.state_of("lava_cauldron")?);
-                    swap(stack("bucket")?);
-                    play(shared, "item.bucket.empty_lava", click.pos);
-                    shared.statistics.one(slot.uuid(), "fill_cauldron");
-                }
-                ("cauldron", "powder_snow_bucket") => {
-                    set(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?);
-                    swap(stack("bucket")?);
-                }
-                ("water_cauldron", "bucket") if level == 3 => {
-                    set(blocks.state_of("cauldron")?);
-                    swap(stack("water_bucket")?);
-                    play(shared, "item.bucket.fill", click.pos);
-                    shared.statistics.one(slot.uuid(), "use_cauldron");
-                }
-                ("lava_cauldron", "bucket") => {
-                    set(blocks.state_of("cauldron")?);
-                    swap(stack("lava_bucket")?);
-                    play(shared, "item.bucket.fill_lava", click.pos);
+                // And an empty one takes out a whole one's worth.
+                ("water_cauldron" | "lava_cauldron" | "powder_snow_cauldron", "bucket") => {
+                    if name != "lava_cauldron" && level < 3 {
+                        return None;
+                    }
+                    let (full, sound) = match name {
+                        "water_cauldron" => ("water_bucket", "item.bucket.fill"),
+                        "lava_cauldron" => ("lava_bucket", "item.bucket.fill_lava"),
+                        _ => ("powder_snow_bucket", "item.bucket.fill_powder_snow"),
+                    };
+                    to!(blocks.state_of("cauldron")?, "bucket_fill");
+                    swap(stack(full)?);
+                    play(shared, sound, click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("water_cauldron", "glass_bottle") => {
-                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    to!(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) }, "bottle_fill");
                     swap(crate::effects::potion_stack("potion", "water", 1)?);
                     play(shared, "item.bottle.fill", click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("cauldron" | "water_cauldron", "potion") if level < 3 && crate::effects::potion_of(&slot.held_stack().to_raw()).is_some_and(|(_, p)| crate::effects::POTIONS.get(p as usize).is_some_and(|p| p.0 == "water")) => {
-                    set(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?);
+                    to!(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?, "bottle_empty");
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
-                    shared.statistics.one(slot.uuid(), "fill_cauldron");
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 // Water washes the dye out of leather, the colour off a shulker box, and the
                 // last pattern off a banner: a third of a cauldron each.
                 ("water_cauldron", _) => {
                     let mut washed = slot.held_stack();
+                    let why;
                     let dye = crate::components::names().iter().position(|n| *n == "dyed_color").map(|i| i as u32);
                     let mut patch = crate::components::Patch::of(&washed.data)?;
                     if let Some(dye) = dye.filter(|d| patch.has(*d)) {
                         patch.take(dye);
                         washed.data = if patch.is_empty() { Vec::new() } else { patch.to_bytes() };
-                        shared.statistics.one(slot.uuid(), "clean_armor");
+                        why = "armor_wash";
                     } else if held.ends_with("_shulker_box") {
                         washed.item = crate::drops::item_named("shulker_box")?;
-                        shared.statistics.one(slot.uuid(), "clean_shulker_box");
+                        why = "shulker_wash";
                     } else if held.ends_with("_banner") && washed_pattern(&mut washed) {
-                        shared.statistics.one(slot.uuid(), "clean_banner");
+                        why = "banner_wash";
                     } else {
                         return None;
                     }
-                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
-                    swap(washed.to_raw());
+                    to!(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) }, why);
+                    shared.statistics.one(slot.uuid(), match why {
+                        "armor_wash" => "clean_armor",
+                        "shulker_wash" => "clean_shulker_box",
+                        _ => "clean_banner",
+                    });
+                    // (Armour is washed as it is held; of banners and boxes, one at a time.)
+                    if why == "armor_wash" {
+                        shared.players.set_slot(slot.uuid(), 36 + slot.selected_hotbar(), washed.to_raw());
+                    } else {
+                        swap(crate::menu::Stack { count: 1, ..washed }.to_raw());
+                    }
                 }
                 _ => return None,
             }
@@ -238,6 +249,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return None;
             }
             let bites = int("bites");
+            // (`eat(2, 0.1)`: twice the food times a modifier of 0.1.)
             slot.feed(2, 0.4);
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::EAT_CAKE_SLICE, 1);
             set(if bites >= 6 { 0 } else { blocks.changed(state, &[("bites", &(bites + 1).to_string())]) });
@@ -253,17 +265,18 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return Some(true);
             }
             // Charged, outside the nether, it blows up.
-            if charges > 0 && shared.like() != 1 {
+            let works = crate::environment::flag_at(shared, "gameplay/respawn_anchor_works", click.pos);
+            if charges > 0 && !works {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
-                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
                 return Some(true);
             }
             // In the nether it is where they come back to.
             if charges > 0 {
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1), f64::from(click.pos.2) + 0.5);
                 let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed().is_some_and(|b| (b.0.floor(), b.1.floor(), b.2.floor()) == (at.0.floor(), at.1, at.2.floor()));
-                if !already {
+                if !already && !crate::happen::tell(crate::happen::Of::Home, || about![slot.uuid(), shared.dim, at.0, at.1, at.2, "respawn_anchor"]).no() {
                     slot.set_bed(Some(at), shared.dim);
                     play(shared, "block.respawn_anchor.set_spawn", click.pos);
                     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
@@ -338,14 +351,16 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
         return true;
     }
     // Shears carve a face into a pumpkin, and four seeds fall out.
-    if held == "shears" && name == "pumpkin" && click.face >= 2 {
-        let facing = ["down", "up", "north", "south", "west", "east"][usize::from(click.face)];
+    if held == "shears" && name == "pumpkin" {
+        // (From the top or underneath the face looks at whoever carves it.)
+        let side = if click.face >= 2 { usize::from(click.face.min(5)) } else { [2, 5, 3, 4][((slot.rotation().0 / 90.0 + 0.5).floor() as i64).rem_euclid(4) as usize] };
+        let facing = ["down", "up", "north", "south", "west", "east"][side];
         if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
             if shared.edit_block(click.pos, carved).is_ok() {
                 play(shared, "block.pumpkin.carve", click.pos);
                 // (What the game's table for it gives: four seeds, unless a data pack says otherwise.)
                 for seeds in crate::script::loot::harvest(shared, "carve/pumpkin", click.pos, state) {
-                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
+                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][side];
                     let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), at, seeds);
                 }
@@ -386,81 +401,15 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
         return true;
     }
-    if crate::fire::ignite(shared, held, click.pos, click.face) {
+    if crate::fire::ignite(shared, held, click.pos, click.face, Some(slot.uuid())) {
         burn_up(shared, slot, held);
         return true;
     }
     let above = (x, y + 1, z);
     let air_above = shared.world.block_at(above.0, above.1, above.2).is_some_and(|s| blocks.is_air(s));
-    // An axe strips a log or wood, scrapes a step of rust off copper, or takes its wax off.
-    if held.ends_with("_axe") {
-        let stripped = if name.starts_with("waxed_") {
-            Some((name.trim_start_matches("waxed_").to_owned(), "item.axe.wax_off", 3004))
-        } else if let Some(rest) = name.strip_prefix("exposed_") {
-            Some((rest.to_owned(), "item.axe.scrape", 3005))
-        } else if let Some(rest) = name.strip_prefix("weathered_") {
-            Some((format!("exposed_{rest}"), "item.axe.scrape", 3005))
-        } else if let Some(rest) = name.strip_prefix("oxidized_") {
-            Some((format!("weathered_{rest}"), "item.axe.scrape", 3005))
-        } else if !name.starts_with("stripped_") && (name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") || name == "bamboo_block") {
-            Some((format!("stripped_{name}"), "item.axe.strip", 0))
-        } else {
-            None
-        };
-        if let Some((into, sound, event)) = stripped {
-            if let Some(new) = blocks.state_of(&into) {
-                // Its other properties (which way a log lies, the shape of a copper stair) stay.
-                let mut state_new = new;
-                if let Some(def) = blocks.def_of(state) {
-                    for property in def.properties() {
-                        if let Some(value) = def.get(state, property) {
-                            state_new = blocks.changed(state_new, &[(property, value)]);
-                        }
-                    }
-                }
-                if shared.edit_block(click.pos, state_new).is_ok() {
-                    play(shared, sound, click.pos);
-                    if event != 0 {
-                        shared.players.broadcast(frame(&LevelEvent { event, pos: click.pos, data: 0 }));
-                    }
-                    if slot.spends() {
-                        crate::building::wear_held_tool(shared, slot, |_| 1);
-                    }
-                }
-                return true;
-            }
-        }
-    }
-    // A shovel flattens grass and dirt into a path.
-    if held.ends_with("_shovel") && click.face != 0 && air_above && matches!(name, "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt") {
-        if let Some(path) = blocks.state_of("dirt_path") {
-            if shared.edit_block(click.pos, path).is_ok() {
-                play(shared, "item.shovel.flatten", click.pos);
-                if slot.spends() {
-                    crate::building::wear_held_tool(shared, slot, |_| 1);
-                }
-            }
-            return true;
-        }
-    }
-    if held.ends_with("_hoe") && click.face != 0 && air_above {
-        let tilled = match name {
-            "dirt" | "grass_block" | "dirt_path" => blocks.state_of("farmland").map(|farmland| {
-                // Soil near water is wet from the start.
-                blocks.changed(farmland, &[("moisture", if water_near(shared, click.pos) { "7" } else { "0" })])
-            }),
-            "coarse_dirt" | "rooted_dirt" => blocks.state_of("dirt"),
-            _ => None,
-        };
-        if let Some(tilled) = tilled {
-            if shared.edit_block(click.pos, tilled).is_ok() {
-                play(shared, "item.hoe.till", click.pos);
-                if slot.spends() {
-                    crate::building::wear_held_tool(shared, slot, |_| 1);
-                }
-            }
-            return true;
-        }
+    // An axe strips a log, a shovel makes a path, a hoe tills.
+    if crate::transform::use_on(shared, slot, click.pos, i32::from(click.face)) {
+        return true;
     }
     if let Some(crop) = crop_of(held) {
         if name == "farmland" && click.face == 1 && air_above {
@@ -476,6 +425,9 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
     }
     if held == "bone_meal" {
+        if crate::happen::tell(crate::happen::Of::Fertilize, || about![slot.uuid(), click.pos.0, click.pos.1, click.pos.2]).no() {
+            return true;
+        }
         let on = match crate::nature::feed(shared, click.pos) {
             Some(true) => click.pos,
             _ if crate::nature::feed_water(shared, click.pos, click.face) => beside(click),
@@ -507,10 +459,15 @@ pub fn bone_meal_at(shared: &Shared, pos: Pos) -> bool {
     grew
 }
 
+/// The farmland somebody with their feet here stands on, if it is that.
+pub fn farmland_at(shared: &Shared, feet: Pos) -> Option<Pos> {
+    [feet, (feet.0, feet.1 - 1, feet.2)].into_iter().find(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "farmland"))
+}
+
 /// Farmland landed on hard turns back to dirt; the crop on it breaks off.
 pub fn trample(shared: &Shared, feet: Pos) {
     let blocks = shared.world.blocks();
-    let Some(pos) = [feet, (feet.0, feet.1 - 1, feet.2)].into_iter().find(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) == "farmland")) else { return };
+    let Some(pos) = farmland_at(shared, feet) else { return };
     let above = (pos.0, pos.1 + 1, pos.2);
     if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| crate::script::packs::in_tag("block", "maintains_farmland", blocks.name_of(*s)) && !blocks.name_of(*s).contains("_gate")) {
         if shared.take_block(above).is_ok() {
@@ -518,6 +475,18 @@ pub fn trample(shared: &Shared, feet: Pos) {
         }
     }
     back_to_dirt(shared, pos);
+}
+
+/// Something on fire is put out by what is in a cauldron, which costs it a level; powder snow
+/// melts to water (`LayeredCauldronBlock.handleEntityOnFireInside`).
+pub fn douse(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2).filter(|s| matches!(blocks.name_of(*s), "water_cauldron" | "powder_snow_cauldron")) else { return };
+    let left = blocks.property(state, "level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(1).saturating_sub(1);
+    let now = if left == 0 { blocks.state_of("cauldron") } else { blocks.state_of("water_cauldron").map(|s| blocks.changed(s, &[("level", &left.to_string())])) };
+    if let Some(now) = now {
+        let _ = shared.edit_block(pos, now);
+    }
 }
 
 /// Farmland turns to dirt, which is a sixteenth higher: whatever stands on it is lifted with it
@@ -531,47 +500,139 @@ pub fn back_to_dirt(shared: &Shared, pos: Pos) {
     }
 }
 
-/// Sleeping: the bed becomes where the player comes back to, and at night
-/// the night is skipped.
+/// Shows a player a few words over what they hold, by the game's name for them, so that each
+/// game says it in its own language.
+fn say_over(shared: &Shared, slot: &PlayerSlot<'_>, text: &crate::nbt::Tag) {
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(text), overlay: true }));
+}
+
+fn words(key: &str) -> crate::nbt::Tag {
+    crate::nbt::compound([("translate", crate::nbt::Tag::String(key.to_owned()))])
+}
+
+/// Which way a bed's head is from its foot, and whether a state is the head's half.
+fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
+    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
+    (step, blocks.property(state, "part") != Some("foot"))
+}
+
+/// Lying down in a bed (`AbstractBedBlock.useWithoutItem`, `ServerPlayer.startSleepInBed`):
+/// what comes of it goes by the rule for beds where and when this is.
 fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(bed.0, bed.1, bed.2) else { return };
+    let name = blocks.name_of(state);
     // The head of the bed, whichever half was clicked.
-    let facing = blocks.property(state, "facing").unwrap_or("north");
-    let step = match facing { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    let head = if blocks.property(state, "part") == Some("foot") { (bed.0 + step.0, bed.1, bed.2 + step.1) } else { bed };
+    let (step, is_head) = lies(blocks, state);
+    let head = if is_head { bed } else { (bed.0 + step.0, bed.1, bed.2 + step.1) };
     let foot = (head.0 - step.0, head.1, head.2 - step.1);
-    // No bed is safe where there is no day (the nether, the end, and worlds like them).
-    if shared.like() != 0 {
+    let other = if is_head { foot } else { head };
+    if !shared.world.block_at(other.0, other.1, other.2).is_some_and(|s| blocks.name_of(s) == name && lies(blocks, s).1 != is_head) {
+        return;
+    }
+    let straw = name == "straw_bed";
+    let rule = crate::environment::bed_rule(shared, straw, head);
+    let refuse = |rule: &crate::environment::BedRule| {
+        if let Some(text) = &rule.refusal {
+            // (The usual words are the ones in lang.toml, which an operator may have changed.)
+            if text["translate"] == "block.minecraft.bed.no_sleep" {
+                shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat { text: crate::lang::tr("bed_not_night"), color: None, overlay: true }));
+            } else {
+                say_over(shared, slot, &crate::script::packs::from_json(text));
+            }
+        }
+    };
+    if rule.destroy_on_use {
+        refuse(&rule);
+        if straw {
+            fall_apart(shared, head);
+            return;
+        }
         for part in [foot, head] {
             let _ = shared.edit_block(part, 0);
         }
         let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5);
-        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
-        return;
-    }
-    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);
-    if slot.sleeping().is_some() {
-        return;
-    }
-    let time = shared.day_time();
-    let night = (12_542..23_460).contains(&time) || shared.weather() == 2;
-    if !night || shared.dim != 0 {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_not_night"))));
+        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Bed);
         return;
     }
     if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_occupied"))));
+        if !shared.mobs.out_of_bed(shared, head) {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat { text: crate::lang::tr("bed_occupied"), color: None, overlay: true }));
+        }
+        return;
+    }
+    if slot.sleeping().is_some() {
+        return;
+    }
+    // Close enough to either half, and with room over it.
+    let me = slot.position();
+    let near = |p: Pos| (me.0 - f64::from(p.0) - 0.5).abs() <= 3.0 && (me.1 - f64::from(p.1)).abs() <= 2.0 && (me.2 - f64::from(p.2) - 0.5).abs() <= 3.0;
+    if !near(head) && !near(foot) {
+        return say_over(shared, slot, &words("block.minecraft.bed.too_far_away"));
+    }
+    let shut = |p: Pos| shared.world.block_at(p.0, p.1 + 1, p.2).is_some_and(|s| crate::physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]] && blocks.dampening(s) >= 15);
+    if shut(head) || shut(foot) {
+        return say_over(shared, slot, &words("block.minecraft.bed.obstructed"));
+    }
+    if rule.set_spawn {
+        let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.6, f64::from(head.2) + 0.5);
+        let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed() == Some(at);
+        if already {
+            slot.set_bed(Some(at), shared.dim);
+        } else if !crate::happen::tell(crate::happen::Of::Home, || about![slot.uuid(), shared.dim, at.0, at.1, at.2, "bed"]).no() {
+            slot.set_bed(Some(at), shared.dim);
+            shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+        }
+    }
+    if !rule.sleep {
+        return refuse(&rule);
+    }
+    if slot.game_mode() != 1 && shared.mobs.monsters_by_bed(head, slot.uuid()) {
+        return say_over(shared, slot, &words("block.minecraft.bed.not_safe"));
+    }
+    if crate::java::heard::bed(slot.uuid(), true, head) {
         return;
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     // A straw bed counts in its own right, as in the game.
-    let straw = blocks.name_of(state) == "straw_bed";
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, if straw { crate::statistics::custom::SLEEP_IN_STRAW_BED } else { crate::statistics::custom::SLEEP_IN_BED }, 1);
     shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
-    crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
-    shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+    if rule.set_spawn {
+        crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
+    }
+    if shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE) > 100 {
+        say_over(shared, slot, &words("sleep.not_possible"));
+    }
+    tell_sleepers(shared);
+}
+
+/// Tells everybody here how many are in bed and how many it takes (`announceSleepStatus`).
+fn tell_sleepers(shared: &Shared) {
+    let percent = shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE).max(0) as usize;
+    if percent > 100 {
+        return;
+    }
+    let (asleep, total) = shared.players.in_bed();
+    let needed = (total * percent).div_ceil(100).max(1);
+    let text = if asleep >= needed {
+        words("sleep.skipping_night")
+    } else {
+        let number = |n: usize| crate::nbt::Tag::String(n.to_string());
+        crate::nbt::compound([("translate", crate::nbt::Tag::String("sleep.players_sleeping".to_owned())), ("with", crate::nbt::Tag::List(vec![number(asleep), number(needed)]))])
+    };
+    shared.players.broadcast(frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&text), overlay: true }));
+}
+
+/// A straw bed goes to pieces: slept in once, or lain down in where it cannot be.
+fn fall_apart(shared: &Shared, head: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
+    let (step, _) = lies(blocks, state);
+    play(shared, "block.straw_bed.break_leave", head);
+    for part in [head, (head.0 - step.0, head.1, head.2 - step.1)] {
+        let _ = shared.edit_block(part, 0);
+    }
 }
 
 fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
@@ -583,43 +644,79 @@ fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
     }
 }
 
+/// Both halves of the bed whose head is at `head`.
+fn halves(shared: &Shared, head: Pos) -> Option<[Pos; 2]> {
+    let (step, _) = lies(shared.world.blocks(), shared.world.block_at(head.0, head.1, head.2)?);
+    Some([head, (head.0 - step.0, head.1, head.2 - step.1)])
+}
+
 /// The bed at `head` (its head half) is slept in now (by a villager).
 pub fn take_bed(shared: &Shared, head: Pos) {
-    let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
-    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], true);
+    if let Some(parts) = halves(shared, head) {
+        set_occupied(shared, &parts, true);
+    }
 }
 
-/// The bed at `head` (its head half) is no longer slept in.
+/// The bed at `head` (its head half) is no longer slept in: whoever was in it is gone from here.
+pub fn free_bed(shared: &Shared, head: Pos) {
+    if let Some(parts) = halves(shared, head) {
+        set_occupied(shared, &parts, false);
+    }
+}
+
+/// Somebody got up from the bed at `head`. One of straw does not last another night.
 pub fn leave_bed(shared: &Shared, head: Pos) {
-    let blocks = shared.world.blocks();
+    free_bed(shared, head);
     let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
-    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
-    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], false);
+    let name = shared.world.blocks().name_of(state);
+    if name.ends_with("_bed") && crate::environment::bed_rule(shared, name == "straw_bed", head).destroy_on_leave {
+        if name == "straw_bed" {
+            fall_apart(shared, head);
+        } else {
+            for part in halves(shared, head).into_iter().flatten() {
+                let _ = shared.edit_block(part, 0);
+            }
+            crate::explosion::explode(shared, (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5), 5.0, crate::explosion::By::Bed);
+        }
+    }
 }
 
-/// Once a second in the overworld: when enough players have slept a while
-/// (the players_sleeping_percentage rule), morning comes, the weather clears
-/// and everyone gets up.
+/// A player got up of their own accord.
+pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
+    if crate::java::heard::bed(slot.uuid(), false, head) {
+        return;
+    }
+    slot.set_sleeping(None);
+    leave_bed(shared, head);
+    tell_sleepers(shared);
+}
+
+/// Once a second: when enough players here have slept a while (the
+/// players_sleeping_percentage rule), morning comes, the weather clears and everyone gets
+/// up; and nobody sleeps on where it is no longer the time for it.
 pub fn pass_night(shared: &Shared) {
-    if shared.dim != 0 {
-        return;
-    }
     let (slept, total) = shared.players.sleepers();
-    if slept == 0 {
-        return;
-    }
     let percent = shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE).max(0) as usize;
-    let needed = (total * percent).div_ceil(100).max(1);
-    if slept < needed {
+    if slept == 0 || slept < (total * percent).div_ceil(100).max(1) {
+        // (A bed says for itself whether it may still be slept in.)
+        let late = |head: &Pos| {
+            let straw = shared.world.block_at(head.0, head.1, head.2).map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("_bed")).map(|n| n == "straw_bed");
+            straw.is_some_and(|straw| !crate::environment::bed_rule(shared, straw, *head).sleep)
+        };
+        for (_, head) in shared.players.wake_where(late) {
+            leave_bed(shared, head);
+        }
         return;
     }
-    shared.set_day_time(0);
-    if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
+    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD)
+        && !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no()
+    {
+        shared.set_day_time(0);
+    }
+    if crate::environment::weathers(shared) && shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();
     }
-    let woken = shared.players.wake_all();
+    let woken = shared.players.wake_where(|_| true);
     shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
     for (_, head) in woken {
         leave_bed(shared, head);
@@ -635,6 +732,21 @@ mod tests {
         assert_eq!(crop_of("wheat_seeds"), Some("wheat"));
         assert_eq!(crop_of("potato"), Some("potatoes"));
         assert_eq!(crop_of("stone"), None);
+    }
+
+    #[test]
+    fn a_bed_sets_spawn_at_its_head_whichever_half_is_clicked() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        // A bed facing north: foot at (0, -60, 0), head at (0, -60, -1).
+        shared.edit_block((0, -60, 0), blocks.parse_state("red_bed[facing=north,part=foot]").unwrap()).unwrap();
+        shared.edit_block((0, -60, -1), blocks.parse_state("red_bed[facing=north,part=head]").unwrap()).unwrap();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Sleeper", 99).unwrap();
+        sleep(&shared, &slot, (0, -60, 0));
+        assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the foot sets spawn on the head");
+        sleep(&shared, &slot, (0, -60, -1));
+        assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the head agrees");
+        std::mem::forget(slot);
     }
     #[test]
     fn trampled_farmland_lifts_whoever_stands_on_it() {
@@ -666,5 +778,25 @@ mod tests {
             shared.mobs.tick(&shared, t);
         }
         assert!(shared.mobs.positions().iter().all(|p| p.1 >= -60.0), "{:?}", shared.mobs.positions());
+    }
+
+    #[test]
+    fn a_cauldron_puts_out_what_burns_and_lava_in_one_burns() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let put = |pos: Pos, what: &str| shared.edit_block(pos, blocks.parse_state(what).unwrap()).unwrap();
+        let is = |pos: Pos| blocks.describe(shared.world.block_at(pos.0, pos.1, pos.2).unwrap());
+        put((3, -60, 3), "powder_snow_cauldron[level=3]");
+        douse(&shared, (3, -60, 3));
+        assert!(is((3, -60, 3)).contains("water_cauldron") && is((3, -60, 3)).contains("level=2"));
+        douse(&shared, (3, -60, 3));
+        douse(&shared, (3, -60, 3));
+        assert_eq!(blocks.name_of(shared.world.block_at(3, -60, 3).unwrap()), "cauldron");
+        put((6, -60, 6), "lava_cauldron");
+        let bird = shared.mobs.summon_with(&shared, "chicken", (6.5, -59.74, 6.5), None).unwrap();
+        for t in 1..=60 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(!shared.mobs.alive(bird));
     }
 }

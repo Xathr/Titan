@@ -14,27 +14,38 @@ pub(super) struct Quirk {
     state: u8,
     in_state: u16,
     danger: u16,
+    /// A panda: the ticks it has been rolling over (0 when it is not), whether it lies on
+    /// its back, and the ticks before it may lie down again.
+    roll: u8,
+    on_back: bool,
+    back_wait: u16,
     /// A goat: ticks until it may ram again (0 before it has been given a wait), the ram
     /// it is at, and which horns it has lost (1 the left, 2 the right).
     ram_in: u32,
     ram: Option<Ram>,
-    horns_lost: u8,
+    pub(super) horns_lost: u8,
     /// A goat: ticks until its next long jump (0 before it has been given a wait).
     jump_in: u32,
     /// A llama: what hurt it, to be spat at, and in how many ticks.
     spit_at: Option<Foe>,
     spit_in: u8,
-    /// A turtle: where it came into the world, whether it carries eggs, and how long it
-    /// has been digging.
-    home: Option<(i32, i32, i32)>,
-    egg: bool,
+    /// A turtle: where it came into the world, whether it carries eggs (a frog too), and
+    /// how long it has been digging.
+    pub(super) home: Option<(i32, i32, i32)>,
+    pub(super) egg: bool,
     digging: u16,
-    /// An axolotl: ticks more it plays dead.
+    /// An axolotl: ticks more it plays dead, and what hurt it, when.
     limp: u16,
+    avenged: Option<(i32, i64)>,
+    /// A panda in love with no bamboo about it, and the ticks until it says so again.
+    pub(super) no_bamboo: bool,
+    pub(super) unhappy: u16,
     /// A villager: ticks until it may next throw a hero a gift.
     gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
-    face: u8,
+    pub(super) face: u8,
+    /// An ocelot fed until it trusts players.
+    pub(super) trusting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,11 +75,14 @@ const UNROLLING: u8 = 3;
 const ARMADILLO_STATE: (u8, i32) = (18, 36);
 const SHULKER_FACE: (u8, i32) = (16, 12);
 const GOAT_LEFT_HORN: u8 = 19;
+pub(super) const OCELOT_TRUSTS: u8 = 18;
 /// Where an axolotl's entity data says it is playing dead (after its colour).
 const AXOLOTL_LIMP: u8 = 19;
 
 fn says(shared: &Shared, m: &Mob, name: &str) {
-    if let Some(sound) = crate::sounds::id(name) {
+    // A screaming goat uses its screaming sounds for everything it says.
+    let scream = if m.kind == Kind::Goat && m.marks.has(SCREAMING) { name.replacen("entity.goat.", "entity.goat.screaming.", 1) } else { name.to_owned() };
+    if let Some(sound) = crate::sounds::id(&scream) {
         shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
     }
 }
@@ -90,6 +104,7 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
     match m.kind {
         Kind::Armadillo if q.state != IDLE => vec![DataEntry::Raw(ARMADILLO_STATE.0, ARMADILLO_STATE.1, vec![q.state])],
         Kind::Axolotl if q.limp > 0 => vec![DataEntry::Bool(AXOLOTL_LIMP, true)],
+        Kind::Ocelot if q.trusting => vec![DataEntry::Bool(OCELOT_TRUSTS, true)],
         Kind::Shulker if q.face != 0 => vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![q.face])],
         Kind::Goat if q.horns_lost != 0 => (0..2).filter(|side| q.horns_lost >> side & 1 == 1).map(|side| DataEntry::Bool(GOAT_LEFT_HORN + side, false)).collect(),
         _ => Vec::new(),
@@ -100,10 +115,27 @@ pub(super) fn data(m: &Mob) -> Vec<DataEntry> {
 /// to wander, graze or follow anyone meanwhile.
 pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, ticks: i64, rng: &mut Rng) -> bool {
     match m.kind {
-        Kind::Armadillo => armadillo(shared, m, bodies, targets, ticks),
+        Kind::Armadillo => {
+            // A grown one sheds a scute every five to ten minutes (`Armadillo.customServerAiStep`).
+            if m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+                if m.charge == 0 {
+                    m.charge = 6000 + (rng.next() % 6000) as u16;
+                }
+                m.charge -= 1;
+                if m.charge == 0 {
+                    super::touch::shed(shared, m);
+                }
+            }
+            armadillo(shared, m, bodies, targets, ticks)
+        }
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
+        Kind::Frog => frog(shared, m, ticks),
+        Kind::Panda => {
+            breeding::panda_wants_bamboo(shared, m);
+            panda(shared, m, rng)
+        }
         Kind::Villager => {
             gift(shared, m, ticks, rng);
             false
@@ -129,8 +161,10 @@ pub(super) fn softened(m: &Mob, damage: f32) -> f32 {
     if m.kind == Kind::Armadillo && m.view.quirk.state != IDLE { ((damage - 1.0) / 2.0).max(0.0) } else { damage }
 }
 
-/// It was hurt and lives: by a player (`by`) or another creature (`other`), or by the world.
-pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option<i32>, cause: &str, rng: &mut Rng) {
+/// It was hurt and lives: by a player (`by`) or another creature (`other`), or by the world;
+/// `bullet` if what struck it was a shulker's bullet. Gives where another of its kind is to
+/// be made, if being hurt so made one: a shulker that a bullet sent elsewhere leaves one behind.
+pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option<i32>, cause: &str, bullet: bool, rng: &mut Rng) -> Option<(f64, f64, f64)> {
     let foe = by.map(Foe::Player).or(other.filter(|id| *id != m.id).map(Foe::Creature));
     match m.kind {
         Kind::Armadillo => {
@@ -143,14 +177,32 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
                 roll_out(shared, m);
             }
         }
+        Kind::Panda => {
+            panda_gets_up(shared, m);
+        }
         Kind::Shulker if m.health < m.most_health() * 0.5 && rng.next() % 4 == 0 => {
             teleport(shared, m, rng);
         }
-        // Hurt in the water, one time in three an axolotl goes limp and mends (`Axolotl.hurtServer`).
-        Kind::Axolotl if m.view.quirk.limp == 0 && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() => {
-            m.view.quirk.limp = 200;
-            m.panic = 0;
-            shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
+        // Struck by a bullet while open, it goes elsewhere and may leave another where it was
+        // (`Shulker.hitByShulkerBullet`): how shulkers multiply.
+        Kind::Shulker if bullet && m.burst != 0 => {
+            let was = m.pos;
+            if teleport(shared, m, rng) {
+                return Some(was);
+            }
+        }
+        Kind::Axolotl => {
+            // It remembers what hurt it, so its helper is rewarded for avenging it.
+            if let Some(id) = other {
+                m.view.quirk.avenged = Some((id, shared.world_ticks()));
+            }
+            // Hurt in the water by something living, one time in three an axolotl goes limp and
+            // mends (`Axolotl.hurtServer` asks for a damage source with an entity, not the world).
+            if m.view.quirk.limp == 0 && foe.is_some() && rng.next() % 3 == 0 && fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some() {
+                m.view.quirk.limp = 200;
+                m.panic = 0;
+                shows(shared, m, vec![DataEntry::Bool(AXOLOTL_LIMP, true)]);
+            }
         }
         Kind::Llama | Kind::TraderLlama if foe.is_some() => {
             m.view.quirk.spit_at = foe;
@@ -158,6 +210,108 @@ pub(super) fn hurt(shared: &Shared, m: &mut Mob, by: Option<Uuid>, other: Option
         }
         _ => {}
     }
+    None
+}
+
+/// Whether an axolotl remembers this creature hurting it recently.
+pub(super) fn avenges(m: &Mob, victim: i32, now: i64) -> bool {
+    m.kind == Kind::Axolotl && m.view.quirk.avenged.is_some_and(|(hurt_by, when)| hurt_by == victim && now.saturating_sub(when) <= 1200)
+}
+
+// ---- Pandas (`Panda.sneeze`, `PandaRollGoal`, `handleRoll`) ----
+
+const PANDA_ROLLS: u8 = 4;
+const PANDA_ON_BACK: u8 = 16;
+
+/// A panda on its back gets up (a player touched it, or something hurt it). Whether it was down.
+pub(super) fn panda_gets_up(shared: &Shared, m: &mut Mob) -> bool {
+    if !std::mem::take(&mut m.view.quirk.on_back) {
+        return false;
+    }
+    m.view.quirk.back_wait = 200;
+    shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, 0)]);
+    true
+}
+
+/// A baby sneezes; a playful panda (and now and then a baby) rolls over: a hop forward,
+/// three more hops as it goes round, and up again after thirty-two ticks.
+fn panda(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    let baby = m.baby != 0;
+    if baby && m.baby != ALWAYS_A_BABY && panda_sneeze(shared, m, rng) {
+        return true;
+    }
+    if m.view.quirk.roll > 0 {
+        m.view.quirk.roll += 1;
+        let step = m.view.quirk.roll;
+        if step > 33 {
+            m.view.quirk.roll = 0;
+            shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, 0)]);
+            return false;
+        }
+        let angle = f64::from(m.yaw).to_radians();
+        let reach = if baby { 0.1 } else { 0.2 };
+        let ahead = (-angle.sin() * reach, angle.cos() * reach);
+        m.vel = match step {
+            2 => (ahead.0, 0.27, ahead.1),
+            8 | 16 | 24 => (0.0, if m.on_ground { 0.27 } else { m.vel.1 }, 0.0),
+            _ => (ahead.0, m.vel.1, ahead.1),
+        };
+        m.target = None;
+        m.path.clear();
+        return true;
+    }
+    // A lazy panda lies down on its back now and then, and stays there a good while: until one
+    // time in two thousand it has had enough, or it is touched, hurt or in water
+    // (`PandaLieOnBackGoal`). It waits ten seconds before lying down again.
+    if m.view.quirk.on_back {
+        let wet = super::fluid_here(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)).is_some();
+        if wet || m.angry > 0 || m.panic > 0 || rng.next() % 2000 == 1 {
+            panda_gets_up(shared, m);
+            return false;
+        }
+        m.target = None;
+        m.path.clear();
+        return true;
+    }
+    m.view.quirk.back_wait = m.view.quirk.back_wait.saturating_sub(1);
+    let playful = super::panda_is(m, "playful");
+    // (Not while it sits, eats, is angry or frightened, or is in love.)
+    let free = m.on_ground && m.view.pose.is_none() && m.angry == 0 && m.panic == 0 && m.love == 0 && m.dead == 0;
+    if free && !baby && m.view.quirk.back_wait == 0 && super::panda_is(m, "lazy") && rng.next() % 400 == 1 {
+        m.view.quirk.on_back = true;
+        m.target = None;
+        m.path.clear();
+        shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, PANDA_ON_BACK)]);
+        return true;
+    }
+    if free && (playful || baby) && ((playful && rng.next() % 60 == 1) || rng.next() % 500 == 1) {
+        m.view.quirk.roll = 1;
+        shows(shared, m, vec![DataEntry::Byte(super::PANDA_FLAGS, PANDA_ROLLS)]);
+        return true;
+    }
+    false
+}
+
+/// A baby panda sneezes now and then (1 in 6000 a tick, 1 in 500 for a weak one),
+/// waking the adult pandas round it and rarely leaving a slimeball behind.
+fn panda_sneeze(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+    const GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"];
+    let weak = |g: i32| GENES.get(g as usize).is_some_and(|n| *n == "weak");
+    let weak = weak(m.look & 0xFF) || weak((m.look >> 8) & 0xFF);
+    let odds = if weak { 500 } else { 6000 };
+    if rng.next() % odds != 0 {
+        return false;
+    }
+    says(shared, m, "entity.panda.pre_sneeze");
+    // The sneeze itself comes a few ticks on; here it is simply sounded and worked out.
+    says(shared, m, "entity.panda.sneeze");
+    let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
+    if let Some(stacks) = crate::script::loot::named("gameplay/panda_sneeze", &crate::script::loot::Case::at(shared, at)) {
+        for stack in stacks {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+        }
+    }
+    false
 }
 
 // ---- Armadillos (`Armadillo`, `ArmadilloAi`) ----
@@ -233,8 +387,24 @@ fn armadillo(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind
 /// The six sides, by the game's numbers for them: down, up, north, south, west, east.
 const SIDES: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
+/// Whether a shulker can sit at `at` against one of its sides: a whole face there, and room to
+/// open away from it.
+pub(super) fn holds(shared: &Shared, at: (i32, i32, i32), side: usize) -> bool {
+    let Some(d) = SIDES.get(side) else { return false };
+    let state = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2);
+    // (Where it does not know what is there, it stays.)
+    let (Some(here), Some(wall), Some(open)) = (state(at), state((at.0 + d.0, at.1 + d.1, at.2 + d.2)), state((at.0 - d.0, at.1 - d.1, at.2 - d.2))) else { return true };
+    shared.world.blocks().is_air(here) && crate::support::sturdy(wall, (-d.0, -d.1, -d.2)) && physics::boxes_of(open).is_empty()
+}
+
+/// A shulker sits against another side.
+pub(super) fn faces(shared: &Shared, m: &mut Mob, side: u8) {
+    m.view.quirk.face = side;
+    shows(shared, m, vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![side])]);
+}
+
 /// Somewhere else within eight blocks, against whatever side there is to hold on to. Five tries.
-fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+pub(super) fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
     let blocks = shared.world.blocks();
     let old = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
     let (low, _) = shared.limits();
@@ -253,7 +423,9 @@ fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         });
         let Some(side) = side else { continue };
         says(shared, m, "entity.shulker.teleport");
+        let from = m.pos;
         m.pos = (f64::from(to.0) + 0.5, f64::from(to.1), f64::from(to.2) + 0.5);
+        crate::happen::later(crate::happen::Of::Blink, || about![m.id, from.0, from.1, from.2, m.pos.0, m.pos.1, m.pos.2]);
         m.vel = (0.0, 0.0, 0.0);
         m.sent = m.pos;
         m.path.clear();
@@ -293,7 +465,9 @@ fn end_ram(shared: &Shared, m: &mut Mob, wait: u32) {
 
 fn goat(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], blows: &mut Vec<Blow>, rng: &mut Rng) -> bool {
     // Between rams: half a minute to five minutes.
-    let between = |rng: &mut Rng| 600 + (rng.next() % 5401) as u32;
+    // (Half a minute to five minutes between rams; a screaming goat waits five to fifteen seconds: `GoatAi`.)
+    let screams = m.marks.has(SCREAMING);
+    let between = |rng: &mut Rng| if screams { 100 + (rng.next() % 201) as u32 } else { 600 + (rng.next() % 5401) as u32 };
     // A goat jumps high now and then, clearing a wall of three blocks.
     if m.on_ground && m.view.quirk.ram.is_none() {
         if m.view.quirk.jump_in == 0 {
@@ -419,6 +593,20 @@ fn drop_horn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
 
 // ---- Llamas (`Llama.spit`) ----
 
+/// Whether it is about to spit at somebody.
+pub(super) fn spits(m: &Mob) -> bool {
+    m.view.quirk.spit_at.is_some()
+}
+
+/// It will spit at them in so many ticks.
+pub(super) fn spits_at(m: &mut Mob, who: super::foes::By, wait: u8) {
+    m.view.quirk.spit_at = Some(match who {
+        super::foes::By::Player(who) => Foe::Player(who),
+        super::foes::By::Creature(id, ..) => Foe::Creature(id),
+    });
+    m.view.quirk.spit_in = wait;
+}
+
 /// It spits once at what hurt it, if that is still within twenty blocks, and then lets it be.
 fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], _blows: &mut Vec<Blow>) -> bool {
     let Some(at) = m.view.quirk.spit_at else { return false };
@@ -474,7 +662,7 @@ fn gift(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
 
 // ---- Turtles (`Turtle.TurtleLayEggGoal`) ----
 
-/// One of a pair of turtles that have mated carries the eggs.
+/// One of a pair of turtles, or frogs, that have mated carries the eggs.
 pub(super) fn with_egg(m: &mut Mob) {
     m.view.quirk.egg = true;
     m.view.quirk.digging = 0;
@@ -521,6 +709,46 @@ fn turtle(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         m.view.quirk.digging = 0;
         m.love = 0;
     }
+    true
+}
+
+// ---- Frogs (`TryFindLandNearLiquid`, `TryLaySpawnOnFluidNearLand`) ----
+
+/// A frog with spawn to lay looks for a bank to sit on, and lays it on the water beside it.
+fn frog(shared: &Shared, m: &mut Mob, ticks: i64) -> bool {
+    if !m.view.quirk.egg {
+        return false;
+    }
+    let blocks = shared.world.blocks();
+    let state = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2);
+    let bare = |p: (i32, i32, i32)| state(p).is_some_and(|s| crate::physics::boxes_of(s).is_empty());
+    let water = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.fluid_of(s) == Some((crate::fluid::Fluid::Water, 0)));
+    let clear = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.is_air(s));
+    // Beside a place there is still water with nothing over it.
+    let beside = |p: (i32, i32, i32)| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().map(|(x, z)| (p.0 + x, p.1, p.2 + z)).find(|&q| clear(q) && water((q.0, q.1 - 1, q.2)) && bare((q.0, q.1 - 1, q.2)));
+    let here = spot_of(m.pos);
+    if m.on_ground && !water(here) {
+        if let Some((at, spawn)) = beside(here).zip(blocks.state_of("frogspawn")) {
+            let _ = shared.edit_block(at, spawn);
+            crate::redstone::sound(shared, "entity.frog.lay_spawn", at, 1.0, 1.0);
+            m.view.quirk.egg = false;
+            m.target = None;
+            m.path.clear();
+            return false;
+        }
+    }
+    // Every two seconds it looks for the nearest bank within eight blocks.
+    if (ticks + i64::from(m.id)) % 40 == 0 {
+        let near = |r: i32| (-r..=r).flat_map(move |x| (-r..=r).flat_map(move |z| (-3..=3i32).map(move |y| (x, y, z))));
+        let banks = near(8).filter(|d| (d.0, d.2) != (0, 0)).map(|d: (i32, i32, i32)| (d.0.abs() + d.1.abs() + d.2.abs(), (here.0 + d.0, here.1 + d.1, here.2 + d.2)));
+        let bank = banks.filter(|(_, p)| bare(*p) && !water(*p) && !bare((p.0, p.1 - 1, p.2)) && beside(*p).is_some()).min_by_key(|b| b.0);
+        m.view.quirk.home = bank.map(|b| b.1);
+    }
+    let Some(bank) = m.view.quirk.home else { return false };
+    m.target = Some((f64::from(bank.0) + 0.5, f64::from(bank.2) + 0.5));
+    m.high = f64::from(bank.1);
+    m.hunting = true;
+    m.view.speed_mod = Some(1.0);
     true
 }
 
@@ -576,6 +804,127 @@ mod tests {
         with(&shared, Kind::Armadillo, |m| m.hurt = 0);
         shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
         assert_eq!(with(&shared, Kind::Armadillo, |m| m.view.quirk.state), IDLE);
+    }
+
+    #[test]
+    fn pandas_do_as_their_genes_have_them() {
+        let shared = world();
+        let gene = |name: &str| super::super::PANDA_GENES.iter().position(|g| *g == name).unwrap() as i32;
+        shared.mobs.summon(&shared, "panda", (30.5, -60.0, 30.5));
+        let id = with(&shared, Kind::Panda, |m| {
+            (m.look, m.baby, m.on_ground) = (gene("playful") | gene("playful") << 8, 0, true);
+            m.id
+        });
+        // A playful one rolls over before long: a hop forward, and up again after thirty-two ticks.
+        let mut state = shared.mobs.state();
+        let State { list, rng, .. } = &mut *state;
+        let m = list.iter_mut().find(|m| m.id == id).unwrap();
+        let began = (0..2000).find(|_| panda(&shared, m, rng)).expect("it rolls");
+        assert!(began < 1500);
+        assert_eq!(m.view.quirk.roll, 1);
+        assert!(panda(&shared, m, rng));
+        assert!((m.vel.1 - 0.27).abs() < 1e-9 && (m.vel.0.powi(2) + m.vel.2.powi(2)).sqrt() > 0.19, "{:?}", m.vel);
+        let mut rolling = 2;
+        while m.view.quirk.roll > 0 {
+            panda(&shared, m, rng);
+            rolling += 1;
+        }
+        assert_eq!(rolling, 34);
+        // One that is not playful (nor a baby) never does.
+        m.look = gene("normal");
+        assert!((0..3000).all(|_| !panda(&shared, m, rng)));
+        // A lazy one lies down on its back sooner or later and stays there, until it is touched
+        // or hurt; then it waits ten seconds before lying down again.
+        m.look = gene("lazy");
+        let lay = (0..20_000).find(|_| panda(&shared, m, rng) && m.view.quirk.on_back).expect("it lies down");
+        assert!(lay > 0);
+        assert!((0..50).all(|_| panda(&shared, m, rng)), "it stays down");
+        assert!(panda_gets_up(&shared, m) && !panda_gets_up(&shared, m));
+        assert_eq!(m.view.quirk.back_wait, 200);
+        assert!((0..199).all(|_| !panda(&shared, m, rng) && !m.view.quirk.on_back), "not again at once");
+        m.look = gene("normal");
+        // A worried one keeps away from a player within eight blocks; another does not mind.
+        let near = [(Uuid::from_u128(9), (m.pos.0 + 5.0, m.pos.1, m.pos.2))];
+        let nobody = std::collections::HashSet::new();
+        assert!(super::super::dread_of(m, &[], &near, &nobody).is_none());
+        m.look = gene("worried");
+        assert!(super::super::dread_of(m, &[], &near, &nobody).is_some());
+        // Weak and brown show only when both genes carry them; the others when the main one does.
+        m.look = gene("aggressive") | gene("normal") << 8;
+        assert!(super::super::panda_is(m, "aggressive") && !super::super::panda_is(m, "worried"));
+        m.look = gene("weak") | gene("normal") << 8;
+        assert!(!super::super::panda_is(m, "weak"));
+        drop(state);
+        // Hurt by a player, a grown panda turns on them.
+        with(&shared, Kind::Panda, |m| (m.look, m.hurt, m.health) = (gene("aggressive"), 0, 20.0));
+        let who = Uuid::from_u128(9);
+        assert!(shared.mobs.attack_with(&shared, (30.5, -60.0, 29.5), (who, 99), id, 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        with(&shared, Kind::Panda, |m| assert!(m.angry > 0 && m.view.grudge == Some(who), "{} {:?}", m.angry, m.view.grudge));
+    }
+
+    #[test]
+    fn shulkers_struck_by_a_bullet_while_open_multiply() {
+        let shared = world();
+        shared.mobs.summon(&shared, "shulker", (30.5, -60.0, 30.5));
+        with(&shared, Kind::Shulker, |m| m.look = 105);
+        let count = || shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Shulker && m.dead == 0).count();
+        let bullet = |shared: &Shared| {
+            let (id, at) = {
+                let mut state = shared.mobs.state();
+                let m = state.list.iter_mut().find(|m| m.kind == Kind::Shulker && m.dead == 0).unwrap();
+                (m.health, m.hurt) = (30.0, 0);
+                (m.id, m.pos)
+            };
+            shared.mobs.shot(shared, id, at, (None, 0), 4.0, ("mob_projectile", "shulker_bullet"));
+        };
+        // Shut, a bullet only hurts it.
+        for _ in 0..20 {
+            bullet(&shared);
+        }
+        assert_eq!(count(), 1);
+        // Open, it goes elsewhere and leaves another behind.
+        for _ in 0..200 {
+            shared.mobs.state().list.iter_mut().filter(|m| m.kind == Kind::Shulker).for_each(|m| m.burst = 1);
+            bullet(&shared);
+        }
+        // (The one struck moves off each time, so they spread out as they multiply; with six
+        // within eight blocks of where it was, none is left.)
+        assert!((2..100).contains(&count()), "{} shulkers", count());
+        // (Each is the colour of the one it came of.)
+        assert!(shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Shulker).all(|m| m.look == 105));
+        // An arrow makes none.
+        let before = count();
+        for _ in 0..40 {
+            let (id, at) = {
+                let mut state = shared.mobs.state();
+                let m = state.list.iter_mut().find(|m| m.kind == Kind::Shulker && m.dead == 0).unwrap();
+                (m.health, m.hurt, m.burst) = (30.0, 0, 1);
+                (m.id, m.pos)
+            };
+            shared.mobs.shot(&shared, id, at, (None, 0), 1.0, ("arrow", "arrow"));
+        }
+        assert_eq!(count(), before);
+    }
+
+    #[test]
+    fn a_hurt_zombie_on_hard_calls_another_from_the_dark() {
+        let shared = world();
+        shared.set_day_time(18_000);
+        let (mut found, mut tries) = (None, 0);
+        {
+            let mut state = shared.mobs.state();
+            while found.is_none() && tries < 40 {
+                found = reinforcement_spot(&shared, (30.5, -60.0, 30.5), &mut state.rng);
+                tries += 1;
+            }
+        }
+        let spot = found.expect("a dark spot on open ground at midnight");
+        let (dx, dy, dz) = ((spot.0 - 30.5).abs(), (spot.1 + 60.0).abs(), (spot.2 - 30.5).abs());
+        assert!(dx <= 40.0 && dz <= 40.0 && (dx >= 7.0 || dz >= 7.0 || dy >= 7.0), "{spot:?}");
+        assert!(standable(&shared, cell(spot.0), cell(spot.1), cell(spot.2)));
+        // No nearer than seven blocks to a player.
+        let near_player = shared.players.targets().iter().any(|(_, p)| (p.0 - spot.0).powi(2) + (p.1 - spot.1).powi(2) + (p.2 - spot.2).powi(2) < 49.0);
+        assert!(!near_player);
     }
 
     #[test]
@@ -674,6 +1023,8 @@ mod tests {
             m.tamed = true;
             m.owner = Some(Uuid::from_u128(1));
         });
+        // (A cat brings its gift as its owner wakes: at dawn, when the game's timeline has the chance at seven in ten.)
+        shared.set_clock_total(crate::clock::OVERWORLD, 24_000);
         let mut mornings = 0;
         for _ in 0..100 {
             shared.mobs.morning_gifts(&shared, &[(12, -60, 12)]);
@@ -683,6 +1034,99 @@ mod tests {
         // Its owner slept somewhere else: nothing.
         shared.mobs.morning_gifts(&shared, &[(80, -60, 80)]);
         assert!(shared.drops.swept().is_empty());
+    }
+
+    #[test]
+    fn what_is_shorn_brushed_and_tilled_comes_from_the_games_tables() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let gives = |table: &str| -> Vec<(String, i32)> {
+            crate::script::loot::named(table, &crate::script::loot::Case::at(&shared, (0.5, -60.0, 0.5)))
+                .unwrap_or_else(|| panic!("no table {table}"))
+                .iter()
+                .map(|raw| (crate::container::item_of(raw).and_then(crate::drops::item_name).unwrap_or("?").to_owned(), crate::drops::count_of(raw) as i32))
+                .collect()
+        };
+        assert_eq!(gives("shearing/snow_golem"), [("carved_pumpkin".to_owned(), 1)]);
+        // (Five of them, one at a time, as the game drops them.)
+        assert_eq!(gives("shearing/mooshroom/red"), vec![("red_mushroom".to_owned(), 1); 5]);
+        // (Five of them, one at a time, as the game drops them.)
+        assert_eq!(gives("shearing/mooshroom/brown"), vec![("brown_mushroom".to_owned(), 1); 5]);
+        let bogged = gives("shearing/bogged");
+        assert!(bogged.iter().map(|s| s.1).sum::<i32>() == 2 && bogged.iter().all(|s| s.0.ends_with("_mushroom")), "{bogged:?}");
+        assert_eq!(gives("brush/armadillo"), [("armadillo_scute".to_owned(), 1)]);
+        assert_eq!(gives("gameplay/armadillo_shed"), [("armadillo_scute".to_owned(), 1)]);
+        assert_eq!(gives("till/rooted_dirt"), [("hanging_roots".to_owned(), 1)]);
+        assert_eq!(gives("charged_creeper/zombie"), [("zombie_head".to_owned(), 1)]);
+        assert_eq!(gives("charged_creeper/wither_skeleton"), [("wither_skeleton_skull".to_owned(), 1)]);
+        // The tables that choose by the creature itself: a mooshroom's colour, the kind a blast killed.
+        let about = |table: &str, kind: &str, look: i32| -> Vec<String> {
+            shared.mobs.summon(&shared, kind, (40.5, -60.0, 40.5));
+            let f = with(&shared, Kind::of_structure(kind).unwrap(), |m| {
+                m.look = look;
+                super::super::script::fallen(m, "explosion", None)
+            });
+            shared.mobs.state().list.retain(|m| m.id != f.seen.id);
+            crate::script::loot::about(&shared, table, &f).unwrap_or_default().iter().map(|raw| crate::container::item_of(raw).and_then(crate::drops::item_name).unwrap_or("?").to_owned()).collect()
+        };
+        assert_eq!(about("shearing/mooshroom", "mooshroom", 0), vec!["red_mushroom"; 5]);
+        assert_eq!(about("shearing/mooshroom", "mooshroom", 1), vec!["brown_mushroom"; 5]);
+        assert_eq!(about("charged_creeper/root", "skeleton", 0), ["skeleton_skull"]);
+        assert_eq!(about("charged_creeper/root", "piglin", 0), ["piglin_head"]);
+        assert!(about("charged_creeper/root", "cow", 0).is_empty());
+    }
+
+    #[test]
+    fn resistance_keeps_part_of_a_blow_off_a_creature() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        shared.mobs.summon(&shared, "cow", (30.5, -60.0, 30.5));
+        shared.mobs.summon(&shared, "cow", (34.5, -60.0, 30.5));
+        let cows: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Cow).map(|m| m.id).collect();
+        let (plain, hardy) = (cows[0], cows[1]);
+        // Resistance II: two fifths of a blow come to nothing.
+        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600, how: 0 });
+        let who = Uuid::from_u128(77);
+        let health = |id| shared.mobs.with(id, |m| m.health).unwrap();
+        let (before_plain, before_hardy) = (health(plain), health(hardy));
+        assert!(shared.mobs.attack_with(&shared, (30.5, -60.0, 29.5), (who, 99), plain, 5.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!(shared.mobs.attack_with(&shared, (34.5, -60.0, 29.5), (who, 99), hardy, 5.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!((before_plain - health(plain) - 5.0).abs() < 1e-4);
+        assert!((before_hardy - health(hardy) - 3.0).abs() < 1e-4, "{}", before_hardy - health(hardy));
+        // Whoever struck is told what was kept off: two points, counted in tenths.
+        assert_eq!(shared.statistics.named(who, "minecraft.custom:minecraft.damage_dealt_resisted"), Some(20));
+        assert_eq!(crate::statistics::custom_id("damage_dealt_absorbed"), Some(crate::statistics::custom::DAMAGE_DEALT_ABSORBED));
+        assert_eq!(crate::statistics::custom_id("damage_dealt_resisted"), Some(crate::statistics::custom::DAMAGE_DEALT_RESISTED));
+    }
+
+    #[test]
+    fn a_blast_is_told_as_whose_it_was_and_hurts_with_the_difficulty() {
+        use crate::explosion::{By, Setter, explode, explode_as};
+        use titan_protocol::text::TextPart;
+        let shared = world();
+        let me = Uuid::from_u128(1);
+        shared.players.set_game_mode_for_tests(me, 0);
+        let at = shared.players.targets_all().iter().find(|t| t.0 == me).unwrap().1;
+        let beside = (at.0 + 1.5, at.1 + 0.5, at.2);
+        let hit = |level: &str| {
+            shared.rules.set_difficulty(level).unwrap();
+            explode(&shared, beside, 3.0, By::Tnt);
+            shared.players.take_blow(me).map_or(0.0, |b| b.amount)
+        };
+        let (easy, normal, hard) = (hit("easy"), hit("normal"), hit("hard"));
+        assert!(normal > 2.0 && (easy - (normal / 2.0 + 1.0)).abs() < 1e-3 && (hard - normal * 1.5).abs() < 1e-3, "TNT too: {easy} {normal} {hard}");
+        // A creeper's is a `player_explosion`, and it is named though it is gone.
+        shared.mobs.summon(&shared, "creeper", beside);
+        let id = with(&shared, Kind::Creeper, |m| m.id);
+        {
+            let mut state = shared.mobs.state();
+            let i = state.list.iter().position(|m| m.id == id).unwrap();
+            shared.mobs.remember_burst(&state.list[i]);
+            state.list.remove(i);
+        }
+        explode_as(&shared, beside, 3.0, By::Monster, Setter::Creature(id), "creeper");
+        let blow = shared.players.take_blow(me).unwrap();
+        assert_eq!((blow.cause, blow.by), ("player_explosion", id));
+        let (key, args) = crate::play::death_message_of(&shared, TextPart::Plain("Amy".to_owned()), blow.cause, Some(id));
+        assert_eq!((key.as_str(), &args[1]), ("death.attack.explosion.player", &TextPart::Key("entity.minecraft.creeper".to_owned())));
     }
 
     #[test]
@@ -777,9 +1221,11 @@ mod tests {
         shared.mobs.summon(&shared, "mannequin", (12.5, -60.0, 14.5));
         let mut state = shared.mobs.state();
         let m = state.list.iter_mut().find(|m| m.kind == Kind::Mannequin).expect("it is there");
-        m.view.mannequin = super::super::Mannequin { pose: 1, hidden: 0b100_0001, description: true, immovable: true };
+        m.view.mannequin = super::super::mannequin_fields(&crate::script::snbt::parse("{id:\"mannequin\",pose:\"crouching\",hidden_layers:[\"cape\",\"hat\"],immovable:1b,main_hand:\"left\",profile:{name:\"Amy\"}}").unwrap());
         let entries = super::super::mannequin_data(m);
-        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)));
+        assert!(entries.contains(&DataEntry::Byte(16, 0b011_1110)) && entries.contains(&DataEntry::Bool(18, true)) && entries.contains(&DataEntry::MainHand(0)));
+        // (41 is a profile, as the game counts its kinds of data; it read all this back.)
+        assert!(entries.iter().any(|e| matches!(e, DataEntry::Raw(17, 41, _))));
         if let Ok(path) = std::env::var("TITAN_DATA_OUT") {
             let mut text = String::new();
             for packet in [SetEntityData { entity_id: m.id, entries }, SetEntityData { entity_id: 9, entries: vec![DataEntry::Byte(super::super::PANDA_FLAGS, super::super::PANDA_SITS)] }] {
@@ -840,5 +1286,26 @@ mod tests {
         let eggs: Vec<_> = (28..=36).flat_map(|x| (28..=36).map(move |z| (x, z))).filter_map(|(x, z)| shared.world.block_at(x, -60, z).filter(|s| blocks.name_of(*s) == "turtle_egg")).collect();
         assert_eq!(eggs.len(), 1);
         assert!(matches!(blocks.property(eggs[0], "eggs"), Some("1" | "2" | "3" | "4")));
+    }
+
+    #[test]
+    fn an_axolotl_plays_dead_only_when_hurt_in_water_by_an_entity() {
+        let shared = world();
+        let water = shared.world.blocks().parse_state("water").unwrap();
+        shared.edit_block((30, -60, 30), water).unwrap();
+        shared.mobs.summon(&shared, "axolotl", (30.5, -60.0, 30.5));
+        let id = with(&shared, Kind::Axolotl, |m| m.id);
+        let who = Uuid::from_u128(1);
+        let mut played = 0;
+        for _ in 0..100 {
+            with(&shared, Kind::Axolotl, |m| (m.health, m.hurt, m.view.quirk.limp) = (10.0, 0, 0));
+            let _ = shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
+            assert_eq!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp), 0, "not from the world");
+            with(&shared, Kind::Axolotl, |m| m.hurt = 0);
+            let _ = shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((who, 99)), None);
+            played += usize::from(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0);
+        }
+        // (A chance in nine or so each time.)
+        assert!((1..60).contains(&played), "it plays dead when hurt by a player");
     }
 }

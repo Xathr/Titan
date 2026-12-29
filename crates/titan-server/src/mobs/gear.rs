@@ -6,13 +6,13 @@ use super::*;
 use crate::menu::Stack;
 
 /// How likely a creature's things are to fall, unless it says otherwise.
-const USUAL: f32 = 0.085;
+pub(super) const USUAL: f32 = 0.085;
 /// What it picked up falls for certain, whoever killed it, as it is.
 pub(super) const KEPT: f32 = 2.0;
 
 pub(super) const MAIN: u8 = 0;
 const OFF: u8 = 1;
-const HEAD: u8 = 5;
+pub(super) const HEAD: u8 = 5;
 
 /// One thing a creature has on it: the slot (as [`SLOT_NAMES`] has them), the item's name, and the
 /// rest only where there is something to say, since nearly all of it is plain.
@@ -45,6 +45,11 @@ impl Piece {
     /// A patrol's or raid's captain's banner, which falls for certain.
     pub fn captains() -> Self {
         Self(HEAD, CAPTAIN_BANNER, Some(Box::new(More { stack: Stack::from_raw(&ominous_banner()), chance: KEPT })))
+    }
+
+    /// Whether this is the illagers' ominous banner.
+    pub fn ominous_banner(&self) -> bool {
+        self.0 == HEAD && self.1 == CAPTAIN_BANNER && self.stack().to_raw() == ominous_banner()
     }
 
     pub fn stack(&self) -> Stack {
@@ -198,7 +203,9 @@ pub(super) fn equipment(kind: Kind, difficulty: u8, hard: f64, rng: &mut Rng) ->
         }
     }
     if kind == Kind::Pillager && rng.next() % 300 == 0 {
-        add(&mut gear, "piercing", 1);
+        if let Some(p) = gear.iter_mut().find(|p| p.0 == MAIN) {
+            with_provider(p, "pillager_spawn_crossbow", hard, rng);
+        }
     }
     let certain = |slot: u8, name: &str, chance: f32| crate::drops::item_named(name).and_then(|i| Piece::of(slot, Stack::new(i, 1), chance));
     match kind {
@@ -238,20 +245,85 @@ fn armour(difficulty: u8, hard: f64, gear: &mut Vec<Piece>, rng: &mut Rng) {
     }
 }
 
-/// The game's `mob_spawn_equipment`: worth five levels, and up to seventeen more the harder it is.
-fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
-    let cost = 5 + (rng.next() % ((hard * 17.0) as u64 + 1)) as i32;
-    let stack = p.stack();
-    let chosen = crate::enchant::select(rng, &stack, cost, &crate::enchant::options("#on_mob_spawn_equipment"));
-    if !chosen.is_empty() {
-        *p = Piece::of(p.0, crate::enchant::apply(&stack, &chosen), p.chance()).unwrap_or_else(|| p.clone());
+/// The game's enchantment providers as its own files have them; a data pack's file of the
+/// same name takes its place (`data/<pack>/enchantment_provider/…`).
+const PROVIDERS: [(&str, &str); 6] = [
+    ("mob_spawn_equipment", r##"{"type":"by_cost_with_difficulty","enchantments":"#on_mob_spawn_equipment","max_cost_span":17,"min_cost":5}"##),
+    ("pillager_spawn_crossbow", r#"{"type":"single","enchantment":"piercing","level":1}"#),
+    ("raid/pillager_post_wave_3", r#"{"type":"single","enchantment":"quick_charge","level":1}"#),
+    ("raid/pillager_post_wave_5", r#"{"type":"single","enchantment":"quick_charge","level":2}"#),
+    ("raid/vindicator", r#"{"type":"single","enchantment":"sharpness","level":1}"#),
+    ("raid/vindicator_post_wave_5", r#"{"type":"single","enchantment":"sharpness","level":2}"#),
+];
+
+/// A whole number a provider gives: a number, or one drawn between two.
+fn drawn(v: &serde_json::Value, rng: &mut Rng) -> i32 {
+    let whole = |v: &serde_json::Value| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64));
+    if let Some(n) = whole(v).or_else(|| whole(&v["value"])) {
+        return n as i32;
     }
+    let (low, high) = (whole(&v["min_inclusive"]).unwrap_or(0), whole(&v["max_inclusive"]).unwrap_or(0));
+    (low + (rng.next() % ((high - low).max(0) as u64).saturating_add(1)) as i64) as i32
 }
 
-/// Puts an enchantment on what is in its hand.
-fn add(gear: &mut [Piece], name: &str, level: i32) {
-    if let (Some(p), Some(e)) = (gear.iter_mut().find(|p| p.0 == MAIN), crate::enchant::named(name)) {
-        *p = Piece::of(p.0, crate::enchant::apply(&p.stack(), &[(e.id, level)]), p.chance()).unwrap_or_else(|| p.clone());
+/// What one of the game's enchantment providers makes of a thing, `hard` being how hard the
+/// place is (0 to 1): one enchantment at a level (`single`), or what so many levels buy from
+/// a list (`by_cost`, and `by_cost_with_difficulty`, which is worth more the harder it is).
+pub(super) fn provided(name: &str, stack: &Stack, hard: f64, rng: &mut Rng) -> Stack {
+    let own;
+    let provider = match crate::extras::get().rule("enchantment_provider", &format!("minecraft:{name}")) {
+        Some(theirs) => theirs,
+        None => {
+            let Some(ours) = PROVIDERS.iter().find(|p| p.0 == name).and_then(|p| serde_json::from_str::<serde_json::Value>(p.1).ok()) else { return stack.clone() };
+            own = ours;
+            &own
+        }
+    };
+    // The list it chooses from: a tag, a name, or several names.
+    let options = || match &provider["enchantments"] {
+        serde_json::Value::String(spec) => crate::enchant::options(spec),
+        serde_json::Value::Array(names) => names.iter().filter_map(|n| crate::enchant::named(n.as_str()?)).map(|e| e.id).collect(),
+        _ => Vec::new(),
+    };
+    let chosen = match provider["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
+        "single" => match provider["enchantment"].as_str().and_then(crate::enchant::named) {
+            Some(e) => vec![(e.id, drawn(&provider["level"], rng).max(1))],
+            None => Vec::new(),
+        },
+        "by_cost" => {
+            let cost = drawn(&provider["cost"], rng);
+            crate::enchant::select(rng, stack, cost, &options())
+        }
+        "by_cost_with_difficulty" => {
+            let span = provider["max_cost_span"].as_f64().unwrap_or(0.0);
+            let cost = drawn(&provider["min_cost"], rng) + (rng.next() % ((hard * span) as u64 + 1)) as i32;
+            crate::enchant::select(rng, stack, cost, &options())
+        }
+        _ => Vec::new(),
+    };
+    if chosen.is_empty() { stack.clone() } else { crate::enchant::apply(stack, &chosen) }
+}
+
+/// The game's `mob_spawn_equipment`: worth five levels, and up to seventeen more the harder it is.
+fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
+    with_provider(p, "mob_spawn_equipment", hard, rng);
+}
+
+/// Puts what a provider gives on a piece of gear.
+fn with_provider(p: &mut Piece, name: &str, hard: f64, rng: &mut Rng) {
+    let enchanted = provided(name, &p.stack(), hard, rng);
+    *p = Piece::of(p.0, enchanted, p.chance()).unwrap_or_else(|| p.clone());
+}
+
+/// What the rider of a skeleton horse trap holds and wears: a bow and at least an iron helmet, both enchanted.
+pub(super) fn for_trap(m: &mut Mob, hard: f64, rng: &mut Rng) {
+    for (slot, name) in [(0, "bow"), (5, "iron_helmet")] {
+        if !m.gear.iter().any(|g| g.0 == slot) {
+            m.gear.extend(crate::drops::item_named(name).and_then(|i| Piece::of(slot, Stack::new(i, 1), 0.085)));
+        }
+    }
+    for p in m.gear.iter_mut().filter(|g| matches!(g.0, 0 | 5)) {
+        enchant(p, hard, rng);
     }
 }
 
@@ -262,18 +334,41 @@ fn halloween() -> bool {
     !cfg!(test) && (month, day) == (10, 31)
 }
 
-/// Whether one that has just come picks things up (skeletons and zombies of every kind may).
-pub(super) fn picks_up(kind: Kind, hard: f64, rng: &mut Rng) -> bool {
-    (zombie(kind) || skeleton(kind) || matches!(kind, Kind::Drowned | Kind::Frostbite | Kind::ZombifiedPiglin | Kind::WitherSkeleton)) && rng.unit() < 0.55 * hard
+/// Whether one that has just come picks things up (`Mob.canPickUpLoot` and its overrides).
+/// Piglins, villagers, dolphins and foxes do by default, adults of pandas, and zombies and
+/// skeletons of every kind roll against how hard the world is. (Pillagers only do when loaded
+/// from a save; summoned illagers and allays do not by default.)
+pub(super) fn picks_up(kind: Kind, adult: bool, hard: f64, rng: &mut Rng) -> bool {
+    match kind {
+        Kind::Piglin | Kind::PiglinBrute | Kind::Villager | Kind::Dolphin | Kind::Fox => true,
+        Kind::Panda => adult,
+        Kind::Zombie
+        | Kind::Husk
+        | Kind::ZombieVillager
+        | Kind::Drowned
+        | Kind::Frostbite
+        | Kind::ZombifiedPiglin
+        | Kind::Skeleton
+        | Kind::Stray
+        | Kind::Bogged
+        | Kind::Parched
+        | Kind::WitherSkeleton => rng.unit() < 0.55 * hard,
+        _ => false,
+    }
 }
 
 /// What the raid makes of a raider's weapon (`Raider.applyRaidBuffs`), and its captain's banner.
 pub(super) fn for_raid(m: &mut Mob, wave: u32, odds: f64, captain: bool, rng: &mut Rng) {
     if rng.unit() < odds {
-        match (m.kind, wave) {
-            (Kind::Vindicator, _) => add(&mut m.gear, "sharpness", if wave > 5 { 2 } else { 1 }),
-            (Kind::Pillager, 4..) => add(&mut m.gear, "quick_charge", if wave > 5 { 2 } else { 1 }),
-            _ => {}
+        let provider = match (m.kind, wave) {
+            (Kind::Vindicator, 6..) => Some("raid/vindicator_post_wave_5"),
+            (Kind::Vindicator, _) => Some("raid/vindicator"),
+            (Kind::Pillager, 6..) => Some("raid/pillager_post_wave_5"),
+            (Kind::Pillager, 4..) => Some("raid/pillager_post_wave_3"),
+            _ => None,
+        };
+        if let Some((name, p)) = provider.zip(m.gear.iter_mut().find(|p| p.0 == MAIN)) {
+            with_provider(p, name, 0.0, rng);
         }
     }
     if captain {
@@ -300,25 +395,76 @@ pub(super) fn dress_from(shared: &Shared, m: &mut Mob, table: &str, chance: f32)
     }
 }
 
+/// The slot an item is worn in by its `equippable` component (`LivingEntity.getEquipmentSlotForItem`),
+/// by Titan's numbers for the game's slot names.
+fn equipped_slot(stack: &Stack) -> Option<u8> {
+    let how = crate::uses::says(stack, "equippable")?;
+    match how.get("slot")?.as_str()? {
+        "mainhand" => Some(MAIN),
+        "offhand" => Some(OFF),
+        "feet" => Some(2),
+        "legs" => Some(3),
+        "chest" => Some(4),
+        "head" => Some(5),
+        "body" => Some(6),
+        "saddle" => Some(7),
+        _ => None,
+    }
+}
+
 /// The slot an item goes in on something with hands and a head. (`None`: it is for another kind of
 /// creature, a horse's armour, say.)
 fn slot_for(stack: &Stack) -> Option<u8> {
-    let name = crate::drops::item_name(stack.item).filter(|_| !stack.is_empty())?;
-    if name == "saddle" || ["_horse_armor", "_nautilus_armor", "wolf_armor", "_harness", "_carpet"].iter().any(|e| name.ends_with(e)) {
-        return None;
+    let _ = crate::drops::item_name(stack.item).filter(|_| !stack.is_empty())?;
+    match equipped_slot(stack) {
+        Some(slot) if slot <= HEAD => Some(slot),
+        Some(_) => None,
+        None if stack.is_empty() => None,
+        None => Some(MAIN),
     }
-    Some(if name == "shield" { OFF } else { crate::menu::Menu::armor_slot(stack.item).map_or(MAIN, |s| 10 - s as u8) })
 }
 
-/// A dispenser puts something on a creature that picks things up, where it has nothing yet.
+/// Whether a kind may wear something in a slot (`LivingEntity.canUseSlot`).
+fn can_use_slot(m: &Mob, slot: u8) -> bool {
+    if matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus) && matches!(slot, 6 | 7) {
+        m.dead == 0 && m.baby == 0 && m.tamed
+    } else {
+        true
+    }
+}
+
+/// Whether a dispenser may put something in a slot of a creature (`Mob.canDispenserEquipIntoSlot`).
+fn dispenser_slot(m: &Mob, slot: u8) -> bool {
+    match m.kind {
+        Kind::Allay => false,
+        Kind::Fox | Kind::Dolphin | Kind::Panda => slot == MAIN && m.marks.has(PICKS_UP),
+        _ => m.marks.has(PICKS_UP),
+    }
+}
+
+/// A dispenser puts something on a creature that picks things up, where it has nothing yet
+/// (`LivingEntity.canEquipWithDispenser`, `EquipmentDispenseItemBehavior`).
 pub(super) fn dressed_by_dispenser(shared: &Shared, m: &mut Mob, stack: &Stack) -> bool {
-    if !m.marks.has(PICKS_UP) || matches!(m.kind, Kind::Allay | Kind::Fox | Kind::Dolphin) {
+    if m.dead != 0 {
         return false;
     }
-    let Some(slot) = slot_for(stack).filter(|s| *s != MAIN && !m.gear.iter().any(|g| g.0 == *s)) else { return false };
+    let Some(how) = crate::uses::says(stack, "equippable") else { return false };
+    let dispensable = crate::uses::yes(&how, "dispensable", true);
+    if !dispensable || how.get("allowed_entities").is_some_and(|set| !crate::uses::among(set, "entity_type", m.kind.name())) {
+        return false;
+    }
+    // Body wear and saddles are put on by `touch::dispensed`; only what a creature's own slots
+    // hold is dressed here.
+    let Some(slot) = equipped_slot(stack).filter(|slot| *slot <= HEAD) else { return false };
+    if !can_use_slot(m, slot) || !dispenser_slot(m, slot) || m.gear.iter().any(|g| g.0 == slot) {
+        return false;
+    }
     m.gear.extend(Piece::of(slot, stack.clone(), KEPT));
     m.marks.set |= STAYS;
     super::script::show_gear(shared, m, &[]);
+    if let Some(sound) = how.get("equip_sound").and_then(|t| crate::uses::sound_of(Some(t))).and_then(|n| crate::sounds::id(&n)) {
+        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+    }
     true
 }
 
@@ -331,13 +477,14 @@ pub(super) fn armor_of(gear: &[Piece]) -> (f32, f32) {
 impl Mob {
     /// Its armour and toughness: its own, and what it wears.
     pub(super) fn armour(&self) -> (f32, f32) {
-        let own = match self.kind {
-            Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Drowned | Kind::Frostbite | Kind::ZombifiedPiglin => 2.0,
-            Kind::Wither => 4.0,
-            Kind::MagmaCube => f32::from(self.size) * 3.0,
-            Kind::Shulker if self.burst == 0 => 20.0,
-            _ => 0.0,
+        let born = match (self.marks.armor, self.kind) {
+            (Some(own), _) => own as f32,
+            (None, Kind::MagmaCube) => f32::from(self.size) * 3.0,
+            (None, Kind::Rabbit) if super::ways::killer(self) => 8.0,
+            (None, kind) => kind.attr().armor as f32,
         };
+        // (A shut shulker's comes on top.)
+        let own = born + if self.kind == Kind::Shulker && self.burst == 0 { 20.0 } else { 0.0 };
         let (points, toughness) = armor_of(&self.gear);
         ((own + points).min(30.0), toughness.min(20.0))
     }
@@ -420,13 +567,20 @@ fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
 /// Picks up what lies by it, if it is one that does and wants it (`Mob.aiStep`, `pickUpItem`).
 pub(super) fn look_about(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let half = m.kind.attr().width / 2.0 + 1.0;
-    for (id, raw) in shared.drops.lying(m.pos, half, m.kind.attr().height) {
+    for (id, raw, thrower) in shared.drops.lying(m.pos, half, m.kind.attr().height) {
         let stack = Stack::from_raw(&raw);
         if !wants(m, &stack) {
             continue;
         }
         if let Some((slot, old)) = take_up(m, &stack, rng) {
             shared.drops.taken_by(&shared.players, id, m.id, slot > OFF);
+            // A thrown item a creature picks up: whoever threw it earns the advancement.
+            if let Some(who) = thrower
+                && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
+                && !(m.kind == Kind::Piglin && Mobs::piglin_safe_armor(shared, who))
+            {
+                shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
+            }
             if let Some(old) = old {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, old.to_raw());
             }
@@ -515,13 +669,18 @@ pub(super) fn fox_mouth(shared: &Shared, m: &mut Mob, idle: bool, rng: &mut Rng)
     if !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
         return;
     }
-    for (id, raw) in shared.drops.lying(m.pos, m.kind.attr().width / 2.0 + 1.0, m.kind.attr().height) {
+    for (id, raw, thrower) in shared.drops.lying(m.pos, m.kind.attr().width / 2.0 + 1.0, m.kind.attr().height) {
         let stack = Stack::from_raw(&raw);
         let held = m.gear.iter().find(|p| p.0 == MAIN).map(Piece::stack);
         if held.as_ref().is_some_and(|h| m.view.eaten == 0 || !food(&stack) || food(h)) {
             continue;
         }
         shared.drops.taken_by(&shared.players, id, m.id, true);
+        if let Some(who) = thrower
+            && let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name)
+        {
+            shared.mobs.did(super::Deed { who, trigger: "thrown_item_picked_up_by_entity", creature: Some(m.kind.name()), variety: None, item: Some(item), baby: m.baby != 0, passenger: None });
+        }
         if let Some(old) = held {
             // What it had it spits out ahead of it.
             let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();
@@ -568,6 +727,13 @@ fn wants(m: &Mob, stack: &Stack) -> bool {
     match m.kind {
         Kind::WitherSkeleton => !matches!(name, "bow" | "crossbow") && !name.ends_with("_spear"),
         Kind::Drowned => name != "glow_ink_sac" && !name.ends_with("_spear"),
+        Kind::PiglinBrute => name == "golden_axe",
+        Kind::Piglin => {
+            let repellent = matches!(name, "soul_torch" | "soul_wall_torch" | "soul_lantern" | "soul_campfire")
+                || crate::script::packs::in_tag("item", "piglin_repellents", name);
+            let ignored = m.baby > 0 && crate::script::packs::in_tag("item", "ignored_by_piglin_babies", name);
+            !repellent && !ignored && name != "glow_ink_sac"
+        }
         _ if skeleton(m.kind) => !name.ends_with("_spear"),
         _ => name != "glow_ink_sac" && !(m.baby > 0 && m.mount.is_some() && matches!(name, "egg" | "brown_egg" | "blue_egg")),
     }

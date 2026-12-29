@@ -25,7 +25,7 @@ pub fn look_through(shared: &Shared, slot: &PlayerSlot<'_>, id: i32) {
     let off = |at: f64, lo: f64, hi: f64| (lo - at).max(at - hi).max(0.0);
     let wide = b.size.0 / 2.0;
     let far = off(eye.0, b.pos.0 - wide, b.pos.0 + wide).powi(2) + off(eye.1, b.pos.1, b.pos.1 + b.size.1).powi(2) + off(eye.2, b.pos.2 - wide, b.pos.2 + wide).powi(2);
-    if far < (slot.attribute("entity_interaction_range") + 3.0).powi(2) {
+    if far < (slot.attribute("entity_interaction_range") + 3.0).powi(2) && !crate::happen::tell(crate::happen::Of::Spectate, || about![slot.uuid(), id]).no() {
         shared.players.teleport(slot.name(), b.pos);
         shared.players.look_through(slot.uuid(), Some(id));
     }

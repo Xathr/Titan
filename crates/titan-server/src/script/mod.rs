@@ -9,13 +9,14 @@
 pub mod blocks;
 pub mod data;
 pub mod deeds;
-mod execute;
+pub mod execute;
 pub mod function;
 pub mod land;
 pub mod loot;
 pub mod packs;
 pub mod rich;
 pub mod select;
+mod sequences;
 pub mod snbt;
 mod state;
 pub mod template;
@@ -53,6 +54,8 @@ pub struct Source {
     left: Arc<AtomicI32>,
     /// How deep in functions this is.
     depth: u32,
+    /// Where all that is run is written down (`/debug function`).
+    trace: Option<Arc<std::sync::Mutex<function::Trace>>>,
 }
 
 /// What came of a command.
@@ -114,7 +117,7 @@ impl Source {
     /// The server itself, at the world's spawn.
     pub fn server(shared: &Arc<Shared>, name: &str) -> Self {
         let left = shared.rules.number(crate::gamerules::rule::MAX_COMMAND_SEQUENCE_LENGTH).max(1);
-        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, left: Arc::new(AtomicI32::new(left)), depth: 0 }
+        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, left: Arc::new(AtomicI32::new(left)), depth: 0, trace: None }
     }
 
     fn with(&self, being: Being) -> Self {
@@ -333,15 +336,21 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 53] = [
-    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 55] = [
+    "posteffect", "compute", "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "test", "dialog", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
 
-/// Every attribute of the game.
 /// Runs a command.
 pub fn run(src: &Source, line: &str) -> Out {
+    match &src.trace {
+        Some(trace) => function::traced(trace, src, line, || run_it(src, line)),
+        None => run_it(src, line),
+    }
+}
+
+fn run_it(src: &Source, line: &str) -> Out {
     let line = line.trim().trim_start_matches('/');
     if src.left.fetch_sub(1, Ordering::Relaxed) <= 0 {
         return Out::failed("! Stopped: more commands ran one after another than max_command_sequence_length allows".to_owned());
@@ -380,6 +389,8 @@ pub fn run(src: &Source, line: &str) -> Out {
         "stopsound" => deeds::stop_sound(src, r),
         "dialog" => deeds::dialog(src, r),
         "swing" => deeds::swing(src, r),
+        "posteffect" => deeds::post_effect(src, r),
+        "compute" => deeds::compute(src, r),
         "spectate" => deeds::spectate(src, r),
         "advancement" => deeds::advancement(src, r),
         "recipe" => deeds::recipe(src, r),
@@ -403,13 +414,15 @@ pub fn run(src: &Source, line: &str) -> Out {
         "place" => land::place(src, r),
         "test" => crate::trials::test(src, r),
         "seed" => Ok((src.shared.world.seed() as i32, format!("Seed: §a{}§r (§7{} world§r)", src.shared.world.seed() as i64, src.shared.world.kind().name()))),
-        "time" if r.rest().trim_start().starts_with("query") => {
-            let ticks = match r.rest().trim_start().trim_start_matches("query").trim() {
-                "day" => src.shared.day_time().div_euclid(24_000),
-                "gametime" => src.shared.world_ticks(),
-                _ => src.shared.day_time().rem_euclid(24_000),
-            };
-            Ok((ticks as i32, format!("The time is {ticks}")))
+        // (`/time query day` was the count of days, before the game had clocks.)
+        "time" if r.rest().split_whitespace().eq(["query", "day"]) => {
+            let days = src.shared.clock_total(crate::clock::OVERWORLD).div_euclid(24_000);
+            Ok((days as i32, format!("The time is {days}")))
+        }
+        "time" => {
+            let (value, said) = crate::commands::time_of(&src.shared, line);
+            let line = said.into_iter().next().unwrap_or_default();
+            if line.starts_with('!') { Err(line) } else { Ok((value as i32, line)) }
         }
         "scoreboard" if r.rest().trim_start().starts_with("players") => deeds::scores(src, r),
         _ => return older(src, line),

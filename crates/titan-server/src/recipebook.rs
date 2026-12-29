@@ -309,6 +309,12 @@ pub fn told(shared: &Shared, player: Uuid) -> Vec<crate::players::Frame> {
 /// Teaches a player recipes. Returns how many entries that put in their book.
 pub fn learn(shared: &Shared, player: Uuid, which: impl IntoIterator<Item = usize>) -> usize {
     let table = table();
+    let mut which: Vec<usize> = which.into_iter().collect();
+    if crate::happen::wanted(crate::happen::Of::Recipe) {
+        let known: Vec<bool> = shared.players.with_book(player, |book| which.iter().map(|i| book.known.contains(&table.list[*i].id)).collect()).unwrap_or_default();
+        let mut known = known.into_iter();
+        which.retain(|i| known.next().unwrap_or(true) || !crate::happen::tell(crate::happen::Of::Recipe, || about![player, table.list[*i].id]).no());
+    }
     let new = shared.players.with_book(player, |book| book.learn(&table, which)).unwrap_or_default();
     if new.is_empty() {
         return 0;
@@ -546,7 +552,7 @@ pub fn place(bag: &mut Bag, grid: &mut [Stack], wide: usize, also_clear: Option<
         }
     }
     let mut have: Vec<(i32, i32)> = Vec::new();
-    for s in bag.slots[..36].iter().filter(|s| plain(s)).chain(grid.iter()).filter(|s| !s.is_empty()) {
+    for s in bag.slots[..36].iter().chain(grid.iter()).filter(|s| !s.is_empty() && plain(s)) {
         match have.iter_mut().find(|h| h.0 == s.item) {
             Some(h) => h.1 = h.1.saturating_add(s.count),
             None => have.push((s.item, s.count)),

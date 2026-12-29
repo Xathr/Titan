@@ -46,12 +46,50 @@ pub struct Sign {
     pub glowing: [bool; 2],
 }
 
+/// Goes before a line of a sign that is more than plain words (coloured, or run when clicked):
+/// the text component then follows as SNBT.
+const RICH: char = '\u{1}';
+
+/// A line of a sign from what the game or a command has for it.
+fn line_of(tag: &Tag) -> String {
+    match tag {
+        Tag::String(s) => s.trim_start_matches(RICH).to_owned(),
+        // (Plain words said the long way.)
+        Tag::Compound(f) if f.len() == 1 && f[0].0 == "text" => f[0].1.as_str().unwrap_or("").trim_start_matches(RICH).to_owned(),
+        Tag::Compound(_) | Tag::List(_) => crate::script::rich::sound(tag).map_or_else(String::new, |t| format!("{RICH}{}", crate::script::snbt::print(&t))),
+        _ => String::new(),
+    }
+}
+
+/// The same back again.
+fn line_tag(line: &str) -> Tag {
+    line.strip_prefix(RICH).and_then(|l| crate::script::snbt::parse(l).ok()).unwrap_or_else(|| Tag::String(line.to_owned()))
+}
+
+/// A line written over by hand: new words, in the old line's style.
+fn rewritten(old: &str, new: String) -> String {
+    match line_tag(old) {
+        Tag::Compound(mut f) => {
+            f.retain(|(k, _)| !matches!(k.as_str(), "extra" | "translate" | "with" | "fallback" | "keybind" | "score" | "selector" | "nbt" | "text" | "type"));
+            f.insert(0, ("text".to_owned(), Tag::String(new)));
+            line_of(&Tag::Compound(f))
+        }
+        _ => new,
+    }
+}
+
 /// The colour of a side of a sign, by the game's name of it.
 fn dye_name(dye: Option<u8>) -> &'static str {
     dye.and_then(|d| crate::components::DYES.get(usize::from(d)).copied()).unwrap_or("black")
 }
 
 impl Sign {
+    /// The commands run when a side of it is clicked.
+    pub fn commands(&self, front: bool) -> Vec<String> {
+        let lines = if front { &self.front } else { &self.back };
+        lines.iter().filter(|l| l.starts_with(RICH)).filter_map(|l| line_tag(l).get("click_event").filter(|e| e.get("action").and_then(Tag::as_str).is_some_and(|a| a.trim_start_matches("minecraft:") == "run_command"))?.get("command")?.as_str().map(str::to_owned)).collect()
+    }
+
     /// The block entity type the client knows this sign by.
     pub fn kind(&self) -> i32 {
         if self.hanging { HANGING_SIGN_TYPE } else { SIGN_TYPE }
@@ -66,13 +104,10 @@ impl Sign {
         }
         fn side(out: &mut Vec<u8>, key: &str, lines: &[String; 4], dye: Option<u8>, glowing: bool) {
             name(out, 10, key);
-            name(out, 9, "messages");
-            out.push(8);
-            out.extend_from_slice(&4i32.to_be_bytes());
-            for line in lines {
-                out.extend_from_slice(&(line.len() as u16).to_be_bytes());
-                out.extend_from_slice(line.as_bytes());
-            }
+            // (After its number, which `name` has written before the key.)
+            let list = crate::nbt::write_network(&Tag::List(lines.iter().map(|l| line_tag(l)).collect()));
+            name(out, list[0], "messages");
+            out.extend_from_slice(&list[1..]);
             name(out, 8, "color");
             let dye = dye_name(dye);
             out.extend_from_slice(&(dye.len() as u16).to_be_bytes());
@@ -165,30 +200,36 @@ impl Furnace {
             None => true,
             Some(_) => merged(out, result).is_some(),
         };
+        let fuel = crate::container::item_of(&self.items[1]);
+        if self.burn == 0 && (input.is_none() || fuel.is_none()) {
+            // Cold, with nothing to change that: what was done is lost bit by bit.
+            self.cook = self.cook.saturating_sub(2);
+            return *self != before;
+        }
         match recipe {
             Some((recipe, result)) if fits(&self.items[2], &result) => {
-                let time = recipe.cook_ticks();
-                if self.burn == 0 {
-                    if let Some(fuel) = crate::container::item_of(&self.items[1]) {
-                        if let Some(ticks) = crate::smelting::burn_time(fuel) {
-                            // Fuel lasts half as long where cooking is twice as fast.
-                            let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
-                            self.burn = ticks;
-                            self.burn_total = ticks;
-                            // A lava bucket leaves its bucket behind.
-                            self.items[1] = if crate::drops::item_name(fuel) == Some("lava_bucket") {
-                                crate::drops::item_named("bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1))
-                            } else {
-                                one_less(&self.items[1]).flatten().unwrap_or_else(|| EMPTY.to_vec())
-                            };
-                        }
-                    }
+                if let Some((fuel, ticks)) = fuel.filter(|_| self.burn == 0).and_then(|f| Some((f, crate::smelting::burn_time(f)?))) {
+                    // Fuel lasts half as long where cooking is twice as fast.
+                    let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
+                    self.burn = ticks;
+                    self.burn_total = ticks;
+                    // A lava bucket leaves its bucket behind.
+                    self.items[1] = if crate::drops::item_name(fuel) == Some("lava_bucket") {
+                        crate::drops::item_named("bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1))
+                    } else {
+                        one_less(&self.items[1]).flatten().unwrap_or_else(|| EMPTY.to_vec())
+                    };
                 }
                 if self.burn > 0 {
-                    self.cook_total = time;
+                    self.cook_total = recipe.cook_ticks();
                     self.cook += 1;
-                    if self.cook >= time {
+                    if self.cook >= self.cook_total {
                         self.cook = 0;
+                        // A wet sponge dries into a bucket waiting where the fuel goes.
+                        let named = |stack: &[u8]| crate::container::item_of(stack).and_then(crate::drops::item_name);
+                        if named(&self.items[0]) == Some("wet_sponge") && named(&self.items[1]) == Some("bucket") {
+                            self.items[1] = crate::drops::item_named("water_bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1));
+                        }
                         self.items[0] = one_less(&self.items[0]).flatten().unwrap_or_else(|| EMPTY.to_vec());
                         self.items[2] = merged(&self.items[2], &result).unwrap_or(result);
                         *self.used.entry(recipe.id.clone()).or_default() += 1;
@@ -197,7 +238,9 @@ impl Furnace {
                     self.cook = 0;
                 }
             }
-            _ => self.cook = self.cook.saturating_sub(2),
+            // Nothing in it, or no room for what it would make.
+            None if input.is_some() => {}
+            _ => self.cook = 0,
         }
         *self != before
     }
@@ -250,6 +293,7 @@ pub const SKULL_TYPE: i32 = 16;
 pub const CAMPFIRE_TYPE: i32 = 32;
 pub const POT_TYPE: i32 = 41;
 pub const STATUE_TYPE: i32 = 47;
+pub const VAULT_TYPE: i32 = 44;
 pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
 pub const STRUCTURE_TYPE: i32 = 21;
@@ -350,7 +394,7 @@ pub struct Jukebox {
 }
 
 /// A stack as the game saves one that is by itself, not in a list of slots.
-fn lone_item(stack: &[u8]) -> Option<Tag> {
+pub fn lone_item(stack: &[u8]) -> Option<Tag> {
     let mut tag = crate::playerdata::item_tag(0, stack)?;
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| k != "Slot");
@@ -466,6 +510,11 @@ impl BlockEntities {
             self.hives().insert(pos, bees);
         }
         self.changed(pos);
+    }
+
+    /// How many bees are in each of the hives `near` picks.
+    pub fn hive_counts(&self, near: impl Fn(Pos) -> bool) -> Vec<(Pos, usize)> {
+        self.hives().iter().filter(|(p, _)| near(**p)).map(|(p, bees)| (*p, bees.len())).collect()
     }
 
     /// Another tick for the bees in every hive `near` says is in memory: where those hives are,
@@ -687,8 +736,8 @@ impl BlockEntities {
     }
 
     /// Cooks on every campfire for one tick: `lit` says whether the one at a place burns
-    /// (`None` where the land is not loaded). Returns what is done, and where.
-    pub fn tick_campfires(&self, lit: impl Fn(Pos) -> Option<bool>) -> Vec<(Pos, Vec<u8>)> {
+    /// (`None` where the land is not loaded). Returns where something is done, what it was and what it is.
+    pub fn tick_campfires(&self, lit: impl Fn(Pos) -> Option<bool>) -> Vec<(Pos, Vec<u8>, Vec<u8>)> {
         let (mut done, mut busy) = (Vec::new(), Vec::new());
         for (pos, fire) in self.campfires().iter_mut() {
             if !(0..4).any(|i| fire.cooked[i] > 0 || crate::container::item_of(&fire.items[i]).is_some()) {
@@ -703,7 +752,8 @@ impl BlockEntities {
                     if fire.cooked[i] >= fire.takes[i] {
                         let raw = std::mem::replace(&mut fire.items[i], EMPTY.to_vec());
                         fire.cooked[i] = 0;
-                        done.push((*pos, crate::crafting::table().cook(item, 3).map_or(raw, |r| r.made.stack().to_raw())));
+                        let made = crate::crafting::table().cook(item, 3).map_or_else(|| raw.clone(), |r| r.made.stack().to_raw());
+                        done.push((*pos, raw, made));
                     }
                 }
             }
@@ -831,6 +881,11 @@ impl BlockEntities {
     /// Replaces what lies in a furnace's three slots; progress carries on.
     pub fn set_furnace_items(&self, pos: Pos, items: [Vec<u8>; 3]) {
         if let Some(f) = self.furnaces().get_mut(&pos) {
+            // Something else to cook starts from nothing.
+            let kind = |stack: &[u8]| crate::menu::Stack { count: 1, ..crate::menu::Stack::from_raw(stack) };
+            if crate::container::item_of(&items[0]).is_none() || kind(&f.items[0]) != kind(&items[0]) {
+                f.cook = 0;
+            }
             f.items = items;
             self.changed(pos);
         }
@@ -847,15 +902,27 @@ impl BlockEntities {
 
     /// Runs every furnace whose chunk is loaded for one tick; returns those whose
     /// flame went on or off, with whether it is lit now.
-    pub fn tick_furnaces(&self, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
+    pub fn tick_furnaces(&self, dim: u8, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
         let mut changed = Vec::new();
         let mut any = false;
         for (pos, f) in self.furnaces().iter_mut() {
-            let (lit, active) = (f.lit(), f.lit() || crate::container::item_of(&f.items[0]).is_some() || f.cook > 0);
+            let has = |i: usize| crate::container::item_of(&f.items[i]).is_some();
+            let (lit, active) = (f.lit(), f.lit() || f.cook > 0 || has(0) && has(1));
             if !active || !loaded(*pos) {
                 continue;
             }
+            // (They are held while they burn: plugins hear of it after.)
+            let was = (crate::happen::wanted(crate::happen::Of::Smelt) || crate::happen::wanted(crate::happen::Of::FurnaceBurn)).then(|| f.clone());
             if f.tick() {
+                if let Some(was) = was {
+                    use crate::java::looks::item;
+                    if was.burn == 0 && f.burn > 0 || f.burn > was.burn {
+                        crate::happen::later(crate::happen::Of::FurnaceBurn, || about![dim, pos.0, pos.1, pos.2, f.burn_total, item(&was.items[1])]);
+                    }
+                    if was.cook + 1 >= f.cook_total && was.items[2] != f.items[2] {
+                        crate::happen::later(crate::happen::Of::Smelt, || about![dim, pos.0, pos.1, pos.2, item(&was.items[0]), item(&f.items[2])]);
+                    }
+                }
                 any = true;
                 self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert((pos.0 >> 4, pos.2 >> 4));
             }
@@ -911,10 +978,14 @@ impl BlockEntities {
     pub fn edit(&self, pos: Pos, front: bool, lines: [String; 4]) -> bool {
         let mut signs = self.signs();
         let Some(sign) = signs.get_mut(&pos).filter(|s| !s.waxed) else { return false };
+        let over = |old: &[String; 4], new: [String; 4]| {
+            let mut new = new.into_iter();
+            std::array::from_fn(|i| rewritten(&old[i], new.next().unwrap_or_default()))
+        };
         if front {
-            sign.front = lines;
+            sign.front = over(&sign.front, lines);
         } else {
-            sign.back = lines;
+            sign.back = over(&sign.back, lines);
         }
         self.changed(pos);
         true
@@ -931,7 +1002,7 @@ impl BlockEntities {
         let items = |stacks: &[Vec<u8>]| Tag::List(stacks.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
         let mut out = Vec::new();
         for (pos, sign) in self.signs().iter().filter(|(p, _)| inside(p)) {
-            let side = |lines: &[String; 4], i: usize| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String(dye_name(sign.dye[i]).into())), ("has_glowing_text", Tag::Byte(i8::from(sign.glowing[i])))]);
+            let side = |lines: &[String; 4], i: usize| compound([("messages", Tag::List(lines.iter().map(|l| line_tag(l)).collect())), ("color", Tag::String(dye_name(sign.dye[i]).into())), ("has_glowing_text", Tag::Byte(i8::from(sign.glowing[i])))]);
             let mut tag = head(if sign.hanging { "hanging_sign" } else { "sign" }, *pos);
             tag.extend([("front_text".to_owned(), side(&sign.front, 0)), ("back_text".to_owned(), side(&sign.back, 1)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
             out.push(Tag::Compound(tag));
@@ -1074,11 +1145,7 @@ impl BlockEntities {
                     // A line is plain text, or a text component (its text taken).
                     let lines = |side: &str| -> [String; 4] {
                         let list = tag.get(side).and_then(|s| s.get("messages")).and_then(Tag::as_list).unwrap_or(&[]);
-                        std::array::from_fn(|i| match list.get(i) {
-                            Some(Tag::String(s)) => s.clone(),
-                            Some(other) => other.get("text").and_then(Tag::as_str).unwrap_or("").to_owned(),
-                            None => String::new(),
-                        })
+                        std::array::from_fn(|i| list.get(i).map_or_else(String::new, line_of))
                     };
                     let look = |side: &str, key: &str| tag.get(side).and_then(|s| s.get(key)).cloned();
                     let glows = |side: &str| look(side, "has_glowing_text").and_then(|g| g.as_int()).is_some_and(|n| n != 0);
@@ -1142,11 +1209,12 @@ impl BlockEntities {
                     let (brew, fuel) = (n("BrewTime").unwrap_or(0).clamp(0, 400), n("Fuel").unwrap_or(0).clamp(0, 127));
                     self.marks().insert(pos, crate::brewing::Stand { brew: brew as i16, fuel: fuel as i16 }.to_mark());
                 }
-                "banner" | "skull" | "decorated_pot" | "copper_golem_statue" => {
+                "banner" | "skull" | "decorated_pot" | "copper_golem_statue" | "vault" => {
                     let (kind, keeps): (i32, &[&str]) = match id {
                         "banner" => (BANNER_TYPE, &["patterns", "CustomName", "components"]),
                         "skull" => (SKULL_TYPE, &["profile", "note_block_sound", "custom_name", "components"]),
                         "copper_golem_statue" => (STATUE_TYPE, &["components"]),
+                        "vault" => (VAULT_TYPE, &["config", "shared_data", "server_data", "components"]),
                         _ => (POT_TYPE, &["sherds", "components"]),
                     };
                     if kind == POT_TYPE {
@@ -1196,7 +1264,11 @@ impl BlockEntities {
         let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
-        out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(s.data.clone())))));
+        out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| {
+            // (Who had its reward, and what is in it, is the vault's own business.)
+            let told = s.data.iter().filter(|(k, _)| s.kind != VAULT_TYPE || k == "shared_data").cloned().collect();
+            (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(told)))
+        }));
         out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
         out.extend(self.chests().range(low..=high).filter(|(pos, s)| s.len() == 3 && inside(pos)).map(|(pos, s)| {
             let items = Tag::List(s.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
@@ -1367,6 +1439,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_keeps_the_look_of_its_lines_and_what_a_click_runs() {
+        let be = BlockEntities::default();
+        let tag = crate::script::snbt::parse("{id:'minecraft:sign',x:1,y:2,z:3,front_text:{messages:['a',{text:'b',color:'green'},{text:'c',click_event:{action:'run_command',command:'say hi'}},{text:'d'}]}}").unwrap();
+        be.take_in_from_game(std::slice::from_ref(&tag));
+        let sign = be.get((1, 2, 3)).unwrap();
+        assert_eq!((sign.front[0].as_str(), sign.front[3].as_str()), ("a", "d"));
+        assert_eq!((sign.commands(true), sign.commands(false)), (vec!["say hi".to_owned()], Vec::new()));
+        let shown = crate::nbt::read_network(&sign.nbt()).unwrap().0;
+        assert_eq!(shown.get("front_text").and_then(|s| s.get("messages")).and_then(Tag::as_list).unwrap()[1].get("color").and_then(Tag::as_str), Some("green"));
+        // Written over by hand, it stays green.
+        assert!(be.edit((1, 2, 3), true, text(["1", "2", "3", "4"])));
+        let lines = be.get((1, 2, 3)).unwrap().front;
+        assert_eq!(line_tag(&lines[1]).get("text").and_then(Tag::as_str), Some("2"));
+        assert_eq!(line_tag(&lines[1]).get("color").and_then(Tag::as_str), Some("green"));
+        assert_eq!(lines[0], "1");
+    }
+
+    #[test]
     fn the_tag_has_both_sides_and_wax() {
         let tag = Sign { front: text(["Hi", "", "", ""]), ..Sign::default() }.nbt();
         assert_eq!(tag[0], 10);
@@ -1424,6 +1514,36 @@ mod tests {
     }
 
     #[test]
+    fn a_furnace_dries_a_sponge_into_a_bucket_and_cools_bit_by_bit() {
+        use crate::drops::stack_of;
+        let mut f = Furnace { burn: 300, ..Default::default() };
+        f.items[0] = stack_of(item("wet_sponge"), 1);
+        f.items[1] = stack_of(item("bucket"), 1);
+        for _ in 0..200 {
+            f.tick();
+        }
+        assert_eq!(f.items[1], stack_of(item("water_bucket"), 1));
+        // Out of fuel half way: two ticks' work is lost each tick, not all of it at once.
+        let mut f = Furnace { burn: 51, ..Default::default() };
+        f.items[0] = stack_of(item("raw_iron"), 1);
+        for _ in 0..50 {
+            f.tick();
+        }
+        assert_eq!((f.cook, f.burn), (50, 1));
+        f.tick();
+        assert_eq!(f.cook, 48);
+        // Other things to cook start afresh; more of the same do not.
+        let all = BlockEntities::default();
+        all.furnaces().insert((1, 2, 3), f.clone());
+        f.items[0] = stack_of(item("raw_iron"), 5);
+        all.set_furnace_items((1, 2, 3), f.items.clone());
+        assert_eq!(all.furnace((1, 2, 3)).unwrap().cook, 48);
+        f.items[0] = stack_of(item("raw_gold"), 5);
+        all.set_furnace_items((1, 2, 3), f.items.clone());
+        assert_eq!(all.furnace((1, 2, 3)).unwrap().cook, 0);
+    }
+
+    #[test]
     fn a_furnace_without_fuel_or_with_a_full_output_does_nothing() {
         use crate::drops::stack_of;
         let mut f = Furnace::default();
@@ -1450,7 +1570,7 @@ mod tests {
         items[1] = crate::drops::stack_of(item("coal"), 1);
         entities.set_furnace_items((1, 2, 3), items.clone());
         for _ in 0..10 {
-            entities.tick_furnaces(|_| true);
+            entities.tick_furnaces(0, |_| true);
         }
         entities.save(&path).unwrap();
         let back = BlockEntities::load(&path).furnace((1, 2, 3)).unwrap();

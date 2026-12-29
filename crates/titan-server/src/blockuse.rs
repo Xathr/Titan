@@ -62,6 +62,17 @@ pub fn used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) -> bool
             hop(shared, at);
             true
         }
+        // A light block, seen by whoever holds one, is a step brighter with each click of an operator in creative.
+        "light" => {
+            let blocks = shared.world.blocks();
+            if crate::script::blocks::may(slot)
+                && slot.reaches(at)
+                && let Some(level) = shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.property(s, "level")?.parse::<u8>().ok())
+            {
+                set(shared, at, &[("level", &((level + 1) % 16).to_string())]);
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -85,7 +96,11 @@ fn picked(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) -> bool {
         ("harvest/cave_vine", ("berries", "false"), "block.cave_vines.pick_berries")
     };
     let middle = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
-    for stack in crate::script::loot::harvest(shared, table, at, state) {
+    let berries = crate::script::loot::harvest(shared, table, at, state);
+    if crate::happen::tell(crate::happen::Of::Harvest, || about![slot.uuid(), at.0, at.1, at.2, crate::java::looks::item(berries.first().map_or(&[0], |s| s.as_slice()))]).no() {
+        return true;
+    }
+    for stack in berries {
         shared.drops.spawn(&shared.players, shared.next_entity_id(), middle, stack);
     }
     sound(shared, noise, at, 1.0, 0.8 + crate::enchant::chance(400) as f32 / 1000.0);
@@ -183,6 +198,7 @@ fn campfire_used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos) -> bool {
     }
     if let Some(recipe) = crate::crafting::table().cook(held.item, 3).cloned() {
         let fire = shared.world.entities().campfire(at).unwrap_or_default();
+        // (A full one still takes the click: `CampfireBlock.useItemOn` consumes it.)
         if fire.items.iter().any(|s| item_of(s).is_none()) {
             let one = spend_one(shared, slot);
             shared.world.entities().lay_on_campfire(at, one.to_raw(), recipe.cook_ticks() as i32);
@@ -210,7 +226,19 @@ pub fn tick_campfires(shared: &Shared) {
         let state = shared.world.block_at_resident(p.0, p.1, p.2)?;
         Some(blocks.property(state, "lit") == Some("true"))
     });
-    for (at, stack) in done {
+    for (at, raw, stack) in done {
+        let stack = match crate::happen::tell(crate::happen::Of::CampfireCook, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&raw), crate::java::looks::item(&stack)]) {
+            crate::happen::Answer::Yes => stack,
+            // (Not to be: it lies there and cooks again.)
+            crate::happen::Answer::No => {
+                let table = crate::crafting::table();
+                let recipe = crate::container::item_of(&raw).and_then(|i| table.cook(i, 3));
+                let ticks = recipe.map_or(600, |r| if let crate::crafting::Kind::Cook { ticks, .. } = r.kind { ticks } else { 600 });
+                shared.world.entities().lay_on_campfire(at, raw, ticks as i32);
+                continue;
+            }
+            crate::happen::Answer::Instead(other) => crate::java::looks::stack_of(&other),
+        };
         let spot = || 0.125 + shared.drops.roll() * 0.75;
         let pos = (f64::from(at.0) + spot(), f64::from(at.1) + spot(), f64::from(at.2) + spot());
         shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, stack);
@@ -483,13 +511,33 @@ mod tests {
         assert_eq!(kept.campfire(at).unwrap().cooked[0], 597);
         set(&shared, at, &[("lit", "true")]);
         let done: Vec<_> = (0..3).flat_map(|_| kept.tick_campfires(|_| Some(true))).collect();
-        assert_eq!(done, vec![(at, crate::drops::stack_of(item("cooked_beef"), 1))]);
+        assert_eq!(done, vec![(at, crate::drops::stack_of(item("beef"), 1), crate::drops::stack_of(item("cooked_beef"), 1))]);
         assert!(kept.campfire(at).unwrap().items.iter().all(|s| item_of(s).is_none()));
         // Four pieces and no more.
         for i in 0..5 {
             assert_eq!(kept.lay_on_campfire(at, crate::drops::stack_of(item("beef"), 1), 600), i < 4);
         }
         assert_eq!(kept.contents(at).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn food_goes_on_a_campfire_only_while_a_slot_is_free() {
+        let shared = shared();
+        let at = (1, -60, 1);
+        put(&shared, at, "campfire[lit=true]");
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(9), "Cook", 0).unwrap();
+        slot.record_stack(36, &crate::drops::stack_of(item("beef"), 4));
+        let kept = shared.world.entities();
+        for _ in 0..2 {
+            assert!(kept.lay_on_campfire(at, crate::drops::stack_of(item("beef"), 1), 600));
+        }
+        assert!(used(&shared, &slot, at, "campfire"));
+        assert_eq!(slot.held_stack().count, 3);
+        assert!(used(&shared, &slot, at, "campfire"));
+        assert_eq!(slot.held_stack().count, 2);
+        assert!(used(&shared, &slot, at, "campfire"), "a full one takes the click, and nothing else");
+        assert_eq!(slot.held_stack().count, 2);
+        std::mem::forget(slot);
     }
 
     #[test]

@@ -272,8 +272,8 @@ impl Columns {
     fn place_column(&self, region: &mut Region, random: &mut Wg, ctx: &Ctx, origin: Pos, height: i32, reach: i32) -> bool {
         let mut placed = false;
         // The game's `betweenClosed`: x fastest, then z (one layer only).
-        'spots: for z in origin.2 - reach..=origin.2 + reach {
-            for x in origin.0 - reach..=origin.0 + reach {
+        for z in origin.2 - reach..=origin.2 + reach {
+            'spots: for x in origin.0 - reach..=origin.0 + reach {
                 let pos = (x, origin.1, z);
                 let step_limit = manhattan(pos, origin);
                 let column = if self.can_replace.test(ctx, region, pos.0, pos.1, pos.2) { self.find_surface(region, ctx, pos, step_limit) } else { self.find_air(region, ctx, pos, step_limit) };

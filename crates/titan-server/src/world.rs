@@ -11,7 +11,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
+use titan_protocol::packets::play::{LEVEL_CHUNK_WITH_LIGHT_ID, LIGHT_UPDATE_ID};
 use titan_protocol::{WriteExt, varint};
 
 use crate::blockdef::BlockDef;
@@ -292,6 +292,18 @@ thread_local! {
     static MADE_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// How many chunks this thread has read back from the disk to answer a question about a
+    /// block, and how long that took in all (nanoseconds).
+    static READ_HERE: std::cell::Cell<(u32, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// How many chunks the calling thread has read back from the disk so far, and how long it
+/// spent at it (the tick says so when it runs late).
+pub fn read_on_this_thread() -> (u32, std::time::Duration) {
+    READ_HERE.with(|n| (n.get().0, std::time::Duration::from_nanos(n.get().1)))
+}
+
 /// How many chunks the calling thread has made so far (the tick says so when it runs late:
 /// making one takes about as long as a whole tick).
 pub fn made_on_this_thread() -> u32 {
@@ -557,16 +569,17 @@ impl GenCache {
 }
 
 /// Reads the `titan.world` record of how a world was made.
-fn parse_meta(text: &str) -> Option<(Kind, u64)> {
-    let (mut kind, mut seed) = (None, None);
+fn parse_meta(text: &str) -> Option<(Kind, u64, bool)> {
+    let (mut kind, mut seed, mut structures) = (None, None, true);
     for line in text.lines() {
         match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
             Some(("generator", v)) => kind = Kind::parse(v),
             Some(("seed", v)) => seed = v.parse().ok(),
+            Some(("structures", v)) => structures = v != "false",
             _ => {}
         }
     }
-    Some((kind?, seed?))
+    Some((kind?, seed?, structures))
 }
 
 /// What a save wrote.
@@ -605,6 +618,8 @@ pub struct World {
     cache: Mutex<GenCache>,
     /// Whether land is being read back from disk for those near it.
     fetching: std::sync::atomic::AtomicBool,
+    /// Chunks creatures stand by that are not in memory: read back with the land near players.
+    wanted: Mutex<Vec<(i32, i32)>>,
     chunks: RwLock<ChunkMap>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -645,6 +660,7 @@ pub struct World {
 /// blocks'). Most slices are the same throughout (solid rock, open sky, no
 /// torch anywhere near) and are kept as one value; the rest take half a byte
 /// a cell.
+#[derive(Clone)]
 enum LightSlice {
     Same(u8),
     Each(Box<[u8; CELLS_PER_SECTION / 2]>),
@@ -714,6 +730,7 @@ impl World {
             flat_sections,
             cache: Mutex::default(),
             fetching: Default::default(),
+            wanted: Default::default(),
             chunks: RwLock::default(),
             storage: None,
             gen_store: None,
@@ -741,49 +758,62 @@ impl World {
         Self::open_with(biome, blocks, dir, Kind::Flat, 0)
     }
 
+    #[cfg(test)]
+    pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
+        Self::open_as(biome, blocks, dir, wanted, seed, true)
+    }
+
     /// A world saved in `dir`, with whatever was saved there before (read as it is needed).
     ///
     /// The kind and seed are remembered in the folder, so a world keeps the
     /// terrain it was made with. A folder that has saved chunks but no record
-    /// is an older superflat world and stays flat.
-    pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
+    /// is an older superflat world and stays flat. A new one may be
+    /// made without structures.
+    pub fn open_as(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64, structures: bool) -> io::Result<Self> {
         set_aside_old_world(dir)?;
+        crate::layout::upgrade(dir)?;
         let storage = Storage::open(dir)?;
         // Only which regions are saved is read now; their chunks are read when needed.
         let saved = storage.regions_on_disk()?;
         let meta = dir.join("titan.world");
-        let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
+        let (kind, seed, structures) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
             // (What a data pack's world is made of is for the pack to say.)
-            _ if matches!(wanted, Kind::Pack(_) | Kind::Layers(_)) => (wanted, seed),
+            _ if matches!(wanted, Kind::Pack(_) | Kind::Layers(_)) => (wanted, seed, structures),
             Some(found) => found,
             None => {
                 // A world from the game or Paper carries its seed; use it.
                 let chosen = match crate::leveldat::read_seed(dir) {
                     // the game's world type too: amplified and large biomes are made the same way here
-                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld() || *k == Kind::Superflat).unwrap_or(Kind::Vanilla), found),
-                    None if saved.is_empty() => (wanted, seed),
-                    None => (Kind::Flat, 0),
+                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld() || matches!(k, Kind::Superflat | Kind::Written(_))).unwrap_or(Kind::Vanilla), found, crate::leveldat::read_structures(dir)),
+                    None if saved.is_empty() => (wanted, seed, structures),
+                    None => (Kind::Flat, 0, true),
                 };
-                std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
+                std::fs::write(&meta, format!("generator = {}\nseed = {}\n{}", chosen.0.name(), chosen.1, if chosen.2 { "" } else { "structures = false\n" }))?;
                 chosen
             }
         };
         let mut world = Self::with_generator(biome, blocks, kind, seed);
+        if !structures {
+            world.leave_out_structures();
+        }
         world.unloaded = RwLock::new(saved.into_iter().collect());
         world.storage = Some(storage);
         if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, &crate::land::store_name(kind), seed);
         }
-        if kind.is_vanilla_overworld() || kind == Kind::Superflat {
+        if kind.is_vanilla_overworld() || matches!(kind, Kind::Superflat | Kind::Written(_)) {
             // A world made before already knows its spawn: the generator is not
             // needed (nor built) until a chunk has to be made.
             if let Some(spawn) = crate::leveldat::read_spawn(dir) {
                 world.generator.set_spawn(spawn);
             }
             let (x, y, z) = world.spawn();
-            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), if kind == Kind::Superflat { "flat" } else { kind.overworld_settings() }) {
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), kind, structures) {
                 tracing::warn!(%err, "could not write level.dat");
             }
+        } else {
+            // (A spawn someone moved is all these keep there.)
+            *world.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = crate::leveldat::read_spawn(dir).map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
         }
         let path = dir.join("blockentities.json");
         world.entities = crate::blockentity::BlockEntities::load(&path);
@@ -791,6 +821,15 @@ impl World {
         world.biome_changes = Mutex::new(Self::load_biome_changes(dir));
         world.dwell = crate::dwell::Dwell::open(dir.join("dwell.dat"));
         Ok(world)
+    }
+
+    /// Has the land made without structures (before any of it is).
+    pub fn leave_out_structures(&mut self) {
+        self.generator.leave_out_structures();
+    }
+
+    pub fn has_structures(&self) -> bool {
+        self.generator.has_structures()
     }
 
     /// Makes sure the saved chunks of the region holding `key` are in memory (reading its
@@ -927,7 +966,9 @@ impl World {
     pub fn move_spawn(&self, at: (i32, i32, i32), dir: Option<&std::path::Path>) {
         *self.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = Some((f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5));
         if let Some(dir) = dir {
-            if let Err(err) = crate::leveldat::write_spawn(dir, at) {
+            // (A world of a plain kind has no level.dat till there is something to keep in it.)
+            let kept = crate::leveldat::write_missing(dir, self.seed(), at, Kind::Superflat, true).and_then(|()| crate::leveldat::write_spawn(dir, at));
+            if let Err(err) = kept {
                 tracing::warn!("could not record the new spawn in level.dat: {err}");
             }
         }
@@ -975,7 +1016,10 @@ impl World {
         if let Some(found) = crate::stats::locked("the chunk cache", &self.cache).section(key) {
             return Some(found);
         }
-        let kept = Arc::new(self.gen_store.as_ref()?.get(key, self.blocks.state_count)?);
+        let started = std::time::Instant::now();
+        let kept = self.gen_store.as_ref()?.get(key, self.blocks.state_count);
+        READ_HERE.with(|n| n.set((n.get().0 + 1, n.get().1 + started.elapsed().as_nanos() as u64)));
+        let kept = Arc::new(kept?);
         if keep {
             crate::stats::locked("the chunk cache", &self.cache).put_section(key, kept.clone());
         }
@@ -993,9 +1037,11 @@ impl World {
             .map(|p| ((p.0.floor() as i32) >> 4, (p.2.floor() as i32) >> 4))
             .flat_map(|(x, z)| (-KEEP_NEAR..=KEEP_NEAR).flat_map(move |dx| (-KEEP_NEAR..=KEEP_NEAR).map(move |dz| (x + dx, z + dz))))
             .collect();
+        let wanted = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
         let mut missing: Vec<(i32, i32)> = {
             let mut cache = crate::stats::locked("the chunk cache", &self.cache);
-            let missing = near.iter().filter(|k| !cache.sections.contains_key(k)).copied().collect();
+            // (And what creatures further off are waiting for.)
+            let missing = near.iter().chain(&wanted).filter(|k| !cache.sections.contains_key(k)).copied().collect();
             cache.near = near;
             missing
         };
@@ -1055,6 +1101,25 @@ impl World {
             out.retain(|k| edited.contains_key(k) || cache.sections.contains_key(k));
         }
         out
+    }
+
+    /// Whether a chunk and the eight round it are in memory, so that whatever stands in it can
+    /// look about without anything being read from the disk or made. What is missing is asked
+    /// for, to be read back away from the tick.
+    pub fn settled_round(&self, cx: i32, cz: i32) -> bool {
+        if !self.generator.kind().is_generated() || self.flat_sections.is_some() {
+            return true;
+        }
+        let keys: Vec<(i32, i32)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (cx + dx, cz + dz))).collect();
+        let here = self.residents(&keys);
+        if here.len() == keys.len() {
+            return true;
+        }
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.len() < 512 {
+            wanted.extend(keys.into_iter().filter(|k| !here.contains(k)));
+        }
+        false
     }
 
     /// Whether a chunk's blocks are in memory (edited, or recently made), so
@@ -1384,6 +1449,11 @@ impl World {
         for (region, changed) in regions {
             // Where the region's file is there already, only the chunks that changed are
             // written into it; a chunk edited back to how it started is taken out.
+            // (What the game has kept of these chunks' points of interest is out of date now.)
+            let all: Vec<(i32, i32)> = changed.iter().copied().collect();
+            if let Err(err) = storage.forget_poi(region, &all) {
+                tracing::warn!(%err, "could not clear the points of interest of changed chunks");
+            }
             let mut partial = Vec::with_capacity(changed.len());
             for &key in &changed {
                 // Making the land again only to see whether it is back as it was costs far more
@@ -1446,7 +1516,7 @@ impl World {
     }
 
     /// The chests, signs and the like of a chunk, as the game saves them with it.
-    fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
+    pub(crate) fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
         use crate::nbt::Tag;
         let mut out = self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)));
         // What the land was made with and nobody has touched is not kept anywhere: the game
@@ -1468,6 +1538,15 @@ impl World {
                 out.push(Tag::Compound(tag));
             }
         }
+        // A vault's settings too: without them the game would have an ominous one open to the usual key.
+        for pos in self.find_in_chunk(key.0, key.1, |n| n == "vault") {
+            let made = crate::vaults::made(self, pos);
+            match out.iter_mut().find(|t| place(t) == Some(pos)) {
+                Some(Tag::Compound(there)) if !there.iter().any(|(k, _)| k == "config") => there.extend(made.get("config").map(|c| ("config".to_owned(), c.clone()))),
+                Some(_) => {}
+                None => out.push(made),
+            }
+        }
         out
     }
 
@@ -1487,6 +1566,11 @@ impl World {
         (low_y()..low_y() + tall()).contains(&y)
             && x.abs() <= MAX_HORIZONTAL
             && z.abs() <= MAX_HORIZONTAL
+    }
+
+    /// The block the land was made with at a place.
+    pub fn as_made(&self, (x, y, z): (i32, i32, i32)) -> Option<u16> {
+        Self::in_bounds(x, y, z).then(|| self.generated((x >> 4, z >> 4))[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)))
     }
 
     /// The block state at a position, or `None` outside the world.
@@ -1568,7 +1652,7 @@ impl World {
         // Its light has changed, and its neighbours' may have along the border; unless the
         // two blocks let light through and give it off alike (water rising or falling, a crop
         // growing, grass spreading onto dirt), when no light can have changed.
-        let light_changed = self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) || light::shape_of(old) != light::shape_of(state);
+        let light_changed = self.light_changed(old, state);
         if light_changed {
             chunk.light_version += 1;
             let mut looked = crate::stats::locked("light and biomes kept", &self.looked);
@@ -1931,6 +2015,39 @@ impl World {
         looked.light.insert(key, (now, slices));
     }
 
+    /// Whether changing a block from `old` to `state` can change the light around it.
+    pub fn light_changed(&self, old: u16, state: u16) -> bool {
+        self.blocks.dampening(old) != self.blocks.dampening(state)
+            || self.blocks.emission(old) != self.blocks.emission(state)
+            || light::shape_of(old) != light::shape_of(state)
+    }
+
+    /// A clientbound `Light Update` frame for the chunk at `(x, z)`, telling
+    /// nearby clients about light after an edit without resending the chunk.
+    pub fn light_update_frame(&self, x: i32, z: i32) -> crate::players::Frame {
+        // Reuse the chunk's cached light when its version is already up to date.
+        self.work_out_light(x, z);
+        let kept = {
+            let looked = crate::stats::locked("light and biomes kept", &self.looked);
+            looked.light.get(&(x, z)).map(|(_, slices)| slices.clone())
+        };
+        let sections = self.read().get(&(x, z)).map(|c| Arc::new(c.sections.clone())).unwrap_or_else(|| self.generated((x, z)));
+        let heights = column_heights(&sections, &self.blocks);
+        let slices = kept.unwrap_or_else(|| {
+            let edges = self.around_rest(x, z, self.around_kept(&self.read(), x, z));
+            let light = light::compute(&light_region(&sections, &edges, &self.blocks));
+            light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect()
+        });
+        let count = slices.len() / 2;
+        let mut body = Vec::new();
+        body.write_varint(x);
+        body.write_varint(z);
+        write_light_data(&mut body, &slices[..count], &slices[count..], &heights);
+        let mut out = Vec::new();
+        titan_protocol::encode_frame(&mut out, LIGHT_UPDATE_ID, &body).expect("light update fits in a frame");
+        out.into()
+    }
+
     /// Counts a tick, and now and then forgets the light and biomes of chunks
     /// nobody has asked about for a while (players have moved on).
     pub fn tick_looked(&self) {
@@ -1986,6 +2103,11 @@ impl World {
         }
     }
 
+    /// The boxes of the pieces of each structure that starts in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> Vec<Vec<[i32; 6]>> {
+        self.generator.structures_starting_in(cx, cz)
+    }
+
     /// Something to look for structures with (worlds made by the game's generator only).
     pub fn structure_finder(&self) -> Option<crate::terrain::Finder> {
         self.generator.finder()
@@ -2006,7 +2128,7 @@ impl World {
     }
 
     pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
-        const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
+        const HAUNTS: [&str; 5] = ["monument", "swamp_hut", "pillager_outpost", "trial_chambers", "ancient_city"];
         let chunk = (pos.0 >> 4, pos.2 >> 4);
         let known = crate::stats::locked("light and biomes kept", &self.looked).haunts.get(&chunk).copied();
         let any = match known {
@@ -2595,7 +2717,14 @@ fn write_light(
     around: &[Near; 8],
 ) {
     let light = light::compute(&light_region(sections, around, blocks));
+    let count = light.sky.len() / CELLS_PER_SECTION;
+    let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
+    write_light_data(out, &slices[..count], &slices[count..], heights);
+}
 
+/// The `ClientboundLightUpdatePacketData` part of a chunk or light-update packet:
+/// sky and block slices, one per section, starting at the section below the world.
+fn write_light_data(out: &mut Vec<u8>, sky: &[LightSlice], block: &[LightSlice], heights: &[u64; HEIGHTMAP_ENTRIES]) {
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
     let last = (top_section + 1).min(section_count() - 1); // plus one of open air above it
@@ -2604,17 +2733,25 @@ fn write_light(
     let (mut block_present, mut block_dark) = (0u128, 0u128);
     let (mut sky_arrays, mut block_arrays) = (Vec::new(), Vec::new());
     for section in 0..=last {
-        let range = (section + 1) * CELLS_PER_SECTION..(section + 2) * CELLS_PER_SECTION;
-        for (levels, present, dark, arrays) in [
-            (&light.sky, &mut sky_present, &mut sky_dark, &mut sky_arrays),
-            (&light.block, &mut block_present, &mut block_dark, &mut block_arrays),
+        let i = section + 1;
+        for (slices, present, dark, arrays) in [
+            (sky, &mut sky_present, &mut sky_dark, &mut sky_arrays),
+            (block, &mut block_present, &mut block_dark, &mut block_arrays),
         ] {
-            let cells = &levels[range.clone()];
-            if cells.iter().any(|l| *l > 0) {
-                *present |= 1 << (section + 1);
-                arrays.push(light::pack(cells));
+            let nonzero = match slices.get(i) {
+                Some(LightSlice::Same(level)) => *level != 0,
+                Some(LightSlice::Each(packed)) => packed.iter().any(|b| *b != 0),
+                None => false,
+            };
+            if nonzero {
+                *present |= 1 << i;
+                let packed = match &slices[i] {
+                    LightSlice::Same(level) => vec![(*level & 15) * 17; CELLS_PER_SECTION / 2],
+                    LightSlice::Each(packed) => packed.to_vec(),
+                };
+                arrays.push(packed);
             } else {
-                *dark |= 1 << (section + 1);
+                *dark |= 1 << i;
             }
         }
     }
@@ -3167,6 +3304,48 @@ mod tests {
         assert_eq!(w.light_at(7, -58, 8), Some((9, 14)), "under a glowstone block");
     }
 
+    #[test]
+    fn light_update_packet_matches_chunk_light_after_an_edit() {
+        let w = world();
+        assert!(w.light_changed(block::AIR, GLOWSTONE));
+        assert!(!w.light_changed(block::AIR, block::AIR));
+        let update = |w: &World| {
+            let frame = w.light_update_frame(0, 0);
+            let mut r = Reader::new(&frame);
+            let _len = r.read_varint().unwrap();
+            assert_eq!(r.read_varint().unwrap(), LIGHT_UPDATE_ID);
+            assert_eq!(r.read_varint().unwrap(), 0, "chunk x");
+            assert_eq!(r.read_varint().unwrap(), 0, "chunk z");
+            let sky_present = read_bitset(&mut r);
+            let block_present = read_bitset(&mut r);
+            let sky_dark = read_bitset(&mut r);
+            let block_dark = read_bitset(&mut r);
+            let arrays = |r: &mut Reader<'_>| -> Vec<Vec<u8>> {
+                (0..r.read_varint().unwrap())
+                    .map(|_| {
+                        let n = r.read_varint().unwrap() as usize;
+                        r.read_bytes(n).unwrap().to_vec()
+                    })
+                    .collect()
+            };
+            let sky_arrays = arrays(&mut r);
+            let block_arrays = arrays(&mut r);
+            r.finish().unwrap();
+            assert_eq!(sky_present.count_ones() as usize, sky_arrays.len());
+            assert_eq!(block_present.count_ones() as usize, block_arrays.len());
+            assert_eq!(sky_present & sky_dark, 0);
+            assert_eq!(block_present | block_dark, (1 << light_sections()) - 1);
+            (sky_present, block_present, sky_dark, block_dark, sky_arrays, block_arrays)
+        };
+        let before = update(&w);
+        assert_eq!(before.1, 0, "nothing glows in a fresh flat world");
+        w.set_block((4, -60, 4), GLOWSTONE, |_| {}).unwrap();
+        let after = update(&w);
+        assert_ne!(after.1, 0, "the glowstone's section now carries block light");
+        let d = chunk(&w, 0, 0);
+        assert_eq!(after, (d.sky_present, d.block_present, d.sky_dark, d.block_dark, d.sky_arrays, d.block_arrays));
+    }
+
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("titan-world-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3175,6 +3354,17 @@ mod tests {
 
     fn open(dir: &std::path::Path) -> World {
         World::open(5, WorldBlocks::load(), dir).unwrap()
+    }
+
+    #[test]
+    fn a_moved_spawn_is_kept_on_a_flat_world() {
+        let dir = temp_dir("spawn");
+        let world = open(&dir);
+        world.move_spawn((40, -60, -7), Some(&dir));
+        assert_eq!(world.spawn(), (40.5, -60.0, -6.5));
+        drop(world);
+        assert_eq!(open(&dir).spawn(), (40.5, -60.0, -6.5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// How far worlds reach is one thing for the whole process: this has one of its own.
@@ -3254,7 +3444,7 @@ mod tests {
             w.set_block((i * 16 + 3, -60, 3), 1, |_| {}).unwrap();
         }
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 20, regions: 1 });
-        let file = dir.join("region").join("r.0.0.mca");
+        let file = crate::layout::land(&dir).join("region").join("r.0.0.mca");
         let whole = std::fs::read(&file).unwrap();
         // One more change: one chunk written, onto the end; the rest of the file as it was.
         w.set_block((5 * 16 + 4, -60, 3), 2, |_| {}).unwrap();
@@ -3306,7 +3496,7 @@ mod tests {
         assert_eq!(w.entities().get((40, -60, 40)).unwrap().front[3], "there");
         // Kept for the game's own reader to look at, when asked.
         if let Ok(keep) = std::env::var("KEEP_REGION") {
-            std::fs::copy(dir.join("region").join("r.0.0.mca"), keep).unwrap();
+            std::fs::copy(crate::layout::land(&dir).join("region").join("r.0.0.mca"), keep).unwrap();
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3361,12 +3551,12 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap(); // region (0, 0)
         w.set_block((16 * 40, 10, 0), 1, |_| {}).unwrap(); // region (1, 0)
         assert_eq!(w.save().unwrap().regions, 2);
-        let first = std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap();
+        let first = std::fs::metadata(crate::layout::land(&dir).join("region").join("r.0.0.mca")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         w.set_block((16 * 40, 11, 0), 1, |_| {}).unwrap();
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
-        assert_eq!(std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
+        assert_eq!(std::fs::metadata(crate::layout::land(&dir).join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
         assert_eq!(w.save().unwrap(), SaveStats::default(), "and now there is nothing to do again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3393,10 +3583,10 @@ mod tests {
         let w = open(&dir);
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
-        assert!(dir.join("region").join("r.0.0.mca").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca").exists());
         w.set_block((0, 10, 0), 0, |_| {}).unwrap(); // put it back
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 0, regions: 1 });
-        assert!(!dir.join("region").join("r.0.0.mca").exists(), "the now-empty region file is removed");
+        assert!(!crate::layout::land(&dir).join("region").join("r.0.0.mca").exists(), "the now-empty region file is removed");
         assert!(open(&dir).edited_chunks() == 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3431,13 +3621,13 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
         drop(w);
-        let file = dir.join("region").join("r.0.0.mca");
+        let file = crate::layout::land(&dir).join("region").join("r.0.0.mca");
         std::fs::write(&file, b"cut short").unwrap();
 
         let w = open(&dir);
         assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
-        assert!(dir.join("region").join("r.0.0.mca.corrupt").exists());
+        assert!(crate::layout::land(&dir).join("region").join("r.0.0.mca.corrupt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

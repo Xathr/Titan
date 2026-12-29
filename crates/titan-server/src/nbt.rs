@@ -79,6 +79,38 @@ impl Tag {
 }
 
 /// Builds a compound from `(name, tag)` pairs.
+/// Writes one of the game's saved-data files (`data/<namespace>/<name>.dat`): the data, with
+/// the version of the game that wrote it, packed. The folders it needs are made.
+pub fn save_data(file: &std::path::Path, data: Tag) -> std::io::Result<()> {
+    let tag = compound([("DataVersion", Tag::Int(crate::anvil::DATA_VERSION)), ("data", data)]);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = file.with_extension("dat_new");
+    std::fs::write(&temp, gzip(&write_root(&tag)))?;
+    std::fs::rename(temp, file)
+}
+
+/// The data of one of the game's saved-data files, if it is there and can be read.
+pub fn read_data(file: &std::path::Path) -> Option<Tag> {
+    read_root(&ungzip(&std::fs::read(file).ok()?).ok()?).ok()?.get("data").cloned()
+}
+
+impl Tag {
+    /// A number, whatever kind of number it is kept as.
+    pub fn as_number(&self) -> Option<f64> {
+        Some(match self {
+            Tag::Byte(n) => f64::from(*n),
+            Tag::Short(n) => f64::from(*n),
+            Tag::Int(n) => f64::from(*n),
+            Tag::Long(n) => *n as f64,
+            Tag::Float(n) => f64::from(*n),
+            Tag::Double(n) => *n,
+            _ => return None,
+        })
+    }
+}
+
 pub fn compound<const N: usize>(items: [(&str, Tag); N]) -> Tag {
     Tag::Compound(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
@@ -289,6 +321,49 @@ pub fn read_root(bytes: &[u8]) -> Result<Tag, NbtError> {
     }
     c.string()?;
     read_payload(&mut c, id, 0)
+}
+
+/// How chunks are packed in the region files written from now on, by the game's number for it.
+static PACKING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// The game's number for a way of packing chunks (`RegionFileVersion`).
+pub fn packing_of(name: &str) -> Option<u8> {
+    match name {
+        "deflate" => Some(2),
+        "none" => Some(3),
+        "lz4" => Some(4),
+        _ => None,
+    }
+}
+
+pub fn set_packing(kind: u8) {
+    PACKING.store(kind, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A chunk as a region file has it: how it is packed, and then the chunk so packed.
+pub fn pack_chunk(data: &[u8]) -> Vec<u8> {
+    pack_chunk_as(PACKING.load(std::sync::atomic::Ordering::Relaxed), data)
+}
+
+pub fn pack_chunk_as(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = match kind {
+        3 => data.to_vec(),
+        4 => crate::lz4::pack(data),
+        _ => zlib(data),
+    };
+    out.insert(0, if matches!(kind, 3 | 4) { kind } else { 2 });
+    out
+}
+
+/// A chunk of a region file unpacked, by the number before it.
+pub fn unpack_chunk(kind: u8, data: &[u8]) -> Result<Vec<u8>, NbtError> {
+    match kind {
+        1 => ungzip(data),
+        2 => unzlib(data),
+        3 => Ok(data.to_vec()),
+        4 => crate::lz4::unpack(data, MAX_UNCOMPRESSED).ok_or_else(|| NbtError("the chunk's LZ4 is broken".into())),
+        _ => Err(NbtError(format!("chunks packed as {kind} are not known"))),
+    }
 }
 
 /// Compresses with zlib, which is what region files use.

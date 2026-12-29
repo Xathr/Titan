@@ -10,6 +10,7 @@ mod client;
 mod commands;
 mod config;
 mod ids;
+mod java;
 mod legacy;
 mod log;
 mod plugins;
@@ -17,6 +18,8 @@ mod session;
 mod state;
 mod text;
 mod translated;
+#[path = "../../titan-server/src/unzip.rs"]
+mod unzip;
 mod updates;
 mod usage;
 #[cfg(test)]
@@ -217,6 +220,12 @@ fn connection(mut stream: tokio::net::TcpStream, mut peer: std::net::SocketAddr,
                 }
             }
         }
+        // A game older than 1.7 asks the server list in the protocol that came before the
+        // handshake. It is answered, as the game's own server answers it.
+        if client::serve_legacy_ping(&mut stream, &proxy).await {
+            proxy.note_connection(-1);
+            return;
+        }
         // A player on another version, if the proxy translates theirs.
         if proxy.config().multiversion {
             if let Some(protocol) = translated::peek_protocol(&stream).await {
@@ -340,6 +349,11 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             }
             _ => {
                 info!("Plugins ({}): {}", proxy.plugins.names().len(), list_or_none(&proxy.plugins.names()));
+                let velocity = java::list();
+                if !velocity.is_empty() {
+                    let names: Vec<String> = velocity.iter().map(|(name, version, on)| format!("{}{name} {version}§r", if *on { "§a" } else { "§c" })).collect();
+                    info!("Velocity plugins ({}): {}", names.len(), names.join(", "));
+                }
                 for command in proxy.plugins.commands() {
                     info!("  /{}§7 - {} ({}{})", command.name, command.help, command.plugin, if command.op_only { ", admins only" } else { "" });
                 }
@@ -356,6 +370,8 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             info!("alert <message>           say something to everyone");
             info!("stop                      stop the proxy");
         }
+        // (A Velocity plugin's command, perhaps.)
+        _ if java::command(proxy, "", line.trim_start_matches('/')) => {}
         other => info!("Unknown command \"{other}\". Type \"help\"."),
     }
     true

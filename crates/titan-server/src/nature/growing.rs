@@ -62,7 +62,7 @@ fn lives(states: &States, state: u16) -> bool {
     let is = |key: &str, value: &str| states.property(state, key) == Some(value);
     let age = || states.property(state, "age").and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
     match name {
-        "grass_block" | "mycelium" | "crimson_nylium" | "warped_nylium" | "farmland" | "vine" | "lava" | "snow" | "ice" => true,
+        "grass_block" | "mycelium" | "crimson_nylium" | "warped_nylium" | "farmland" | "vine" | "lava" | "snow" | "ice" | "brittle_ice" | "icicle" => true,
         "sugar_cane" | "cactus" | "budding_amethyst" | "nether_portal" | "turtle_egg" | "brown_mushroom" | "red_mushroom" | "bamboo_sapling" | "mangrove_propagule" => true,
         "open_eyeblossom" | "closed_eyeblossom" | "potted_open_eyeblossom" | "potted_closed_eyeblossom" => true,
         "bamboo" => is("stage", "0"),
@@ -71,7 +71,8 @@ fn lives(states: &States, state: u16) -> bool {
         // (It changes once more at its full age: into fruit, or a flower.)
         "pumpkin_stem" | "melon_stem" | "torchflower_crop" => true,
         "redstone_ore" | "deepslate_redstone_ore" => is("lit", "true"),
-        "pointed_dripstone" => is("vertical_direction", "down"),
+        "pointed_dripstone" | "sulfur_spike" => is("vertical_direction", "down"),
+        "dried_ghast" => is("waterlogged", "true") || !is("hydration", "0"),
         n if n.ends_with("_sapling") => true,
         n if grows_on(n).is_some() => age() < 25,
         n if oldest(n).is_some() => oldest(n).is_some_and(|most| age() < most),
@@ -156,7 +157,7 @@ impl Here<'_> {
 
     /// `getMaxLocalRawBrightness`: the sky as dark as it is now.
     fn bright_now(&self, p: Pos) -> Option<u8> {
-        let darker = crate::mobs::sky_darken(self.shared.day_time(), self.shared.weather());
+        let darker = crate::environment::sky_darken(self.shared);
         self.light(p).map(|(sky, block)| sky.saturating_sub(darker).max(block))
     }
 
@@ -230,7 +231,6 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
     let name = blocks.name_of(state);
     let here = Here { shared };
     let above = up(pos);
-    let evaporates = shared.dim == 1;
     match name {
         "grass_block" | "mycelium" => {
             if !here.grass_stays(pos) {
@@ -252,10 +252,13 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
         "farmland" => {
             let moisture = here.number(state, "moisture");
             if crate::farming::water_near(shared, pos) || crate::weather::rain_on(shared, above) {
-                if moisture < 7 {
+                if moisture < 7 && !dampens(&here, pos, 7) {
                     here.set(pos, here.with(state, &[("moisture", "7")]));
                 }
             } else if moisture > 0 {
+                if dampens(&here, pos, moisture - 1) {
+                    return;
+                }
                 here.set(pos, here.with(state, &[("moisture", &(moisture - 1).to_string())]));
             } else if !here.tagged(above, "maintains_farmland") {
                 // Dry and with nothing growing on it: back to dirt.
@@ -332,7 +335,10 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             here.set(pos, 0);
             crate::building::let_fall(shared, pos, state);
         }
-        "ice" if here.lit_by_blocks(pos, 11 - blocks.dampening(state).min(11)) => here.set(pos, if evaporates { 0 } else { here.plain("water") }),
+        "ice" if here.lit_by_blocks(pos, 11 - blocks.dampening(state).min(11)) => here.set(pos, if crate::environment::flag_at(shared, "gameplay/water_evaporates", pos) { 0 } else { here.plain("water") }),
+        "brittle_ice" if here.lit_by_blocks(pos, 11 - blocks.dampening(state).min(11)) => super::changing::shatter(shared, pos, state),
+        // It soaks, or dries, a little every four minutes or so.
+        "dried_ghast" if !shared.awaits(pos) => shared.schedule(5000, pos),
         "redstone_ore" | "deepslate_redstone_ore" => here.set(pos, here.with(state, &[("lit", "false")])),
         "mangrove_propagule" if blocks.property(state, "hanging") == Some("true") => {
             let age = here.number(state, "age");
@@ -346,9 +352,8 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             }
         }
         "open_eyeblossom" | "closed_eyeblossom" | "potted_open_eyeblossom" | "potted_closed_eyeblossom" => {
-            let night = (12_600..23_401).contains(&shared.day_time().rem_euclid(24_000));
-            // It opens at night, in the overworld (elsewhere it stays as it is).
-            if shared.dim == 0 && night != name.contains("open_") {
+            // It opens at night, in the overworld (elsewhere nothing says, and it stays as it is).
+            if let Some(night) = crate::environment::whether_at(shared, "gameplay/eyeblossom_open", pos).filter(|night| *night != name.contains("open_")) {
                 let to = if night { name.replace("closed_", "open_") } else { name.replace("open_", "closed_") };
                 here.set(pos, here.plain(&to));
                 let sound = if night { "block.eyeblossom.open_long" } else { "block.eyeblossom.close_long" };
@@ -358,7 +363,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
         "turtle_egg" if here.tagged(down(pos, 1), "sand") => hatch(&here, pos, state),
         "nether_portal" => {
             let level = u32::from(shared.rules.difficulty());
-            if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && chance(2000) < level {
+            if shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && chance(2000) < level && crate::environment::flag_at(shared, "gameplay/nether_portal_spawns_piglin", pos) {
                 let floor = (0..32).map(|n| down(pos, n)).find(|p| here.name(*p) != name);
                 if let Some(p) = floor.filter(|p| here.state(*p).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0)))) {
                     // (It does not go back in at once.)
@@ -369,6 +374,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             }
         }
         "pointed_dripstone" => dripstone(&here, pos, state),
+        "icicle" | "sulfur_spike" => spike(&here, pos, state),
         // One look in seven moves a sapling on.
         n if n.ends_with("_sapling") && n != "bamboo_sapling" && chance(7) == 0 && here.bright_now(above).is_some_and(|l| l >= 9) => {
             advance_sapling(shared, pos);
@@ -563,8 +569,9 @@ fn grow_chorus(here: &Here<'_>, pos: Pos, state: u16) {
 /// Turtle eggs crack, mostly late at night, and at the third time hatch.
 fn hatch(here: &Here<'_>, pos: Pos, state: u16) {
     let shared = here.shared;
-    let time = shared.day_time().rem_euclid(24_000);
-    if !(shared.dim == 0 && (21_062..21_905).contains(&time)) && chance(500) != 0 {
+    // (Almost surely in the small hours, one time in five hundred otherwise: the game's `day` timeline.)
+    let likely = crate::environment::number(shared, "gameplay/turtle_egg_hatch_chance", Some(pos));
+    if f64::from(chance(1_000_000)) / 1_000_000.0 >= likely {
         return;
     }
     let cracks = here.number(state, "hatch");
@@ -576,7 +583,7 @@ fn hatch(here: &Here<'_>, pos: Pos, state: u16) {
     here.set(pos, 0);
     for i in 0..here.number(state, "eggs") {
         here.event(titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, i32::from(state));
-        shared.mobs.summon_baby(shared, "turtle", (f64::from(pos.0) + 0.3 + f64::from(i) * 0.2, f64::from(pos.1), f64::from(pos.2) + 0.3));
+        shared.mobs.summon_baby(shared, "turtle", (f64::from(pos.0) + 0.3 + f64::from(i) * 0.2, f64::from(pos.1), f64::from(pos.2) + 0.3), None);
     }
 }
 
@@ -640,7 +647,7 @@ fn dripstone(here: &Here<'_>, pos: Pos, state: u16) {
     }
     let source = up(root);
     let fluid = here.state(source).map_or("", |s| match blocks.name_of(s) {
-        "mud" if here.shared.dim != 1 => "water",
+        "mud" if !crate::environment::flag_at(here.shared, "gameplay/water_evaporates", source) => "water",
         _ => match blocks.fluid_of(s) {
             Some((crate::fluid::Fluid::Water, ..)) => "water",
             Some((crate::fluid::Fluid::Lava, ..)) => "lava",
@@ -674,20 +681,71 @@ fn dripstone(here: &Here<'_>, pos: Pos, state: u16) {
     if chance(2) == 0 {
         return grow_spike(here, tip, -1);
     }
+    grow_below(here, tip);
+}
+
+/// An icicle or a spike of sulfur: icicles melt by light and heat (all but the piece at the root),
+/// and both grow about once in five days from the block they come from, packed ice or sulfur.
+fn spike(here: &Here<'_>, pos: Pos, state: u16) {
+    let blocks = here.shared.world.blocks();
+    let name = blocks.name_of(state);
+    let icicle = name == "icicle";
+    let hangs = blocks.property(state, "vertical_direction") == Some("down");
+    let root = if hangs { up(pos) } else { down(pos, 1) };
+    let start = here.name(root) != name;
+    let tip_of = |s: u16| blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
+    let melts = |p: Pos| {
+        let hot = |p: Pos| here.tagged(p, "melts_icicle_above");
+        crate::environment::flag_at(here.shared, "gameplay/water_evaporates", p) || hot(down(p, 1)) || hot(down(p, 2)) || here.lit_by_blocks(p, 4)
+    };
+    if icicle && !start && melts(pos) {
+        if !hangs || tip_of(state) && !here.empty(down(pos, 1)) {
+            crate::building::smash(here.shared, pos, state);
+        } else {
+            crate::gravity::hanging_falls(here.shared, pos);
+        }
+        return;
+    }
+    if here.shared.drops.roll() >= 0.011_377_778 || !hangs || !start || here.name(root) != if icicle { "packed_ice" } else { "sulfur" } || icicle && melts(pos) {
+        return;
+    }
+    let most = if icicle { 4 } else { 2 };
+    let Some(tip) = (0..most).map(|n| down(pos, n)).take_while(|p| here.name(*p) == name).find(|p| here.state(*p).is_some_and(tip_of)) else { return };
+    let under = down(tip, 1);
+    if !lone_tip(here, tip, "down") || here.state(tip).is_some_and(|s| blocks.property(s, "waterlogged") == Some("true")) || !(here.empty(under) || lone_tip(here, under, "up")) {
+        return;
+    }
+    if icicle {
+        // (Icicles only grow down, and do not join.)
+        if here.empty(under) {
+            grow_spike(here, tip, -1);
+        }
+    } else if chance(2) == 0 {
+        grow_spike(here, tip, -1);
+    } else {
+        grow_below(here, tip);
+    }
+}
+
+/// What drips from a spike makes another grow up from the floor under it.
+fn grow_below(here: &Here<'_>, tip: Pos) {
+    let blocks = here.shared.world.blocks();
+    let grows = |p: Pos| here.empty(up(p)) || lone_tip(here, up(p), "down");
+    let dripstone = here.name(tip) == "pointed_dripstone";
     for n in 1..=10 {
         let p = down(tip, n);
         let Some(s) = here.state(p) else { return };
         if blocks.fluid_of(s).is_some() {
             return;
         }
-        if lone_tip(here, p, "up") && grows(p, 1) {
+        if here.name(p) == here.name(tip) && lone_tip(here, p, "up") && grows(p) {
             return grow_spike(here, p, 1);
         }
         let floor = down(p, 1);
         if here.empty(p) && here.state(floor).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0))) && here.name(floor) != "water" {
-            return grow_spike(here, floor, 1);
+            return grow_on(here, floor, 1, here.name(tip));
         }
-        if !here.empty(p) && !crate::physics::boxes_of(s).is_empty() {
+        if dripstone && !here.empty(p) && !crate::physics::boxes_of(s).is_empty() {
             return;
         }
     }
@@ -695,16 +753,21 @@ fn dripstone(here: &Here<'_>, pos: Pos, state: u16) {
 
 fn lone_tip(here: &Here<'_>, p: Pos, way: &str) -> bool {
     let blocks = here.shared.world.blocks();
-    here.state(p).is_some_and(|s| blocks.name_of(s) == "pointed_dripstone" && blocks.property(s, "thickness") == Some("tip") && blocks.property(s, "vertical_direction") == Some(way))
+    here.state(p).is_some_and(|s| matches!(blocks.name_of(s), "pointed_dripstone" | "sulfur_spike" | "icicle") && blocks.property(s, "thickness") == Some("tip") && blocks.property(s, "vertical_direction") == Some(way))
 }
 
 /// Adds a tip after `from`, upwards or downwards; two that meet join.
 fn grow_spike(here: &Here<'_>, from: Pos, way: i32) {
+    grow_on(here, from, way, here.name(from));
+}
+
+/// As [`grow_spike`], of the kind of spike `kind`, which `from` need not be itself.
+fn grow_on(here: &Here<'_>, from: Pos, way: i32, kind: &str) {
     let blocks = here.shared.world.blocks();
     let (own, other) = if way < 0 { ("down", "up") } else { ("up", "down") };
     let to = (from.0, from.1 + way, from.2);
-    let piece = |way: &str, thickness: &str| here.with(here.plain("pointed_dripstone"), &[("vertical_direction", way), ("thickness", thickness)]);
-    if lone_tip(here, to, other) {
+    let piece = |way: &str, thickness: &str| here.with(here.plain(kind), &[("vertical_direction", way), ("thickness", thickness)]);
+    if here.name(to) == kind && lone_tip(here, to, other) {
         here.set(to, piece(other, "tip_merge"));
         here.set(from, piece(own, "tip_merge"));
         return;
@@ -714,7 +777,7 @@ fn grow_spike(here: &Here<'_>, from: Pos, way: i32) {
     }
     here.set(to, piece(own, "tip"));
     // Those behind it thicken: a frustum next to the tip, a base at the root, middles between.
-    let same = |p: Pos| here.state(p).filter(|s| blocks.name_of(*s) == "pointed_dripstone" && blocks.property(*s, "vertical_direction") == Some(own));
+    let same = |p: Pos| here.state(p).filter(|s| blocks.name_of(*s) == kind && blocks.property(*s, "vertical_direction") == Some(own));
     for n in 0..4 {
         let p = (from.0, from.1 - way * n, from.2);
         let Some(s) = same(p) else { break };
@@ -722,6 +785,11 @@ fn grow_spike(here: &Here<'_>, from: Pos, way: i32) {
         let thickness = if n == 0 { "frustum" } else if last { "base" } else { "middle" };
         here.set(p, here.with(s, &[("thickness", thickness)]));
     }
+}
+
+/// Whether plugins keep farmland from becoming as wet, or as dry, as this.
+fn dampens(here: &Here<'_>, pos: Pos, to: u32) -> bool {
+    crate::happen::tell(crate::happen::Of::Moisture, || about![here.shared.dim, pos.0, pos.1, pos.2, to]).no()
 }
 
 /// A drop falls from a dripstone's tip into a cauldron up to eleven blocks below.
@@ -768,10 +836,8 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
     let some = || 2 + chance(4);
     match name {
         "wheat" | "carrots" | "potatoes" if age < 7 => grow_crop(&here, pos, state, some()),
-        "beetroots" if age < 3 => {
-            // (A third of what others grow by.)
-            grow_crop(&here, pos, state, some() / 3);
-        }
+        // (A third as much as the others: once in four it does nothing.)
+        "beetroots" if age < 3 => grow_crop(&here, pos, state, some() / 3),
         "torchflower_crop" => grow_crop(&here, pos, state, 1),
         "pumpkin_stem" | "melon_stem" if age < 7 => {
             let to = (age + some()).min(7);
@@ -784,6 +850,9 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
             let lower = if blocks.property(state, "half") == Some("upper") { down(pos, 1) } else { pos };
             let Some(s) = here.state(lower).filter(|s| here.number(*s, "age") < 4) else { return Some(false) };
             grow_pitcher(&here, lower, s);
+            if here.state(lower) == Some(s) {
+                return Some(false);
+            }
         }
         "cocoa" if age < 2 => here.age(pos, state, age + 1),
         "sweet_berry_bush" if age < 3 => here.age(pos, state, age + 1),
@@ -805,6 +874,8 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
             }
             return Some(grew);
         }
+        // A propagule hangs from the leaves.
+        "mangrove_leaves" if here.empty(down(pos, 1)) => here.set(down(pos, 1), here.with(here.plain("mangrove_propagule"), &[("hanging", "true"), ("age", "0")])),
         "mangrove_propagule" if blocks.property(state, "hanging") == Some("true") => {
             if age >= 4 {
                 return Some(false);
@@ -893,6 +964,21 @@ mod tests {
         put(&shared, (0, -60, 0), "pitcher_crop[half=lower]");
         until(&shared, (0, -60, 0), || prop(&shared, (0, -60, 0), "age") == "4");
         assert_eq!(prop(&shared, (0, -59, 0), "half"), "upper");
+    }
+
+    #[test]
+    fn bone_meal_moves_beetroots_on_by_one_mostly() {
+        let shared = flat(None);
+        let mut moved = 0;
+        for n in 0..200 {
+            let p = (10 + n % 20, -60, 10 + n / 20);
+            put(&shared, p, "beetroots[age=0]");
+            assert_eq!(feed(&shared, p), Some(true), "it is used up either way");
+            let age = prop(&shared, p, "age");
+            assert!(matches!(age.as_str(), "0" | "1"), "bone meal brought beetroots to {age}");
+            moved += usize::from(age == "1");
+        }
+        assert!((120..180).contains(&moved), "three times in four: {moved} of 200");
     }
 
     #[test]
@@ -1084,5 +1170,19 @@ mod tests {
         put(&shared, (3, -58, 1), "cave_vines");
         joined(&shared, (3, -58, 1), shared.world.block_at(3, -58, 1).unwrap());
         assert_eq!((name(&shared, (3, -57, 1)).as_str(), prop(&shared, (3, -57, 1), "berries").as_str()), ("cave_vines_plant", "true"));
+    }
+
+    #[test]
+    fn icicles_melt_by_a_torch_and_spikes_grow() {
+        let shared = crate::script::tests::flat(None);
+        put(&shared, (0, -41, 0), "packed_ice");
+        put(&shared, (0, -42, 0), "icicle[vertical_direction=down,thickness=tip]");
+        until(&shared, (0, -42, 0), || name(&shared, (0, -43, 0)) == "icicle");
+        put(&shared, (1, -43, 0), "torch");
+        until(&shared, (0, -43, 0), || name(&shared, (0, -43, 0)) == "air");
+        assert_eq!(name(&shared, (0, -42, 0)), "icicle", "the piece at the root stays");
+        put(&shared, (8, -41, 0), "sulfur");
+        put(&shared, (8, -42, 0), "sulfur_spike[vertical_direction=down,thickness=tip]");
+        until(&shared, (8, -42, 0), || name(&shared, (8, -43, 0)) == "sulfur_spike" || name(&shared, (8, -60, 0)) == "sulfur_spike");
     }
 }

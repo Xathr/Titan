@@ -110,22 +110,28 @@ pub fn check(shared: &Shared, pos: Pos) {
         if !hangs(state) || held {
             return;
         }
-        let mut at = pos;
-        while let Some(s) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| hangs(*s)) {
-            let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
-            let size = (1 + pos.1 - at.1).max(6) as f32;
-            start(shared, at, s, tip.then_some((size, 40)), false);
-            if tip {
-                break;
-            }
-            at.1 -= 1;
-        }
-        return;
+        return hanging_falls(shared, pos);
     }
     if !falls(name) || pos.1 <= low_y() || !open(shared, (pos.0, pos.1 - 1, pos.2)) {
         return;
     }
     start(shared, pos, state, name.ends_with("anvil").then_some((2.0, 40)), name.starts_with("suspicious"));
+}
+
+/// A spike comes down from `pos` on, down to its tip.
+pub fn hanging_falls(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    let hangs = |s: u16| hangs(blocks, s);
+    let mut at = pos;
+    while let Some(s) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| hangs(*s)) {
+        let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
+        let size = (1 + pos.1 - at.1).max(6) as f32;
+        start(shared, at, s, tip.then_some((size, 40)), false);
+        if tip {
+            break;
+        }
+        at.1 -= 1;
+    }
 }
 
 /// Scaffolding too far out comes down.
@@ -182,6 +188,14 @@ impl Fall {
             self.fall = fell;
         }
         let blocks = shared.world.blocks();
+        // Frogspawn it comes through is gone.
+        let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        for y in (self.pos.1.floor() as i32..=from.1.floor() as i32).rev() {
+            if let Some(spawn) = shared.world.block_at_resident(x, y, z).filter(|s| blocks.name_of(*s) == "frogspawn") {
+                shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: (x, y, z), data: i32::from(spawn) }), x, z);
+                let _ = shared.edit_block((x, y, z), 0);
+            }
+        }
         let powder = blocks.name_of(self.block).ends_with("_concrete_powder");
         let wet = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
         // Powder stops at the first water it comes to, however fast it falls.
@@ -197,7 +211,12 @@ impl Fall {
             }
         }
         if self.on_ground {
-            return true;
+            // On a block a piston is moving it waits, bouncing, until that has settled.
+            let c = self.cell();
+            if shared.world.block_at_resident(c.0, c.1, c.2).is_none_or(|s| blocks.name_of(s) != "moving_piston") {
+                return true;
+            }
+            self.vel = (self.vel.0 * 0.7, self.vel.1 * -0.5, self.vel.2 * 0.7);
         }
         let y = self.cell().1;
         if self.lost(shared) || (self.time > 100 && (y <= shared.limits().0 || y > shared.limits().1)) || self.time > 600 {
@@ -234,6 +253,8 @@ impl Fall {
         if shared.edit_block(pos, state).is_err() {
             return self.breaks_up(shared, pos);
         }
+        // (Drawn at once, so that it does not blink out while the game makes the ground anew.)
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::AddTransientBlock { pos, state: i32::from(state) }), pos.0, pos.2);
         if name.ends_with("anvil") {
             shared.players.broadcast_near(frame(&LevelEvent { event: 1031, pos, data: 0 }), pos.0, pos.2);
         }
@@ -267,7 +288,7 @@ impl Fall {
             }
             for (id, p, width, height) in shared.mobs.boxes() {
                 if inside(p, width / 2.0, height) {
-                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage, (cause, "falling_block"));
+                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), (None, 0), damage, (cause, "falling_block"));
                 }
             }
         }
@@ -446,5 +467,22 @@ mod tests {
         }
         assert_eq!(at((9, -60, 9)), "torch");
         assert!(shared.drops.positions().iter().any(|p| (p.0 - 9.5).abs() < 1.0), "it left an item");
+    }
+
+    #[test]
+    fn frogspawn_is_crushed_by_what_falls_through_it() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let blocks = shared.world.blocks();
+        let put = |p: Pos, name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        put((0, -60, 0), "water");
+        put((0, -59, 0), "frogspawn");
+        put((0, -55, 0), "sand");
+        check(&shared, (0, -55, 0));
+        for _ in 0..60 {
+            tick(&shared);
+        }
+        let name = |y: i32| blocks.name_of(shared.world.block_at(0, y, 0).unwrap());
+        assert_eq!((name(-59), name(-60)), ("air", "sand"));
     }
 }

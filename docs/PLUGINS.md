@@ -179,6 +179,243 @@ happened by returning `1`; `0` lets it go ahead.
 
 "player", "message", "line" and "block" are each a pointer and a length.
 
+### Everything else that happens
+
+The events above are the common ones. Everything else goes through one export, and only for what
+the plugin says it wants:
+
+- `listen(name) -> i32` (import): asks to be told of something, usually from `on_load`. 1, or 0
+  if there is no such thing.
+- `on_event(name, about) -> i32` (export): something listened for has happened. `about` is a
+  field a line, `field value`; a line break inside a value is written `\n` and a backslash `\\`.
+  Return 1 to stop it.
+- `answer(text)` (import): called inside `on_event`, says what it is to be instead (where the
+  table has a star), and return 0.
+
+With the library:
+
+```rust
+on_load!(|| {
+    listen("fish");
+    listen("experience");
+});
+
+on_event!(|event| match event.name {
+    // Nobody fishes in the rain.
+    "fish" => event.get("state") == "cast" && ask("weather", "", "").as_deref() == Some("1"),
+    // Twice the experience.
+    "experience" => {
+        answer(&(event.number("amount") * 2.0).to_string());
+        false
+    }
+    _ => false,
+});
+```
+
+A player is given by name, any other entity by its number (see `being` below), a block's place
+as `x`, `y`, `z` with its `dimension` (0 the overworld, 1 the nether, 2 the end), an item as the
+game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing.
+
+| Name | Fields | Can be stopped | When |
+|---|---|---|---|
+| `fish` | player state entity item | yes | A line is `cast`, a fish `caught`, a creature `hooked`, the hook in the `ground`, or it comes back `in`. |
+| `item_damage` | player slot amount item | yes * | An item wears by so much. |
+| `item_break` | player slot item |  | An item has broken. |
+| `experience` | player amount | yes * | A player gets experience points. |
+| `level` | player from to |  | Their level changed. |
+| `fly` | player on | yes | A player starts or stops flying. |
+| `glide` | player on | yes | A player spreads elytra. |
+| `portal` | player from to cause | yes | A player is about to go through a portal. |
+| `shear` | player entity item | yes | A player shears something. |
+| `leash` | player entity | yes | A lead is tied to something. |
+| `unleash` | player entity | yes | A lead is taken off. |
+| `swing` | player | yes | A player swings their arm. |
+| `jump` | player |  | A player jumps. |
+| `edit_book` | player slot item | yes | A player writes in a book, or signs it. |
+| `lectern_take` | player x y z | yes | A player takes the book off a lectern. |
+| `harvest` | player x y z item | yes | Berries are picked off a bush or a cave vine. `item` is what comes of it. |
+| `name_creature` | player entity name | yes * | A player uses a name tag. Answer with another name. |
+| `riptide` | player item | yes | A riptide trident takes a player along. |
+| `elytra_boost` | player item | yes | A gliding player uses a firework rocket. |
+| `mend` | player slot item amount | yes * | Mending uses experience to repair something. |
+| `swim` | player on | yes | A player starts or stops swimming. |
+| `beacon_set` | player x y z primary secondary | yes | A player chooses a beacon's powers. |
+| `furnace_extract` | player x y z item count experience | yes * | A player takes what a furnace made. Answer with how much experience they get. |
+| `set_spawn` | player dimension x y z why | yes | Where a player comes back to changes. `why` is bed, respawn_anchor or command. |
+| `lectern_put` | player x y z item | yes | A player lays a book on a lectern. |
+| `lectern_page` | player x y z from to | yes * | A player turns the page of a book on a lectern. |
+| `recipe_learn` | player recipe | yes | A player learns a recipe. |
+| `statistic` | player statistic from to |  | A statistic went up (this comes often). |
+| `armor_change` | player slot from to |  | What a player wears changed. |
+| `shoot_bow` | player force bow | yes | A player lets an arrow go. |
+| `creative_slot` | player slot item | yes | A player in creative puts an item in a slot. |
+| `client_settings` | player language view_distance |  | A player's game says how it is set. |
+| `heal` | entity amount reason | yes * | A player gets health back. |
+| `burn` | entity seconds |  | A player was set alight. |
+| `effect` | entity effect level ticks | yes | An effect is given. |
+| `potion_splash` | dimension potion_entity x y z item entities | yes | A splash potion breaks, on these entities. |
+| `potion_linger` | dimension potion_entity x y z item | yes | A lingering potion breaks. |
+| `tame` | entity player | yes | A creature is tamed (a horse has been by the time you hear). |
+| `breed` | child mother father player |  | A creature was born to two others. |
+| `love` | entity player |  | A creature was fed and looks for a mate. |
+| `mount` | entity vehicle | yes | A player gets on something. |
+| `dismount` | entity vehicle | yes | A player gets off. |
+| `explosion_prime` | dimension kind x y z power | yes * | Something is about to go off (the power can be changed). |
+| `lightning` | dimension x y z harmless | yes | Lightning is about to strike. |
+| `item_spawn` | entity item | taken away | An item lies in the world. |
+| `item_despawn` | entity item |  | An item lay too long and is gone. |
+| `transform` | entity into why | lightning only | A creature becomes another kind. |
+| `target` | entity player | yes | A creature goes after a player. Stopped, it leaves them alone from then on. |
+| `slime_split` | dimension entity kind x y z count |  | A slime, magma cube or sulfur cube splits into smaller ones. |
+| `barter` | entity item |  | A piglin throws something out for its gold. |
+| `wool_regrow` | entity |  | A shorn sheep has its wool back. |
+| `creeper_lit` | entity |  | Somebody lights a creeper. |
+| `entity_teleport` | entity from_x from_y from_z x y z |  | An enderman or a shulker teleports. |
+| `firework_burst` | dimension entity x y z item |  | A firework rocket goes off. |
+| `vehicle_move` | entity from_x from_y from_z x y z |  | A boat or minecart moved, told once a tick. |
+| `vehicle_create` | entity | taken away | A boat or minecart is in the world. |
+| `vehicle_destroy` | entity player | yes | A boat or minecart is about to be broken. |
+| `sponge` | dimension x y z count | yes | A sponge soaks up so many blocks of water. |
+| `tree_grow` | dimension x y z sapling | yes | A sapling grows. |
+| `block_change` | dimension x y z from to |  | Any block changed (this comes very often). |
+| `dispense` | dimension x y z item | yes * | A dispenser or dropper is about to work. |
+| `furnace_burn` | dimension x y z ticks fuel |  | A furnace has taken fuel. |
+| `smelt` | dimension x y z source result |  | A furnace has finished an item. |
+| `brew` | dimension x y z ingredient | yes | A brewing stand is about to finish. |
+| `brew_fuel` | dimension x y z item power | yes * | A brewing stand uses up blaze powder. |
+| `campfire_cook` | dimension x y z source result | yes * | Something on a campfire is done. |
+| `compost` | dimension x y z item rises | yes * | Something goes into a composter. Answer 1 for it to fill up further, 0 for not. |
+| `cauldron` | dimension x y z to why player | yes | A player fills, empties or washes something in a cauldron. |
+| `tnt_prime` | dimension x y z why | yes | TNT is lit. `why` is player, redstone, fire, explosion or projectile. |
+| `crafter` | dimension x y z item | yes * | A crafter makes something. |
+| `hopper_pickup` | dimension x y z entity item | yes | A hopper takes in an item lying on it. |
+| `fertilize` | player x y z | yes | A player uses bone meal. |
+| `note` | dimension x y z instrument note | yes * | A note block is about to play. |
+| `bell` | dimension x y z face player | yes | A bell is rung. |
+| `hopper_move` | dimension from_x from_y from_z to_x to_y to_z item | yes | A hopper is about to move an item. |
+| `commands_shown` | player commands | yes * | A player's game is told which commands there are; answer the names to keep, with spaces between. |
+| `client_loaded` | player |  | A player's game has drawn the world, and they are in it. |
+| `input` | player keys |  | The keys a player holds change: 1 forward, 2 back, 4 left, 8 right, 16 jump, 32 sneak and 64 sprint, added together. |
+| `pick_block` | player x y z with_data | yes | A middle click on a block. |
+| `pick_entity` | player entity with_data | yes | A middle click on a creature or thing. |
+| `trade_select` | player entity offer | yes | One of a villager's offers is chosen. |
+| `recipe_click` | player recipe all | yes | A recipe is chosen in the recipe book. |
+| `spectate` | player entity | yes | A spectator looks through something's eyes. |
+| `spectate_end` | player entity | yes | They go back to their own. |
+| `wool_dye` | player entity color | yes | A sheep is dyed. |
+| `cloud_touch` | dimension cloud entities | yes * | A lingering potion's cloud works on those in it; answer the entity numbers it is to work on. |
+| `frost_walk` | dimension entity x y z block | yes | Water freezes under somebody's enchanted boots. |
+| `window_open` | player window x y z | yes | A chest, workstation, mount or merchant is looked into (`x y z` are `-` where it is no block). |
+| `window_close` | player window |  | A window is shut, or their own `inventory`. |
+| `window_click` | player window x y z slot click button cursor | yes | A click in any window but a plugin's own; `click` is left, right, shift_left, shift_right, number, swap_offhand, middle, drop, drop_all, double, outside_left or outside_right. |
+| `window_drag` | player window x y z how slots cursor | yes | Something is dragged across several slots. |
+| `result_prepare` | player window item cost | yes * | A grid, anvil or other workstation is about to make `item`; answer another item (or `cost item`), or cancel for nothing. |
+| `craft` | player item |  | A player crafted something. |
+| `enchant` | player x y z level cost item | yes | A player enchants an item at a table. |
+| `trade` | player entity item |  | A player traded. |
+| `portal_create` | dimension x y z why | yes | A portal is lit. |
+| `spawn_change` | x y z |  | The world's spawn was moved. |
+| `world_save` |  |  | The world was saved. |
+| `raid` | dimension x y z state wave |  | A raid is at its `start`, a `wave`, `won` or `lost`. |
+| `tab_complete` | player line | yes * | A player presses Tab (the answer is what to offer, one a line). |
+| `time_skip` | ticks | yes | The night is slept through. |
+| `game_rule` | rule value | yes * | A game rule is set. |
+| `difficulty` | to |  | The difficulty changed. |
+| `border_size` | from to ticks | yes | The world border gets another size. |
+| `border_center` | x z | yes | The world border moves. |
+| `whitelist` | on |  | The whitelist is turned on or off. |
+| `remote_command` | command | yes * | A command comes in over RCON. |
+| `tick` |  |  | Every tick. Keep it quick. |
+| `respawned` | player |  | A player is back after dying, where they are to be. |
+| `totem` | player slot item | yes | A totem is about to save a player. |
+| `shield_disable` | player ticks | yes * | A player's shield is knocked aside for so long. |
+| `open_sign` | player x y z front | yes | A player is about to write on a sign. |
+| `unknown_command` | player line | yes * | There is no such command (the answer is what to say). |
+| `egg_land` | player entity x y z chicks | yes * | A thrown egg breaks and hatches so many. |
+| `experience_bottle` | dimension entity x y z amount | yes * | A bottle breaks and gives so much experience. |
+| `creeper_power` | entity | yes | Lightning is about to charge a creeper. |
+| `block_experience` | player x y z amount | yes * | A block a player broke gives experience. |
+| `moisture` | dimension x y z to | yes | Farmland gets wetter or drier. |
+| `held_slot` | player from to |  | A player picks another slot of the hotbar. |
+| `sneak` | player on |  | A player starts or stops sneaking. |
+| `sprint` | player on |  | The same of sprinting. |
+| `game_mode` | player mode |  | A player's game mode changes. |
+| `consume` | player off_hand item | yes | A player is about to eat or drink. |
+| `food` | player level | yes | How fed a player is changes. |
+| `console` | command | yes | A command is typed in the console. |
+| `ping` | ip port online max protocol |  | Somebody looks at the server in their list. |
+| `weather` | thunder on | yes | Rain (or thunder) starts or stops. |
+| `spawn` | entity reason |  | A creature came into the world. |
+| `swap_hands` | player | yes | A player swaps what is in their hands. |
+| `kick` | player reason | yes | A player is about to be kicked. |
+| `bed_enter` | player x y z | yes | A player gets into bed. |
+| `bed_leave` | player x y z |  | A player gets up. |
+| `projectile_launch` | entity |  | Something was thrown or shot. |
+| `projectile_hit` | dimension entity kind x y z by victim block_x block_y block_z | yes | It hit something. |
+| `leaves_decay` | dimension x y z | yes | Leaves are about to fall away. |
+| `block_grow` | dimension x y z block from_x from_y from_z | yes | A plant grows. |
+| `block_spread` | dimension x y z block from_x from_y from_z | yes | Grass, fire, vines and the like spread. |
+| `block_fade` | dimension x y z block from_x from_y from_z | yes | A block goes, as ice melting does. |
+| `block_form` | dimension x y z block | yes | Ice, snow or stone forms. |
+| `chunks_load` | chunks |  | Chunks came into memory. |
+| `chunks_unload` | chunks |  | Chunks were let go. |
+| `piston_extend` | dimension x y z face blocks | yes | A piston pushes these blocks. |
+| `piston_retract` | dimension x y z face blocks | yes | A piston pulls these blocks. |
+| `fluid_flow` | dimension from_x from_y from_z x y z | yes | Water or lava flows. |
+| `entity_change_block` | dimension entity kind entity_x entity_y entity_z by x y z block | yes | A creature changes a block. |
+| `sign` | player x y z front lines | yes | A player writes a sign. |
+| `pickup` | player entity item count x y z arrow | yes | A player picks something up. |
+| `trample` | player x y z | yes | A player tramples farmland. |
+| `entity_touch` | player entity kind x y z attack off_hand | yes | A player uses or hits an entity. |
+| `bucket` | player what x y z face item off_hand | yes | A player fills or empties a bucket. |
+| `explosion` | dimension kind x y z power blocks | yes | An explosion is about to break these blocks. |
+| `ignite` | dimension cause x y z from_x from_y from_z player | yes | Fire is about to start. |
+| `block_hit` | player x y z | yes | A player starts to break a block. |
+
+### Asking for anything
+
+`ask(what, a, b) -> i32` (import) puts a question to the server, or has it do something, **at
+once** (not when the event returns). It gives the length of the answer, or -1 if there is none;
+`take_answer(out, capacity) -> i32` then writes it. The library has `ask("height", "0 100 200",
+"")`, which gives an `Option<String>`, and friendlier calls for the most used: `command`,
+`being`, `select`, `being.data(path)` and `block_data`.
+
+`who` is a player's name, a UUID or an entity's number; `place` is `dimension x y z`.
+
+| What | a | b | Answer |
+|---|---|---|---|
+| `run` | dimension | command | Runs any command as the server: `1 value` or `0 value`, then what it said, a line each. |
+| `being` | who | | `id kind dimension x y z uuid yaw pitch` |
+| `select` | selector | | The same, a line for each entity found. |
+| `look` | who | path | Its data as `/data get entity` has it (`Health`, `Inventory[0].id`). |
+| `look_block` | place | path | A block's data in the same way. |
+| `slots` | who or place | | What is in it: `slot item` a line. |
+| `put` | who or place | slot item | Puts an item in a slot; `slot ` and nothing empties it. |
+| `give` | player | item | Gives an item; answers how many there was no room for. |
+| `shove` | player | x y z | Pushes them, in blocks a tick. |
+| `vital` | player | what number | Sets `health`, `food`, `saturation`, `exhaustion`, `absorption` or `air`. |
+| `hold` | player | 0 to 8 | Has them hold a slot of the hotbar. |
+| `pace` | player | `walk` or `fly`, number | How fast they go (1 is usual). |
+| `open` | player | x y z kind title | Shows the window of a kind of block. An anvil, crafting table or other workstation needs no block there, and can have a title of your own. |
+| `gone` | who | | Takes an entity away. |
+| `explode` | dimension x y z power | fire breaks | An explosion (1 or 0 for fire and for breaking blocks). |
+| `ray` | dimension x y z dx dy dz reach | | The first block on the way, the side met and the spot: `x y z side px py pz`. |
+| `drops` | place | tool | What a block would drop, an item a line. |
+| `powered` | place | | 1 if it has redstone power. |
+| `light` | place | | `sky block` |
+| `biome` | place | | Its biome. |
+| `height` | dimension x z | height map | How high the land is. |
+| `statistic` | player | name, or name number | Reads or sets one (`minecraft.mined:minecraft.stone`). |
+| `recipes` | | | The names of all recipes. |
+| `item_text` | item | | An item as `/give` has it (`stone[custom_name="Hi"]`), written out in full. |
+| `show_block` | player | x y z, a bar, block | Shows one player another block than is there. |
+| `list_name` | player | name | What the list of players calls them. |
+| `hide`, `unhide` | player | other | Whether one player sees another. |
+| `rule` | game rule | | How a game rule is set. |
+| `weather` | | | 0 clear, 1 rain, 2 thunder. |
+| `day_time`, `seed`, `spawn`, `difficulty`, `tps`, `mspt` | | | What they say. |
+| `events` | | | Everything there is to `listen` for, with its fields. |
+
 ### Server calls (imported from the module `titan`)
 
 | Import | Arguments | Returns | What it does |
@@ -231,6 +468,10 @@ happened by returning `1`; `0` lets it go ahead.
 | `scoreboard_get` | objective, holder | score | A score, or the smallest `i32` (-2147483648) if there is none. |
 
 Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
+Words can also have a box and a click: `§<What the box says§>words§<§>` shows the box when the
+pointer rests on the words, and `§[url:https://example.com§]words§[§]` opens a page when they are
+clicked (`run:/list` runs a command as the player, `suggest:/msg ` puts one in their chat box and
+`copy:text` copies). Take `§` out of anything a player wrote before you put it in such a line.
 
 ### The network
 
@@ -373,12 +614,171 @@ and exported functions works; the module must not need WASI. Some notes:
 
 ## What about Bukkit, Spigot or Paper plugins?
 
-Those are Java programs written against the Bukkit API: thousands of Java
-classes describing worlds, entities, inventories and events exactly as the
-Java server holds them. Running them would mean starting a Java virtual
-machine inside Titan (hundreds of megabytes of memory where Titan uses a few)
-and re-creating that whole API on top of Titan's own world. That is a second
-server's worth of work and would give up what makes Titan light, so Titan
-does not run them. WebAssembly plugins do the common jobs (commands, chat,
-welcome messages, protection, building) in a few kilobytes, and any language
-can make them.
+Titan can run some of them: see [Java plugins](#java-plugins) below. They are Java
+programs written against the Bukkit API (thousands of Java classes describing worlds,
+entities, inventories and events as the Java server holds them), so running them means
+loading a Java runtime into Titan and standing in for that API. Titan does that only
+when asked, and so far for a small part of the API. Where a WebAssembly plugin can do
+the job (commands, chat, welcome messages, protection, building), it does it in a few
+kilobytes and without Java, and any language can make one.
+
+## Java plugins
+
+Titan can also run plugins made for Paper, Spigot and Bukkit: the `.jar` files those
+servers use. This is new and far from complete; read "What works" before counting on it.
+
+To turn it on:
+
+1. Install Java 25 or newer on the computer the server runs on.
+2. Set `java_plugins = true` in `titan.toml`.
+3. Put the plugins' `.jar` files in the `plugins` folder, beside Titan's own `.wasm` ones.
+4. Start the server. The first time, it fetches what the plugins are written against
+   (the Paper API and the libraries that come with it, about 45 MB) into a `libraries` folder.
+
+`/plugins` lists them after Titan's own: green for running, red for one that would not
+start, and the log says why. `/plugins <name>` or `/help <name>` lists the commands one
+plugin added. If Titan finds the wrong Java, or none, name the right one
+with `java_home`.
+
+Java runs inside the server, and only when there is a `.jar` to run: with `java_plugins`
+off, or no `.jar` files, Titan never loads it. When it does run, it takes memory of its
+own (up to `java_memory_mb`), so a server with Java plugins is not the small server one
+without them is. Titan starts Java set for little memory and a quick start, and it takes next
+to nothing of the processor once it has started.
+Plugins that do heavy work (very large WorldEdit edits) run faster, for more memory, with
+`java_options = "-XX:TieredStopAtLevel=4"`.
+
+Most of that is Java itself and what each plugin keeps, so the way to less is fewer or
+lighter plugins. Measured on Linux just after starting, the server with LuckPerms, WorldEdit
+and Strings takes about 110 MB of its own.
+
+Titan keeps what Java learnt of the plugins' classes in `libraries/java-classes.jsa` (about
+100 MB of disk) and has Java read it from there from then on, which is what makes it start
+sooner and take less. The first start after adding or updating plugins notes what they use,
+the second takes a few seconds longer to make the file, and it is in use from then on. You can
+delete it; it is made again.
+
+LuckPerms' usual database (H2) is some 25 MB, and a small server does not need it. To keep its
+data in files instead:
+
+1. Run `/lp export before`, then stop the server.
+2. In `plugins/LuckPerms/config.yml`, set `storage-method: json`.
+3. Start the server and run `/lp import before`.
+
+### What works
+
+- Plugins load in the order their `plugin.yml` asks for (`depend`, `softdepend`), with
+  their own data folder and `config.yml`.
+- Commands, from `plugin.yml` or added while the plugin starts, with their aliases, for
+  players and the console, and tab completion of them.
+- Permissions as `plugin.yml` gives them: for everyone, for operators only, and the
+  ones that come with another.
+- Events: a player joining, leaving, speaking (which a plugin may change or stop),
+  typing a command (likewise), hitting, breaking or placing a block or using one (which
+  a plugin may stop), moving, dying and coming back.
+- The three dimensions as worlds (`world`, `world_nether`, `world_the_end`): which one a
+  player is in, blocks read and set in each, and teleporting between them.
+- Creatures: those about are listed, each as the kind it is; a plugin can make one, move it,
+  take it away, and read and change its health, gear, effects, attributes and the settings of
+  its kind (a sheep's colour, a villager's job and trades, a display's text). Not yet: whom it
+  is after.
+- More events: a player being hurt (which a plugin may stop), hitting another player,
+  killing a creature, using what is in hand, dropping it, being teleported by a plugin,
+  changing dimension and finishing an advancement; buckets emptied and filled; frames and
+  paintings hung and broken; using or hitting a creature or a boat; explosions (a plugin may
+  spare some of the blocks); fire lit, spreading and burning what is beside it; pistons
+  pushing and drawing back, water and lava flowing; creatures changing blocks; an arrow or
+  trident hitting something, with who shot it; farmland trodden on; signs written (a plugin
+  may change the words); and items and arrows picked up. Not yet: a snow golem's snow, bees
+  growing crops, turtle eggs trodden on, and items creatures pick up.
+- Flying by a plugin's leave, potion effects given and taken, hunger and fire.
+- Scoreboards of a plugin's own, shown to the players it chooses (sidebar, player list,
+  under names; scores; teams with colour, prefix and suffix), and boss bars of both kinds.
+  A line may have words of its own, and its number hidden or replaced. Not yet: scores
+  the server counts itself (health, kills) on a plugin's board.
+- Chests, barrels, furnaces and the like in the world as inventories, and signs, skulls,
+  spawners and banners read and changed.
+- Recipes: the game's looked up, a plugin's own added and any taken out.
+- Statistics, bans, the whitelist, players who are away, chunks kept loaded, and the server's
+  icon and words in the server list.
+- Creatures appearing; sneaking, sprinting, eating, hunger, the held slot, swapping hands, beds,
+  game mode and kicks; weather; crops growing, leaves decaying, snow and ice forming; arrows and
+  the like thrown; chunks coming and going; console commands. Not yet: potions splashing,
+  fishing, redstone, dispensers, trees growing, and dragging in a menu.
+- Plugins made for older versions of the API. What has been renamed since goes by its new name,
+  as on Paper.
+- Menus: inventories a plugin makes and opens for a player, with named items, clicks the
+  plugin may stop, and opening and closing told of. Not yet: anvils, workbenches and the
+  other special windows, what the cursor holds, and enchantments on a plugin's items
+  beyond the shimmer.
+- The scheduler, Bukkit's and Paper's newer ones: tasks now, later and repeating, on
+  the tick or on another thread.
+- Players: their name and id, messages, the action bar, titles, sounds, kicking, where
+  they are, teleporting, health, food, game mode, whether they are an operator, running
+  a command as them.
+- What a player carries: reading it, giving items, setting a slot, clearing it.
+- Items a plugin makes: what, how many, and a name and lore.
+- Blocks of all three dimensions: what one is, with its properties, and setting it. Asking
+  about a block far from everyone reads or makes its chunk, as on Paper.
+- The game's lists of things (sounds, enchantments, effects, biomes and the rest), so
+  that a plugin can name one.
+- The console as a sender, the server's settings, broadcasting, and services plugins
+  offer each other.
+
+### What does not, yet
+
+Anything that reaches into the game's own code (often called NMS), which Titan does not
+have at all: a plugin, or a library it brings, that looks for the server's internal
+classes stops there. Short of that, some of what plugins ask for is still missing: the
+special windows (anvils, workbenches), worlds beyond the three, maps, whom a creature is
+after, and the rarer events. A plugin that asks for one of these is given nothing back, and the log
+says what it asked for, once:
+
+    A Java plugin used Player.getInventory, which Titan does not have yet
+
+### How much memory they take
+
+Java itself takes about 35 MB once it is running, before any plugin. Each plugin then adds
+what it keeps: measured here, LuckPerms about 45 MB and WorldEdit about 25 MB, much the same
+as they take on Paper. Titan without Java plugins runs in about 80 MB with a player on.
+
+LuckPerms keeps its messages in every language it has fetched, 35 of them, which is about
+17 MB of that. If English is enough, set `auto-install-translations: false` in
+`plugins/LuckPerms/config.yml` and delete the folder `plugins/LuckPerms/translations/repository`.
+
+### Plugins that work on connections
+
+Plugins like ViaVersion read and change the packets themselves, through netty, the network
+library the game uses. Titan does its own networking, so it only brings netty in when a
+plugin asks to be told of connections the way Paper offers (`ChannelInitializeListener`).
+From then on every packet of a new connection passes through a netty channel, with handlers
+by the names the game uses (`splitter`, `decoder`, `prepender`, `encoder`,
+`packet_handler`), as whole packets with their number in front. Titan still does the
+compressing and encrypting, so there are no `compress`, `decompress` or `encrypt` handlers.
+With no such plugin, connections never go near Java.
+
+### Plugins tried
+
+| Plugin | How it does |
+|---|---|
+| PlaceholderAPI | Loads and runs; its commands work. |
+| LuckPerms | 5.5.95 runs: players are loaded as they come in, `/lp` commands work, and the permissions it gives decide plugin commands. Titan's own commands follow it too, by the names Paper uses: a player given `minecraft.command.gamemode` may use `/gamemode` without being an operator. |
+| WorldEdit | 7.4.7-beta-01 runs: selecting with the wand or `//pos1` and `//pos2`, `//set` (with block properties), `//replace`, `//copy`, `//paste` and `//undo` are tried and work. Titan stands in for the part of WorldEdit that on Paper reaches into the game's code, so what needs the game's insides (copying what is inside chests, entities, biomes, regenerating land) does not. |
+| EssentialsX | 2.22.1 runs: it greets players, and `/bal`, `/nick`, `/heal`, `/msg` and its own `/help` are tried and work, alongside LuckPerms and WorldEdit. What reaches for parts of a player Titan does not hand over yet (flying, potion effects) says so in the log and does nothing. Its `/help` takes the place of Titan's, as it does on Paper. |
+| Chunky | 1.5.123 runs: its commands are added the newer way Paper has and work, with their words offered while typing. Titan makes a chunk when it is first wanted and keeps no queue, so there is little for Chunky to do ahead of time. |
+| veinminer | 2.14.1 loads and starts: the libraries it asks the server for are fetched, as on Paper. Its own command reaches into the game's code, which Titan does not have, and is not added. |
+| CarbonChat | 3.0.0-beta.39 loads as a Paper plugin, after LuckPerms, and fetches its libraries, but does not start: the command library it brings (cloud, in its older mode) needs some twenty of the game's own classes. |
+| Strings | 1.8.0 runs: chat takes its format, with the player's head before their name, and its channels decide who sees a line. A player who is no operator needs its channel permissions given (with LuckPerms, say). |
+| Vault | 1.7.3 runs: it ties EssentialsX's economy and LuckPerms' permissions and chat to the plugins that ask for them. |
+| WorldGuard | 7.0.22 runs beside WorldEdit, and `/rg define`, `/rg info` and `/rg list` work. In a region, a player who is not a member was tried and stopped from breaking and placing blocks, opening a chest, pouring water, lighting a fire and hitting a cow, and TNT set off beside the region left its blocks whole. So were pistons pushing blocks in, the player's arrows, falling on farmland, and with their flags set to deny, picking things up and endermen and ravagers taking blocks. WorldGuard only stops water and lava flowing in with `protect-against-liquid-flow: true` in its `config.yml`, as on any server; so set, it does. |
+| BlueMap | 5.31 loads and starts, and finds the world's folders. It draws nothing until you set `accept-download` in its `core.conf`, which says you accept Mojang's terms and lets it fetch the game's textures. Its maps are not tried. |
+| Multiverse-Core | 5.9.0 loads and starts, and takes up the three dimensions. `/mv list`, `/mv info`, `/mv who`, `/mv tp` between them, `/mv setspawn` and `/mv gamerule list` work. Making more worlds (`/mv create`) does not: Titan has the game's three dimensions and no others. A spawn it sets for the nether or the end lasts till the server stops, and Multiverse sets it again when it starts. |
+| ViaVersion | 5.13.3 runs, alone or with ViaBackwards and ViaRewind, and lets games of other versions in. Test clients of 1.7.10, 1.8, 1.12.2, 1.20.1, 1.20.6 and 1.21.11 joined, were sent the world and stayed. Titan can also do this by itself, without Java and for far less memory: `multiversion = true`. If both are on, Titan's own does it. |
+| Plasmo Voice | Loads and starts. Talking has not been tried. |
+| Simple Voice Chat | 2.6.28 starts its voice server and greets players. It does not know this version of the game yet and says so in the log: its messages are plainer for it. Talking has not been tried. |
+| DiscordSRV | 1.30.6 starts, and stops at asking for a bot token. It has not been tried with one. |
+| AdvancedBackups, CalcMod, VillagerInABukkit, CustomizablePlayerModels | Load and start; their commands are added. Not tried further. |
+
+The 45 most downloaded Paper plugins were each started on Titan with a player joining. 30 load and start without error (ViaBackwards and ViaRewind beside the ViaVersion they need). Most of the others cannot, as they reach into the game's own code (packetevents, dynmap, FancyNpcs, Emotecraft and SkinsRestorer among them), which Titan does not have. Loading is not the same as working: only the plugins in the table above have had their commands tried.
+
+Those lines are the list of what to add next, so they are worth sending in with a report.
