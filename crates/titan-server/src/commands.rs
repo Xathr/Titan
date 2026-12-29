@@ -484,31 +484,44 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
 /// Commands of the game that change something, which other operators hear of.
 const TOLD: [&str; 47] = ["advancement", "ban", "bossbar", "clear", "clone", "damage", "data", "datapack", "deop", "difficulty", "effect", "enchant", "experience", "xp", "fill", "fillbiome", "forceload", "gamemode", "gamerule", "give", "item", "kick", "kill", "op", "pardon", "place", "playsound", "recipe", "reload", "ride", "save-all", "schedule", "scoreboard", "setblock", "setworldspawn", "spawnpoint", "spreadplayers", "stopsound", "summon", "tag", "team", "teleport", "tp", "tick", "time", "weather", "whitelist"];
 
+/// What a command that changes something says it did, in plain letters: what operators hear of.
+fn deed(command: &str, lines: &[String]) -> Option<String> {
+    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
+    let first = words.next()?;
+    let first = crate::script::bare(&first);
+    let second = words.next();
+    // Only asking changes nothing.
+    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first, "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
+    if !TOLD.contains(&first) || asks {
+        return None;
+    }
+    lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")).map(|l| titan_protocol::text::strip_codes(l))
+}
+
+/// Tells the operators what a command of the console, or of a remote one, did, where `wanted`.
+pub fn told(shared: &crate::state::Shared, name: &str, command: &str, lines: &[String], wanted: bool) {
+    if wanted && shared.rules.on(crate::gamerules::rule::SEND_COMMAND_FEEDBACK) && let Some(line) = deed(command, lines) {
+        tell_operators(shared, name, &line, None);
+    }
+}
+
 /// Tells the other operators, and the console with the `log_admin_commands` rule on, what a
 /// player's command did. Returns what the player is to see: nothing of success, with the
 /// `send_command_feedback` rule off.
 pub fn tell_admins(shared: &crate::state::Shared, name: &str, command: &str, lines: Vec<String>) -> Vec<String> {
     use crate::gamerules::rule;
-    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
-    let first = words.next().unwrap_or_default();
-    let first = crate::script::bare(&first).to_owned();
-    let second = words.next();
-    // Only asking changes nothing.
-    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first.as_str(), "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
-    let done = TOLD.contains(&first.as_str()) && !asks;
     let feedback = shared.rules.on(rule::SEND_COMMAND_FEEDBACK);
-    if done {
-        if let Some(line) = lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")) {
-            let line = titan_protocol::text::strip_codes(line);
-            if feedback {
-                tell_operators(shared, name, &line, Some(name));
-            }
-            if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
-                tracing::info!("§7[{name}: {line}]");
-            }
+    if let Some(line) = deed(command, &lines) {
+        if feedback {
+            tell_operators(shared, name, &line, Some(name));
+        }
+        if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
+            tracing::info!("§7[{name}: {line}]");
         }
     }
-    if feedback || !(done || crate::script::NAMES.contains(&first.as_str())) {
+    let first = command.trim_start_matches('/').split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    let first = crate::script::bare(&first);
+    if feedback || !(TOLD.contains(&first) || crate::script::NAMES.contains(&first)) {
         return lines;
     }
     lines.into_iter().filter(|l| l.starts_with("! ")).collect()
@@ -568,6 +581,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             let modes = ["survival", "creative", "adventure", "spectator"];
             let Some(mode) = command.split_whitespace().nth(1).and_then(|m| modes.iter().position(|n| n.eq_ignore_ascii_case(m))) else { return vec!["! Usage: /defaultgamemode <survival|creative|adventure|spectator>".to_owned()] };
             ctx.players.set_default_game_mode(mode as i32);
+            // (With `force_gamemode`, those who are on are put in it too.)
+            if let Some(shared) = ctx.server.filter(|s| s.config.force_gamemode) {
+                for player in shared.players.names() {
+                    run(&format!("gamemode {} {player}", modes[mode]), &Context { op: true, name: CONSOLE, players: ctx.players, world: ctx.world, position: ctx.position, stats: ctx.stats, latency: None, server: ctx.server, source: None });
+                }
+            }
             vec![format!("The default game mode is now §a{}§r §8(until the server restarts; default_gamemode in titan.toml sets it for good)", modes[mode])]
         }
         "save-off" | "save-on" => {

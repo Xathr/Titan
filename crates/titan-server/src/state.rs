@@ -194,7 +194,10 @@ impl Shared {
         let conduct = Arc::new(crate::conduct::Conduct::load(config.code_of_conduct, std::path::Path::new("codeofconduct")));
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         crate::genstore::set_limit_mb(config.generated_cache_mb);
-        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
+        let most = config.max_world_size;
+        let kind = config.world_kind();
+        crate::nbt::set_packing(crate::nbt::packing_of(&config.region_compression).unwrap_or(2));
+        crate::storage::set_waits(config.sync_writes);
         // A single-biome world is flat in the biome it names.
         let biome = match &kind {
             crate::terrain::Kind::SingleBiome(name) => registry_entry_id("worldgen/biome", name).unwrap_or_else(|| registry_entry_id("worldgen/biome", "plains").expect("plains biome exists")),
@@ -213,9 +216,14 @@ impl Shared {
         crate::world::set_generation_threads(config.generation_threads);
         crate::status::load_icon();
         let world = if config.world_dir.as_os_str().is_empty() {
-            World::with_generator(biome, WorldBlocks::load(), kind, seed)
+            let mut world = World::with_generator(biome, WorldBlocks::load(), kind, seed);
+            if !config.generate_structures {
+                world.leave_out_structures();
+            }
+            world
         } else {
-            World::open_with(biome, WorldBlocks::load(), &config.world_dir, kind, seed)?
+            crate::script::packs::start_without(&config.world_dir, &config.disabled_packs);
+            World::open_as(biome, WorldBlocks::load(), &config.world_dir, kind, seed, config.generate_structures)?
         };
         #[cfg(feature = "online")]
         let auth = if config.online_mode {
@@ -233,6 +241,7 @@ impl Shared {
         }
         let players = Players::with_spawn(config.max_players as usize, world.spawn());
         players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
+        players.force_game_mode(config.force_gamemode);
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
         let plugin_network = config.plugin_network.clone();
@@ -348,7 +357,11 @@ impl Shared {
             stats: Arc::new(crate::stats::Stats::new()),
             published: Default::default(),
             next_entity_id: next_id.clone(),
-            border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
+            border: {
+                let border = crate::world_border::Border::load(world_folder.clone());
+                border.set_most(most);
+                Arc::new(border)
+            },
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
             scoreboard: Arc::new(crate::scoreboard::Scoreboard::load(world_folder.clone())),
             plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
@@ -387,7 +400,11 @@ impl Shared {
         let biome = registry_entry_id("worldgen/biome", biome).unwrap_or(0);
         let seed = self.world.seed();
         let saved = !self.config.world_dir.as_os_str().is_empty();
-        let world = if saved { World::open_with(biome, blocks, &dimension_dir(&self.config.world_dir, folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
+        let structures = self.world.has_structures();
+        let mut world = if saved { World::open_as(biome, blocks, &dimension_dir(&self.config.world_dir, folder), kind, seed, structures)? } else { World::with_generator(biome, blocks, kind, seed) };
+        if !structures {
+            world.leave_out_structures();
+        }
         let fight = crate::dragon::Fight::default();
         if saved {
             fight.set_folder(dimension_dir(&self.config.world_dir, folder), world.seed() as i64);

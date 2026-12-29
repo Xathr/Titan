@@ -53,6 +53,7 @@ mod multiversion;
 mod wire;
 mod logging;
 mod login;
+mod lz4;
 mod nature;
 mod nbt;
 mod orbs;

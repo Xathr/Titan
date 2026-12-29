@@ -146,8 +146,43 @@ they're added to your file without touching what you've set.
 | `bonus_chest` | `false` | A new world starts with a chest of tools and food by the spawn. |
 | `bungeecord` | `false` | Behind BungeeCord or Waterfall (old-style forwarding). Close the port to everything but the proxy. |
 | `signed_chat` | `false` | Pass chat on as each player's game signed it, so other games show it as verified. Needs `online_mode` (or a proxy that passes on real accounts). |
+| `force_gamemode` | `false` | Puts everyone in `default_gamemode` each time they join, whatever they left in. |
+| `pause_when_empty_seconds` | `60` | Seconds with nobody on before the world stands still. `0` keeps it running always, which costs some processor time. |
+| `max_tick_seconds` | `60` | If one tick takes this long the server has hung. It says so in the log, saves what it can and stops, so a panel can start it again. `0` never does. |
+| `server_list`, `old_server_list` | `true` | Whether the server answers the server list, and the lists of games before 1.7. |
+| `hide_online_players` | `false` | The list says how many are on, but not who. |
+| `chat_spam_seconds`, `command_spam_seconds` | `10` | How far ahead a player may get before being sent away for spam. Each message counts as one second. Operators are let off. `0` is no limit. |
+| `rate_limit` | `0` | The most packets a second one player's game may send. `0` is no limit. |
+| `broadcast_console_to_ops`, `broadcast_rcon_to_ops` | `true` | Tells operators who are on what commands from the console, or the remote console, did. |
+| `function_permission_level` | `2` | What commands in a data pack's functions may do, by the same levels as `op_permission_level`. |
+| `accept_transfers` | `true` | Whether other servers may send players here with `/transfer`. |
+| `prevent_proxy_connections` | `false` | Also checks that a player comes from the address they signed in at. Turns away many who use a VPN. |
+| `log_ips` | `true` | `false` leaves players' addresses out of the console and the log. |
+| `resource_pack_id` | `""` | The id games know your resource pack by. Empty makes one from its link. |
+| `sync_writes` | `true` | A save waits until the disk has it. `false` is faster, but a power cut can damage the world. |
+| `region_compression` | `"deflate"` | How saved chunks are packed: `deflate` (small), `lz4` (quicker, larger) or `none`. All three can always be read. |
+| `max_world_size` | `29999984` | How far from the middle the world border can ever be, in blocks. |
 
 The file has more than this, each with its own explanation.
+
+### Settings for a new world
+
+These only count when a world is made. An existing world keeps what it was made with.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `generate_structures` | `true` | `false` makes a world with no villages, strongholds, mineshafts or other structures. |
+| `generator_settings` | `""` | The layers of a flat world (`world_type` `flat` or `superflat`), written the way the game's own `generator-settings` is. |
+| `disabled_packs` | `[]` | Data packs in the world's `datapacks` folder that start turned off. `/datapack enable` turns one on. |
+
+Ten layers of desert with villages but nothing else:
+
+```toml
+world_type = "superflat"
+generator_settings = '{"layers":[{"block":"bedrock","height":1},{"block":"sand","height":9}],"biome":"desert","structure_overrides":["villages"]}'
+```
+
+Layers go from the bottom up. `"features":true` adds what grows in the biome and `"lakes":true` adds lakes. Leave `structure_overrides` out and every structure that suits the biome is built.
 
 ### Colours in the server list and in messages
 

@@ -500,6 +500,18 @@ pub fn item_tag(shared: &Shared, name: &str) -> Option<Vec<i32>> {
     shared.script.packs().tag("item", name).map(|l| l.iter().filter_map(|n| crate::drops::item_named(n)).collect())
 }
 
+/// Turns packs off in a world that is about to be made (`initial-disabled-packs`).
+pub fn start_without(world: &Path, packs: &[String]) {
+    let kept = world.join("datapacks").join("disabled.txt");
+    if packs.is_empty() || kept.exists() || world.join("titan.world").exists() || world.join("level.dat").exists() {
+        return;
+    }
+    let names: Vec<&str> = packs.iter().map(|p| p.trim().trim_start_matches("file/")).collect();
+    if let Err(err) = std::fs::create_dir_all(world.join("datapacks")).and_then(|()| std::fs::write(&kept, names.join("\n"))) {
+        tracing::warn!(%err, "could not turn off the data packs in disabled_packs");
+    }
+}
+
 /// `/datapack <list|enable|disable> [name]`.
 pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let script = &src.shared.script;

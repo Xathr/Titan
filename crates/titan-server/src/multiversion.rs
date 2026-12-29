@@ -74,6 +74,7 @@ fn translator_config(shared: &Shared, peer: SocketAddr) -> titan_multiversion::c
     let mut cfg = titan_multiversion::config::Config::default();
     cfg.auth.online_mode = shared.config.online_mode;
     cfg.auth.session_server = shared.config.session_server.clone();
+    cfg.auth.prevent_proxy_connections = shared.config.prevent_proxy_connections;
     cfg.auth.proxy_secret = shared.config.forwarding_secret.clone();
     cfg.versions.allow = shared.config.allowed_versions.clone();
     cfg.limits.compression_threshold = crate::connection::threshold_for(&shared.config, peer.ip());

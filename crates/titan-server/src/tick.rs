@@ -1,9 +1,11 @@
 //! The server tick loop.
 //!
 //! The world advances 20 times per second while at least one player is
-//! connected. With nobody online the loop parks and costs nothing.
+//! connected, and for a while after (`pause_when_empty_seconds`). Then the
+//! loop parks and costs nothing.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use tokio::time::interval;
@@ -53,22 +55,116 @@ impl Ticker {
     }
 }
 
+/// What the watchdog goes by: how many ticks were begun, and what the one running last did.
+#[derive(Default)]
+struct Beat {
+    ticks: AtomicU64,
+    /// Whether the world stands still on purpose.
+    resting: std::sync::atomic::AtomicBool,
+    done: std::sync::Mutex<&'static str>,
+}
+
+/// Counts the seconds the same tick has been running, each time it is asked.
+#[derive(Default)]
+struct Stuck {
+    tick: u64,
+    seconds: u32,
+}
+
+impl Stuck {
+    fn after_a_second(&mut self, beat: &Beat) -> u32 {
+        let tick = beat.ticks.load(Ordering::Relaxed);
+        if tick != self.tick || beat.resting.load(Ordering::Relaxed) {
+            (self.tick, self.seconds) = (tick, 0);
+        } else {
+            self.seconds += 1;
+        }
+        self.seconds
+    }
+}
+
+/// Watches that ticks end (`max-tick-time`). It counts seconds of its own, so that a computer
+/// that slept is not taken for a tick that hung.
+fn watch(shared: &Arc<Shared>, beat: &Arc<Beat>) {
+    let most = shared.config.max_tick_seconds;
+    let (shared, beat) = (Arc::downgrade(shared), Arc::downgrade(beat));
+    if most == 0 {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("watchdog".to_owned()).spawn(move || {
+        let mut stuck = Stuck::default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            // (Gone with the tick's thread.)
+            let Some(beat) = beat.upgrade() else { return };
+            if stuck.after_a_second(&beat) < most {
+                continue;
+            }
+            let done = *beat.done.lock().unwrap_or_else(|e| e.into_inner());
+            tracing::error!("A single tick has taken over {most} seconds: the server has hung, and will be stopped.");
+            tracing::error!("The last thing that tick finished was: {}", if done.is_empty() { "nothing yet" } else { done });
+            tracing::error!("Please report it at {}/new with logs/latest.log attached. (max_tick_seconds in titan.toml sets how long this waits.)", crate::config::ISSUES);
+            // What can still be saved is, unless that hangs too.
+            if let Some(shared) = shared.upgrade() {
+                let (said, saved) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new().name("last save".to_owned()).spawn(move || {
+                    shared.players.save_all();
+                    for dim in shared.dimensions() {
+                        if let Err(err) = dim.world.save() {
+                            tracing::error!(%err, "could not save the land of {}", dim.dimension_name());
+                        }
+                    }
+                    let _ = said.send(());
+                });
+                if saved.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                    tracing::info!("The land and the players were saved");
+                }
+            }
+            std::process::exit(1);
+        }
+    });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "could not start the watchdog");
+    }
+}
+
+/// Lets go of what is only kept for players: read again when someone comes near it.
+fn let_go(shared: &Arc<Shared>) {
+    for dim in shared.dimensions() {
+        dim.world.unload_far(&[], 0);
+        dim.world.trim_caches();
+        // (What `/forceload` holds stays.)
+        crate::script::keep_forced(&dim);
+    }
+}
+
 /// Runs the world. This waits by putting its thread to sleep, so it needs one of its own.
 async fn run(shared: Arc<Shared>) {
     let mut period = shared.timing.tick_interval;
     let mut due = Instant::now();
+    let mut empty = 0u64;
+    let beat = Arc::new(Beat::default());
+    watch(&shared, &beat);
     // When the last tick began, and when the server last said it was falling behind.
     let (mut last_tick, mut last_warning): (Option<Instant>, Option<Instant>) = (None, None);
     loop {
-        if shared.players.is_empty() {
-            // Nobody to send chunks to: let go of the cached encodings.
-            for dim in shared.dimensions() {
-                // Saved chunks too: read again when someone comes near them.
-                dim.world.unload_far(&[], 0);
-                dim.world.trim_caches();
+        // The ticks there has been nobody here for.
+        if !shared.players.is_empty() || shared.script.rate.is_sprinting() {
+            empty = 0;
+        } else {
+            if empty == 0 {
+                let_go(&shared);
             }
+            empty += 1;
+        }
+        let most = shared.config.pause_when_empty_seconds;
+        if most > 0 && empty > u64::from(most) * 20 {
+            tracing::info!("Server empty for {most} seconds, pausing");
+            beat.resting.store(true, Ordering::Relaxed);
+            crate::server::save_world(&shared, true).await;
+            let_go(&shared);
             if shared.plugins.networked() || shared.config.java_plugins {
-                // Plugins with the network still hear from it while nobody is online.
+                // Plugins with the network still hear from it while the world stands still.
                 let mut idle = interval(std::time::Duration::from_millis(50));
                 loop {
                     tokio::select! {
@@ -85,6 +181,8 @@ async fn run(shared: Arc<Shared>) {
             }
             // What `/forceload` holds is wanted at once.
             shared.dimensions().iter().for_each(crate::script::keep_forced);
+            beat.resting.store(false, Ordering::Relaxed);
+            empty = 0;
             due = Instant::now() + period;
             last_tick = None;
         }
@@ -121,7 +219,8 @@ async fn run(shared: Arc<Shared>) {
         }
 
         let started = Instant::now();
-        let mut lap = Lap::new();
+        beat.ticks.fetch_add(1, Ordering::Relaxed);
+        let mut lap = Lap::new(&beat);
         // Frozen by `/tick freeze`, only the players move.
         let ticks = if shared.script.rate.moves(&shared) {
             let ticks = shared.advance_world();
@@ -180,7 +279,7 @@ async fn run(shared: Arc<Shared>) {
 }
 
 /// One tick of one dimension: its fluids, fire, falling blocks, creatures and so on.
-fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
+fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
     {
         // Fluids of chunks made just now settle. Only those with air beside or
         // under them can move, and chunks already let go of are skipped, as reading
@@ -351,24 +450,43 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
 }
 
 /// Times the parts of a tick, keeping the slowest, so a slow tick can say what held it up.
-struct Lap {
+struct Lap<'a> {
+    beat: &'a Beat,
     last: Instant,
     worst: (&'static str, std::time::Duration),
 }
 
-impl Lap {
-    fn new() -> Self {
-        Lap { last: Instant::now(), worst: ("", std::time::Duration::ZERO) }
+impl<'a> Lap<'a> {
+    fn new(beat: &'a Beat) -> Self {
+        *beat.done.lock().unwrap_or_else(|e| e.into_inner()) = "";
+        Lap { beat, last: Instant::now(), worst: ("", std::time::Duration::ZERO) }
     }
 
     fn mark(&mut self, part: &'static str) {
         let now = Instant::now();
         let took = now - self.last;
         self.last = now;
+        *self.beat.done.lock().unwrap_or_else(|e| e.into_inner()) = part;
         if took > self.worst.1 {
             self.worst = (part, took);
         }
         // (For the tick profiler, while one runs.)
         crate::profiler::part(part, took);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_that_never_ends_is_noticed_and_a_rest_is_not() {
+        let (beat, mut stuck) = (Beat::default(), Stuck::default());
+        beat.ticks.store(5, Ordering::Relaxed);
+        assert_eq!([stuck.after_a_second(&beat), stuck.after_a_second(&beat), stuck.after_a_second(&beat)], [0, 1, 2]);
+        beat.ticks.store(6, Ordering::Relaxed);
+        assert_eq!([stuck.after_a_second(&beat), stuck.after_a_second(&beat)], [0, 1]);
+        beat.resting.store(true, Ordering::Relaxed);
+        assert_eq!([stuck.after_a_second(&beat), stuck.after_a_second(&beat)], [0, 0]);
     }
 }

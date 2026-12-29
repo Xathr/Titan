@@ -2,6 +2,19 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The world rests after a minute, not at once.** With nobody on it runs for `pause_when_empty_seconds` (60) more, saves, and stands still. `0` keeps it running always.
+- **Spam rules are the game's.** Ten messages at once, or ten commands, and a player is sent away; operators are let off. `chat_spam_seconds` and `command_spam_seconds` set how many. The "too quickly" warning before it is gone, as the game has none.
+- **Operators hear what the console does.** Commands typed there, or through the remote console, are told to operators who are on, as the game does. `broadcast_console_to_ops` and `broadcast_rcon_to_ops` turn that off.
+- **Flat worlds of your own.** `generator_settings` takes the game's own text for them: layers, biome, structures, features and lakes. Flat worlds made that way in the game open with their layers too.
+- **Temples in low worlds.** Desert pyramids and jungle temples are built in flat worlds and in data packs' worlds that lie below the overworld's sea.
+- **Worlds without structures.** `generate_structures = false` makes a new world with no villages, strongholds or the rest. It is remembered with the world.
+- **A stuck server stops itself.** If one tick takes `max_tick_seconds` (60), Titan says what it was doing, saves what it can and stops, so a panel can start it again.
+- **Force a game mode.** With `force_gamemode`, everyone gets `default_gamemode` each time they join.
+- **Smaller worlds.** `max_world_size` sets how far the world border can ever reach.
+- **Choose what the server list shows.** `server_list`, `old_server_list` and `hide_online_players`.
+- **Signed chat can be required.** With `require_signed_chat`, words that are not signed are refused.
+- **LZ4 and unpacked chunks.** `region_compression` picks how chunks are packed, and worlds the game saved with LZ4 can be read.
+- **More of the game's settings.** `accept_transfers`, `log_ips`, `prevent_proxy_connections`, `rate_limit`, `function_permission_level`, `resource_pack_id`, `disabled_packs` and `sync_writes`.
 - **Buckets fill one at a time.** Filling a bucket or bottle from a stack no longer destroys the rest: one is filled and the others stay.
 - **A worn-out carrot on a stick leaves its rod.** So does a warped fungus on a stick.
 - **Shift-click puts things where the game does.** A shield goes to the off hand, lapis to its own place, and a smithing table never gets the wrong thing in the template slot.

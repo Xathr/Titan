@@ -84,9 +84,9 @@ pub fn status_json(config: &Config, online: u32, sample: &[(String, uuid::Uuid)]
     let mut status = json!({
         "favicon": icon,
         "version": { "name": GAME_VERSION, "protocol": PROTOCOL_VERSION },
-        "players": { "max": config.max_players, "online": online, "sample": sample.iter().map(|(name, id)| json!({ "name": name, "id": id.to_string() })).collect::<Vec<_>>() },
+        "players": { "max": config.max_players, "online": online, "sample": sample.iter().filter(|_| !config.hide_online_players).map(|(name, id)| json!({ "name": name, "id": id.to_string() })).collect::<Vec<_>>() },
         "description": description,
-        "enforcesSecureChat": false,
+        "enforcesSecureChat": config.needs_signatures(),
     });
     if !config.status_contact_details.is_empty() {
         status["contact"] = json!(config.status_contact_details);

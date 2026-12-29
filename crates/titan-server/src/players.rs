@@ -607,6 +607,8 @@ struct Everyone {
     max: usize,
     /// Game mode of a player with no saved data.
     default_mode: std::sync::atomic::AtomicI32,
+    /// Whether everyone who joins gets the default mode, whatever they left in.
+    force_mode: std::sync::atomic::AtomicBool,
     spawn: Mutex<(f64, f64, f64)>,
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
@@ -696,8 +698,13 @@ impl Players {
         self.inner.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Puts everyone who joins from now on in the default mode, or only those who are new.
+    pub fn force_game_mode(&self, always: bool) {
+        self.inner.force_mode.store(always, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
@@ -1946,7 +1953,9 @@ impl Players {
             motion.pitch = data.pitch;
             motion.base_yaw = data.yaw;
             motion.base_pitch = data.pitch;
-            game_mode = data.game_mode;
+            if !self.inner.force_mode.load(std::sync::atomic::Ordering::Relaxed) {
+                game_mode = data.game_mode;
+            }
             slots = data.slots.into_iter().collect();
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));

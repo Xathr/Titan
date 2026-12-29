@@ -1,6 +1,6 @@
 //! The play state: joining the flat world and staying connected.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
@@ -101,51 +101,49 @@ fn reorder(to_send: &mut std::collections::VecDeque<(i32, i32)>, made: &Made, ce
     to_send.extend(all);
     ready
 }
-/// Chat flood protection: a leaky bucket.
-///
-/// Each message adds one to the bucket, which drains steadily. A player can
-/// send a short burst, after which messages are dropped until the bucket
-/// drains; a player who keeps hammering anyway is kicked.
-const CHAT_BURST: f64 = 5.0;
-/// Seconds for one message's worth to drain, i.e. the sustained rate.
-const CHAT_DRAIN_SECS: f64 = 1.5;
-/// Dropped messages still fill the bucket, by this much each.
-const CHAT_DROP_PENALTY: f64 = 0.5;
-/// Past this level the player is flooding, not just typing fast.
-const CHAT_KICK_LEVEL: f64 = 12.0;
-
-#[derive(Debug, PartialEq, Eq)]
-enum ChatVerdict {
-    Allow,
-    /// Too fast: ignore the message and tell the player.
-    Drop,
-    /// Flooding: disconnect.
-    Kick,
+/// The game's guard against spam (`TickThrottler`): each message counts as a second, a second
+/// passes every second, and whoever gets so many seconds ahead is sent away.
+struct Throttle {
+    /// Ticks ahead, as of the tick after `began` it was last counted at.
+    ahead: u64,
+    counted: u64,
+    began: Instant,
+    most: u64,
 }
 
-struct ChatLimiter {
-    level: f64,
-    last: Instant,
-}
-
-impl ChatLimiter {
-    fn new() -> Self {
-        Self { level: 0.0, last: Instant::now() }
+impl Throttle {
+    fn new(seconds: u32, now: Instant) -> Self {
+        Self { ahead: 0, counted: 0, began: now, most: u64::from(seconds) * 20 }
     }
 
-    fn check(&mut self, now: Instant) -> ChatVerdict {
-        let drained = now.saturating_duration_since(self.last).as_secs_f64() / CHAT_DRAIN_SECS;
-        self.level = (self.level - drained).max(0.0);
-        self.last = now;
-        if self.level + 1.0 <= CHAT_BURST {
-            self.level += 1.0;
-            ChatVerdict::Allow
-        } else if self.level < CHAT_KICK_LEVEL {
-            self.level += CHAT_DROP_PENALTY;
-            ChatVerdict::Drop
-        } else {
-            ChatVerdict::Kick
+    /// Counts one more. Whether that is too many.
+    fn too_many(&mut self, now: Instant) -> bool {
+        let tick = now.saturating_duration_since(self.began).as_millis() as u64 / 50;
+        self.ahead = self.ahead.saturating_sub(tick - self.counted) + 20;
+        self.counted = tick;
+        self.most > 0 && self.ahead >= self.most
+    }
+}
+
+/// How many packets a player's game sends a second, evened out as the game does it
+/// (`Connection.tickSecond`).
+struct Rate {
+    average: f32,
+    count: u32,
+    since: Instant,
+}
+
+impl Rate {
+    /// Counts one more. The packets a second, once each second.
+    fn count(&mut self, now: Instant) -> Option<f32> {
+        self.count += 1;
+        let passed = now.saturating_duration_since(self.since);
+        if passed < Duration::from_secs(1) {
+            return None;
         }
+        self.average = self.count as f32 / passed.as_secs_f32() * 0.25 + self.average * 0.75;
+        (self.count, self.since) = (0, now);
+        Some(self.average)
     }
 }
 
@@ -348,6 +346,8 @@ where
             is_flat: crate::land::is_flat(shared.world.kind()),
             sea_level: sea_level(&shared),
             last_death: slot.last_death(),
+            online_mode: shared.config.online_mode,
+            enforces_secure_chat: shared.config.needs_signatures(),
         },
     )?;
     encode_typed(
@@ -403,6 +403,7 @@ where
     // Signed chat (see `signed`): only this version's own game takes it. What this game has
     // been sent of it, and the chain of what its player signs.
     let signs = shared.config.signed_chat && slot.game_protocol() == titan_protocol::PROTOCOL_VERSION;
+    let needs_signatures = shared.config.needs_signatures();
     let mut heard = crate::signed::Heard::default();
     let mut chain: Option<crate::signed::Chain> = None;
     if !shared.config.tab_header.is_empty() || !shared.config.tab_footer.is_empty() {
@@ -469,10 +470,11 @@ where
     if slot.body().is_some() {
         send_health(w, &shared, slot, &vitals).await?;
     }
-    let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
+    let shown = slot.address().filter(|_| shared.config.log_ips);
+    let from = shown.map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
     let (x, y, z) = slot.position();
-    let address = slot.address().map_or_else(String::new, |a| format!("/{a}"));
+    let address = shown.map_or_else(|| "address hidden".to_owned(), |a| format!("/{a}"));
     let rank = if crate::access::is_op(name) { ", an operator" } else { "" };
     info!("§7{name}[{address}] logged in with entity id {} at ({x:.1}, {y:.1}, {z:.1}){rank}", slot.entity_id());
     shared.plugins.on_join(&shared, name);
@@ -487,7 +489,9 @@ where
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let started = Instant::now();
     let mut pending: Option<(i64, Instant)> = None;
-    let mut chat_limit = ChatLimiter::new();
+    let mut chat_limit = Throttle::new(shared.config.chat_spam_seconds, Instant::now());
+    let mut command_limit = Throttle::new(shared.config.command_spam_seconds, Instant::now());
+    let mut rate = Rate { average: 0.0, count: 0, since: Instant::now() };
     let mut scratch: Vec<u8> = Vec::new();
     // Chunks still to send, nearest first. They go out a few at a time between
     // everything else the connection has to do, so that generating a big view
@@ -680,6 +684,10 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                if shared.config.rate_limit > 0 && let Some(seen) = rate.count(Instant::now()) && seen > shared.config.rate_limit as f32 {
+                    info!("{name}'s game sent {seen:.0} packets a second, more than rate_limit allows");
+                    return kick(w, name, &crate::lang::tr("kick_too_many_packets")).await;
+                }
                 // (Moves are judged by where they lead, below; the rest of these the game sends by itself.)
                 if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | serverbound::CHUNK_BATCH_RECEIVED | 0x0D | 0x26 | serverbound::PLAYER_LOADED | 0x2D) {
                     last_active = Instant::now();
@@ -1915,13 +1923,8 @@ where
                                 chain.pass(chat.timestamp_millis);
                             }
                         }
-                        match chat_limit.check(Instant::now()) {
-                            ChatVerdict::Allow => {}
-                            ChatVerdict::Drop => {
-                                send_notice(w, &crate::lang::tr("slow_down")).await?;
-                                continue;
-                            }
-                            ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
+                        if chat_limit.too_many(Instant::now()) && !crate::access::is_op(name) {
+                            return kick(w, name, &crate::lang::tr("kick_spam")).await;
                         }
                         let place = match place {
                             Ok(place) => place,
@@ -1932,6 +1935,11 @@ where
                                 continue;
                             }
                         };
+                        if needs_signatures && place.is_none() {
+                            info!("{name}'s chat was not passed on: it is not signed");
+                            send_notice(w, "§cChat disabled due to missing profile public key. Please try reconnecting.").await?;
+                            continue;
+                        }
                         let text = clean_chat(&chat.message);
                         // (A Java plugin may stop what was said, or change it.)
                         let heard = if text.is_empty() || shared.plugins.on_chat(&shared, name, &text) { None } else { crate::java::chat(name, &text) };
@@ -2031,13 +2039,13 @@ where
                             }
                             ChatCommand { command: signed.command }
                         };
-                        match chat_limit.check(Instant::now()) {
-                            ChatVerdict::Allow => {}
-                            ChatVerdict::Drop => {
-                                send_notice(w, &crate::lang::tr("slow_down")).await?;
-                                continue;
-                            }
-                            ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
+                        if command_limit.too_many(Instant::now()) && !crate::access::is_op(name) {
+                            return kick(w, name, &crate::lang::tr("kick_spam")).await;
+                        }
+                        // What would be said by it must be signed, where that is asked for.
+                        if needs_signatures && carried.is_none() && crate::signed::message_in(&command.command).is_some() {
+                            send_notice(w, "§cUnable to verify the signature of that command").await?;
+                            continue;
                         }
                         if shared.config.log_commands {
                             info!("§e{name}§r issued server command: §b/{}", clean_chat(&command.command));
@@ -3818,53 +3826,18 @@ mod tests {
     }
 
     #[test]
-    fn chat_limiter_allows_a_short_burst_then_drops() {
+    fn the_tenth_message_at_once_is_spam_and_a_second_makes_room_for_one() {
         let t0 = Instant::now();
-        let mut limit = ChatLimiter { level: 0.0, last: t0 };
-        for _ in 0..5 {
-            assert_eq!(limit.check(t0), ChatVerdict::Allow);
-        }
-        assert_eq!(limit.check(t0), ChatVerdict::Drop, "the sixth message at once is too fast");
-    }
-
-    #[test]
-    fn chat_limiter_sustained_rate_is_about_one_per_second_and_a_half() {
-        let t0 = Instant::now();
-        let mut limit = ChatLimiter { level: 0.0, last: t0 };
-        // Drain the burst, then send one message every 3 seconds: always fine.
-        for _ in 0..5 {
-            limit.check(t0);
-        }
-        for i in 1..=20 {
-            assert_eq!(limit.check(secs(t0, 20.0 + 3.0 * f64::from(i))), ChatVerdict::Allow);
-        }
-        // Half a second apart is too fast to keep up for long.
-        let mut fresh = ChatLimiter { level: 0.0, last: t0 };
-        let verdicts: Vec<_> = (0..30).map(|i| fresh.check(secs(t0, 0.5 * f64::from(i)))).collect();
-        assert!(verdicts.contains(&ChatVerdict::Drop), "{verdicts:?}");
-    }
-
-    #[test]
-    fn chat_limiter_recovers_after_a_pause() {
-        let t0 = Instant::now();
-        let mut limit = ChatLimiter { level: 0.0, last: t0 };
-        for _ in 0..8 {
-            limit.check(t0); // fill the bucket and get a few dropped
-        }
-        assert_eq!(limit.check(t0), ChatVerdict::Drop);
-        assert_eq!(limit.check(secs(t0, 30.0)), ChatVerdict::Allow, "a long pause resets it");
-    }
-
-    #[test]
-    fn chat_limiter_kicks_only_persistent_flooding() {
-        let t0 = Instant::now();
-        let mut limit = ChatLimiter { level: 0.0, last: t0 };
-        let verdicts: Vec<_> = (0..40).map(|_| limit.check(t0)).collect();
-        assert_eq!(verdicts.iter().filter(|v| **v == ChatVerdict::Allow).count(), 5);
-        assert!(verdicts.contains(&ChatVerdict::Drop), "dropped before being kicked");
-        assert_eq!(verdicts.last(), Some(&ChatVerdict::Kick));
-        let first_kick = verdicts.iter().position(|v| *v == ChatVerdict::Kick).unwrap();
-        assert!(verdicts[..first_kick].iter().all(|v| *v != ChatVerdict::Kick));
+        let mut limit = Throttle::new(10, t0);
+        assert_eq!((0..10).position(|_| limit.too_many(t0)), Some(9));
+        let mut limit = Throttle::new(10, t0);
+        assert!((0..60).all(|i| !limit.too_many(secs(t0, f64::from(i)))), "one a second is never too many");
+        let mut none = Throttle::new(0, t0);
+        assert!((0..500).all(|_| !none.too_many(t0)));
+        // A steady hundred packets a second are seen for what they are within some seconds.
+        let mut rate = Rate { average: 0.0, count: 0, since: t0 };
+        let seen: Vec<f32> = (1..=1500).filter_map(|i| rate.count(secs(t0, f64::from(i) / 100.0))).collect();
+        assert!(seen.len() >= 14 && seen[0] < 30.0 && *seen.last().unwrap() > 95.0, "{seen:?}");
     }
 
     #[test]
@@ -3996,7 +3969,7 @@ mod tests {
         add("TitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitleText { text: "§6Welcome".into() }).unwrap());
         add("SubtitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetSubtitleText { text: "to the server".into() }).unwrap());
         add("TitleTimes", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitlesAnimation { fade_in: 10, stay: 70, fade_out: 20 }).unwrap());
-        add("BorderInit", &|o| encode_typed(o, &titan_protocol::packets::play::InitializeBorder { center: (10.0, -5.0), size: 100.0, target: 50.0, ticks: 200, warning_blocks: 5, warning_time: 15 }).unwrap());
+        add("BorderInit", &|o| encode_typed(o, &titan_protocol::packets::play::InitializeBorder { center: (10.0, -5.0), size: 100.0, target: 50.0, ticks: 200, most: 29_999_984, warning_blocks: 5, warning_time: 15 }).unwrap());
         add("BorderCenter", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderCenter { center: (1.0, 2.0) }).unwrap());
         add("BorderLerp", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderLerpSize { from: 100.0, target: 50.0, ticks: 200 }).unwrap());
         add("ClearTitles", &|o| encode_typed(o, &titan_protocol::packets::play::ClearTitles { reset: true }).unwrap());
