@@ -1543,7 +1543,7 @@ where
                         // The other hand has a go only where the first had nothing to do.
                         let key = 36 + slot.selected_hotbar();
                         let with = held.clone();
-                        let placed = if slot.game_mode() == 3 { None } else { shared.props.interact(&shared, entity, &with, spot, (slot.uuid(), slot.position()), slot.game_mode() == 1) };
+                        let placed = if slot.game_mode() == 3 || (slot.is_sneaking() && shared.props.soft(entity)) { None } else { shared.props.interact(&shared, entity, &with, spot, (slot.uuid(), slot.position()), slot.game_mode() == 1) };
                         if let Some(used) = placed {
                             // Put in a frame or on an armor stand, or taken from it, or turned.
                             match used {

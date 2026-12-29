@@ -1172,12 +1172,20 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "item_frame" | "glow_item_frame" | "painting" | "armor_stand") || n.ends_with("_cushion")) else { return false };
     let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
     // (An armor stand takes the place of grass, as a block does.)
-    let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
+    let soft = (held == "armor_stand" || held.ends_with("_cushion")) && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
     let beside = if soft { click.pos } else { (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz) };
+    let cushion = held.ends_with("_cushion");
+    if cushion && click.face != 1 {
+        return false;
+    }
     if slot.reaches(click.pos) && crate::java::pouring("hang", slot, beside, i32::from(click.face), held, click.off_hand) {
         return false;
     }
-    if !slot.reaches(click.pos) || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
+    if !slot.reaches(click.pos) || !(if cushion {
+        shared.props.lay(shared, &slot.held_stack().to_raw(), beside, f64::from(click.pos.1) + f64::from(click.cursor[1]), slot.rotation().0)
+    } else {
+        shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0)
+    }) {
         return false;
     }
     if slot.spends() {

@@ -248,7 +248,7 @@ impl V26_3To26_2 {
                     let mut r = Reader::new(p);
                     let mut w = Writer::new();
                     w.varint(id);
-                    w.raw(r.remaining()); // x y z yaw pitch on_ground
+                    w.raw(r.bytes(24 + 8).map_err(e)?); // x y z yaw pitch
                     out.push(Packet::new(new::S_ACCEPT_TELEPORTATION, w.into_inner()));
                 } else {
                     out.push(Packet::new(new::S_MOVE_PLAYER_POS_ROT, p.to_vec()));
@@ -346,7 +346,7 @@ mod capture_replay {
     use super::*;
 
     #[test]
-    fn teleport_ack_keeps_on_ground() {
+    fn a_teleport_answer_has_where_but_not_whether_on_ground() {
         let mut step = V26_3To26_2::new();
         let mut ack = Writer::new();
         ack.varint(7);
@@ -361,8 +361,7 @@ mod capture_replay {
         assert_eq!(out[0].id, new::S_ACCEPT_TELEPORTATION);
         let mut r = Reader::new(&out[0].payload);
         assert_eq!(r.varint().unwrap(), 7);
-        assert_eq!(r.remaining().len(), 24 + 8 + 1);
-        assert_eq!(r.remaining()[32], 1);
+        assert_eq!(r.remaining().len(), 24 + 8, "the newer packet has no place for it");
     }
 
     /// Replays item packets captured from a real Pumpkin server (MULTIVERSION_ITEMS=file, records
