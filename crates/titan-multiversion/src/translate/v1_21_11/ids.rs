@@ -52,7 +52,7 @@ pub mod old {
     // serverbound play (1.21.11 == 1.21.6 enum)
     pub const S_CONTAINER_CLICK: i32 = 0x11;
     pub const S_INTERACT: i32 = 0x19;
-    pub const S_SET_CREATIVE_MODE_SLOT: i32 = 0x37;
+    pub const S_SET_CREATIVE_MODE_SLOT: i32 = 0x38;
 }
 
 /// Clientbound play id 26.1 → 1.21.11. `None` = the client has no such packet (drop).
@@ -67,14 +67,14 @@ pub fn play_clientbound(id: i32) -> Option<i32> {
     }
 }
 
-/// Serverbound play id 1.21.11 → 26.1 (26.1 inserted ATTACK at 0x01,
-/// SET_COMMAND_MINECART at 0x38 and SET_GAME_RULE at 0x3A; 1.21.11's last id is 0x41).
+/// Serverbound play id 1.21.11 → 26.1 (26.1 inserted ATTACK at 0x01, SET_GAME_RULE at 0x3A
+/// and SPECTATOR_ACTION at 0x3F; 1.21.11's last id is 0x40).
 pub fn play_serverbound(id: i32) -> Option<i32> {
     match id {
         0 => Some(0),
-        0x01..=0x36 => Some(id + 1),
-        0x37 => Some(id + 2),
-        0x38..=0x41 => Some(id + 3),
+        0x01..=0x38 => Some(id + 1),
+        0x39..=0x3C => Some(id + 2),
+        0x3D..=0x40 => Some(id + 3),
         _ => None,
     }
 }
@@ -93,15 +93,15 @@ mod tests {
         assert_eq!(play_clientbound(new::PLAY_C_LAST), Some(0x8A));
         assert_eq!(play_clientbound(new::GAME_RULE_VALUES), None);
         assert_eq!(play_clientbound(new::LOW_DISK_SPACE_WARNING), None);
-        // serverbound: SET_CREATIVE_MODE_SLOT 0x37 -> 0x39, SET_JIGSAW_BLOCK 0x38 -> 0x3B,
-        // SPECTATOR_ACTION 0x3C -> 0x3F, USE_ITEM 0x40 -> 0x43, last 0x41 -> 0x44.
+        // serverbound: SET_CREATIVE_MODE_SLOT 0x38 -> 0x39, SET_JIGSAW_BLOCK 0x39 -> 0x3B,
+        // SIGN_UPDATE 0x3C -> 0x3E, TELEPORT_TO_ENTITY 0x3D -> 0x40, USE_ITEM 0x40 -> 0x43.
         assert_eq!(play_serverbound(old::S_CONTAINER_CLICK), Some(new::S_CONTAINER_CLICK));
         assert_eq!(play_serverbound(old::S_INTERACT), Some(new::S_INTERACT));
         assert_eq!(play_serverbound(old::S_SET_CREATIVE_MODE_SLOT), Some(new::S_SET_CREATIVE_MODE_SLOT));
-        assert_eq!(play_serverbound(0x38), Some(0x3B));
-        assert_eq!(play_serverbound(0x3C), Some(0x3F));
+        assert_eq!(play_serverbound(0x39), Some(0x3B));
+        assert_eq!(play_serverbound(0x3C), Some(0x3E));
+        assert_eq!(play_serverbound(0x3D), Some(0x40));
         assert_eq!(play_serverbound(0x40), Some(0x43));
-        assert_eq!(play_serverbound(0x41), Some(0x44));
-        assert_eq!(play_serverbound(0x42), None);
+        assert_eq!(play_serverbound(0x41), None);
     }
 }

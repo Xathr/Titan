@@ -1044,7 +1044,7 @@ mod forwarding_tests {
         let mut out = Vec::new();
         conn.kick_json("bad packet", &mut out);
         assert_eq!(conn.phase, Phase::Closed);
-        let Some(Action::SendClient(bytes)) = out.first() else { panic!("no disconnect sent to the client") };
+        let bytes = out.iter().find_map(|a| match a { Action::SendClient(b) => Some(b), _ => None }).expect("no disconnect sent to the client");
         let mut ib = Inbound::default();
         ib.feed(bytes);
         let pkt = ib.next_packet().unwrap().expect("a framed disconnect packet");
