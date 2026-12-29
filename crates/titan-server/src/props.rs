@@ -1767,7 +1767,8 @@ impl Props {
                     }
                 } else if p.kind == Kind::Cushion && turn % 100 == 0 && shared.world.is_resident(chunk(p.pos).0, chunk(p.pos).1) {
                     // A cushion with nothing solid under it breaks (checked every five seconds).
-                    let under = (cell(p.pos.0), cell(p.pos.1 - 0.01), cell(p.pos.2));
+                    let at = cell(p.pos);
+                    let under = (at.0, (p.pos.1 - 0.01).floor() as i32, at.2);
                     let held = shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| {
                         let b = &shared.world.blocks();
                         let name = b.name_of(s);
