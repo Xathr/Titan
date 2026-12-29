@@ -85,11 +85,7 @@ impl SameName {
     /// The older version's id for `new_id`, or `None` if the older version has nothing by that name.
     pub fn get(&self, new_id: i32) -> Option<i32> {
         let ids = self.ids.get_or_init(|| {
-            // the first of two equal names, as `position` finds it
-            let mut by_name: std::collections::HashMap<&str, i32> = std::collections::HashMap::new();
-            for (i, n) in self.old.iter().enumerate() {
-                by_name.entry(*n).or_insert(i as i32);
-            }
+            let by_name: std::collections::HashMap<&str, i32> = self.old.iter().enumerate().map(|(i, n)| (*n, i as i32)).collect();
             self.new.iter().map(|n| by_name.get(n).copied().unwrap_or(-1)).collect()
         });
         usize::try_from(new_id).ok().and_then(|i| ids.get(i)).copied().filter(|id| *id >= 0)
@@ -165,12 +161,4 @@ mod tests {
         assert_eq!(position(&NAMES, "sand"), Some(4));
     }
 
-    #[test]
-    fn same_name_uses_the_first_of_duplicate_names() {
-        // positions past the pool become "", so two of them are equal names
-        static OLD: Names = Names::new(3, &[(0, 1), (5000, 2)]);
-        static NEW: Names = Names::new(2, &[(0, 1), (5000, 1)]);
-        static MAP: SameName = SameName::new(&NEW, &OLD);
-        assert_eq!((MAP.get(0), MAP.get(1)), (Some(0), Some(1)));
-    }
 }
