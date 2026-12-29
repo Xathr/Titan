@@ -35,7 +35,9 @@ public final class Menu extends Slots {
     Component title;
     final Items.Stack[] items;
     final List<TitanPlayer> viewers = new ArrayList<>();
-    final Inventory api = Stub.of(Inventory.class, this);
+    /** How many slots its window has (whole rows of nine, for a chest's), and which of the game's it is. */
+    final int wide, screen;
+    final Inventory api;
 
     Menu(InventoryHolder holder, InventoryType type, int size, Component title) {
         this.holder = holder;
@@ -43,6 +45,41 @@ public final class Menu extends Slots {
         this.size = size;
         this.title = title;
         this.items = new Items.Stack[size];
+        // (One of the size its kind is shows as that kind does; any other as a chest.)
+        int known = type == InventoryType.JUKEBOX ? 8 : size != type.getDefaultSize() ? -1 : switch (type) {
+            case DISPENSER, DROPPER -> 6;
+            case CRAFTER -> 7;
+            case ANVIL -> 9;
+            case BEACON -> 10;
+            case BLAST_FURNACE -> 11;
+            case BREWING -> 12;
+            case WORKBENCH -> 13;
+            case ENCHANTING -> 14;
+            case FURNACE -> 15;
+            case GRINDSTONE -> 16;
+            case HOPPER -> 17;
+            case LECTERN -> 18;
+            case LOOM -> 19;
+            case SHULKER_BOX -> 21;
+            case SMITHING, SMITHING_NEW -> 22;
+            case SMOKER -> 23;
+            case CARTOGRAPHY -> 24;
+            case STONECUTTER -> 25;
+            default -> -1;
+        };
+        this.wide = known == 8 ? 27 : known >= 0 ? size : Math.clamp((size + 8) / 9 * 9, 9, 54);
+        this.screen = known >= 0 ? known : wide / 9 - 1;
+        this.api = Stub.of(kind(type, holder), this);
+    }
+
+    /** What the API has one of this kind be, so long as whoever holds it is who that kind has hold it. */
+    private static Class<? extends Inventory> kind(InventoryType type, InventoryHolder holder) {
+        Class<? extends Inventory> kind = Slots.Held.kind(type);
+        try {
+            return holder == null || kind.getMethod("getHolder").getReturnType().isInstance(holder) ? kind : Inventory.class;
+        } catch (NoSuchMethodException e) {
+            return Inventory.class;
+        }
     }
 
     private void push(int slot) {
@@ -54,7 +91,7 @@ public final class Menu extends Slots {
     /** The server takes its copy, for the first of those who look. */
     void show() {
         if (OPEN.putIfAbsent(id, this) == null) {
-            Host.backend.menuMake(id, size);
+            Host.backend.menuMake(id, wide);
             for (int i = 0; i < size; i++) {
                 if (items[i] != null) {
                     push(i);
@@ -87,8 +124,7 @@ public final class Menu extends Slots {
                 return open;
             }
         }
-        int size = other.getSize() == 5 ? 5 : Math.min(54, (other.getSize() + 8) / 9 * 9);
-        Menu out = new Menu(api.getHolder(), other.getType(), size, other.getType().defaultTitle());
+        Menu out = new Menu(api.getHolder(), other.getType(), Math.min(54, other.getSize()), other.getType().defaultTitle());
         out.mirror = other;
         out.follow();
         return out;
@@ -113,6 +149,7 @@ public final class Menu extends Slots {
                 }
             }
         }
+        Windows.check();
     }
 
     /** What this shows, for one that is only a window on a chest or the like. */
@@ -143,41 +180,21 @@ public final class Menu extends Slots {
     @Override public int hashCode() { return Long.hashCode(id); }
 
     /** One player looking at a menu: the menu above, their own things below. */
-    public static final class View {
+    public static final class View extends Windows.Sight {
         final Menu menu;
-        final TitanPlayer player;
-        final InventoryView api = Stub.of(InventoryView.class, this);
 
         View(Menu menu, TitanPlayer player) {
+            super(player);
             this.menu = menu;
-            this.player = player;
+            this.api = Windows.stand(this);
         }
 
-        public Inventory getTopInventory() { return menu.api; }
-        public Inventory getBottomInventory() { return player.inventory.api; }
-        public HumanEntity getPlayer() { return player.api; }
-        public InventoryType getType() { return menu.type; }
-        public int countSlots() { return menu.size + 36; }
-        public Inventory getInventory(int raw) { return raw < 0 ? null : raw < menu.size ? menu.api : player.inventory.api; }
-
-        /** Slots are counted through the menu first, then the player's own: three rows, and the hotbar last. */
-        public int convertSlot(int raw) {
-            if (raw < menu.size) {
-                return raw;
-            }
-            int below = raw - menu.size;
-            return below < 27 ? below + 9 : below - 27;
-        }
-
-        public InventoryType.SlotType getSlotType(int raw) { return raw < 0 ? InventoryType.SlotType.OUTSIDE : raw >= menu.size + 27 ? InventoryType.SlotType.QUICKBAR : InventoryType.SlotType.CONTAINER; }
-        public ItemStack getItem(int raw) { return raw < 0 ? null : raw < menu.size ? menu.getItem(raw) : player.inventory.getItem(convertSlot(raw)); }
-        public void setItem(int raw, ItemStack stack) { if (raw >= 0 && raw < menu.size) menu.setItem(raw, stack); else if (raw >= menu.size) player.inventory.setItem(convertSlot(raw), stack); }
-        public ItemStack getCursor() { return Items.stack(Material.AIR, 0); }
-        public void setCursor(ItemStack stack) { }
-        public void close() { player.closeInventory(); }
-        public Component title() { return menu.title; }
-        public String getTitle() { return TitanPlayer.plain(menu.title); }
-        public String getOriginalTitle() { return getTitle(); }
-        public void setTitle(String to) { }
+        @Override int size() { return menu.wide; }
+        @Override public Inventory getTopInventory() { return menu.api; }
+        @Override public InventoryType getType() { return menu.type; }
+        @Override Component usual() { return menu.title; }
+        @Override long token() { return -menu.id; }
+        @Override boolean shown() { return player.view == this; }
+        @Override public org.bukkit.inventory.MenuType getMenuType() { return org.bukkit.Registry.MENU.get(org.bukkit.NamespacedKey.minecraft(Windows.MenuKind.ALL.get(menu.screen))); }
     }
 }

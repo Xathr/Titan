@@ -155,7 +155,7 @@ pub struct Menu {
     pub rename: Option<String>,
     /// What an anvil's result costs in levels.
     pub cost: i32,
-    /// Set when the player cannot afford an anvil's result.
+    /// Set when the player cannot afford an anvil's result: it is shown, and stays where it is.
     pub locked: bool,
     /// Whether this click took a workstation's result.
     pub took_result: bool,
@@ -178,6 +178,8 @@ pub struct Menu {
     pub trades_made: Vec<usize>,
     /// What the slots of a block's window take, where that is not anything.
     pub rules: Rules,
+    /// What a plugin has it make instead, while the same things lie in it.
+    pub instead: Option<crate::windows::Instead>,
     /// The slot of a bundle whose player has chosen what to take out of it, and which that is.
     pub chosen: Option<(usize, i32)>,
     /// Sounds this click makes, for those near the player.
@@ -195,9 +197,16 @@ pub struct DragState {
     slots: Vec<usize>,
 }
 
+impl DragState {
+    /// How what is held is shared out (0 evenly, 1 one each, 2 filling each), and over which slots.
+    pub fn across(&self) -> (i32, Vec<usize>) {
+        (self.kind, if self.status == 1 { self.slots.clone() } else { Vec::new() })
+    }
+}
+
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), rules: Rules::Anything, chosen: None, sounds: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), rules: Rules::Anything, instead: None, chosen: None, sounds: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         if let MenuKind::Station(crate::station::Station::Loom, ..) = kind {
             menu.offered = crate::station::patterns_for(&menu.slots[2]);
         }
@@ -296,6 +305,26 @@ impl Menu {
 
     /// Sets the result slot from what is in the grid.
     pub fn refresh_result(&mut self) {
+        self.work_out();
+        if let (Some(instead), Some(r)) = (&self.instead, self.result_slot())
+            && instead.of == self.makes_of()
+        {
+            self.cost = instead.cost.unwrap_or(self.cost);
+            self.slots[r] = instead.made.clone();
+        }
+    }
+
+    /// Which things lie in the slots the result is made of.
+    pub fn makes_of(&self) -> Vec<i32> {
+        let from = match (self.grid(), self.result_slot()) {
+            (Some((range, _)), _) => range,
+            (None, Some(r)) => 0..r,
+            (None, None) => 0..0,
+        };
+        self.slots[from].iter().map(|s| if s.is_empty() { 0 } else { s.item }).collect()
+    }
+
+    fn work_out(&mut self) {
         if let MenuKind::Station(crate::station::Station::Merchant, _, pick) = self.kind {
             self.active = self.matching_offer(pick);
             self.slots[2] = match self.active {
@@ -315,7 +344,7 @@ impl Menu {
             if let Some(r) = self.result_slot() {
                 let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref(), self.creative);
                 self.cost = cost;
-                self.slots[r] = if self.locked { Stack::EMPTY } else { made };
+                self.slots[r] = made;
             }
             return;
         }
@@ -416,7 +445,9 @@ impl Menu {
                 if let Some(recipe) = self.making.clone() {
                     self.used.push((recipe, self.slots[range.clone()].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect()));
                 }
-                for (i, left) in range.zip(left.unwrap_or_default()) {
+                // (No recipe, where a plugin has said what it makes: one of each is used.)
+                let left = left.unwrap_or_else(|| vec![Stack::EMPTY; range.len()]);
+                for (i, left) in range.zip(left) {
                     self.slots[i].split(1);
                     if left.is_empty() {
                         continue;
@@ -620,6 +651,9 @@ impl Menu {
         }
         if self.drag.status != 0 {
             self.drag = Drag::default();
+            return;
+        }
+        if self.locked && mode != 3 && index.is_some() && index == self.result_slot() {
             return;
         }
         // What is worn under a curse of binding stays on (outside creative).

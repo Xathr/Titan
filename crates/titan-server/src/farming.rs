@@ -255,9 +255,8 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return None;
             }
             let bites = int("bites");
-            // Vanilla's cake gives 2 food and a 0.4 saturation *modifier*, which the
-            // game doubles to 0.8 saturation points.
-            slot.feed(2, 0.8);
+            // (`eat(2, 0.1)`: twice the food times a modifier of 0.1.)
+            slot.feed(2, 0.4);
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::EAT_CAKE_SLICE, 1);
             set(if bites >= 6 { 0 } else { blocks.changed(state, &[("bites", &(bites + 1).to_string())]) });
             play(shared, "entity.generic.eat", click.pos);
@@ -701,10 +700,10 @@ pub fn pass_night(shared: &Shared) {
         }
         return;
     }
-    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD) {
-        if !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no() {
-            shared.set_day_time(0);
-        }
+    if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD)
+        && !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no()
+    {
+        shared.set_day_time(0);
     }
     if crate::environment::weathers(shared) && shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();

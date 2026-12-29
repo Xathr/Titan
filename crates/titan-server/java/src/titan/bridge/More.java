@@ -132,6 +132,23 @@ final class More {
         on("campfire_cook", B + "BlockCookEvent");
         on("tnt_prime", B + "TNTPrimeEvent");
         on("crafter", B + "CrafterCraftEvent");
+        on("commands_shown", P + "PlayerCommandSendEvent");
+        on("client_loaded", X + "player.PlayerClientLoadedWorldEvent");
+        on("input", P + "PlayerInputEvent");
+        on("pick_block", X + "player.PlayerPickBlockEvent");
+        on("pick_entity", X + "player.PlayerPickEntityEvent");
+        on("trade_select", I + "TradeSelectEvent");
+        on("recipe_click", D + "player.PlayerRecipeBookClickEvent");
+        on("spectate", D + "player.PlayerStartSpectatingEntityEvent");
+        on("spectate_end", D + "player.PlayerStopSpectatingEntityEvent");
+        on("wool_dye", N + "SheepDyeWoolEvent", X + "entity.EntityDyeEvent");
+        on("cloud_touch", N + "AreaEffectCloudApplyEvent");
+        on("frost_walk", B + "EntityBlockFormEvent", B + "BlockFormEvent");
+        on("window_open", I + "InventoryOpenEvent");
+        on("window_close", I + "InventoryCloseEvent");
+        on("window_click", I + "InventoryClickEvent", I + "CraftItemEvent", I + "SmithItemEvent", X + "player.CartographyItemEvent");
+        on("window_drag", I + "InventoryDragEvent");
+        on("result_prepare", I + "PrepareItemCraftEvent", I + "PrepareAnvilEvent", I + "PrepareSmithingEvent", I + "PrepareGrindstoneEvent", D + "inventory.PrepareResultEvent", D + "inventory.PrepareGrindstoneEvent", I + "PrepareInventoryResultEvent");
         on("brew_fuel", I + "BrewingStandFuelEvent");
         on("time_skip", W + "TimeSkipEvent", W + "ClockTimeSkipEvent");
         on("game_rule", X + "world.WorldGameRuleChangeEvent");
@@ -185,7 +202,7 @@ final class More {
 
     static String of(String name, String[] w) {
         return switch (name) {
-            case "harvest", "name_creature", "riptide", "elytra_boost", "mend", "swim", "beacon_set", "furnace_extract", "set_spawn", "lectern_put", "lectern_page", "creative_slot", "enchant", "trade", "fish", "item_damage", "item_break", "experience", "level", "fly", "glide", "portal", "shear", "leash", "unleash", "swing", "jump", "edit_book", "lectern_take", "recipe_learn", "statistic", "armor_change", "shoot_bow", "client_settings", "fertilize", "tab_complete", "respawned", "totem", "shield_disable", "open_sign", "egg_land", "block_experience" -> {
+            case "commands_shown", "client_loaded", "input", "pick_block", "pick_entity", "trade_select", "recipe_click", "spectate", "spectate_end", "wool_dye", "window_open", "window_close", "window_click", "window_drag", "result_prepare", "harvest", "name_creature", "riptide", "elytra_boost", "mend", "swim", "beacon_set", "furnace_extract", "set_spawn", "lectern_put", "lectern_page", "creative_slot", "enchant", "trade", "fish", "item_damage", "item_break", "experience", "level", "fly", "glide", "portal", "shear", "leash", "unleash", "swing", "jump", "edit_book", "lectern_take", "recipe_learn", "statistic", "armor_change", "shoot_bow", "client_settings", "fertilize", "tab_complete", "respawned", "totem", "shield_disable", "open_sign", "egg_land", "block_experience" -> {
                 TitanPlayer who = player(w[0]);
                 yield who == null ? null : theirs(name, who, who.api, w);
             }
@@ -193,7 +210,7 @@ final class More {
                 Entity it = Being.of(w[0]);
                 yield it == null ? null : alive(name, it, w);
             }
-            case "slime_split", "firework_burst", "hopper_pickup", "compost", "cauldron", "campfire_cook", "tnt_prime", "crafter", "brew_fuel", "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger" -> somewhere(name, world(w[0]), w);
+            case "cloud_touch", "frost_walk", "slime_split", "firework_burst", "hopper_pickup", "compost", "cauldron", "campfire_cook", "tnt_prime", "crafter", "brew_fuel", "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger" -> somewhere(name, world(w[0]), w);
             case "spawn_change" -> {
                 org.bukkit.World world = Host.worlds[0].api;
                 yield out(new org.bukkit.event.world.SpawnChangeEvent(world, new Location(world, d(w[0]), d(w[1]), d(w[2]))));
@@ -248,6 +265,17 @@ final class More {
 
     private static int ticks;
 
+    /** The keys a player holds. */
+    public record Keys(int all) {
+        public boolean isForward() { return (all & 1) != 0; }
+        public boolean isBackward() { return (all & 2) != 0; }
+        public boolean isLeft() { return (all & 4) != 0; }
+        public boolean isRight() { return (all & 8) != 0; }
+        public boolean isJump() { return (all & 16) != 0; }
+        public boolean isSneak() { return (all & 32) != 0; }
+        public boolean isSprint() { return (all & 64) != 0; }
+    }
+
     /** Who a command is from, as Paper's own commands have it. */
     public record Asker(org.bukkit.command.CommandSender getSender, Location getLocation) {
         public Entity getExecutor() { return getSender instanceof Entity e ? e : null; }
@@ -255,6 +283,43 @@ final class More {
 
     private static String theirs(String name, TitanPlayer who, Player api, String[] w) {
         switch (name) {
+            case "commands_shown": {
+                List<String> all = new ArrayList<>(List.of(w[1].split(" ")));
+                int before = all.size();
+                out(new org.bukkit.event.player.PlayerCommandSendEvent(api, all));
+                return all.size() == before ? null : all.isEmpty() ? "no" : "=" + String.join(" ", all);
+            }
+            case "client_loaded": return out(new io.papermc.paper.event.player.PlayerClientLoadedWorldEvent(api, false));
+            case "input": return out(new org.bukkit.event.player.PlayerInputEvent(api, Stub.of(org.bukkit.Input.class, new Keys(n(w[1])))));
+            case "pick_block": return out(new io.papermc.paper.event.player.PlayerPickBlockEvent(api, block(who.world(), w, 1), new ItemStack(block(who.world(), w, 1).getType().isItem() ? block(who.world(), w, 1).getType() : org.bukkit.Material.AIR), w[4].equals("true"), api.getInventory().getHeldItemSlot(), -1));
+            case "pick_entity": return Being.of(w[1]) instanceof Entity it ? out(new io.papermc.paper.event.player.PlayerPickEntityEvent(api, it, new ItemStack(org.bukkit.Material.AIR), w[2].equals("true"), api.getInventory().getHeldItemSlot(), -1)) : null;
+            case "trade_select": return Windows.real(who).api instanceof org.bukkit.inventory.view.MerchantView view ? out(new org.bukkit.event.inventory.TradeSelectEvent(view, n(w[2]))) : null;
+            case "recipe_click": return out(new com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent(api, NamespacedKey.fromString(w[1]), w[2].equals("true")));
+            case "spectate": return Being.of(w[1]) instanceof Entity it ? out(new com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent(api, api, it)) : null;
+            case "spectate_end": return Being.of(w[1]) instanceof Entity it ? out(new com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent(api, it)) : null;
+            case "wool_dye": return Being.of(w[1]) instanceof org.bukkit.entity.Sheep sheep ? out(new org.bukkit.event.entity.SheepDyeWoolEvent(sheep, org.bukkit.DyeColor.valueOf(w[2].toUpperCase(java.util.Locale.ROOT)), api)) : null;
+            case "window_open": return out(new org.bukkit.event.inventory.InventoryOpenEvent(Windows.real(who).api));
+            case "window_close": {
+                Windows.Look shut = Windows.real(who);
+                String said = out(new org.bukkit.event.inventory.InventoryCloseEvent(shut.api, org.bukkit.event.inventory.InventoryCloseEvent.Reason.PLAYER));
+                if (shut.token() != 0) {
+                    who.left(shut);
+                }
+                return said;
+            }
+            case "window_click": {
+                int mode = switch (w[6]) {
+                    case "shift_left", "shift_right" -> 1;
+                    case "number", "swap_offhand" -> 2;
+                    case "middle" -> 3;
+                    case "drop", "drop_all" -> 4;
+                    case "double" -> 6;
+                    default -> 0;
+                };
+                return out(Windows.click(Windows.real(who), n(w[5]), n(w[7]), mode));
+            }
+            case "window_drag": return out(Windows.drag(Windows.real(who), w[5].equals("right"), w[6]));
+            case "result_prepare": return Windows.prepared(who, w[2], n(w[3]));
             case "fish": {
                 Entity it = Being.of(w[2]);
                 PlayerFishEvent.State state = switch (w[1]) {
@@ -366,7 +431,8 @@ final class More {
                 var first = on.entrySet().iterator().next();
                 return out(new org.bukkit.event.enchantment.EnchantItemEvent(api, api.getOpenInventory(), block(who.world(), w, 1), plain, n(w[4]), on, first.getKey(), first.getValue(), n(w[5]) - 1));
             }
-            case "trade": return Being.of(w[1]) instanceof org.bukkit.entity.AbstractVillager villager ? out(new io.papermc.paper.event.player.PlayerTradeEvent(api, villager, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
+            case "trade": if (n(w[1]) < -1) return who.work != null && who.work.shop != null ? out(new io.papermc.paper.event.player.PlayerPurchaseEvent(api, who.work.shop.api, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
+                return Being.of(w[1]) instanceof org.bukkit.entity.AbstractVillager villager ? out(new io.papermc.paper.event.player.PlayerTradeEvent(api, villager, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
             case "swing": return out(new io.papermc.paper.event.player.PlayerArmSwingEvent(api, EquipmentSlot.HAND));
             case "jump": return out(new com.destroystokyo.paper.event.player.PlayerJumpEvent(api, api.getLocation(), api.getLocation()));
             case "respawned": return out(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(api, api.getLocation(), false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
@@ -536,6 +602,21 @@ final class More {
 
     private static String somewhere(String name, TitanWorld in, String[] w) {
         switch (name) {
+            case "cloud_touch": {
+                if (!(Being.of(w[1]) instanceof org.bukkit.entity.AreaEffectCloud cloud)) return null;
+                List<LivingEntity> within = new ArrayList<>();
+                for (String id : w[2].split(" ")) if (Being.of(id) instanceof LivingEntity one) within.add(one);
+                int before = within.size();
+                if (out(new org.bukkit.event.entity.AreaEffectCloudApplyEvent(cloud, within)) != null || within.isEmpty()) return "no";
+                if (within.size() == before) return null;
+                StringBuilder left = new StringBuilder("=");
+                for (LivingEntity one : within) left.append(left.length() > 1 ? " " : "").append(one.getEntityId());
+                return left.toString();
+            }
+            case "frost_walk": {
+                Block at = block(in, w, 2);
+                return Being.of(w[1]) instanceof Entity it ? out(new org.bukkit.event.block.EntityBlockFormEvent(it, at, TitanBlock.placed(in, at.getX(), at.getY(), at.getZ(), w[5]).getState())) : null;
+            }
             case "potion_splash": {
                 Map<LivingEntity, Double> hit = new HashMap<>();
                 for (String id : w[6].equals("-") ? new String[0] : w[6].split(" ")) if (Being.of(id) instanceof LivingEntity one) hit.put(one, 1.0);

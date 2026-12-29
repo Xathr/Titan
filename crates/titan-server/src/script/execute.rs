@@ -372,7 +372,7 @@ pub fn item_test(src: &Source, r: &mut Reader<'_>) -> Res<ItemTest> {
         Some(tag) => super::packs::item_tag(&src.shared, tag).ok_or_else(|| format!("! There is no item tag {id}"))?,
         None => vec![crate::drops::item_named(super::bare(&id)).ok_or_else(|| format!("! There is no item called {id}"))?],
     };
-    let with = if r.peek() == Some('[') { super::deeds::components(r)? } else { Vec::new() };
+    let with = if r.peek() == Some('[') { super::deeds::components(r, true)? } else { Vec::new() };
     Ok(Box::new(move |stack| {
         crate::container::item_of(stack).is_some_and(|i| any || items.contains(&i))
             && (with.is_empty() || {

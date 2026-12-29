@@ -87,6 +87,51 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
             };
             u8::from(done).to_string()
         }
+        // The window a player has open, what lies in its grid and on the cursor (first), and
+        // something put there.
+        "window" => crate::windows::asked(uuid::Uuid::parse_str(a).ok()?)?,
+        "window_in" => crate::windows::inside(uuid::Uuid::parse_str(a).ok()?)?.iter().map(|s| stack_text(s).unwrap_or_default() + "\n").collect(),
+        "window_put" => {
+            let (slot, stack) = b.split_once(' ')?;
+            crate::windows::put(uuid::Uuid::parse_str(a).ok()?, slot.parse().ok()?, stack_of(stack));
+            String::new()
+        }
+        // The same for one a plugin opens, by its number: "token slot item".
+        "window_early" => {
+            let mut w = b.splitn(3, ' ');
+            crate::windows::put_early(uuid::Uuid::parse_str(a).ok()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?, stack_of(w.next()?));
+            String::new()
+        }
+        "window_data" => {
+            let n: Vec<i64> = b.split(' ').filter_map(|w| w.parse().ok()).collect();
+            let &[token, property, value] = n.as_slice() else { return None };
+            crate::windows::set_data(uuid::Uuid::parse_str(a).ok()?, token, property as i16, value as i16);
+            String::new()
+        }
+        "window_title" => {
+            s.players.order(s.players.uuid_of(a)?.0, crate::players::Order::Title(super::words_from(b)));
+            String::new()
+        }
+        // What an enchantment goes by in packets.
+        "enchantment_id" => crate::enchant::named(a)?.id.to_string(),
+        "window_offers" => {
+            s.players.order(s.players.uuid_of(a)?.0, crate::players::Order::Offers);
+            String::new()
+        }
+        // "x y z token title kind" in tabs, the title as JSON ("" for the usual).
+        "work" => {
+            let w: Vec<&str> = b.split('\t').collect();
+            let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
+            let title = Some(*w.get(4)?).filter(|t| !t.is_empty()).map(super::words_from);
+            s.players.order(s.players.uuid_of(a)?.0, crate::players::Order::Work { token: w.get(3)?.parse().ok()?, kind: (*w.get(5)?).to_owned(), at: (n(0)?, n(1)?, n(2)?), title });
+            String::new()
+        }
+        // What a plugin's trader offers ("" to let go of it), and how often each was taken.
+        "shop" => {
+            crate::windows::set_shop(a.parse().ok().filter(|id| *id < -1)?, crate::script::snbt::parse(b).ok().as_ref());
+            String::new()
+        }
+        "shop_uses" => crate::windows::shop_uses(a.parse().ok()?).iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
         // How many of a stack there was no room for with a player.
         "give" => {
             let (uuid, _) = s.players.uuid_of(a)?;
@@ -118,11 +163,23 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
             s.players.order(s.players.uuid_of(a)?.0, crate::players::Order::Hold(b.parse().ok().filter(|n: &u8| *n < 9)?));
             String::new()
         }
-        // A player shown the window of a kind of block: "x y z kind".
+        // A player shown the window of a kind of block: "x y z kind title", the title only for a
+        // workstation, which opens wherever they are.
         "open" => {
-            let w: Vec<&str> = b.split(' ').collect();
+            let w: Vec<&str> = b.splitn(5, ' ').collect();
             let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
-            s.players.order(s.players.uuid_of(a)?.0, crate::players::Order::Open((*w.get(3)?).to_owned(), (n(0)?, n(1)?, n(2)?)));
+            let (kind, at) = ((*w.get(3)?).to_owned(), (n(0)?, n(1)?, n(2)?));
+            let order = if kind == "crafting_table" || crate::container::bench_of(&kind).is_some() {
+                let title = w.get(4).filter(|t| !t.is_empty()).map(|t| {
+                    let mut out = Vec::new();
+                    titan_protocol::text::write_styled_nbt(&mut out, t);
+                    out
+                });
+                crate::players::Order::Work { token: crate::windows::ANYWHERE, kind, at, title }
+            } else {
+                crate::players::Order::Open(kind, at)
+            };
+            s.players.order(s.players.uuid_of(a)?.0, order);
             String::new()
         }
         // The usual is 1, of walking ("walk 0.5") and of flying.

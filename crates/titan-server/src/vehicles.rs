@@ -399,6 +399,11 @@ impl Vehicles {
         Some((store, if v.kind == "hopper_minecart" { "hopper" } else { "barrel" }, title))
     }
 
+    /// The vehicle whose things are kept there, if any's are.
+    pub fn storing(&self, at: Pos) -> Option<i32> {
+        (at.1 == STORE_Y).then(|| self.list().iter().find(|v| v.store == Some(at.0)).map(|v| v.id)).flatten()
+    }
+
     /// The store of a vehicle that holds things in the block at `cell`.
     pub fn store_at(&self, cell: Pos) -> Option<Pos> {
         let list = self.list();

@@ -149,11 +149,11 @@ public final class Registries implements RegistryAccess {
                 if (kind.isEnum() || (!kind.isInterface() && !Modifier.isAbstract(kind.getModifiers()))) {
                     return constant(k);
                 }
-                Entry entry = new Entry(k, kind, made.getAndIncrement());
                 // (A kind of menu is asked for as the fuller thing it is.)
                 if (kind == org.bukkit.inventory.MenuType.class) {
-                    return Stub.of(org.bukkit.inventory.MenuType.Typed.class, entry);
+                    return new Windows.MenuKind(k, kind, made.getAndIncrement()).api;
                 }
+                Entry entry = new Entry(k, kind, made.getAndIncrement());
                 return kind.isInterface() ? Stub.of(kind, entry) : Subclass.of(kind, entry);
             });
         }
@@ -227,7 +227,7 @@ public final class Registries implements RegistryAccess {
     }
 
     /** One thing in a registry: its name. */
-    public static final class Entry implements Comparable<Object> {
+    public static class Entry implements Comparable<Object> {
         final NamespacedKey key;
         final Class<?> kind;
         final int order;

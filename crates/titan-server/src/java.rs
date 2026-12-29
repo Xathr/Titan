@@ -1427,6 +1427,16 @@ pub fn menu_click(name: &str, menu: i64, slot: i32, button: i32, mode: i32) -> b
     .unwrap_or(true)
 }
 
+/// The same of a drag across several slots, with commas between them.
+pub fn menu_drag(name: &str, menu: i64, one_each: bool, slots: &str) -> bool {
+    let Some(id) = uuid_of(name) else { return true };
+    with(|env, host| {
+        let (id, slots) = (text(env, &id.to_string())?, text(env, slots)?);
+        env.call_static_method(host, "menuDragged", "(Ljava/lang/String;JZLjava/lang/String;)Z", &[JValue::Object(&id), JValue::Long(menu), JValue::Bool(one_each.into()), JValue::Object(&slots)])?.z()
+    })
+    .unwrap_or(true)
+}
+
 /// A player closed a plugin's menu.
 pub fn menu_closed(name: &str, menu: i64) {
     let Some(id) = uuid_of(name) else { return };
@@ -1460,14 +1470,20 @@ extern "system" fn native_menu_set<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, 
     });
 }
 
+/// Words as the game's packets have them, from JSON.
+pub fn words_from(json: &str) -> Vec<u8> {
+    let json = serde_json::from_str::<serde_json::Value>(json).unwrap_or_else(|_| json.into());
+    crate::nbt::write_network(&crate::script::from_json(&json))
+}
+
 extern "system" fn native_menu_drop<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, menu: jni::sys::jlong) {
     menus(|all| all.remove(&menu));
 }
 
-extern "system" fn native_menu_open<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, menu: jni::sys::jlong, slots: jni::sys::jint, title: JString<'l>) {
+extern "system" fn native_menu_open<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, menu: jni::sys::jlong, screen: jni::sys::jint, title: JString<'l>) {
     let (name, title) = (said(&mut env, &player), said(&mut env, &title));
     if let Some((shared, (id, _))) = shared().and_then(|s| s.players.uuid_of(&name).map(|found| (s, found))) {
-        shared.players.ask_menu(id, Some((menu, slots.max(1) as usize, title)));
+        shared.players.ask_menu(id, Some((menu, screen, words_from(&title))));
     }
 }
 

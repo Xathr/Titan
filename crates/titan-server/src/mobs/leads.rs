@@ -127,15 +127,13 @@ impl Knots {
             .0
     }
 
-    /// `/summon leash_knot`: a knot where it is put, tied to no fence.
+    /// `/summon leash_knot`: a knot in the block a spot is in. Off a fence it comes undone.
     pub(super) fn summon(&mut self, shared: &Shared, at: V3) -> bool {
-        if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
-            return false;
+        let sound = at.0.is_finite() && at.1.is_finite() && at.2.is_finite();
+        if sound {
+            self.tie(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32));
         }
-        let knot = (shared.next_entity_id(), Uuid::new_v4());
-        shared.players.broadcast(frame(&SpawnObject { entity_id: knot.0, uuid: knot.1, kind: LEASH_KNOT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-        self.at.insert((at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), knot);
-        true
+        sound
     }
 
     pub(super) fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {

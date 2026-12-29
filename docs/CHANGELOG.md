@@ -8,6 +8,10 @@
 - **Cake gives the right saturation.** A slice of cake, with or without a candle, gives 0.8 saturation points (the game's 0.4 saturation modifier on two food), not 0.4.
 - **Unlit campfires cool past their old cap.** Cooking progress on an out campfire now drops the full two ticks per tick down to zero.
 - **Older 26.2 clients keep their footing after a teleport.** The teleport answer forwarded x, y, z, yaw and pitch but dropped the trailing on-ground byte; all of it is now passed on, as in the game.
+- **Plugins can open anvils, workbenches and shops.** A Java plugin can open any workstation anywhere with its own title and items already in it, set what an anvil makes, and make traders that sell what it likes. Its own inventories now show as the right window (a furnace, a brewing stand, a dropper) and not as a chest. Server plugins can open a workstation anywhere too.
+- **Windows close when they should.** Break an open chest, furnace or anvil, or walk away from it, and its window shuts, as in the game.
+- **Anvils show results you can't afford.** The item shows with its price in red, as in the game, and stays put until you have the levels.
+- **Cushions.** All sixteen can be laid on top of a block, sat on, and broken to get them back in their colour. Take away what one lies on and it falls. `/summon` knows cushions, eyes of ender and leash knots.
 - **Repeater locking takes only diodes.** A redstone wire or block beside a repeater no longer locks it; as in the game, only a repeater or comparator pointing into its side does.
 - **Axolotls play dead only when something hits them.** Lava, cacti, fire and drowning no longer made an axolotl go limp in water; as in the game, only damage from a player or another creature does.
 - **Nether stems hold up leaves.** Leaves near crimson or warped stems and hyphae no longer decay when a log is broken nearby, matching the game's logs tag.
@@ -17,12 +21,19 @@
   plugins or the running time for more about each, and click to open the website, the docs, the
   list of changes, the source or a new bug report, or to copy the version for one. It says when a
   newer release is out. The console, which has no links, prints the addresses.
+- **Java plugins see every window, not only their own menus.** They are told of clicks, drags,
+  opening and closing in chests, workstations, villagers' trades and a player's own inventory, can
+  stop them, and can put something on the cursor or in the grid. They can also have a crafting
+  grid, anvil, smithing table or grindstone make something else, or nothing.
+- **Plugin timers keep the right time.** Java plugins' timers ran three times too fast while
+  somebody was online, once for each dimension, and so did `on_second` in WebAssembly plugins.
 - **Plugins hear far more of the game.** There is now one list of what happens on the server, and
-  both kinds of plugin listen to it. It has over 100 new events: fishing, wear and breaking of
+  both kinds of plugin listen to it. It has over 120 new events: fishing, wear and breaking of
   items, experience, levels, portals, shearing, leads, books, armour, bows, healing, effects,
   potions, taming, breeding, riding, lightning, dispensers, furnaces, brewing, hoppers, note
   blocks, trees, cauldrons, campfires, crafters, beacons, boats and minecarts moving, game rules,
-  the world border, creatures going after a player and more. Most can be stopped, and some
+  the world border, creatures going after a player, chests and other windows being opened, clicked
+  in, dragged across and closed, what a grid or anvil is about to make, and more. Most can be stopped, and some
   changed. Lecterns, jukeboxes, pots and chiseled bookshelves now also give Java plugins their own
   kind of inventory.
   WebAssembly plugins use `listen` and `on_event!`, and get what only Java plugins heard before

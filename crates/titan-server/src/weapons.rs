@@ -62,7 +62,7 @@ const HURTS_AT: f64 = 4.6;
 
 /// A trident is thrown once it has been drawn for ten ticks (`TridentItem.THROW_THRESHOLD_TIME`).
 fn trident_drawn(ticks: f64) -> bool {
-    ticks >= 10.0
+    ticks.round() >= 10.0
 }
 
 fn spear(item: &str) -> Option<Spear> {

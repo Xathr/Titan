@@ -43,12 +43,29 @@ things! {
     Bow "shoot_bow" ("player" "force" "bow"),
     Creative "creative_slot" ("player" "slot" "item"),
     Settings "client_settings" ("player" "language" "view_distance"),
+    /// The names of the commands their game is told of.
+    CommandsShown "commands_shown" ("player" "commands"),
+    /// Their game has drawn the world, and they are in it.
+    Loaded "client_loaded" ("player"),
+    /// The keys they hold: 1 forward, 2 back, 4 left, 8 right, 16 jump, 32 sneak, 64 sprint, added together.
+    Input "input" ("player" "keys"),
+    PickBlock "pick_block" ("player" "x" "y" "z" "with_data"),
+    PickEntity "pick_entity" ("player" "entity" "with_data"),
+    TradePick "trade_select" ("player" "entity" "offer"),
+    RecipeClick "recipe_click" ("player" "recipe" "all"),
+    Spectate "spectate" ("player" "entity"),
+    SpectateEnd "spectate_end" ("player" "entity"),
+    WoolDye "wool_dye" ("player" "entity" "color"),
     // What creatures do, and what is done to anything alive.
     Heal "heal" ("entity" "amount" "reason"),
     Burn "burn" ("entity" "seconds"),
     Effect "effect" ("entity" "effect" "level" "ticks"),
     Splash "potion_splash" ("dimension" "potion_entity" "x" "y" "z" "item" "entities"),
     Lingering "potion_linger" ("dimension" "potion_entity" "x" "y" "z" "item"),
+    /// A lingering potion's cloud works on who is in it.
+    Cloud "cloud_touch" ("dimension" "cloud" "entities"),
+    /// Ice under somebody's enchanted boots.
+    Frost "frost_walk" ("dimension" "entity" "x" "y" "z" "block"),
     Tame "tame" ("entity" "player"),
     Breed "breed" ("child" "mother" "father" "player"),
     Love "love" ("entity" "player"),
@@ -97,7 +114,15 @@ things! {
     TntLit "tnt_prime" ("dimension" "x" "y" "z" "why"),
     Crafter "crafter" ("dimension" "x" "y" "z" "item"),
     BrewFuel "brew_fuel" ("dimension" "x" "y" "z" "item" "power"),
-    // What is made and traded.
+    // What is made and traded, and the windows it is done in.
+    /// `window` is what the block is called, or inventory, vehicle, mount or merchant.
+    WindowOpen "window_open" ("player" "window" "x" "y" "z"),
+    WindowClose "window_close" ("player" "window"),
+    /// `click` is left, right, shift_left, shift_right, number, swap_offhand, middle, drop,
+    /// drop_all, double, outside_left or outside_right.
+    WindowClick "window_click" ("player" "window" "x" "y" "z" "slot" "click" "button" "cursor"),
+    WindowDrag "window_drag" ("player" "window" "x" "y" "z" "how" "slots" "cursor"),
+    Prepare "result_prepare" ("player" "window" "item" "cost"),
     Craft "craft" ("player" "item"),
     Enchant "enchant" ("player" "x" "y" "z" "level" "cost" "item"),
     Trade "trade" ("player" "entity" "item"),

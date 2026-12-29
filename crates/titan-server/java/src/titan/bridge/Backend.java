@@ -112,8 +112,8 @@ public interface Backend {
     /** The server lets go of its copy of a menu. */
     void menuDrop(long menu);
 
-    /** Opens a menu for a player under a title (with section-sign colour codes). */
-    void menuOpen(String player, long menu, int slots, String title);
+    /** Opens a menu for a player in one of the game's windows (by its number), under a title (as JSON). */
+    void menuOpen(String player, long menu, int screen, String title);
 
     /** Closes whatever window a player has open. */
     void menuClose(String player);

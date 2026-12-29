@@ -67,6 +67,13 @@ pub enum Order {
     Hold(u8),
     /// The window of a kind of block opened, at a place.
     Open(String, (i32, i32, i32)),
+    /// A workstation's or trader's window opened wherever the player is: the number the plugin
+    /// knows it by, its kind, where it is taken to stand, and its title if not the usual.
+    Work { token: i64, kind: String, at: (i32, i32, i32), title: Option<Vec<u8>> },
+    /// The open window shown under another title.
+    Title(Vec<u8>),
+    /// The offers of the trader they are with sent again.
+    Offers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -418,7 +425,7 @@ struct Member {
     /// What a Java plugin would have of them, for their connection to do.
     orders: Vec<Order>,
     /// A window a Java plugin asked for: one of its menus to open (its number, slots and title), or whatever is open to close.
-    menu: Option<Option<(i64, usize, String)>>,
+    menu: Option<Option<(i64, i32, Vec<u8>)>>,
     /// A Java plugin lets this player fly, whatever their game mode.
     granted_flight: bool,
     /// Their health, as their connection last told them.
@@ -1569,8 +1576,10 @@ impl Players {
     }
 
     /// Has a player's connection open one of a Java plugin's menus, or close what is open.
-    pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, usize, String)>) {
+    pub fn ask_menu(&self, uuid: Uuid, menu: Option<(i64, i32, Vec<u8>)>) {
         if let Some(m) = self.members().get_mut(&uuid) {
+            // (It takes the place of what else was to be opened.)
+            m.orders.retain(|o| !matches!(o, Order::Open(..) | Order::Work { .. } | Order::Title(_) | Order::Offers));
             m.menu = Some(menu);
         }
     }
@@ -2164,7 +2173,7 @@ impl PlayerSlot<'_> {
     }
 
     /// What a Java plugin asked this player's window to do since the last look.
-    pub fn take_menu(&self) -> Option<Option<(i64, usize, String)>> {
+    pub fn take_menu(&self) -> Option<Option<(i64, i32, Vec<u8>)>> {
         self.players.members().get_mut(&self.uuid).and_then(|m| m.menu.take())
     }
 

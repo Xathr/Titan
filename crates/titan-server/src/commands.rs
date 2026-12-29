@@ -913,7 +913,15 @@ pub fn shown(line: &str, symbols: bool) -> String {
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
     let level = crate::access::op_level(&spelt);
-    let tree = tree_for(server, level, &spelt);
+    let mut tree = tree_for(server, level, &spelt);
+    // (Plugins may leave some out of what they are shown; whoever knows of one may still use it.)
+    let shown = || tree.iter().map(|s| s.name).collect::<Vec<&str>>().join(" ");
+    let answer = server.players.uuid_of(&spelt).map(|(who, _)| crate::happen::tell(crate::happen::Of::CommandsShown, || about![who, shown()]));
+    match answer {
+        Some(crate::happen::Answer::No) => tree.clear(),
+        Some(crate::happen::Answer::Instead(kept)) => tree.retain(|s| kept.split(' ').any(|k| k == s.name)),
+        _ => {}
+    }
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: 24 + level }));
 }

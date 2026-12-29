@@ -198,7 +198,7 @@ pub fn kill(src: &Source, r: &mut Reader<'_>) -> Deed {
 }
 
 /// `[name=nbt,...]` after an item, each with its namespace.
-pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
+pub fn components(r: &mut Reader<'_>, bare: bool) -> Res<Vec<(String, Tag)>> {
     r.expect('[')?;
     let mut out = Vec::new();
     loop {
@@ -212,7 +212,7 @@ pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
         }
         r.space();
         // A bare name (in an item test: `*[damage]`) asks only that the component is there.
-        if !r.eat('=') && !r.eat('~') {
+        if bare && !matches!(r.peek(), Some('=' | '~')) {
             out.push((full(key), Tag::Compound(Vec::new())));
             r.space();
             if !r.eat(',') {
@@ -220,6 +220,9 @@ pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
                 return Ok(out);
             }
             continue;
+        }
+        if !r.eat('=') {
+            r.expect('~').map_err(|_| "! An item's components are written [name=value,...]".to_owned())?;
         }
         r.space();
         out.push((full(key), r.tag()?));
@@ -242,7 +245,7 @@ pub fn item_stack(r: &mut Reader<'_>, count: u32) -> Res<Vec<u8>> {
     if r.peek() != Some('[') {
         return if r.peek().is_some_and(|c| !c.is_whitespace()) { Err(format!("! Not expected after the item: {}", r.rest())) } else { Ok(crate::drops::stack_of(id, count)) };
     }
-    let with = components(r)?;
+    let with = components(r, false)?;
     let tag = crate::nbt::compound([("id", Tag::String(name)), ("count", Tag::Int(count as i32)), ("components", Tag::Compound(with))]);
     crate::playerdata::item_from_tag(&tag).ok_or_else(|| "! That item could not be made".to_owned())
 }

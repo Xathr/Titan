@@ -293,6 +293,23 @@ game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing
 | `note` | dimension x y z instrument note | yes * | A note block is about to play. |
 | `bell` | dimension x y z face player | yes | A bell is rung. |
 | `hopper_move` | dimension from_x from_y from_z to_x to_y to_z item | yes | A hopper is about to move an item. |
+| `commands_shown` | player commands | yes * | A player's game is told which commands there are; answer the names to keep, with spaces between. |
+| `client_loaded` | player |  | A player's game has drawn the world, and they are in it. |
+| `input` | player keys |  | The keys a player holds change: 1 forward, 2 back, 4 left, 8 right, 16 jump, 32 sneak and 64 sprint, added together. |
+| `pick_block` | player x y z with_data | yes | A middle click on a block. |
+| `pick_entity` | player entity with_data | yes | A middle click on a creature or thing. |
+| `trade_select` | player entity offer | yes | One of a villager's offers is chosen. |
+| `recipe_click` | player recipe all | yes | A recipe is chosen in the recipe book. |
+| `spectate` | player entity | yes | A spectator looks through something's eyes. |
+| `spectate_end` | player entity | yes | They go back to their own. |
+| `wool_dye` | player entity color | yes | A sheep is dyed. |
+| `cloud_touch` | dimension cloud entities | yes * | A lingering potion's cloud works on those in it; answer the entity numbers it is to work on. |
+| `frost_walk` | dimension entity x y z block | yes | Water freezes under somebody's enchanted boots. |
+| `window_open` | player window x y z | yes | A chest, workstation, mount or merchant is looked into (`x y z` are `-` where it is no block). |
+| `window_close` | player window |  | A window is shut, or their own `inventory`. |
+| `window_click` | player window x y z slot click button cursor | yes | A click in any window but a plugin's own; `click` is left, right, shift_left, shift_right, number, swap_offhand, middle, drop, drop_all, double, outside_left or outside_right. |
+| `window_drag` | player window x y z how slots cursor | yes | Something is dragged across several slots. |
+| `result_prepare` | player window item cost | yes * | A grid, anvil or other workstation is about to make `item`; answer another item (or `cost item`), or cancel for nothing. |
 | `craft` | player item |  | A player crafted something. |
 | `enchant` | player x y z level cost item | yes | A player enchants an item at a table. |
 | `trade` | player entity item |  | A player traded. |
@@ -379,7 +396,7 @@ once** (not when the event returns). It gives the length of the answer, or -1 if
 | `vital` | player | what number | Sets `health`, `food`, `saturation`, `exhaustion`, `absorption` or `air`. |
 | `hold` | player | 0 to 8 | Has them hold a slot of the hotbar. |
 | `pace` | player | `walk` or `fly`, number | How fast they go (1 is usual). |
-| `open` | player | x y z kind | Shows the window of a kind of block. |
+| `open` | player | x y z kind title | Shows the window of a kind of block. An anvil, crafting table or other workstation needs no block there, and can have a title of your own. |
 | `gone` | who | | Takes an entity away. |
 | `explode` | dimension x y z power | fire breaks | An explosion (1 or 0 for fire and for breaking blocks). |
 | `ray` | dimension x y z dx dy dz reach | | The first block on the way, the side met and the spot: `x y z side px py pz`. |
