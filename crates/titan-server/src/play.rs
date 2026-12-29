@@ -281,6 +281,10 @@ where
     impl Drop for OutOfVehicles {
         fn drop(&mut self) {
             for dim in self.0.dimensions() {
+                // What they ride alone goes with them.
+                if let Some(mount) = crate::mounts::take_along(&dim, self.1) {
+                    self.0.players.swap_mount(self.1, Some(mount));
+                }
                 dim.vehicles.dismount(&dim, self.1);
                 dim.mobs.dismount(&dim, self.1);
                 dim.props.dismount(&dim, self.1);
@@ -424,6 +428,10 @@ where
     }
     if slot.xp() > 0 {
         encode_typed(&mut out, &experience(slot.xp()))?;
+    }
+    // What they rode when they left is there again, under them.
+    if let Some(mount) = shared.players.swap_mount(slot.uuid(), None) {
+        crate::mounts::bring_back(&shared, &mount, (slot.uuid(), slot.entity_id()));
     }
     shared.mobs.join_packets(&mut out)?;
     crate::things::join_packets(&shared, &mut out);

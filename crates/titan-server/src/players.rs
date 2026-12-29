@@ -314,6 +314,8 @@ struct Member {
     look: Look,
     /// The parrots on their left and right shoulders, as the game saves them, and since when.
     shoulders: [Option<crate::nbt::Tag>; 2],
+    /// What they rode when they left: between their coming and being on it, and once they leave.
+    mount: Option<crate::nbt::Tag>,
     perched: std::time::Instant,
     /// Skin textures from Mojang, empty for offline players.
     properties: Arc<[Property]>,
@@ -503,7 +505,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), mount: self.mount.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -938,6 +940,11 @@ impl Players {
             m.xp = points;
             m.xp_changed = true;
         }
+    }
+
+    /// What a player rode when they left, to be kept with them; or, given nothing, taken from them.
+    pub fn swap_mount(&self, uuid: Uuid, mount: Option<crate::nbt::Tag>) -> Option<crate::nbt::Tag> {
+        self.members().get_mut(&uuid).and_then(|m| std::mem::replace(&mut m.mount, mount))
     }
 
     /// A player's data as it would be saved now.
@@ -1830,6 +1837,7 @@ impl Players {
         let mut book = crate::recipebook::Book::default();
         let mut body = None;
         let mut shoulders = [None, None];
+        let mut mount = None;
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let mut fresh = saved.is_none();
         let saved = saved.map(|mut data| {
@@ -1840,6 +1848,7 @@ impl Players {
                 data.bed = None;
                 data.died = None;
                 data.dim = 0;
+                data.mount = None;
             }
             data
         });
@@ -1861,6 +1870,7 @@ impl Players {
             book = data.book;
             body = data.body;
             shoulders = data.shoulders;
+            mount = data.mount;
         }
         members.insert(
             uuid,
@@ -1873,6 +1883,7 @@ impl Players {
                 motion,
                 look: Look { parrots: [0, 1].map(|i: usize| shoulders[i].as_ref().map(variant_of)), ..Look::default() },
                 shoulders,
+                mount,
                 perched: std::time::Instant::now(),
                 properties: Arc::from([]),
                 latency: None,

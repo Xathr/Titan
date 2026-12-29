@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Your horse leaves with you.** What you ride alone when you leave the server, a horse or a boat with all in it, goes with you and is under you again when you come back, as in the game. Nobody can make off with it meanwhile.
 - **Creatures remember what they were doing.** After a restart, or once you had walked far off and back, a lot was forgotten. A pet told to sit stood up, a wandering trader stayed for good, a villager lost its opinion of you, its food and how sought after its wares were, and a zombie villager's cure, a turtle's beach, a fox's trust, an animal's love, a goat's lost horns, an enderman's block, a tadpole's age and the side a shulker sits on all went. All of it is kept now, in Titan's own file and in the game's.
 - **Riders keep their seats.** A villager in a parked minecart or boat was standing beside it once you had been 128 blocks away; now it is still in it, and so is a creature riding another. Worlds from the game bring the creatures sitting in things along, and get them back the same way.
 - **The wither does not vanish.** If the last player left or the server stopped in the middle of a wither fight, the wither was gone. It waits for you now, as in the game.

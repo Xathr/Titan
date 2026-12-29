@@ -542,6 +542,22 @@ impl Vehicles {
         self.leave(shared, id)
     }
 
+    /// What a leaving player rides, if no other player does, taken out of the world as it is,
+    /// with all in it: as the game saves it.
+    pub fn led_away(&self, shared: &Shared, rider: Uuid) -> Option<(i32, Tag)> {
+        let who = Names::now(shared);
+        let mut list = self.list();
+        let at = list.iter().position(|v| v.riders.iter().any(|r| r.1 == Some(rider)) && v.riders.iter().filter(|r| r.1.is_some()).count() == 1)?;
+        let v = list.remove(at);
+        drop(list);
+        let tag = things::whole(shared, &who, &v);
+        if let Some(n) = v.store {
+            shared.world.entities().remove(store_pos(n));
+        }
+        shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![v.id] }));
+        Some((v.id, tag))
+    }
+
     /// Everybody in it gets out.
     fn eject(&self, shared: &Shared, vehicle: i32) {
         let riders = self.list().iter().find(|v| v.id == vehicle).map(|v| v.riders.clone()).unwrap_or_default();

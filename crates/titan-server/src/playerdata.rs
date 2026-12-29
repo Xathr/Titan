@@ -46,6 +46,8 @@ pub struct PlayerData {
     pub book: crate::recipebook::Book,
     /// The parrots on their left and right shoulders.
     pub shoulders: [Option<Tag>; 2],
+    /// What they rode when they left, which left with them (see `mounts`).
+    pub mount: Option<Tag>,
     /// Their health, hunger and effects.
     pub body: Option<crate::vitals::Body>,
 }
@@ -102,7 +104,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, seen_credits: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], body: None })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, seen_credits: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], mount: None, body: None })
     }
 
     /// The player as the game saves one.
@@ -134,6 +136,7 @@ impl PlayerData {
             for (key, parrot) in SHOULDERS.iter().zip(&self.shoulders) {
                 items.extend(parrot.clone().map(|p| ((*key).to_owned(), p)));
             }
+            items.extend(self.mount.clone().map(|m| ("RootVehicle".to_owned(), m)));
             // The stacks are all in the form the server sends.
             items.push(("TitanStacks".to_owned(), Tag::Int(2)));
         }
@@ -184,7 +187,7 @@ impl PlayerData {
         }, dim: match tag.get("Dimension").and_then(Tag::as_str) {
             Some(name) => crate::land::number_of(name).unwrap_or(0),
             None => 0,
-        }, book: crate::recipebook::Book::from_nbt(tag.get("recipeBook")), shoulders: SHOULDERS.map(|key| tag.get(key).filter(|t| t.get("id").is_some()).cloned()), body: crate::vitals::Body::from_nbt(tag) })
+        }, book: crate::recipebook::Book::from_nbt(tag.get("recipeBook")), shoulders: SHOULDERS.map(|key| tag.get(key).filter(|t| t.get("id").is_some()).cloned()), mount: tag.get("RootVehicle").filter(|t| crate::mounts::sound(t)).cloned(), body: crate::vitals::Body::from_nbt(tag) })
     }
 
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
@@ -323,7 +326,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, seen_credits: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900, how: 0 }] }) }
+        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, seen_credits: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], mount: Some(compound([("Attach", crate::script::uuid_tag(Uuid::from_u128(9))), ("Entity", compound([("id", Tag::String("minecraft:pig".into())), ("UUID", crate::script::uuid_tag(Uuid::from_u128(9)))]))])), body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900, how: 0 }] }) }
     }
 
     #[test]
@@ -360,7 +363,7 @@ mod tests {
     #[test]
     fn data_survives_a_round_trip() {
         // (The old form of the file had no room for how they were.)
-        let data = PlayerData { body: None, died: None, shoulders: [None, None], ..sample() };
+        let data = PlayerData { body: None, died: None, mount: None, shoulders: [None, None], ..sample() };
         assert_eq!(PlayerData::decode(&data.encode()), Some(data));
     }
 

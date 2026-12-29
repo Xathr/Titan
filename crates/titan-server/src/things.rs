@@ -781,6 +781,15 @@ fn written(shared: &Shared) -> Vec<((i32, i32), Tag)> {
     out
 }
 
+/// One of them alone, to be put back later: as Titan keeps it, but for who rides it and the
+/// number of its store, which are not to be again.
+pub fn whole(shared: &Shared, who: &Names, t: &dyn Thing) -> Tag {
+    let mut f = t.core().write(t.kind());
+    t.write(shared, who, &mut f);
+    f.retain(|(k, _)| !matches!(k.as_str(), "titan_store" | "titan_riders"));
+    Tag::Compound(f)
+}
+
 /// The same as the game keeps them.
 pub fn for_the_game(shared: &Shared) -> Vec<((i32, i32), Tag)> {
     let mut all = written(shared);

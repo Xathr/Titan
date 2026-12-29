@@ -39,6 +39,50 @@ pub(super) fn see(shared: &Shared, list: &mut [Mob], ticks: i64) {
 }
 
 impl Mobs {
+    /// What a leaving player rides, if they are alone on it, taken out of the world: as the game saves it.
+    pub fn led_away(&self, shared: &Shared, rider: Uuid) -> Option<(i32, Tag)> {
+        let mut state = self.state();
+        let at = state.list.iter().position(|m| m.dead == 0 && m.passengers.is_empty() && m.rider.is_some_and(|r| r.0 == rider))?;
+        let m = state.list.remove(at);
+        shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![m.id] }));
+        Some((m.id, Kept::of(&m).to_game()))
+    }
+
+    /// The creatures that rode something now gone with its player, taken out of the world too.
+    pub fn led_away_on(&self, shared: &Shared, mount: i32) -> Vec<Tag> {
+        let mut state = self.state();
+        let (with, rest): (Vec<Mob>, Vec<Mob>) = std::mem::take(&mut state.list).into_iter().partition(|m| m.dead == 0 && m.mount == Some(mount));
+        state.list = rest;
+        if !with.is_empty() {
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: with.iter().map(|m| m.id).collect() }));
+        }
+        with.iter().map(|m| Kept::of(m).to_game()).collect()
+    }
+
+    /// Puts back a creature that left with a player, unless it is there still; `on` is what it
+    /// rode. Its entity id.
+    pub fn brought_back(&self, shared: &Shared, entity: &Tag, on: Option<Uuid>) -> Option<i32> {
+        let uuid = entity.get("UUID").and_then(crate::script::uuid_of)?;
+        let mut state = self.state();
+        if let Some(m) = state.list.iter().find(|m| m.uuid == uuid) {
+            return (m.dead == 0).then_some(m.id);
+        }
+        // (Told to stay, or the reading would pass over a monster.)
+        let mut entity = entity.clone();
+        if let Tag::Compound(fields) = &mut entity {
+            crate::script::snbt::put(fields, "PersistenceRequired", Tag::Byte(1));
+        }
+        state.away.values_mut().for_each(|kept| kept.retain(|k| k.uuid != uuid));
+        let mut kept = Kept::from_game(&entity, &mut state.rng)?;
+        kept.mind.on = on;
+        let home = (cell(kept.pos.0) >> 4, cell(kept.pos.2) >> 4);
+        let home = (kept.saddled || kept.tamed).then_some(home);
+        let m = back(shared, kept, home, &mut state.rng);
+        let id = m.id;
+        state.list.push(m);
+        Some(id)
+    }
+
     /// The creatures not yet back in what they rode, and the id for good of that.
     pub fn awaiting(&self) -> Vec<(i32, Uuid)> {
         self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none()).filter_map(|m| Some((m.id, m.view.awaits?))).collect()
