@@ -466,10 +466,10 @@ fn illusioner_casts(shared: &Shared, m: &mut Mob, prey: Uuid, ticks: i64) -> boo
             if m.view.warmup == 0 {
                 if m.view.spell == DISAPPEAR {
                     m.view.under.retain(|e| e.id != crate::effects::id::INVISIBILITY);
-                    m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 1200 });
+                    m.view.under.push(crate::effects::Effect { id: crate::effects::id::INVISIBILITY, amplifier: 0, ticks: 1200, how: 0 });
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
                 } else {
-                    shared.players.give_effect(prey, crate::effects::Effect { id: crate::effects::id::BLINDNESS, amplifier: 0, ticks: 400 });
+                    shared.players.give_effect(prey, crate::effects::Effect { id: crate::effects::id::BLINDNESS, amplifier: 0, ticks: 400, how: 0 });
                 }
                 sound(m, "entity.illusioner.cast_spell");
             }
@@ -825,9 +825,9 @@ fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rn
             let from = (m.pos.0, m.pos.1 + m.kind.attr().eye - 0.1, m.pos.2);
             // A stray's arrows slow, a bogged's poison, a parched's weaken.
             let effect = match m.kind {
-                Kind::Stray => Some(crate::effects::Effect { id: crate::effects::id::SLOWNESS, amplifier: 0, ticks: 600 }),
-                Kind::Bogged => Some(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 80 }),
-                Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
+                Kind::Stray => Some(crate::effects::Effect { id: crate::effects::id::SLOWNESS, amplifier: 0, ticks: 600, how: 0 }),
+                Kind::Bogged => Some(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 80, how: 0 }),
+                Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600, how: 0 }),
                 _ => None,
             };
             shared.mobs.shots().push(gear::Shot { by: m.id, from, at: (p.0, p.1 + 0.6, p.2), weapon: m.held().map(Piece::stack).unwrap_or_default(), effect });
@@ -1233,9 +1233,20 @@ impl Kind {
         &attrs()[self as usize]
     }
 
-    /// Takes no harm from falling: it flies, floats down or lands on its feet.
+    /// Takes no harm from falling: it flies, floats down or lands on its feet (`#fall_damage_immune`).
     fn falls_softly(self) -> bool {
-        self.flies() || self.swims() || matches!(self, Kind::Chicken | Kind::Cat | Kind::Ocelot | Kind::IronGolem | Kind::SnowGolem | Kind::Bat | Kind::Bee | Kind::Parrot | Kind::Vex | Kind::Allay | Kind::Shulker | Kind::MagmaCube | Kind::Breeze | Kind::Warden | Kind::Creaking)
+        self.flies() || matches!(self, Kind::Chicken | Kind::Cat | Kind::Ocelot | Kind::IronGolem | Kind::SnowGolem | Kind::CopperGolem | Kind::Bat | Kind::Bee | Kind::Parrot | Kind::Vex | Kind::Allay | Kind::Shulker | Kind::MagmaCube | Kind::Breeze | Kind::Creaking)
+    }
+
+    /// How far it falls unharmed, how much of the harm past that it feels, and what it takes off.
+    fn falls(self) -> (f64, f64, f32) {
+        match self {
+            Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::Camel | Kind::CamelHusk | Kind::SkeletonHorse | Kind::ZombieHorse => (6.0, 0.5, 0.0),
+            Kind::Fox => (5.0, 1.0, 0.0),
+            Kind::Frog => (3.0, 1.0, 5.0),
+            Kind::Goat => (3.0, 1.0, 10.0),
+            _ => (3.0, 1.0, 0.0),
+        }
     }
 
     /// Goes for its prey without having to see it.
@@ -1673,6 +1684,10 @@ struct View {
     allay: allay::Allay,
     parrot: parrot::Parrot,
     dolphin: dolphin::Dolphin,
+    /// What a fall that hurt it is put down to.
+    landed_on: Option<&'static str>,
+    /// The effects those near were last told swirl round it.
+    swirls: crate::effects::Swirls,
     /// Ticks a fish has been out of water.
     dry: u16,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
@@ -2223,7 +2238,7 @@ impl Mind {
         let mut parts = text.split('/');
         let numbers = |s: &str| s.split(',').filter_map(|v| v.parse::<i32>().ok()).collect::<Vec<_>>();
         let under = parts.next().unwrap_or("").split('+').filter_map(|e| match numbers(e)[..] {
-            [id, amplifier, ticks] => Some(crate::effects::Effect { id: u8::try_from(id).ok()?, amplifier: amplifier as u8, ticks }),
+            [id, amplifier, ticks] => Some(crate::effects::Effect { id: u8::try_from(id).ok()?, amplifier: amplifier as u8, ticks, how: 0 }),
             _ => None,
         }).collect();
         let note = parts.next().and_then(|n| match numbers(n)[..] {
@@ -4755,7 +4770,7 @@ impl Mobs {
         drop(state);
         if let Some(who) = avenging {
             if let Some(id) = crate::effects::effect_id("regeneration") {
-                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100 });
+                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100, how: 0 });
             }
             crate::advancements::award(shared, who, "effects_changed", &crate::advancements::Event { source: Some("axolotl"), ..Default::default() });
         }
@@ -5151,6 +5166,11 @@ impl Mobs {
                     }
                 }
             }
+            let swirls = crate::effects::Swirls::of(&m.view.under);
+            if swirls != m.view.swirls {
+                m.view.swirls = swirls;
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: swirls.entries().into() }), cell(m.pos.0), cell(m.pos.2));
+            }
             // A bell's glow wears off.
             if m.glow > 0 {
                 m.glow -= 1;
@@ -5195,7 +5215,7 @@ impl Mobs {
                     blows.push((m.id, 4.0, m.pos, ("out_of_world", None)));
                 }
                 if m.harm > 0.0 {
-                    blows.push((m.id, std::mem::take(&mut m.harm), m.pos, ("fall", None)));
+                    blows.push((m.id, std::mem::take(&mut m.harm), m.pos, (m.view.landed_on.take().unwrap_or("fall"), None)));
                 }
             }
             // Whoever rides a nautilus needs no air.
@@ -5203,7 +5223,7 @@ impl Mobs {
                 && matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus)
                 && let Some((rider, _)) = m.rider
             {
-                shared.players.give_effect(rider, crate::effects::Effect { id: crate::effects::id::BREATH_OF_THE_NAUTILUS, amplifier: 0, ticks: 60 });
+                shared.players.give_effect(rider, crate::effects::Effect { id: crate::effects::id::BREATH_OF_THE_NAUTILUS, amplifier: 0, ticks: 60, how: crate::effects::Effect::AMBIENT });
             }
             if m.kind == Kind::Allay {
                 let at = m.pos;
@@ -5409,7 +5429,7 @@ impl Mobs {
                         let (reach, effect, time) = (2.0, crate::effects::effect_id("poison"), 60);
                         for (uuid, _) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < reach * reach) {
                             if let Some(id) = effect {
-                                shared.players.give_effect(*uuid, crate::effects::Effect { id, amplifier: 0, ticks: time });
+                                shared.players.give_effect(*uuid, crate::effects::Effect { id, amplifier: 0, ticks: time, how: 0 });
                             }
                             shared.players.hit_player(*uuid, shared.rules.monster_damage(2.0), m.id, (0.0, 0.0));
                         }
@@ -5469,7 +5489,7 @@ impl Mobs {
                 if ticks % 120 == 0 {
                     if let Some(darkness) = crate::effects::effect_id("darkness") {
                         for (uuid, _) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < 400.0) {
-                            shared.players.give_effect(*uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260 });
+                            shared.players.give_effect(*uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260, how: crate::effects::Effect::UNSEEN | crate::effects::Effect::NO_ICON });
                         }
                     }
                 }
@@ -6043,7 +6063,7 @@ impl Mobs {
                                     _ => None,
                                 };
                                 if let Some((effect, ticks)) = poison {
-                                    shared.players.give_effect(id, crate::effects::Effect { id: effect, amplifier: 0, ticks });
+                                    shared.players.give_effect(id, crate::effects::Effect { id: effect, amplifier: 0, ticks, how: 0 });
                                 }
                             }
                         }
@@ -6760,11 +6780,15 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 shared.mobs.would(shared, m, soil, shared.world.blocks().state_of("dirt").unwrap_or(0), move |shared| crate::farming::trample(shared, soil));
             }
         }
-        // Landing hurts by a point for every block fallen past three.
-        let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
-        if fall > 3.0 && !m.kind.falls_softly() && !cube::full(m) && !matches!(block_here(shared, cx, cell(m.pos.1 - 0.5), cz), "slime_block" | "hay_block" | "honey_block") {
-            m.harm = (fall - 3.0).ceil() as f32;
-            voice::thud(shared, m, m.harm);
+        // Landing hurts by a point for every block fallen past three, for most.
+        if !m.kind.falls_softly() && !cube::full(m) {
+            let ground = shared.world.block_at_resident(cell(m.pos.0), cell(m.pos.1 - 0.01), cell(m.pos.2)).map_or(crate::vitals::Landing::HARD, |s| crate::vitals::Landing::on(shared.world.blocks(), s));
+            let (safe, multiplier, less) = m.kind.falls();
+            let harm = ground.hurts(fall, safe, multiplier) - less;
+            if harm > 0.0 {
+                voice::thud(shared, m, harm);
+                (m.harm, m.view.landed_on) = (harm, Some(ground.cause));
+            }
         }
     }
     // Walking into something.
@@ -7953,7 +7977,7 @@ fn guardian_tick(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64)
         }
         m.view.cursed.retain(|&(who, _)| who != id);
         m.view.cursed.push((id, ticks + 6000));
-        shared.players.give_effect(id, crate::effects::Effect { id: crate::effects::id::MINING_FATIGUE, amplifier: 2, ticks: 6000 });
+        shared.players.give_effect(id, crate::effects::Effect { id: crate::effects::id::MINING_FATIGUE, amplifier: 2, ticks: 6000, how: 0 });
         if let Some(entity) = shared.players.entity_id_of(id) {
             shared.players.send_to(entity, frame(&titan_protocol::packets::play::GameEvent { event: 10, value: 1.0 }));
         }
@@ -9839,7 +9863,7 @@ fn pricked(shared: &Shared, m: &mut Mob, (x, y, z): (i32, i32, i32), fireproof: 
         "wither_rose" if shared.rules.difficulty() > 0 && !matches!(m.kind, Kind::Wither | Kind::WitherSkeleton) => {
             blows.push((m.id, 1.0, m.pos, ("wither", None)));
             m.view.under.retain(|e| e.id != crate::effects::id::WITHER || e.ticks > 40);
-            m.view.under.push(crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40 });
+            m.view.under.push(crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40, how: 0 });
         }
         _ => {}
     }
@@ -10245,7 +10269,7 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
             3 => crate::effects::id::REGENERATION,
             _ => crate::effects::id::INVISIBILITY,
         };
-        m.view.under.push(crate::effects::Effect { id, amplifier: 0, ticks: -1 });
+        m.view.under.push(crate::effects::Effect { id, amplifier: 0, ticks: -1, how: 0 });
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(&m))] }));
     }
     if kind == Kind::SulfurCube {
@@ -10398,6 +10422,10 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
     }
     if flags(m) != 0 {
         entries.push(DataEntry::Byte(0, flags(m)));
+    }
+    let swirls = crate::effects::Swirls::of(&m.view.under);
+    if swirls.any() {
+        entries.extend(swirls.entries());
     }
     // A collar's colour (each of their own places in the data), when not the red it starts as.
     match m.kind {
@@ -12034,7 +12062,7 @@ pub(crate) mod tests {
         let amy = Uuid::from_u128(1);
         // Without weakness a golden apple does nothing.
         assert!(!shared.mobs.feed(&shared, id, "golden_apple", amy));
-        shared.mobs.give_effect(&shared, id, crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 1800 });
+        shared.mobs.give_effect(&shared, id, crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 1800, how: 0 });
         assert!(shared.mobs.feed(&shared, id, "golden_apple", amy));
         assert!(!shared.mobs.feed(&shared, id, "golden_apple", amy), "already being cured");
         // Time passes: a villager again, the same farmer, and Amy gets the curing price.
@@ -12681,7 +12709,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_creature_has_in_mind_is_kept() {
-        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None };
+        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1, how: 0 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77, how: 0 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None };
         assert_eq!(Mind::from_text(&mind.to_text()), mind);
         assert_eq!(Mind::default().to_text(), "-");
         let shared = flat_with_a_player();
@@ -12707,7 +12735,7 @@ pub(crate) mod tests {
         let mut fall = |effect: Option<u8>, from: f64, ticks: usize| {
             let mut m = pig((0.5, from, 0.5));
             m.wait = 10_000;
-            m.view.under = effect.map(|id| crate::effects::Effect { id, amplifier: 0, ticks: -1 }).into_iter().collect();
+            m.view.under = effect.map(|id| crate::effects::Effect { id, amplifier: 0, ticks: -1, how: 0 }).into_iter().collect();
             for _ in 0..ticks {
                 step(&shared, &mut m, &mut rng);
             }

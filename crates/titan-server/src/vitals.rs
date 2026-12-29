@@ -34,6 +34,10 @@ pub struct Vitals {
     cap: Option<f64>,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
+    /// The height they last moved to, unless the server has moved them since.
+    last: Option<f64>,
+    /// When they were last hurt, and how hard (before armour).
+    last_hit: Option<(std::time::Instant, f32)>,
     /// The game's food tick timer, and ticks lived, both in game ticks.
     timer: u32,
     age: u32,
@@ -47,7 +51,40 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, last: None, last_hit: None, cap: None, timer: 0, age: 0 }
+    }
+}
+
+/// What a block does to a fall that ends on it (`Block.fallOn`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landing {
+    /// How much of the way fallen counts, and what is added to it.
+    pub counts: f64,
+    pub more: f64,
+    /// How much of the harm comes through.
+    pub harm: f64,
+    pub cause: &'static str,
+}
+
+impl Landing {
+    pub const HARD: Self = Self { counts: 1.0, more: 0.0, harm: 1.0, cause: "fall" };
+
+    pub fn on(blocks: &crate::world::WorldBlocks, state: u16) -> Self {
+        match blocks.name_of(state) {
+            "slime_block" => Self { harm: 0.0, ..Self::HARD },
+            "hay_block" | "honey_block" => Self { harm: 0.2f32 as f64, ..Self::HARD },
+            "shelf_mushroom" => Self { counts: 0.5, ..Self::HARD },
+            // (Not one of straw.)
+            n if n.ends_with("_bed") && n != "straw_bed" => Self { counts: 0.5, ..Self::HARD },
+            "pointed_dripstone" | "icicle" if blocks.property(state, "vertical_direction") == Some("up") && blocks.property(state, "thickness") == Some("tip") => Self { more: 2.5, harm: 2.0, cause: "stalagmite", ..Self::HARD },
+            _ => Self::HARD,
+        }
+    }
+
+    /// The harm of a fall of so many blocks, `safe` of which do none
+    /// (`LivingEntity.calculateFallDamage`).
+    pub fn hurts(&self, fell: f64, safe: f64, multiplier: f64) -> f32 {
+        ((fell * self.counts + self.more + 1.0e-6 - safe) * self.harm * multiplier).floor().max(0.0) as f32
     }
 }
 
@@ -157,6 +194,25 @@ impl Vitals {
         self.absorption = amount.max(0.0);
     }
 
+    /// What of a hurt gets through: for half a second after one only a harder one lands, and
+    /// only what it has over the last (`LivingEntity.damageCooldownTime`), and whether they are
+    /// struck afresh. `/kill` `bypasses` that.
+    pub fn lands(&mut self, amount: f32, bypasses: bool) -> Option<(f32, bool)> {
+        let recent = self.last_hit.filter(|(t, _)| !bypasses && t.elapsed() < std::time::Duration::from_millis(500));
+        match recent {
+            Some((_, before)) if amount <= before => None,
+            // (The half second runs from the first blow; a harder one only raises the bar.)
+            Some((since, before)) => {
+                self.last_hit = Some((since, amount));
+                Some((amount - before, false))
+            }
+            None => {
+                self.last_hit = Some((std::time::Instant::now(), amount));
+                Some((amount, true))
+            }
+        }
+    }
+
     /// Takes away health; true if that was the end of the player.
     pub fn hurt(&mut self, amount: f32) -> bool {
         if self.dead || amount <= 0.0 {
@@ -166,7 +222,6 @@ impl Vitals {
         self.absorption -= soaked;
         let amount = amount - soaked;
         self.health = (self.health - amount).max(0.0);
-        self.exhaust(0.1);
         if self.health == 0.0 {
             self.dead = true;
         }
@@ -178,9 +233,15 @@ impl Vitals {
         self.peak.is_some()
     }
 
+    /// Something broke the fall: it starts over from where they are.
+    pub fn break_fall(&mut self) {
+        self.peak = None;
+    }
+
     /// Forgets a fall in progress: the player was moved by the server, not by gravity.
     pub fn forget_fall(&mut self) {
         self.peak = None;
+        self.last = None;
     }
 
     /// Until they land they fall from no higher than this: a gust threw them up from there.
@@ -209,28 +270,34 @@ impl Vitals {
     /// a long fall, or from the void. `soft` is true in water or when flying.
     #[cfg(test)]
     pub fn moved(&mut self, y: f64, on_ground: bool, soft: bool) -> f32 {
-        self.moved_onto(y, on_ground, soft, 3.0, 1.0, -128.0)
+        self.moved_onto(y, on_ground, soft, (Landing::HARD, 3.0, 1.0), -128.0)
     }
 
     /// As [`moved`](Self::moved), with the height that can be fallen without
-    /// harm (three blocks, more with jump boost) and how much of the fall the
-    /// ground lets through (a hay bale a fifth, a bed half, slime none):
-    /// `floor((fallen - safe) * multiplier)`, as `LivingEntity.calculateFallDamage`
-    /// (so a fall of up to a block past the safe height does no harm).
-    pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, safe: f64, multiplier: f64, void: f64) -> f32 {
+    /// harm (three blocks, more with jump boost), how much harder or softer falls are for
+    /// them, and what they come down on (`ground`, `safe`, `multiplier`).
+    pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, (ground, safe, multiplier): (Landing, f64, f64), void: f64) -> f32 {
         if self.dead {
             return 0.0;
         }
         if soft || on_ground {
             self.cap = None;
             let fell = self.peak.take().map_or(0.0, |peak| peak - y);
-            if on_ground && !soft && fell > safe {
-                return ((fell + 1e-6 - safe) * multiplier).floor().max(0.0) as f32;
+            if on_ground && !soft && fell > 0.0 {
+                let hurts = ground.hurts(fell, safe, multiplier);
+                if hurts > 0.0 {
+                    self.last = Some(y);
+                    return hurts;
+                }
             }
         } else {
-            let peak = self.peak.map_or(y, |p| p.max(y));
+            // (Any way up starts the fall over: `ServerGamePacketListenerImpl.movedUpwards`.)
+            // It starts from where they last stood.
+            let before = self.last.unwrap_or(y);
+            let peak = if y > before { y } else { self.peak.unwrap_or(before) };
             self.peak = Some(self.cap.map_or(peak, |c| peak.min(c)));
         }
+        self.last = Some(y);
         if y < void {
             return 4.0;
         }
@@ -307,15 +374,12 @@ impl Vitals {
 
     /// All of it that is saved.
     pub fn body(&self) -> Body {
-        Body { health: self.health, food: self.food, saturation: self.saturation, exhaustion: self.exhaustion, absorption: self.absorption, effects: self.effects.list().to_vec() }
+        Body { health: self.health, food: self.food, saturation: self.saturation, exhaustion: self.exhaustion, absorption: self.absorption, effects: self.effects.all() }
     }
 
     /// As it was saved.
     pub fn of(body: Body) -> Self {
-        let mut effects = crate::effects::Active::default();
-        for e in body.effects {
-            effects.add(e, &mut crate::effects::Outcome::default());
-        }
+        let effects = crate::effects::Active::of(body.effects);
         Self { health: body.health.clamp(0.0, 1024.0), food: body.food.clamp(0, 20), saturation: body.saturation.max(0.0), exhaustion: body.exhaustion.clamp(0.0, 40.0), absorption: body.absorption.max(0.0), dead: body.health <= 0.0, most: 1024.0, effects, ..Self::default() }
     }
 }
@@ -334,7 +398,7 @@ pub struct Body {
 impl Body {
     /// The fields the game keeps them in.
     pub fn to_nbt(&self) -> Vec<(String, Tag)> {
-        let effects = self.effects.iter().copied().filter_map(crate::effects::Effect::to_nbt).collect();
+        let effects = crate::effects::Effect::list_to_nbt(&self.effects);
         [
             ("Health", Tag::Float(self.health)),
             ("foodLevel", Tag::Int(self.food)),
@@ -349,7 +413,7 @@ impl Body {
 
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
         let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number).filter(|n| n.is_finite());
-        let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(crate::effects::Effect::from_nbt);
+        let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().flat_map(crate::effects::Effect::chain_from_nbt);
         Some(Self { health: number("Health")? as f32, food: number("foodLevel").unwrap_or(20.0) as i32, saturation: number("foodSaturationLevel").unwrap_or(5.0) as f32, exhaustion: number("foodExhaustionLevel").unwrap_or(0.0) as f32, absorption: number("AbsorptionAmount").unwrap_or(0.0) as f32, effects: effects.collect() })
     }
 }
@@ -360,17 +424,17 @@ mod tests {
 
     #[test]
     fn soft_ground_and_jump_boost_take_some_of_a_fall() {
-        let fall = |safe: f64, multiplier: f64| {
+        let fall = |safe: f64, ground: Landing| {
             let mut v = Vitals::default();
             v.moved(80.0, true, false);
             v.moved(80.0, false, false);
-            v.moved_onto(60.0, true, false, safe, multiplier, -128.0)
+            v.moved_onto(60.0, true, false, (ground, safe, 1.0), -128.0)
         };
-        assert_eq!(fall(3.0, 1.0), 17.0, "twenty blocks");
-        assert_eq!(fall(3.0, 0.2), 3.0, "onto a hay bale: a fifth of 17, rounded down");
-        assert_eq!(fall(3.0, 0.5), 8.0, "onto a bed");
-        assert_eq!(fall(3.0, 0.0), 0.0, "onto slime");
-        assert_eq!(fall(5.0, 1.0), 15.0, "with jump boost II");
+        assert_eq!(fall(3.0, Landing::HARD), 17.0, "twenty blocks");
+        assert_eq!(fall(3.0, Landing { harm: 0.2, ..Landing::HARD }), 3.0, "onto a hay bale: a fifth of 17, rounded down");
+        assert_eq!(fall(3.0, Landing { counts: 0.5, ..Landing::HARD }), 7.0, "onto a bed: ten blocks of it count");
+        assert_eq!(fall(3.0, Landing { harm: 0.0, ..Landing::HARD }), 0.0, "onto slime");
+        assert_eq!(fall(5.0, Landing::HARD), 15.0, "with jump boost II");
     }
 
     #[test]
@@ -387,6 +451,46 @@ mod tests {
             v.moved(from, false, false);
             assert_eq!(v.moved(70.0, true, false), harm, "a fall of {}", from - 70.0);
         }
+    }
+
+    #[test]
+    fn each_kind_of_ground_takes_a_fall_its_own_way() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let onto = |name: &str| Landing::on(blocks, blocks.parse_state(name).unwrap()).hurts(23.0, 3.0, 1.0);
+        assert_eq!(onto("stone"), 20.0);
+        assert_eq!(onto("hay_block"), 4.0);
+        assert_eq!(onto("slime_block"), 0.0);
+        assert_eq!(onto("red_bed"), 8.0, "half the way counts");
+        assert_eq!(onto("straw_bed"), 20.0);
+        assert_eq!(onto("pointed_dripstone[thickness=tip,vertical_direction=up]"), 45.0);
+        assert_eq!(onto("pointed_dripstone[thickness=tip,vertical_direction=down]"), 20.0);
+    }
+
+    #[test]
+    fn being_lifted_starts_a_fall_over() {
+        let mut v = Vitals::default();
+        for y in [100.0, 85.0, 86.0, 80.0] {
+            v.moved(y, false, false);
+        }
+        assert_eq!(v.fallen(80.0), 6.0);
+        assert_eq!(v.moved(78.0, true, false), 5.0, "eight blocks, not twenty-two");
+        // Off a ledge it is the ledge that counts, unless the server moved them.
+        v.moved(75.5, false, false);
+        assert_eq!(v.fallen(75.5), 2.5);
+        v.forget_fall();
+        v.moved(20.0, false, false);
+        assert_eq!(v.fallen(20.0), 0.0);
+    }
+
+    #[test]
+    fn only_a_harder_hurt_lands_soon_after_one() {
+        let mut v = Vitals::default();
+        assert_eq!(v.lands(4.0, false), Some((4.0, true)));
+        assert_eq!(v.lands(1.0, false), None);
+        assert_eq!(v.lands(6.0, false), Some((2.0, false)));
+        assert_eq!(v.lands(6.0, false), None);
+        assert_eq!(v.lands(1.0, true), Some((1.0, true)));
     }
 
     #[test]

@@ -107,9 +107,9 @@ pub fn tick(shared: &Shared) {
             if (px - x).abs() <= 10.0 && (pz - z).abs() <= 10.0 && (py - y).abs() <= 10.0 {
                 crate::advancements::award(shared, p.0, "construct_beacon", &crate::advancements::Event { amount: Some(f64::from(levels)), ..Default::default() });
             }
-            shared.players.give_effect(p.0, Effect { id: primary, amplifier: u8::from(both), ticks });
+            shared.players.give_effect(p.0, Effect { id: primary, amplifier: u8::from(both), ticks, how: Effect::AMBIENT });
             if let Some(second) = secondary.filter(|s| levels >= 4 && *s != primary) {
-                shared.players.give_effect(p.0, Effect { id: second, amplifier: 0, ticks });
+                shared.players.give_effect(p.0, Effect { id: second, amplifier: 0, ticks, how: Effect::AMBIENT });
             }
         }
         crate::sounds::play(shared, "block.beacon.ambient", titan_protocol::packets::play::sound_source::BLOCKS, (x + 0.5, y + 0.5, z + 0.5), 1.0, 1.0);

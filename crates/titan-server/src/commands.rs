@@ -117,13 +117,13 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     .collect(),
             ),
             "difficulty" => Spec::word(name, crate::gamerules::DIFFICULTIES.iter().map(|d| simple(d)).collect()),
-            "effect" => Spec::word_then(
-                name,
+            "effect" => Spec::word_then(name, {
+                let amplifier = || vec![Spec::arg("amplifier", ArgType::Integer, vec![simple("true"), simple("false")])];
                 vec![
-                    Spec::word_then("give", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| Spec::word(e, vec![Spec::arg_then("seconds", ArgType::Integer, vec![Spec::arg("level", ArgType::Integer, vec![])])])).collect())]),
+                    Spec::word_then("give", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| Spec::word(e, vec![Spec::arg_then("seconds", ArgType::Integer, amplifier()), Spec::word_then("infinite", amplifier())])).collect())]),
                     Spec::word_then("clear", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| simple(e)).collect())]),
-                ],
-            ),
+                ]
+            }),
             "speed" => Spec::word_then(name, {
                 let mut next = speed_kinds(false);
                 next.push(Spec::arg("speed", ArgType::Float, speed_kinds(true)));

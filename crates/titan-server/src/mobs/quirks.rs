@@ -999,7 +999,7 @@ mod tests {
         let cows: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Cow).map(|m| m.id).collect();
         let (plain, hardy) = (cows[0], cows[1]);
         // Resistance II: two fifths of a blow come to nothing.
-        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600 });
+        shared.mobs.state().list.iter_mut().find(|m| m.id == hardy).unwrap().view.under.push(crate::effects::Effect { id: crate::effects::id::RESISTANCE, amplifier: 1, ticks: 600, how: 0 });
         let who = Uuid::from_u128(77);
         let health = |id| shared.mobs.with(id, |m| m.health).unwrap();
         let (before_plain, before_hardy) = (health(plain), health(hardy));

@@ -2,6 +2,12 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **`/effect give` counts strength as the game does.** The last number is now the game's amplifier: `0` is level I and `1` is level II. Titan took it for the level, so data packs and command blocks gave effects a level too weak. If you typed `2` for level II, type `1` now. It also takes the game's `true` at the end to hide the particles and the icon.
+- **Potion effects can be seen.** Players and creatures with an effect have its coloured swirls round them, fainter from a beacon or conduit. Titan never sent them.
+- **A stronger effect no longer wipes out a longer one.** Drink Speed II with a long Speed I running and the Speed I carries on afterwards, as in the game.
+- **Falls hurt as in the game.** Being pushed or bounced upwards starts the fall over, beds take half the height off, slime is safe even when sneaking, and sliding down the side of a honey block breaks a fall (and earns "Sticky Situation"). Horses, llamas, camels, foxes, frogs and goats fall as far as the game's do before it hurts.
+- **Only a harder hit counts for half a second after the last.** Falls, poison, wither, drowning and hunger now follow this rule, as blows already did. Protection works against poison, wither, harming and drowning.
+- **Smaller fixes to getting hurt.** Falling, drowning, poison and the like no longer make you hungry. A blow taken on a shield doesn't push you back. Those who wither away are said to have, and the distance fallen is counted once, on landing.
 - **The game's redstone experiment.** Add `"redstone_experiments"` to `experiments` and redstone dust settles from the source outwards, in the same order every time, as it does in the game with that experiment on.
 - **The game's villager trade experiment.** Add `"trade_rebalance"` to `experiments` and villagers trade by the biome they come from, with the game's own rebalanced trades and loot.
 - **More of the game's own messages.** Explosions now add to how a player is already moving instead of replacing it. `/say` and `/me` go out as chat rather than as server notices, `/title actionbar` and the world border use their own messages, and a wrong guess in a chest corrects only the slots that were wrong. When you join, or come to another dimension, the players, creatures and things there appear in one go, already dressed.

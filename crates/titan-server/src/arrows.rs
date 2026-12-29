@@ -580,7 +580,7 @@ impl Arrow {
         }
         effects.extend(self.what.effect);
         if self.kind == Kind::Spectral {
-            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow });
+            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: self.glow, how: 0 });
         }
         let hurt = if let Some(who) = body.player {
             let amount = if self.what.by.is_none() && self.owner != 0 { shared.rules.monster_damage(damage as f32) } else { damage as f32 };
@@ -803,7 +803,7 @@ impl Thing for Arrow {
         self.lit = number("Fire").max(0) as u32;
         self.loyalty = if self.kind == Kind::Trident { crate::enchant::level(&self.what.stack, "loyalty") } else { 0 };
         self.what.effect = t.get("titan_effect").and_then(Tag::as_list).and_then(|l| match l.iter().filter_map(crate::script::snbt::number).map(|n| n as i32).collect::<Vec<_>>()[..] {
-            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks }),
+            [id, amplifier, ticks] => Some(crate::effects::Effect { id: id as u8, amplifier: amplifier as u8, ticks, how: 0 }),
             _ => None,
         });
         if self.core.rot == (0.0, 0.0) && length(self.core.vel) > 1.0e-6 {

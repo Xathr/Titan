@@ -454,7 +454,7 @@ where
     }
     slot.lay_effects(vitals.effects.laid());
     slot.set_dig_speed(vitals.effects.dig_speed());
-    slot.set_veiled(vitals.effects.has(crate::effects::id::INVISIBILITY), vitals.effects.has(crate::effects::id::GLOWING));
+    slot.set_veiled(vitals.effects.list());
     crate::attributes::refresh(&shared, slot.uuid());
     vitals.set_most(slot.attribute("max_health") as f32);
     w.write_all(&out).await.map_err(ProtocolError::from)?;
@@ -537,10 +537,6 @@ where
     let mut steps = crate::steps::Stride::default();
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
-    // After being hit a player cannot be hit again for half a second.
-    // The last blow taken and how hard: for half a second after it only a harder one hurts,
-    // and then only by as much as it is harder (`LivingEntity.hurtServer`).
-    let mut last_hit: Option<(Instant, f32)> = None;
     let mut scorch = false;
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
     let mut raid_omen: Option<(Instant, (f64, f64, f64), u8)> = None;
@@ -932,7 +928,6 @@ where
                                             vitals.exhaust(tires * cm as f32 * 0.01);
                                         }
                                         if !mv.on_ground && y < py && !soft {
-                                            shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::FALL_ONE_CM, ((py - y) * 100.0).round() as i32);
                                             // A fall from an explosion, if the player rose first (`fall_after_explosion`).
                                             if starting_fall.is_none() {
                                                 starting_fall = Some((x, y, z));
@@ -951,6 +946,7 @@ where
                                 {
                                     crate::redstone::lit_ore(&shared, (bx, by - 1, bz));
                                 }
+                                let went_down = last_move.map_or(0.0, |((_, before, _), _)| before - y);
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
                                 if let Some(from) = slot.take_softened() {
@@ -965,36 +961,28 @@ where
                                     slot.set_gliding(false);
                                 }
                                 let soft = soft || slot.is_gliding();
-                                // What is landed on takes some of the fall: slime all of it (unless sneaking),
-                                // hay bales and honey four fifths, beds half.
                                 let ground = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz);
                                 let under = ground.map_or("", |s| blocks.name_of(s));
-                                // Landing on the point of a stalagmite hurts twice over, and from lower down.
-                                let spike = under == "pointed_dripstone" && ground.is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
-                                let multiplier = match under {
-                                    _ if spike => 2.0,
-                                    "slime_block" if !slot.is_sneaking() => 0.0,
-                                    "hay_block" | "honey_block" => 0.2,
-                                    n if n.ends_with("_bed") => 0.5,
-                                    _ => 1.0,
-                                };
+                                let landing = ground.map_or(crate::vitals::Landing::HARD, |s| crate::vitals::Landing::on(blocks, s));
                                 // (Jump boost lets each level fall a block further unharmed.)
-                                let safe = slot.attribute("safe_fall_distance") - if spike { 2.5 } else { 0.0 };
-                                let multiplier = multiplier * slot.attribute("fall_damage_multiplier");
+                                let (safe, multiplier) = (slot.attribute("safe_fall_distance"), slot.attribute("fall_damage_multiplier"));
+                                // Sliding down the side of a honey block breaks a fall (`HoneyBlock.isSlidingDown`).
+                                let slid = (!mv.on_ground && went_down > 0.08).then(|| sliding_on_honey(&shared, (x, y, z))).flatten();
+                                if let Some(state) = slid {
+                                    vitals.break_fall();
+                                    if shared.world_ticks() % 20 == 0 {
+                                        crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event { block: Some((blocks, state)), ..Default::default() });
+                                    }
+                                }
                                 let fell = vitals.fallen(y);
+                                if mv.on_ground && !soft && fell >= 2.0 {
+                                    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::FALL_ONE_CM, (fell * landing.counts * 100.0).round() as i32);
+                                }
                                 // From the top of the world to the bottom of it, and alive to tell of it.
                                 if mv.on_ground && fell >= 379.0 && y + fell >= 319.0 && y <= -59.0 {
                                     crate::advancements::award(&shared, slot.uuid(), "fall_from_height", &crate::advancements::Event { amount: Some(fell), ..Default::default() });
                                 }
-                                // Sliding down a honey block while sneaking: `slide_down_block`.
-                                let fell_onto = last_move.is_some_and(|((_, p_y, _), _)| y < p_y);
-                                if mv.on_ground && fell_onto && ground.is_some_and(|s| blocks.name_of(s) == "honey_block") && slot.is_sneaking()
-                                    && let Some(state) = ground
-                                {
-                                    let blocks = shared.world.blocks();
-                                    crate::advancements::award(&shared, slot.uuid(), "slide_down_block", &crate::advancements::Event { block: Some((blocks, state)), ..Default::default() });
-                                }
-                                let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
+                                let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), (landing, safe, multiplier), shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
                                 // and those round about hear it (the player's own game makes the sounds for them).
                                 let power = (fell + 1e-6 - safe).floor();
@@ -1008,7 +996,7 @@ where
                                         }
                                     }
                                 }
-                                if damage > 0.0 && multiplier > 0.0 {
+                                if damage > 0.0 {
                                     let thud = if damage > 4.0 { "entity.player.big_fall" } else { "entity.player.small_fall" };
                                     let ground = crate::sounds::of(under).and_then(|s| Some((s.fall?, s.volume * 0.5, s.pitch * 0.75)));
                                     for (sound, volume, pitch) in crate::sounds::id(thud).map(|s| (s, 1.0, 1.0)).into_iter().chain(ground) {
@@ -1018,14 +1006,8 @@ where
                                     }
                                 }
                                 if damage > 0.0 {
-                                    let cause = if y < shared.void_y() && damage == 4.0 { "out_of_world" } else if spike { "stalagmite" } else { "fall" };
-                                    // Feather falling counts three points of protection a level against falls.
-                                    let damage = {
-                                        let bare = crate::menu::Stack::EMPTY;
-                                        let strike = crate::script::select::player_of(&shared, slot.uuid()).map(|victim| crate::powers::Strike { cause, victim, by: None, direct: None, weapon: &bare });
-                                        shielded_by_armour(&shared, slot, strike.as_ref(), cause, damage)
-                                    };
-                                    hurt(w, &shared, slot, &mut vitals, damage, &Blow::of(cause), false).await?;
+                                    let cause = if y < shared.void_y() && !mv.on_ground { "out_of_world" } else { landing.cause };
+                                    suffer(w, &shared, slot, &mut vitals, damage, cause).await?;
                                 }
                             } else if mv.on_ground || slot.game_mode() == 3 || slot.is_flying() {
                                 if let Some(from) = dropped_from.take().filter(|_| mv.on_ground && slot.game_mode() != 3) {
@@ -1341,7 +1323,7 @@ where
                             let reach = crate::mobs::ATTACK_REACH + slot.attribute("entity_interaction_range") - 3.0;
                             let done = crate::script::select::player_of(&shared, slot.uuid()).map(|me| crate::melee::swing(&shared, &me, hit.entity_id, &crate::melee::Swing { damage, recovered, critical, sprint: sprint_blow, reach, ..crate::melee::Swing::with(&weapon) })).unwrap_or_default();
                             if done.smashed {
-                                vitals.forget_fall();
+                                vitals.break_fall();
                                 slot.set_fell(0.0);
                                 // (Thrown up again by the mace, they must land another blow to come down safely.)
                                 if crate::enchant::level(&weapon, "wind_burst") == 0 {
@@ -2114,7 +2096,7 @@ where
                         (Some(b), Some(push)) if b.amount > 0.0 => guard.takes(b.cause, b.amount, turned_from(slot.rotation().0, push)),
                         _ => 0.0,
                     };
-                    if let (Some(b), Some(push), true) = (blow.as_mut(), from, taken > 0.0) {
+                    if let (Some(b), Some(_), true) = (blow.as_mut(), from, taken > 0.0) {
                         let at = slot.position();
                         let sound = |name: Option<String>, volume: f32| {
                             if let Some(name) = name {
@@ -2144,9 +2126,10 @@ where
                             blocking = None;
                             show_shield(&shared, slot, None);
                         }
-                        // The blow still pushes them back a little; a ravager blocked is stunned, or throws them hard.
-                        let velocity = shared.mobs.blocked_by_shield(&shared, b.by, at).unwrap_or((push.0 * 0.2, 0.0, push.1 * 0.2));
-                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
+                        // (A blow taken whole pushes nobody back; but a ravager is stunned, or throws them hard.)
+                        if let Some(velocity) = shared.mobs.blocked_by_shield(&shared, b.by, at) {
+                            write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
+                        }
                         b.amount -= taken;
                         if whole {
                             blow = None;
@@ -2158,9 +2141,6 @@ where
                 }
                 // `/kill` goes through everything, being in creative too.
                 if let Some(blow) = harm.worst.filter(|b| (b.cause == "generic_kill" || crate::vitals::Vitals::vulnerable(slot.game_mode())) && !vitals.is_dead()) {
-                    // For half a second after being hurt only a harder hit lands, and only what it has
-                    // over the last one (the game's `invulnerableTime`); `/kill` goes through regardless.
-                    let recent = last_hit.filter(|(t, _)| t.elapsed() < std::time::Duration::from_millis(500)).map(|(_, amount)| amount);
                     let bypasses = blow.cause == "generic_kill";
                     let weapon = crate::menu::Stack::from_raw(if blow.weapon.is_empty() { &[0] } else { &blow.weapon });
                     let strike = crate::script::select::player_of(&shared, slot.uuid()).map(|victim| {
@@ -2175,16 +2155,9 @@ where
                         blow.push = blow.push.map(|p| crate::melee::player_push(p, strike.weigh(&shared, "knockback", 0.0) / 2.0));
                     }
                     let immune = !bypasses && strike.as_ref().is_some_and(|s| shared.players.look_of(slot.uuid()).is_some_and(|l| s.immune(&shared, &l.gear)));
-                    if !immune && (bypasses || recent.is_none_or(|before| blow.amount > before)) {
-                        let lands = if bypasses { blow.amount } else { blow.amount - recent.unwrap_or(0.0) };
-                        // The half second runs from the first blow; a harder one only raises the bar.
-                        let since = match (recent, last_hit) {
-                            (Some(_), Some((t, _))) if !bypasses => t,
-                            _ => Instant::now(),
-                        };
-                        last_hit = Some((since, blow.amount));
+                    if !immune && let Some((lands, afresh)) = vitals.lands(blow.amount, bypasses) {
                         let lands = shielded_by_armour(&shared, slot, strike.as_ref(), blow.cause, lands);
-                        let shoved = recent.is_none() && !crate::powers::harm_is(&shared, blow.cause, "no_knockback");
+                        let shoved = afresh && !crate::powers::harm_is(&shared, blow.cause, "no_knockback");
                         hurt(w, &shared, slot, &mut vitals, lands, &blow, shoved).await?;
                         // What their armour's enchantments, and the weapon's, do once it has landed.
                         if let Some(strike) = strike.filter(|_| blow.by != 0) {
@@ -2287,11 +2260,11 @@ where
                     if let (true, Some(raid)) = (vitals.effects.has(bad) && shared.dim == 0 && in_village(), raid) {
                         // Bad omen brought into a village turns to the raid omen: in thirty seconds a raid begins here.
                         let level = vitals.effects.amplifier(bad).unwrap_or(0);
-                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: raid, amplifier: level, ticks: 600 }];
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0, how: 0 }, crate::effects::Effect { id: raid, amplifier: level, ticks: 600, how: 0 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                         raid_omen = Some((now + std::time::Duration::from_millis(29_500), slot.position(), level + 1));
                     } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.uuid(), slot.position()) {
-                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 * (i32::from(vitals.effects.amplifier(bad).unwrap_or(0)) + 1) }];
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0, how: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 * (i32::from(vitals.effects.amplifier(bad).unwrap_or(0)) + 1), how: 0 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     } else if vitals.effects.has(trial) {
                         shared.mobs.omen_near(&shared, slot.uuid(), slot.position());
@@ -2305,7 +2278,7 @@ where
                                 shared.statistics.one(slot.uuid(), "raid_trigger");
                             }
                             if let Some(raid) = raid {
-                                take_effects(w, &shared, slot, &mut vitals, vec![crate::effects::Effect { id: raid, amplifier: 0, ticks: 0 }], 0).await?;
+                                take_effects(w, &shared, slot, &mut vitals, vec![crate::effects::Effect { id: raid, amplifier: 0, ticks: 0, how: 0 }], 0).await?;
                             }
                         }
                     }
@@ -2322,7 +2295,7 @@ where
                     let under = water(y + eye) && !bubbles;
                     // A turtle shell on the head holds ten seconds of breath, topped up whenever they surface.
                     if !under && shared.world_ticks() % 100 < 5 && slot.inventory().and_then(|inv| inv.get(5).map(|s| crate::menu::Stack::from_raw(s))).and_then(|s| crate::drops::item_name(s.item)) == Some("turtle_helmet") {
-                        shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: 12, amplifier: 0, ticks: 200 });
+                        shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: 12, amplifier: 0, ticks: 200, how: crate::effects::Effect::UNSEEN });
                     }
                     let full = vitals.effects.has(12) || vitals.effects.has(28);
                     // (On a nautilus no air is used, but none comes back either.)
@@ -2341,7 +2314,7 @@ where
                                 // The bubbles of a drowning breath.
                                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 67 }), x.floor() as i32, z.floor() as i32);
                                 if shared.rules.on(crate::gamerules::rule::DROWNING_DAMAGE) {
-                                    hurt(w, &shared, slot, &mut vitals, 2.0, &Blow::of("drown"), false).await?;
+                                    suffer(w, &shared, slot, &mut vitals, 2.0, "drown").await?;
                                 }
                             }
                         }
@@ -2437,7 +2410,7 @@ where
                     let over = vitals.set_most(slot.attribute("max_health") as f32);
                     changed = over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
                     if vitals.take_starving() {
-                        hurt(w, &shared, slot, &mut vitals, 1.0, &Blow::of("starve"), false).await?;
+                        suffer(w, &shared, slot, &mut vitals, 1.0, "starve").await?;
                     }
                 }
                 if changed {
@@ -2773,14 +2746,24 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
                 attributes = true;
             }
         } else if vitals.effects.add(e, &mut out) {
+            // (Of the one in force: a weaker one may have changed only how that shows.)
+            let e = vitals.effects.list().iter().find(|now| now.id == e.id).copied().unwrap_or(e);
             w.write_all(&crate::effects::show(me, &e)).await.map_err(ProtocolError::from)?;
             if e.id == id::ABSORPTION {
-                vitals.set_absorption(4.0 * f32::from(e.amplifier + 1));
+                vitals.set_absorption(vitals.absorption().max(4.0 * f32::from(e.amplifier + 1)));
             }
             attributes = true;
         }
     }
     vitals.effects.tick(ticks, &mut out);
+    // A weaker one that lasts longer counts again.
+    for e in &out.again {
+        w.write_all(&crate::effects::show(me, e)).await.map_err(ProtocolError::from)?;
+        if e.id == id::ABSORPTION {
+            vitals.set_absorption(vitals.absorption().min(4.0 * f32::from(e.amplifier + 1)));
+        }
+        attributes = true;
+    }
     for gone in &out.ended {
         w.write_all(&crate::effects::hide(me, *gone)).await.map_err(ProtocolError::from)?;
         if *gone == id::ABSORPTION {
@@ -2805,17 +2788,17 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
         crate::attributes::refresh(shared, slot.uuid());
         changed |= vitals.set_most(slot.attribute("max_health") as f32);
         slot.set_dig_speed(vitals.effects.dig_speed());
-        slot.set_veiled(vitals.effects.has(crate::effects::id::INVISIBILITY), vitals.effects.has(crate::effects::id::GLOWING));
+        slot.set_veiled(vitals.effects.list());
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: me, entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
     if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
-        // Poison never takes the last half heart; wither and harming can.
-        let poison = out.poison.min(vitals.health() - 1.0);
-        if poison > 0.0 {
-            hurt(w, shared, slot, vitals, poison, &Blow::of("magic"), false).await?;
-        }
-        if out.harm > 0.0 {
-            hurt(w, shared, slot, vitals, out.harm, &Blow::of("magic"), false).await?;
+        // Poison never kills; wither and harming can.
+        let bites = std::iter::repeat_n(("magic", 1.0, true), out.poison as usize).chain(std::iter::repeat_n(("wither", 1.0, false), out.wither as usize)).chain((out.harm > 0.0).then_some(("magic", out.harm, false)));
+        for (cause, amount, spares) in bites {
+            if vitals.is_dead() || spares && vitals.health() <= 1.0 {
+                continue;
+            }
+            suffer(w, shared, slot, vitals, amount, cause).await?;
         }
     }
     if changed {
@@ -3048,7 +3031,7 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
         if name == "wither_rose" && shared.rules.difficulty() > 0 && slot.game_mode() != 1 && slot.game_mode() != 3 {
             harm.feel(1.0, "wither");
             if shared.world_ticks() % 10 == 0 {
-                shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40 });
+                shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40, how: 0 });
             }
         }
         // A grown berry bush scratches whoever pushes through it (not those standing still).
@@ -3232,6 +3215,48 @@ pub(crate) fn death_message_of(shared: &Shared, victim: titan_protocol::text::Te
     (format!("death.attack.{id}"), args)
 }
 
+/// How much harm of a kind tires whoever it hurts (`DamageSource.getFoodExhaustion`).
+fn tires(cause: &str) -> f32 {
+    let pack = crate::extras::of("damage_type").find(|(name, _)| name.trim_start_matches("minecraft:") == cause).and_then(|(_, json)| json["exhaustion"].as_f64());
+    pack.map_or_else(
+        || match cause {
+            "cramming" | "dragon_breath" | "drown" | "ender_pearl" | "fall" | "fly_into_wall" | "freeze" | "generic" | "generic_kill" | "in_wall" | "indirect_magic" | "magic" | "on_fire" | "out_of_world" | "outside_border" | "sonic_boom" | "stalagmite" | "starve" | "wither" => 0.0,
+            _ => 0.1,
+        },
+        |n| n as f32,
+    )
+}
+
+/// The honey block whose side a player at `at`, going down, slides along (`HoneyBlock.isSlidingDown`).
+fn sliding_on_honey(shared: &Shared, at: (f64, f64, f64)) -> Option<u16> {
+    let blocks = shared.world.blocks();
+    let cell = |v: f64| v.floor() as i32;
+    for y in cell(at.1)..=cell(at.1 + 1.8) {
+        for x in cell(at.0 - 0.3)..=cell(at.0 + 0.3) {
+            for z in cell(at.2 - 0.3)..=cell(at.2 + 0.3) {
+                let beside = |v: f64, block: i32| (f64::from(block) + 0.5 - v).abs() + 1.0e-7 > 0.4375 + 0.3;
+                if at.1 > f64::from(y) + 0.9375 - 1.0e-7 || !(beside(at.0, x) || beside(at.2, z)) {
+                    continue;
+                }
+                if let Some(state) = shared.world.block_at_resident(x, y, z).filter(|s| blocks.name_of(*s) == "honey_block") {
+                    return Some(state);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Harm nobody dealt them (a fall, poison, no air): what the last hurt and their enchantments let through.
+async fn suffer<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &mut crate::vitals::Vitals, amount: f32, cause: &'static str) -> Result<(), ConnectionError> {
+    let Some((lands, _)) = vitals.lands(amount, false) else { return Ok(()) };
+    let bare = crate::menu::Stack::EMPTY;
+    let strike = crate::script::select::player_of(shared, slot.uuid()).map(|victim| crate::powers::Strike { cause, victim, by: None, direct: None, weapon: &bare });
+    let lands = shielded_by_armour(shared, slot, strike.as_ref(), cause, lands);
+    hurt(w, shared, slot, vitals, lands, &Blow::of(cause), false).await?;
+    Ok(())
+}
+
 /// Hurts the player; if that kills them, shows the death screen.
 async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
@@ -3273,6 +3298,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
     // (And a player who struck them is told what their absorption hearts took of the blow.)
     if let Some(striker) = hit_by.and_then(|by| shared.players.uuid_of_entity(by)).filter(|_| soaked > 0.0) {
         shared.statistics.add(striker, crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_DEALT_ABSORBED, (soaked * 10.0).round() as i32);
+    }
+    if amount > soaked {
+        vitals.exhaust(tires(cause));
     }
     let mut died = vitals.hurt(amount);
     // A totem in either hand saves them.
@@ -3668,6 +3696,16 @@ mod tests {
         assert!(fresh.iter().all(|&(x, _)| x == 3));
     }
 
+    #[test]
+    fn only_some_harm_tires_whoever_it_hurts() {
+        for cause in ["fall", "drown", "on_fire", "wither", "magic", "starve", "out_of_world"] {
+            assert_eq!(super::tires(cause), 0.0, "{cause}");
+        }
+        for cause in ["mob_attack", "arrow", "lava", "explosion", "cactus"] {
+            assert_eq!(super::tires(cause), 0.1, "{cause}");
+        }
+    }
+
     /// Writes one sample of each packet Titan sends, as hex, for the game's own decoder to read
     /// (see docs/VERIFYING.md). Run with `--ignored`; the output goes to /tmp/mca/packets.txt.
     #[test]
@@ -3818,13 +3856,13 @@ mod tests {
         add("Awake", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(0), DataEntry::SleepingAt(None)] }).unwrap());
         add("Variety", &|o| encode_typed(o, &SetEntityData { entity_id: 9, entries: vec![DataEntry::Listed(20, 21, 9), DataEntry::Listed(23, 25, 4), DataEntry::Listed(18, 27, 2), DataEntry::Listed(18, 23, 0), DataEntry::Listed(19, 28, 1), DataEntry::Listed(18, 30, 2), DataEntry::Byte(18, 14 | 0x10)] }).unwrap());
         add("ChangeDifficulty", &|o| encode_typed(o, &ChangeDifficulty { difficulty: 3, locked: false }).unwrap());
-        add("Effect", &|o| o.extend_from_slice(&crate::effects::show(5, &crate::effects::Effect { id: 1, amplifier: 2, ticks: 600 })));
+        add("Effect", &|o| o.extend_from_slice(&crate::effects::show(5, &crate::effects::Effect { id: 1, amplifier: 2, ticks: 600, how: 0 })));
         add("EffectGone", &|o| o.extend_from_slice(&crate::effects::hide(5, 1)));
         add("Attributes", &|o| {
             let mut a = crate::effects::Active::default();
             let mut out = crate::effects::Outcome::default();
-            a.add(crate::effects::Effect { id: 0, amplifier: 1, ticks: 600 }, &mut out);
-            a.add(crate::effects::Effect { id: 21, amplifier: 0, ticks: 600 }, &mut out);
+            a.add(crate::effects::Effect { id: 0, amplifier: 1, ticks: 600, how: 0 }, &mut out);
+            a.add(crate::effects::Effect { id: 21, amplifier: 0, ticks: 600, how: 0 }, &mut out);
             o.extend(crate::effects::attribute_packet(5, &[(26, 0.1, a.laid().into_iter().map(|l| l.1).collect())]));
         });
         add("PotionSlot", &|o| encode_typed(o, &ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack: crate::effects::potion_stack("splash_potion", "strong_healing", 1).unwrap() }).unwrap());

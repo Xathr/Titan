@@ -128,10 +128,10 @@ impl Eating {
             given.iter_mut().filter(|e| e.ticks > 1).for_each(|e| e.ticks = ((f64::from(e.ticks) * scale) as i32).max(1));
         }
         for e in says(&self.stack, "suspicious_stew_effects").iter().flat_map(entries) {
-            given.extend(e.get("id").and_then(Tag::as_str).and_then(crate::effects::effect_id).map(|id| Effect { id, amplifier: 0, ticks: e.get("duration").and_then(number).unwrap_or(160.0) as i32 }));
+            given.extend(e.get("id").and_then(Tag::as_str).and_then(crate::effects::effect_id).map(|id| Effect { id, amplifier: 0, ticks: e.get("duration").and_then(number).unwrap_or(160.0) as i32, how: 0 }));
         }
         let omen = says(&self.stack, "ominous_bottle_amplifier").as_ref().and_then(number).or((name == "ominous_bottle").then_some(0.0));
-        given.extend(omen.zip(crate::effects::effect_id("bad_omen")).map(|(amplifier, id)| Effect { id, amplifier: amplifier as u8, ticks: 120_000 }));
+        given.extend(omen.zip(crate::effects::effect_id("bad_omen")).map(|(amplifier, id)| Effect { id, amplifier: amplifier as u8, ticks: 120_000, how: 0 }));
         if let Some(how) = says(&self.stack, "consumable") {
             given.extend(does(shared, slot, how.get("on_consume_effects")));
         }
@@ -174,9 +174,9 @@ pub fn does(shared: &Shared, slot: &PlayerSlot<'_>, what: Option<&Tag>) -> Vec<E
             }
             "remove_effects" => {
                 let Some(set) = one.get("effects") else { continue };
-                given.extend((0..crate::effects::EFFECTS.len()).filter(|i| among(set, "mob_effect", crate::effects::EFFECTS[*i])).map(|i| Effect { id: i as u8, amplifier: 0, ticks: 0 }));
+                given.extend((0..crate::effects::EFFECTS.len()).filter(|i| among(set, "mob_effect", crate::effects::EFFECTS[*i])).map(|i| Effect { id: i as u8, amplifier: 0, ticks: 0, how: 0 }));
             }
-            "clear_all_effects" => given.push(Effect { id: 255, amplifier: 0, ticks: 0 }),
+            "clear_all_effects" => given.push(Effect { id: 255, amplifier: 0, ticks: 0, how: 0 }),
             "teleport_randomly" => {
                 whisk_away(shared, slot, f64::from(float(&one, "diameter", 16.0)));
             }

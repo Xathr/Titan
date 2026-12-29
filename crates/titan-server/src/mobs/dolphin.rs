@@ -75,7 +75,7 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> Option<(V3, f
     if let Some((who, at)) = near {
         if with != Some(who) || rng.next() % 6 == 0 {
             if let Some(id) = crate::effects::effect_id("dolphins_grace") {
-                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100 });
+                shared.players.give_effect(who, crate::effects::Effect { id, amplifier: 0, ticks: 100, how: 0 });
             }
         }
         return Some((if d2(at) < 6.25 { m.pos } else { at }, 4.0 * SPEED));

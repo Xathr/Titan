@@ -307,7 +307,7 @@ fn act(e: &Value, item: &InUse<'_>, on: &Being, at: V3, case: &Case<'_>) {
             let Some(id) = pick(&all, case).and_then(|n| crate::effects::effect_id(bare(n))) else { return };
             let ticks = (between(level("min_duration"), level("max_duration")) * 20.0).round() as i32;
             let amplifier = between(level("min_amplifier"), level("max_amplifier")).round().clamp(0.0, 255.0) as u8;
-            let effect = crate::effects::Effect { id, amplifier, ticks };
+            let effect = crate::effects::Effect { id, amplifier, ticks, how: 0 };
             match on.who {
                 Who::Player => { shared.players.give_effect(on.uuid, effect); }
                 Who::Creature => shared.mobs.give_effect(shared, on.id, effect),

@@ -212,11 +212,13 @@ struct Look {
     squeezed: Option<i32>,
     /// The kinds of parrot on their left and right shoulders.
     parrots: [Option<i32>; 2],
+    /// The effects that swirl round them.
+    swirls: crate::effects::Swirls,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None, parrots: [None, None] }
+        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None, parrots: [None, None], swirls: crate::effects::Swirls::default() }
     }
 }
 
@@ -268,6 +270,9 @@ impl Look {
             entries.push(DataEntry::SleepingAt(self.sleeping));
         }
         entries.extend(self.parrot_entries(&[None, None]));
+        if self.swirls.any() {
+            entries.extend(self.swirls.entries());
+        }
         entries
     }
 
@@ -290,6 +295,9 @@ impl Look {
             changes.push(DataEntry::SleepingAt(self.sleeping));
         }
         changes.extend(self.parrot_entries(&old.parrots));
+        if self.swirls != old.swirls {
+            changes.extend(self.swirls.entries());
+        }
         changes
     }
 }
@@ -2483,9 +2491,20 @@ impl PlayerSlot<'_> {
     }
 
     /// Whether an effect hides the player, or outlines them, for everyone to see.
-    pub fn set_veiled(&self, veiled: bool, glowing: bool) {
-        self.update_look(|look| (look.veiled, look.glowing) = (veiled, glowing));
+    /// (What swirls round them they are shown too: their game draws nobody's by itself.)
+    pub fn set_veiled(&self, effects: &[crate::effects::Effect]) {
+        use crate::effects::id;
+        let under = |id: u8| effects.iter().any(|e| e.id == id);
+        let swirls = crate::effects::Swirls::of(effects);
+        let mut changed = false;
+        self.update_look(|look| {
+            (look.veiled, look.glowing) = (under(id::INVISIBILITY), under(id::GLOWING));
+            changed = std::mem::replace(&mut look.swirls, swirls) != swirls;
+        });
         self.send_own_flags();
+        if changed {
+            self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries: swirls.entries().into() }));
+        }
     }
 
     /// The player's settings say which skin layers to show and which hand is main.
@@ -2509,6 +2528,9 @@ impl PlayerSlot<'_> {
         };
         let mut entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
         entries.extend(look.parrot_entries(&[None, None]));
+        if look.swirls.any() {
+            entries.extend(look.swirls.entries());
+        }
         self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries }));
     }
 
@@ -2817,7 +2839,7 @@ mod tests {
             let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
             assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(flags)] }));
         }
-        a.set_veiled(true, true);
+        a.set_veiled(&[crate::effects::id::INVISIBILITY, crate::effects::id::GLOWING].map(|id| crate::effects::Effect { id, amplifier: 0, ticks: 100, how: crate::effects::Effect::UNSEEN }));
         let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
         assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(entity_data::INVISIBLE | entity_data::GLOWING)] }));
     }

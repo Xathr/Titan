@@ -80,7 +80,7 @@ pub fn tick(shared: &Shared, now: i64) {
         for (who, p) in &players {
             let feet = (p.0.floor() - f64::from(at.0), p.1.floor() - f64::from(at.1), p.2.floor() - f64::from(at.2));
             if feet.0 * feet.0 + feet.1 * feet.1 + feet.2 * feet.2 < reach * reach && wet(shared, *p) {
-                shared.players.give_effect(*who, Effect { id: id::CONDUIT_POWER, amplifier: 0, ticks: 260 });
+                shared.players.give_effect(*who, Effect { id: id::CONDUIT_POWER, amplifier: 0, ticks: 260, how: Effect::AMBIENT });
             }
         }
         // A whole frame goes for a monster within eight blocks, the same one until it is dead or gone.

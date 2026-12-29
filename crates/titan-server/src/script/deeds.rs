@@ -341,7 +341,7 @@ pub fn experience(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok(count(&who, if what == "add" { format!("Gave §a{n}§r experience {unit} to {}", whom(&who)) } else { format!("Set §a{n}§r experience {unit} on {}", whom(&who)) }))
 }
 
-/// `/effect give <targets> <effect> [seconds] [level]`, `/effect clear [targets] [effect]`.
+/// `/effect give <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]`, `/effect clear [targets] [effect]`.
 pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
     let known = |name: &str| crate::effects::effect_id(bare(name)).ok_or_else(|| format!("! No effect called {name}"));
     match word(r, "give or clear")? {
@@ -354,11 +354,20 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             let id = known(word(r, "The effect")?)?;
             let ticks = if take(r, "infinite") { -1 } else {
                 let seconds: i32 = maybe(r, "The seconds", 30)?;
-                if seconds <= 0 { -1 } else { seconds.saturating_mul(20) }
+                if !(1..=1_000_000).contains(&seconds) {
+                    return Err("! The seconds go from 1 to 1000000, or are infinite".to_owned());
+                }
+                seconds * 20
             };
-            let level: u8 = maybe(r, "The level", 1)?;
+            // (As the game counts it: 0 for level I, 1 for level II.)
+            let amplifier: u8 = maybe(r, "The amplifier", 0)?;
+            let how = match done(r) || !maybe(r, "Whether to hide the particles", false)? {
+                true => 0,
+                false => crate::effects::Effect::UNSEEN | crate::effects::Effect::NO_ICON,
+            };
+            end(r)?;
             for b in &who {
-                let effect = crate::effects::Effect { id, amplifier: level.max(1) - 1, ticks };
+                let effect = crate::effects::Effect { id, amplifier, ticks, how };
                 match b.who {
                     Who::Player => {
                         src.shared.players.give_effect(b.uuid, effect);
@@ -366,7 +375,7 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
                     _ => src.shared.dimension(b.dim).mobs.give_effect(&src.shared.dimension(b.dim), b.id, effect),
                 }
             }
-            Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], level.max(1), whom(&who))))
+            Ok(count(&who, format!("Gave {} {} to {}", crate::effects::EFFECTS[usize::from(id)], u16::from(amplifier) + 1, whom(&who))))
         }
         "clear" => {
             let who: Vec<Being> = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)?.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect() };
@@ -374,7 +383,7 @@ pub fn effect(src: &Source, r: &mut Reader<'_>) -> Deed {
             for b in &who {
                 match b.who {
                     Who::Player => {
-                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+                        src.shared.players.give_effect(b.uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0, how: 0 });
                     }
                     _ => src.shared.dimension(b.dim).mobs.clear_effects(b.id, (id != 255).then_some(id)),
                 }

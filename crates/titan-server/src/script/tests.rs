@@ -898,6 +898,13 @@ fn effects_are_given_to_creatures_as_to_players() {
     assert!((before - health(&shared) - 6.0).abs() < 0.01, "{} then {}", before, health(&shared));
     assert_eq!(say(&shared, "effect give @e speed 10 2"), Ok(2));
     assert!(say(&shared, "effect give @e[type=cow] no_such_effect").is_err());
+    // The last number is the game's amplifier: 0 is level I, 1 level II.
+    let run = |line: &str| crate::commands::run(line, &crate::commands::Context { players: &shared.players, name: crate::commands::CONSOLE, world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None });
+    assert!(run("effect give Anna speed 10")[0].contains("speed 1 "));
+    assert!(run("effect give Anna speed 10 1")[0].contains("speed 2 "));
+    assert!(run("effect give Anna speed infinite 255 true")[0].contains("speed 256 "));
+    assert!(run("effect give Anna speed 0")[0].starts_with("! "));
+    assert!(run("effect give Anna speed 10 1 perhaps")[0].starts_with("! "));
 }
 
 #[test]

@@ -184,7 +184,7 @@ impl Sculk {
         if let Some(darkness) = crate::effects::effect_id("darkness") {
             for (uuid, p) in shared.players.targets() {
                 if dist(pos, p) < 40.0 {
-                    shared.players.give_effect(uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260 });
+                    shared.players.give_effect(uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260, how: crate::effects::Effect::UNSEEN | crate::effects::Effect::NO_ICON });
                 }
             }
         }

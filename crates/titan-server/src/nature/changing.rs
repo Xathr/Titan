@@ -339,7 +339,7 @@ impl Geysers {
 /// The gas over still potent sulfur makes those in it feel sick.
 fn gas(shared: &Shared, here: &Here<'_>, top: Pos) {
     let Some(id) = crate::effects::effect_id("nausea") else { return };
-    let sick = crate::effects::Effect { id, amplifier: 0, ticks: 80 };
+    let sick = crate::effects::Effect { id, amplifier: 0, ticks: 80, how: 0 };
     let middle = (f64::from(top.0) + 0.5, f64::from(top.1) + 0.5, f64::from(top.2) + 0.5);
     let reached = |feet: (f64, f64, f64), eyes: f64| {
         let eye = (feet.0, feet.1 + eyes, feet.2);

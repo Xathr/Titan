@@ -464,7 +464,7 @@ impl Shots {
                             _ => 0,
                         };
                         if ticks > 0 {
-                            shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 1, ticks });
+                            shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 1, ticks, how: 0 });
                         }
                     }
                     if let Some(c) = creature {
@@ -487,7 +487,7 @@ impl Shots {
                 Kind::Bullet => {
                     if let Some(p) = player {
                         hit(p, 4.0);
-                        shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200 });
+                        shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200, how: 0 });
                     } else if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 4.0, kind.harm());
                     }

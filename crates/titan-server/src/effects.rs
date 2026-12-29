@@ -206,7 +206,7 @@ pub fn effects_of_stack(stack: &[u8]) -> Vec<Effect> {
 
 /// What a potion gives.
 pub fn effects_of(potion: u32) -> Vec<Effect> {
-    POTIONS.get(potion as usize).map_or_else(Vec::new, |p| p.1.iter().map(|&(id, ticks, amp)| Effect { id, amplifier: amp, ticks }).collect())
+    POTIONS.get(potion as usize).map_or_else(Vec::new, |p| p.1.iter().map(|&(id, ticks, amp)| Effect { id, amplifier: amp, ticks, how: 0 }).collect())
 }
 
 pub fn potion_name(potion: u32) -> Option<&'static str> {
@@ -218,19 +218,21 @@ pub fn potion_colour(potion: u32) -> i32 {
     colour_of(&effects_of(potion))
 }
 
+/// Each effect's colour, by its number.
+const COLOURS: [i32; 41] = [
+    3402751, 9154528, 14270531, 4866583, 16762624, 16262179, 11101546, 16646020, 5578058, 13458603, 9520880, 16750848, 10017472, 16185078,
+    2039587, 12779366, 5797459, 4738376, 8889187, 7561558, 16284963, 2445989, 16262179, 9740385, 13565951, 5882118, 12624973, 15978425,
+    1950417, 8954814, 745784, 4521796, 2696993, 1484454, 14565464, 12438015, 7891290, 10092451, 9214860, 65518, 10415854,
+];
+
 /// The colour of effects together.
 pub fn colour_of(effects: &[Effect]) -> i32 {
-    const COLOURS: [(u8, i32); 22] = [
-        (0, 3402751), (1, 9154528), (4, 16762624), (5, 16262179), (6, 11101546), (7, 16646020), (9, 13458603), (10, 9520880), (11, 16750848), (12, 10017472),
-        (13, 0xF6F6F6), (15, 12779366), (17, 0x484D48), (18, 8889187), (25, 5882118), (27, 15978425), (35, 12438015), (36, 7891290), (37, 6087250), (38, 9214860),
-        (40, 0xADD8E6), (24, 0xCEFFFF),
-    ];
     if effects.is_empty() {
         return 0x385DC6;
     }
     let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-    for e in effects {
-        let c = COLOURS.iter().find(|c| c.0 == e.id).map_or(0x385DC6, |c| c.1);
+    for e in effects.iter().filter(|e| e.how & Effect::UNSEEN == 0) {
+        let c = COLOURS.get(usize::from(e.id)).copied().unwrap_or(0x385DC6);
         let weight = i32::from(e.amplifier) + 1;
         r += ((c >> 16) & 0xFF) * weight;
         g += ((c >> 8) & 0xFF) * weight;
@@ -246,19 +248,104 @@ pub struct Effect {
     pub id: u8,
     pub amplifier: u8,
     pub ticks: i32,
+    /// How it shows: [`Effect::AMBIENT`] and the rest; 0 is as a potion's does.
+    pub how: u8,
+}
+
+/// The effects seen to swirl round someone, a bit for each, and which of them only faintly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Swirls {
+    seen: u64,
+    faint: u64,
+}
+
+impl Swirls {
+    pub fn of(effects: &[Effect]) -> Self {
+        let mut all = Self::default();
+        for e in effects.iter().filter(|e| e.id < 64 && e.how & Effect::UNSEEN == 0) {
+            all.seen |= 1 << e.id;
+            all.faint |= u64::from(e.how & Effect::AMBIENT) << e.id;
+        }
+        all
+    }
+
+    pub fn any(self) -> bool {
+        self.seen != 0
+    }
+
+    /// The entity data that shows them (`LivingEntity.updateSynchronizedMobEffectParticles`).
+    pub fn entries(self) -> [DataEntry; 2] {
+        const PARTICLES: i32 = 17;
+        let mut out = Vec::new();
+        out.write_varint(self.seen.count_ones() as i32);
+        for id in (0..64u8).filter(|id| self.seen >> id & 1 == 1) {
+            // (Some have a particle of their own.)
+            let own = match effect_name(id) {
+                Some("trial_omen") => "trial_omen",
+                Some("raid_omen") => "raid_omen",
+                Some("wind_charged") => "small_gust",
+                Some("weaving") => "item_cobweb",
+                Some("oozing") => "item_slime",
+                Some("infested") => "infested",
+                Some("freezing") => "freezing",
+                _ => "entity_effect",
+            };
+            out.write_varint(crate::particles::id(own).unwrap_or(0));
+            if own == "entity_effect" {
+                let alpha: u32 = if self.faint >> id & 1 == 1 { 38 } else { 255 };
+                out.write_i32((alpha << 24) as i32 | COLOURS.get(usize::from(id)).copied().unwrap_or(0));
+            }
+        }
+        [DataEntry::Raw(10, PARTICLES, out), DataEntry::Bool(11, self.any() && self.seen == self.faint)]
+    }
 }
 
 /// Not an effect: so many points of health (its ticks) for a player, at once.
 pub const HEAL: u8 = 254;
 
 impl Effect {
+    /// From something about (a beacon, a conduit): it swirls faintly.
+    pub const AMBIENT: u8 = 1;
+    /// It does not swirl at all.
+    pub const UNSEEN: u8 = 2;
+    /// It has no icon in the corner of the screen.
+    pub const NO_ICON: u8 = 4;
+
+    fn shorter_than(&self, other: &Self) -> bool {
+        self.ticks >= 0 && (self.ticks < other.ticks || other.ticks < 0)
+    }
+
+    /// A player's effects as the game saves them: each with the one it hides inside it.
+    /// (`all` as [`Active::all`] has them.)
+    pub fn list_to_nbt(all: &[Self]) -> Vec<Tag> {
+        let of_one = all.chunk_by(|a, b| a.id == b.id);
+        let nested = of_one.filter_map(|chain| {
+            chain.iter().rev().fold(None, |inner: Option<Tag>, e| {
+                let mut tag = e.to_nbt()?;
+                if let (Tag::Compound(fields), Some(inner)) = (&mut tag, inner) {
+                    fields.push(("hidden_effect".to_owned(), inner));
+                }
+                Some(tag)
+            })
+        });
+        nested.collect()
+    }
+
+    /// An effect as it was saved, and those it hides.
+    pub fn chain_from_nbt(tag: &Tag) -> Vec<Self> {
+        std::iter::successors(Some(tag), |t| t.get("hidden_effect")).take(16).map_while(Self::from_nbt).collect()
+    }
+
     pub fn to_nbt(self) -> Option<Tag> {
-        Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{}", effect_name(self.id)?))), ("amplifier", Tag::Byte(self.amplifier as i8)), ("duration", Tag::Int(self.ticks)), ("show_icon", Tag::Byte(1))]))
+        Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{}", effect_name(self.id)?))), ("amplifier", Tag::Byte(self.amplifier as i8)), ("duration", Tag::Int(self.ticks)), ("ambient", Tag::Byte(i8::from(self.how & Self::AMBIENT != 0))), ("show_particles", Tag::Byte(i8::from(self.how & Self::UNSEEN == 0))), ("show_icon", Tag::Byte(i8::from(self.how & Self::NO_ICON == 0)))]))
     }
 
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
         let whole = |key: &str| tag.get(key).and_then(crate::script::snbt::number).unwrap_or(0.0) as i32;
-        Some(Self { id: effect_id(tag.get("id")?.as_str()?)?, amplifier: whole("amplifier") as u8, ticks: whole("duration") })
+        let yes = |key: &str, otherwise: bool| tag.get(key).and_then(crate::script::snbt::number).map_or(otherwise, |n| n != 0.0);
+        let seen = yes("show_particles", true);
+        let how = [(yes("ambient", false), Self::AMBIENT), (!seen, Self::UNSEEN), (!yes("show_icon", seen), Self::NO_ICON)].iter().filter(|(on, _)| *on).fold(0, |how, (_, bit)| how | bit);
+        Some(Self { id: effect_id(tag.get("id")?.as_str()?)?, amplifier: whole("amplifier") as u8, ticks: whole("duration"), how })
     }
 }
 
@@ -266,19 +353,25 @@ impl Effect {
 #[derive(Default, Debug, PartialEq)]
 pub struct Outcome {
     pub heal: f32,
-    /// Damage that cannot kill (poison) and that can (wither, harming).
-    pub poison: f32,
+    /// Points of poison (which cannot kill), of withering, and of a potion of harming.
+    pub poison: u32,
+    pub wither: u32,
     pub harm: f32,
     pub exhaustion: f32,
     pub food: i32,
     /// Effects that ran out (to tell the client).
     pub ended: Vec<u8>,
+    /// Weaker ones that a stronger one hid and that count again now it has run out.
+    pub again: Vec<Effect>,
 }
 
 /// A player's effects.
 #[derive(Default, Debug, Clone)]
 pub struct Active {
     list: Vec<Effect>,
+    /// Weaker effects that last longer than the one of their kind in `list`: they run on
+    /// unseen and count again once it is over (`MobEffectInstance.hiddenEffect`).
+    hidden: Vec<Effect>,
     /// Ticks the player has had each effect, for the ones that act now and then.
     age: u64,
 }
@@ -320,22 +413,70 @@ impl Active {
             _ => {}
         }
         match self.list.iter_mut().find(|e| e.id == effect.id) {
-            Some(e) if effect.amplifier > e.amplifier || (effect.amplifier == e.amplifier && (effect.ticks > e.ticks || effect.ticks < 0)) => *e = effect,
-            Some(_) => return false,
+            Some(e) if effect.amplifier > e.amplifier => {
+                let before = std::mem::replace(e, effect);
+                if effect.shorter_than(&before) {
+                    self.hide(before);
+                }
+            }
+            Some(e) if e.shorter_than(&effect) && effect.amplifier == e.amplifier => *e = effect,
+            Some(e) => {
+                // (One that changes nothing else still says how the effect shows, but for
+                // a faint one, which makes nothing faint.)
+                let how = effect.how & (e.how | !Effect::AMBIENT);
+                let shows = std::mem::replace(&mut e.how, how) != how;
+                if e.shorter_than(&effect) {
+                    self.hide(effect);
+                }
+                return shows;
+            }
             None => self.list.push(effect),
         }
         true
+    }
+
+    /// Those of [`Active::all`] again.
+    pub fn of(all: Vec<Effect>) -> Self {
+        let mut active = Self::default();
+        for e in all {
+            let kept = if active.has(e.id) { &mut active.hidden } else { &mut active.list };
+            kept.push(e);
+        }
+        active
+    }
+
+    /// Keeps a weaker effect for when the stronger one is over, unless one kept is as good.
+    fn hide(&mut self, effect: Effect) {
+        let as_good = |a: &Effect, b: &Effect| a.id == b.id && a.amplifier >= b.amplifier && !a.shorter_than(b);
+        if !self.hidden.iter().any(|h| as_good(h, &effect)) {
+            self.hidden.retain(|h| !as_good(&effect, h));
+            self.hidden.push(effect);
+        }
+    }
+
+    /// Those in force and, after each, the ones it hides, the strongest first: all that is saved.
+    pub fn all(&self) -> Vec<Effect> {
+        let mut out = Vec::with_capacity(self.list.len() + self.hidden.len());
+        for e in &self.list {
+            out.push(*e);
+            let from = out.len();
+            out.extend(self.hidden.iter().filter(|h| h.id == e.id));
+            out[from..].sort_by_key(|h| std::cmp::Reverse(h.amplifier));
+        }
+        out
     }
 
     /// One effect gone. Returns whether it was there.
     pub fn remove(&mut self, id: u8) -> bool {
         let before = self.list.len();
         self.list.retain(|e| e.id != id);
+        self.hidden.retain(|e| e.id != id);
         self.list.len() != before
     }
 
     /// Every effect gone (milk, death). Returns those that were there.
     pub fn clear(&mut self) -> Vec<u8> {
+        self.hidden.clear();
         self.list.drain(..).map(|e| e.id).collect()
     }
 
@@ -344,19 +485,27 @@ impl Active {
         for _ in 0..ticks {
             self.age += 1;
             for e in &self.list {
-                let every = |base: u64| (base >> e.amplifier.min(5)).max(1);
+                // (By how long it has left, as the game counts, so a short one acts as often as it should.)
+                let count = if e.ticks > 0 { e.ticks as u64 } else { self.age };
+                let due = |base: u64| count % (base >> e.amplifier.min(6)).max(1) == 0;
                 match e.id {
-                    id::REGENERATION if self.age % every(50) == 0 => out.heal += 1.0,
-                    id::POISON if self.age % every(25) == 0 => out.poison += 1.0,
-                    id::WITHER if self.age % every(40) == 0 => out.harm += 1.0,
+                    id::REGENERATION if due(50) => out.heal += 1.0,
+                    id::POISON if due(25) => out.poison += 1,
+                    id::WITHER if due(40) => out.wither += 1,
                     id::HUNGER => out.exhaustion += 0.005 * f32::from(e.amplifier + 1),
                     id::SATURATION => out.food += i32::from(e.amplifier) + 1,
                     _ => {}
                 }
             }
-            for e in &mut self.list {
-                if e.ticks > 0 {
-                    e.ticks -= 1;
+            for e in self.list.iter_mut().chain(&mut self.hidden).filter(|e| e.ticks > 0) {
+                e.ticks -= 1;
+            }
+            self.hidden.retain(|e| e.ticks != 0);
+            for e in self.list.iter_mut().filter(|e| e.ticks == 0) {
+                let next = self.hidden.iter().enumerate().filter(|(_, h)| h.id == e.id).max_by_key(|(_, h)| h.amplifier).map(|(i, _)| i);
+                if let Some(next) = next {
+                    *e = self.hidden.swap_remove(next);
+                    out.again.push(*e);
                 }
             }
             let ended: Vec<u8> = self.list.iter().filter(|e| e.ticks == 0).map(|e| e.id).collect();
@@ -449,7 +598,8 @@ pub fn show(entity_id: i32, e: &Effect) -> Vec<u8> {
     body.write_varint(i32::from(e.id));
     body.write_varint(i32::from(e.amplifier));
     body.write_varint(e.ticks);
-    body.write_u8(2 | 4); // particles and an icon
+    // (The game has the last two the other way round: seen, and with an icon.)
+    body.write_u8((e.how & 7) ^ (Effect::UNSEEN | Effect::NO_ICON));
     let mut out = Vec::new();
     titan_protocol::encode_frame(&mut out, UPDATE_MOB_EFFECT, &body).expect("encodes");
     out
@@ -667,7 +817,7 @@ pub fn lay(shared: &crate::state::Shared, who: Who, e: Effect, scale: f64, from:
     if (heals && !turned) || (harms && turned) {
         match who {
             Who::Player(uuid) => {
-                shared.players.give_effect(uuid, Effect { id: HEAL, amplifier: 0, ticks: points(4) });
+                shared.players.give_effect(uuid, Effect { id: HEAL, amplifier: 0, ticks: points(4), how: 0 });
             }
             Who::Creature(id) => shared.mobs.heal(id, points(4) as f32),
         }
@@ -813,7 +963,7 @@ mod tests {
         let stack = potion_stack("potion", "strong_healing", 1).unwrap();
         let (item, potion) = potion_of(&stack).unwrap();
         assert_eq!((crate::drops::item_name(item), POTIONS[potion as usize].0), (Some("potion"), "strong_healing"));
-        assert_eq!(effects_of_stack(&stack), vec![Effect { id: id::INSTANT_HEALTH, amplifier: 1, ticks: 1 }]);
+        assert_eq!(effects_of_stack(&stack), vec![Effect { id: id::INSTANT_HEALTH, amplifier: 1, ticks: 1, how: 0 }]);
         assert!(potion_of(&crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 1)).is_none());
     }
 
@@ -838,19 +988,72 @@ mod tests {
     fn effects_heal_hurt_and_run_out() {
         let mut a = Active::default();
         let mut out = Outcome::default();
-        assert!(a.add(Effect { id: id::REGENERATION, amplifier: 1, ticks: 100 }, &mut out));
-        assert!(!a.add(Effect { id: id::REGENERATION, amplifier: 0, ticks: 1000 }, &mut out), "a weaker one does not replace it");
+        assert!(a.add(Effect { id: id::REGENERATION, amplifier: 1, ticks: 100, how: 0 }, &mut out));
+        assert!(!a.add(Effect { id: id::REGENERATION, amplifier: 0, ticks: 50, how: 0 }, &mut out), "a weaker one does not replace it");
         a.tick(100, &mut out);
         assert_eq!(out.heal, 4.0, "regeneration II heals a point every 25 ticks");
         assert_eq!(out.ended, vec![id::REGENERATION]);
         assert!(a.list().is_empty());
         let mut out = Outcome::default();
-        a.add(Effect { id: id::INSTANT_DAMAGE, amplifier: 1, ticks: 1 }, &mut out);
+        a.add(Effect { id: id::INSTANT_DAMAGE, amplifier: 1, ticks: 1, how: 0 }, &mut out);
         assert_eq!(out.harm, 12.0);
-        a.add(Effect { id: id::RESISTANCE, amplifier: 1, ticks: 100 }, &mut out);
+        a.add(Effect { id: id::RESISTANCE, amplifier: 1, ticks: 100, how: 0 }, &mut out);
         assert!((a.resisted(10.0) - 6.0).abs() < 1e-5);
-        a.add(Effect { id: id::STRENGTH, amplifier: 0, ticks: 100 }, &mut out);
+        a.add(Effect { id: id::STRENGTH, amplifier: 0, ticks: 100, how: 0 }, &mut out);
         assert_eq!(a.attack_bonus(), 3.0);
         assert_eq!(a.clear().len(), 2);
+    }
+
+    #[test]
+    fn a_weaker_effect_that_lasts_longer_comes_back() {
+        let speed = |amplifier: u8, ticks: i32| Effect { id: id::SPEED, amplifier, ticks, how: 0 };
+        let mut a = Active::default();
+        let mut out = Outcome::default();
+        assert!(a.add(speed(0, 1000), &mut out));
+        assert!(a.add(speed(1, 100), &mut out), "the stronger one takes over");
+        assert!(!a.add(speed(0, 50), &mut out), "neither stronger nor longer");
+        // Saved and read again, one inside the other.
+        let saved = Effect::list_to_nbt(&a.all());
+        assert_eq!(saved.len(), 1);
+        assert_eq!(Effect::chain_from_nbt(&saved[0]), [speed(1, 100), speed(0, 1000)]);
+        a.tick(99, &mut out);
+        assert!(out.again.is_empty() && a.amplifier(id::SPEED) == Some(1));
+        a.tick(1, &mut out);
+        assert_eq!((out.again.as_slice(), out.ended.len()), (&[speed(0, 900)][..], 0));
+        a.tick(900, &mut out);
+        assert_eq!((out.ended.as_slice(), a.list().len()), (&[id::SPEED][..], 0));
+        // One that is taken away takes what it hid with it.
+        a.add(speed(0, 1000), &mut out);
+        a.add(speed(2, 10), &mut out);
+        assert!(a.remove(id::SPEED) && a.all().is_empty());
+    }
+
+    #[test]
+    fn a_short_poison_bites_as_often_as_the_games() {
+        let mut a = Active::default();
+        let mut out = Outcome::default();
+        a.tick(7, &mut out); // (whatever the time it is taken at)
+        a.add(Effect { id: id::POISON, amplifier: 0, ticks: 100, how: 0 }, &mut out);
+        a.tick(100, &mut out);
+        assert_eq!(out.poison, 4);
+    }
+
+    #[test]
+    fn what_swirls_round_someone_is_written_as_the_game_reads_it() {
+        let e = |id: u8, how: u8| Effect { id, amplifier: 0, ticks: 100, how };
+        assert!(!Swirls::of(&[e(id::SPEED, Effect::UNSEEN)]).any());
+        let [particles, faint] = Swirls::of(&[e(id::SPEED, Effect::AMBIENT), e(id::POISON, 0)]).entries();
+        let swirl = crate::particles::id("entity_effect").unwrap() as u8;
+        // Speed's 0x33EBFF faintly, poison's 0x87A363 plainly.
+        assert_eq!(particles, DataEntry::Raw(10, 17, vec![2, swirl, 38, 0x33, 0xEB, 0xFF, swirl, 255, 0x87, 0xA3, 0x63]));
+        assert_eq!(faint, DataEntry::Bool(11, false));
+        assert_eq!(Swirls::of(&[e(id::SPEED, Effect::AMBIENT)]).entries()[1], DataEntry::Bool(11, true));
+        assert_eq!(Swirls::default().entries(), [DataEntry::Raw(10, 17, vec![0]), DataEntry::Bool(11, false)]);
+        // How it shows is saved, and told in the packet's own bits: faint, seen, with an icon.
+        for how in 0..8 {
+            assert_eq!(Effect::from_nbt(&e(id::SPEED, how).to_nbt().unwrap()).unwrap().how, how);
+        }
+        assert_eq!(show(1, &e(id::SPEED, 0)).last(), Some(&6));
+        assert_eq!(show(1, &e(id::SPEED, Effect::AMBIENT | Effect::NO_ICON)).last(), Some(&3));
     }
 }
