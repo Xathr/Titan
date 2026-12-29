@@ -118,6 +118,8 @@ pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
         (Station::Loom, _) => name.ends_with("_banner_pattern"),
         (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
         (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
+        (Station::Smithing, _) => crate::crafting::table().smithed_with(i, item),
+        (Station::Stonecutter, _) => crate::crafting::table().cut(item),
         _ => true,
     }
 }

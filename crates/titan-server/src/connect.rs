@@ -1,8 +1,7 @@
 //! Fences, panes, iron bars and walls join the blocks next to them.
 //!
-//! The server has no per-face shape data, so "something to join" is
-//! approximated: a block of the same family, a gate (for fences and walls), a
-//! glass block, or any fully opaque block.
+//! What there is to join: a block of the same family, a gate (for fences and walls), or any
+//! block that shows them a whole side.
 
 use crate::blockdef::BlockDef;
 use crate::state::Shared;
@@ -31,25 +30,22 @@ fn kind(def: &BlockDef) -> Option<Kind> {
     }
 }
 
-fn joins(blocks: &WorldBlocks, me: Kind, other: Option<u16>) -> bool {
-    let Some(state) = other else { return false };
-    if let Some(def) = blocks.def_of(state) {
-        let name = def.name.as_str();
-        if let Some(k) = kind(def) {
-            return match (me, k) {
-                (Kind::Fence { nether: a }, Kind::Fence { nether: b }) => a == b,
-                (Kind::Fence { .. }, _) | (_, Kind::Fence { .. }) => false,
-                _ => true,
-            };
-        }
-        if name.ends_with("fence_gate") {
-            return !matches!(me, Kind::Pane);
-        }
-        if name.contains("glass") {
-            return true;
-        }
-    }
-    blocks.dampening(state) >= 15 && !blocks.is_air(state)
+/// Whether one of these joins what is beside it, `toward` that way (0 north, 1 east, 2 south, 3
+/// west): what shows it a whole side (but for leaves, pumpkins and the like), a gate that runs
+/// across, and its own kind.
+fn joins(blocks: &WorldBlocks, me: Kind, other: Option<u16>, toward: usize) -> bool {
+    let Some(state) = other.filter(|s| !blocks.is_air(*s)) else { return false };
+    let name = blocks.name_of(state);
+    let kin = match (me, blocks.def_of(state).and_then(kind)) {
+        (Kind::Fence { nether: a }, Some(Kind::Fence { nether: b })) => a == b,
+        (Kind::Pane | Kind::Wall, Some(Kind::Pane | Kind::Wall)) => true,
+        _ => false,
+    };
+    // (A gate runs across the way it faces.)
+    let gate = me != Kind::Pane && name.ends_with("_fence_gate") && matches!(blocks.property(state, "facing"), Some("north" | "south")) == (toward % 2 == 1);
+    let apart = name.ends_with("_leaves") || name.ends_with("shulker_box") || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+    let back = [(0, 0, 1), (-1, 0, 0), (0, 0, -1), (1, 0, 0)][toward];
+    kin || gate || !apart && crate::support::sturdy(state, back)
 }
 
 /// The state `state` should have given what is north, east, south and west of it.
@@ -61,7 +57,7 @@ pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4], above
     }
     let Some(me) = kind(def) else { return state };
     let names = ["north", "east", "south", "west"];
-    let on: Vec<bool> = around.iter().map(|o| joins(blocks, me, *o)).collect();
+    let on: Vec<bool> = around.iter().enumerate().map(|(toward, o)| joins(blocks, me, *o, toward)).collect();
     let mut changes: Vec<(&str, &str)> = Vec::new();
     // Under a block with a whole underside, or a wall that runs the same way, a wall's sides stand tall.
     let covered = above.is_some_and(|a| crate::support::sturdy(a, (0, -1, 0)));
@@ -120,7 +116,8 @@ fn stair_shape(blocks: &WorldBlocks, def: &BlockDef, state: u16, around: [Option
     def.with(state, &[("shape", shape)])
 }
 
-const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+/// North, east, south and west, as `desired` is told of them.
+pub const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 
 /// Re-evaluates the block at `pos` and the four beside it after a change.
 pub fn refresh(shared: &Shared, pos: (i32, i32, i32)) {

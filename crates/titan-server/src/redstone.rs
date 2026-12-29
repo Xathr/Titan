@@ -115,6 +115,7 @@ enum Role {
     /// Gives power while a minecart is on it.
     Detector,
     Bell,
+    Head,
     Bulb,
     Hook,
     Tripwire,
@@ -161,6 +162,7 @@ impl Role {
             "powered_rail" | "activator_rail" => Role::Rail,
             "detector_rail" => Role::Detector,
             "bell" => Role::Bell,
+            n if (n.ends_with("_head") || n.ends_with("_skull")) && n != "piston_head" => Role::Head,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
             _ if name.ends_with("_button") => Role::Button,
             _ if name.ends_with("_pressure_plate") => Role::Plate,
@@ -208,6 +210,13 @@ pub struct Redstone {
     /// Where players and creatures were last tick, with player ids (their steps make vibrations).
     #[allow(clippy::type_complexity)]
     walkers: Mutex<Vec<(Option<uuid::Uuid>, (f64, f64, f64))>>,
+    /// What each creaking heart gives a comparator, for those whose creaking is about.
+    hearts: Mutex<HashMap<Pos, u8>>,
+    /// The frequency of the last thing each sensor heard, which is what it gives a comparator.
+    last_heard: Mutex<HashMap<Pos, u8>>,
+    /// Strings cut since redstone was last looked at, and the hooks still pulled by that, until when.
+    cut: Mutex<Vec<Pos>>,
+    tugged: Mutex<HashMap<Pos, i64>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
     /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
@@ -261,6 +270,18 @@ struct Piece {
 }
 
 impl Redstone {
+    /// How far its creaking is from a creaking heart, if it has one about
+    /// (`CreakingHeartBlockEntity.computeAnalogOutputSignal`).
+    pub fn creaking_off(&self, heart: Pos, far: Option<f64>) {
+        let signal = far.map_or(0, |d| 15 - (d.clamp(0.0, 32.0) / 32.0 * 15.0).floor() as u8);
+        let mut hearts = self.hearts.lock().unwrap_or_else(|e| e.into_inner());
+        let was = if signal == 0 { hearts.remove(&heart) } else { hearts.insert(heart, signal) }.unwrap_or(0);
+        drop(hearts);
+        if was != signal {
+            self.changed(heart);
+        }
+    }
+
     /// Someone opened a trapped chest, or shut it.
     pub fn looked_into(&self, parts: &[Pos], open: bool) {
         let mut openers = self.openers.lock().unwrap_or_else(|e| e.into_inner());
@@ -303,10 +324,19 @@ impl Redstone {
             (0..blocks.states()).map(|s| plain_to_redstone(blocks.name_of(s as u16), roles.get(s as usize).copied().unwrap_or(Role::None))).collect()
         });
         let at = |s: u16| usize::from(s);
+        let string = |s: u16| roles.get(at(s)) == Some(&Role::Tripwire);
+        if string(old) && !string(new) && shared.world.blocks().property(old, "disarmed") != Some("true") {
+            self.cut.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+        }
         let quiet = plain.get(at(old)).copied().unwrap_or(false) && plain.get(at(new)).copied().unwrap_or(false) && roles.get(at(old)) == roles.get(at(new));
         if quiet {
             self.quiet.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
         } else {
+            // (These do something of their own accord, and are found by looking for them.)
+            let blocks = shared.world.blocks();
+            if matches!(blocks.name_of(new), "sculk_shrieker" | "creaking_heart") && blocks.name_of(new) != blocks.name_of(old) {
+                shared.sculk.look_again(pos);
+            }
             self.changed(pos);
         }
     }
@@ -348,7 +378,7 @@ impl Redstone {
 /// (or only a whole block carrying power on, like the one it replaces), and no comparator
 /// reads it (containers, and the blocks `state_signal` knows).
 fn plain_to_redstone(name: &str, role: Role) -> bool {
-    const READ: [&str; 19] = ["command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor", "shelf"];
+    const READ: [&str; 21] = ["creaking_heart", "sculk_shrieker", "command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor", "shelf"];
     matches!(role, Role::None | Role::Conductor) && !READ.iter().any(|r| name.contains(r))
 }
 
@@ -603,6 +633,10 @@ pub fn tick(shared: &Shared, ticks: i64) {
     for pos in quiet {
         observed(&view, pos);
     }
+    let cut = std::mem::take(&mut *shared.redstone.cut.lock().unwrap_or_else(|e| e.into_inner()));
+    for pos in cut {
+        tug(&view, pos, ticks);
+    }
     let mut done = 0;
     let new_wire = shared.rules.new_wire();
     loop {
@@ -648,11 +682,17 @@ pub fn tick(shared: &Shared, ticks: i64) {
     if ticks % 20 == 0 {
         daylight(&view);
     }
-    plates(&view);
+    plates(&view, ticks);
 }
 
-/// An observer watching the block at `pos` sees it change.
+/// An observer watching the block at `pos` sees it change, and a note block over or under it
+/// has another instrument.
 fn observed(view: &View<'_>, pos: Pos) {
+    for note in [add(pos, UP), add(pos, DOWN)] {
+        if view.role(note) == Role::NoteBlock {
+            view.set(note, &[("instrument", instrument_at(view, note))]);
+        }
+    }
     for &d in &ALL {
         let o = add(pos, d);
         if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
@@ -733,7 +773,7 @@ fn update(v: &View<'_>, p: Pos) {
             }
         }
         Role::NoteBlock => {
-            let instrument = instrument_over(v, add(p, DOWN));
+            let instrument = instrument_at(v, p);
             v.set(p, &[("instrument", instrument)]);
             let powered = v.input(p) > 0;
             if powered != v.is(p, "powered", "true") {
@@ -795,12 +835,22 @@ fn update(v: &View<'_>, p: Pos) {
                 }
             }
         }
+        // A dragon's or a piglin's head moves its jaw or ears for as long as it is powered.
+        Role::Head => {
+            let powered = v.input(p) > 0;
+            if powered != v.is(p, "powered", "true") {
+                v.set(p, &[("powered", if powered { "true" } else { "false" })]);
+            }
+        }
         Role::Bulb => {
             let powered = v.input(p) > 0;
             if powered != v.is(p, "powered", "true") {
                 // Each time it is switched on it toggles.
                 let lit = if powered { !v.is(p, "lit", "true") } else { v.is(p, "lit", "true") };
                 v.set(p, &[("powered", if powered { "true" } else { "false" }), ("lit", if lit { "true" } else { "false" })]);
+                if powered {
+                    sound(shared, if lit { "block.copper_bulb.turn_on" } else { "block.copper_bulb.turn_off" }, p, 1.0, 1.0);
+                }
             }
         }
         Role::Hook => hook_update(v, p),
@@ -823,6 +873,9 @@ fn update(v: &View<'_>, p: Pos) {
 /// at most forty blocks off) and pulled (if any of the string is stepped on).
 fn hook_update(v: &View<'_>, p: Pos) {
     let Some(face) = v.facing(p) else { return };
+    if v.shared.redstone.tugged.lock().unwrap_or_else(|e| e.into_inner()).get(&p).is_some_and(|until| *until > v.shared.world_ticks()) {
+        return;
+    }
     let mut line = Vec::new();
     let mut other = None;
     for i in 1..=41 {
@@ -839,7 +892,7 @@ fn hook_update(v: &View<'_>, p: Pos) {
     let attached = other.is_some();
     let pulled = attached && line.iter().any(|q| v.is(*q, "powered", "true") && !v.is(*q, "disarmed", "true"));
     let flag = |b: bool| if b { "true" } else { "false" };
-    let was = v.is(p, "powered", "true");
+    let (was, joined) = (v.is(p, "powered", "true"), v.is(p, "attached", "true"));
     for hook in std::iter::once(p).chain(other) {
         v.set(hook, &[("attached", flag(attached)), ("powered", flag(pulled))]);
     }
@@ -847,7 +900,41 @@ fn hook_update(v: &View<'_>, p: Pos) {
         v.set(*q, &[("attached", flag(attached))]);
     }
     if was != pulled {
-        sound(v.shared, if pulled { "block.tripwire.click_on" } else { "block.tripwire.click_off" }, p, 0.4, 0.6);
+        sound(v.shared, if pulled { "block.tripwire.click_on" } else { "block.tripwire.click_off" }, p, 0.4, if pulled { 0.6 } else { 0.5 });
+    } else if joined != attached {
+        let pitch = if attached { 0.7 } else { 1.2 / (v.shared.drops.roll() as f32 * 0.2 + 0.9) };
+        sound(v.shared, if attached { "block.tripwire.attach" } else { "block.tripwire.detach" }, p, 0.4, pitch);
+    }
+}
+
+/// A string that is cut pulls the hooks it was between, for half a second (but not if it was
+/// cut with shears, which disarms it first: `TripWireBlock.updateSource`).
+fn tug(v: &View<'_>, cut: Pos, ticks: i64) {
+    let end = |d: Dir| {
+        for i in 1..=41 {
+            let q = (cut.0 + d.0 * i, cut.1, cut.2 + d.2 * i);
+            match v.role(q) {
+                Role::Tripwire => continue,
+                Role::Hook if v.facing(q) == Some(neg(d)) => return Some((q, i)),
+                _ => return None,
+            }
+        }
+        None
+    };
+    for d in [(1, 0, 0), (0, 0, 1)] {
+        let (Some((one, a)), Some((other, b))) = (end(d), end(neg(d))) else { continue };
+        if a + b > 41 {
+            continue;
+        }
+        for hook in [one, other] {
+            let was = v.is(hook, "powered", "true");
+            v.shared.redstone.tugged.lock().unwrap_or_else(|e| e.into_inner()).insert(hook, ticks + 10);
+            v.set(hook, &[("attached", "true"), ("powered", "true")]);
+            v.shared.schedule(10, hook);
+            if !was {
+                sound(v.shared, "block.tripwire.click_on", hook, 0.4, 0.6);
+            }
+        }
     }
 }
 
@@ -929,6 +1016,7 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
             continue;
         }
         let power = (15 - (distance / reach * 15.0).floor() as i32).max(1);
+        v.shared.redstone.last_heard.lock().unwrap_or_else(|e| e.into_inner()).insert(s, frequency);
         v.set(s, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
         sound(v.shared, "block.sculk_sensor.clicking", s, 1.0, 1.0);
         v.shared.sculk.heard(s);
@@ -954,7 +1042,7 @@ pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) -> i32 {
     power
 }
 
-/// Redstone ore that was just mined or stepped on glows for four ticks.
+/// Redstone ore that is struck, clicked or stepped on glows, till it is its turn to grow (which puts it out).
 pub fn lit_ore(shared: &Shared, p: Pos) {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at_resident(p.0, p.1, p.2) else { return };
@@ -962,20 +1050,13 @@ pub fn lit_ore(shared: &Shared, p: Pos) {
         return;
     }
     let lit = blocks.changed(state, &[("lit", "true")]);
-    if shared.edit_block(p, lit).unwrap_or(false) {
-        shared.schedule(4, p);
-    }
+    let _ = shared.edit_block(p, lit);
 }
 
 /// A part whose time came (from the world's schedule). Returns whether `pos`
 /// was a redstone part.
 pub fn scheduled(shared: &Shared, p: Pos) -> bool {
     let v = View::new(shared);
-    // Redstone ore stopped glowing four ticks after it was mined or stepped on.
-    if v.state(p).is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
-        v.set(p, &[("lit", "false")]);
-        return true;
-    }
     // A torch that has burned out lies dark until its time is up.
     let now = shared.world_ticks();
     let dark_until = {
@@ -1051,9 +1132,13 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
         }
         Role::Button => {
             if v.is(p, "powered", "true") {
+                // (An arrow still in a wooden one holds it.)
+                if standing_on(&v, p) > 0 {
+                    shared.schedule(30, p);
+                    return true;
+                }
                 v.set(p, &[("powered", "false")]);
-                let wood = !v.state(p).is_some_and(|s| matches!(shared.world.blocks().name_of(s), "stone_button" | "polished_blackstone_button"));
-                sound(shared, if wood { "block.wooden_button.click_off" } else { "block.stone_button.click_off" }, p, 0.3, 0.5);
+                pressed_sound(shared, v.state(p).map_or("", |s| shared.world.blocks().name_of(s)), p, false);
             }
         }
         Role::Observer => {
@@ -1093,6 +1178,11 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             for hook in hooks_of(&v, p) {
                 hook_update(&v, hook);
             }
+        }
+        // The pull of a string that was cut is over.
+        Role::Hook => {
+            shared.redstone.tugged.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+            hook_update(&v, p);
         }
         Role::Target => {
             v.set(p, &[("power", "0")]);
@@ -1199,6 +1289,11 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "cake" => (7 - int("bites")?) * 2,
         n if n.ends_with("_cake") => 14,
         n if n.ends_with("copper_golem_statue") => 1 + ["standing", "sitting", "running", "star"].iter().position(|pose| v.is(p, "copper_golem_pose", pose))? as u8,
+        n if n.ends_with("copper_bulb") => if v.is(p, "lit", "true") { 15 } else { 0 },
+        // How near the creaking is to its heart, and how the last thing a sensor heard sounded.
+        "creaking_heart" => v.shared.redstone.hearts.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(0),
+        "sculk_sensor" | "calibrated_sculk_sensor" if v.is(p, "sculk_sensor_phase", "active") => v.shared.redstone.last_heard.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(0),
+        "sculk_sensor" | "calibrated_sculk_sensor" => 0,
         "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },
         "bee_nest" | "beehive" => int("honey_level")?,
         "respawn_anchor" => (u16::from(int("charges")?) * 15 / 4) as u8,
@@ -1478,6 +1573,26 @@ fn carry(shared: &Shared, cell: Pos, dir: Dir) {
     }
 }
 
+/// The lid of a shulker box going up takes what is in its way with it, over its half second (a
+/// player's own game moves them).
+pub fn lid_lifts(shared: &Shared, pos: Pos, way: Dir) {
+    let over = add(pos, way);
+    let mobs = shared.mobs.carried_by(over, way);
+    let drops = shared.drops.carried_by(over, way);
+    let now = shared.world_ticks();
+    let mut carries = shared.redstone.carries.lock().unwrap_or_else(|e| e.into_inner());
+    let bodies = mobs.into_iter().map(|(id, from, to)| (Rider::Mob(id), from, to)).chain(drops.into_iter().map(|(id, from, to)| (Rider::Drop(id), from, to)));
+    for (who, from, to) in bodies {
+        // (It opens half a block; `to` is clear of a whole one.)
+        let by = f64::from(way.0) * (to.0 - from.0) + f64::from(way.1) * (to.1 - from.1) + f64::from(way.2) * (to.2 - from.2) - 0.5;
+        if by > 0.01 {
+            let to = (from.0 + f64::from(way.0) * by, from.1 + f64::from(way.1) * by, from.2 + f64::from(way.2) * by);
+            carries.retain(|c| c.who != who);
+            carries.push(Carried { who, from, to, since: now, due: now + 10 });
+        }
+    }
+}
+
 /// Starts (or restarts) one body's slide with a block.
 fn remember(carries: &mut Vec<Carried>, who: Rider, from: (f64, f64, f64), to: (f64, f64, f64), now: i64) {
     carries.retain(|c| c.who != who);
@@ -1676,28 +1791,27 @@ fn retract(v: &View<'_>, p: Pos) {
 }
 
 /// What a note block below `p` plays with, from the block under it.
-fn instrument_over(v: &View<'_>, below: Pos) -> &'static str {
-    let Some(state) = v.state(below) else { return "harp" };
-    let name = v.shared.world.blocks().name_of(state);
-    match name {
-        "gold_block" => "bell",
-        "clay" => "flute",
-        "packed_ice" => "chime",
-        "bone_block" => "xylophone",
-        "iron_block" => "iron_xylophone",
-        "soul_sand" => "cow_bell",
-        "pumpkin" => "didgeridoo",
-        "emerald_block" => "bit",
-        "hay_block" => "banjo",
-        "glowstone" => "pling",
-        "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" => "snare",
-        "glass" | "sea_lantern" | "beacon" => "hat",
-        _ if name.ends_with("_wool") => "guitar",
-        _ if name.ends_with("concrete_powder") => "snare",
-        _ if name.ends_with("_glass") || name.ends_with("_glass_pane") => "hat",
-        _ if name.contains("planks") || name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") || name == "note_block" || name == "bookshelf" || name.ends_with("_fence") || name == "crafting_table" || name == "chest" || name == "jukebox" => "bass",
-        _ if name.contains("stone") || name.contains("deepslate") || name.ends_with("_ore") || name.contains("brick") || name.contains("netherrack") || name.contains("obsidian") || name.contains("quartz") || name.ends_with("terracotta") || name.ends_with("_concrete") || name.contains("basalt") || name.contains("tuff") || name == "bedrock" || name == "furnace" || name.contains("prismarine") || name == "end_stone" => "basedrum",
-        _ => "harp",
+/// The instrument every block gives a note block (`instruments.txt`); a harp where it says nothing.
+fn instrument_of(block: &str) -> &'static str {
+    static ALL: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let lines = include_str!("../data/instruments.txt").lines().filter(|l| !l.starts_with('#'));
+        lines.filter_map(|l| l.split_once(' ')).flat_map(|(instrument, blocks)| blocks.split(' ').map(move |b| (b, instrument))).collect()
+    });
+    all.get(block).copied().unwrap_or("harp")
+}
+
+/// Those that play from over the note block: the heads.
+fn of_a_head(instrument: &str) -> bool {
+    matches!(instrument, "zombie" | "skeleton" | "creeper" | "dragon" | "wither_skeleton" | "piglin" | "custom_head")
+}
+
+/// What a note block at `p` plays: the head over it, or the block under it (`NoteBlock.setInstrument`).
+fn instrument_at(v: &View<'_>, p: Pos) -> &'static str {
+    let by = |q: Pos| v.state(q).map_or("harp", |s| instrument_of(v.shared.world.blocks().name_of(s)));
+    match by(add(p, UP)) {
+        head if of_a_head(head) => head,
+        _ => Some(by(add(p, DOWN))).filter(|i| !of_a_head(i)).unwrap_or("harp"),
     }
 }
 
@@ -1705,20 +1819,35 @@ fn instrument_over(v: &View<'_>, below: Pos) -> &'static str {
 pub fn play_note(shared: &Shared, p: Pos) {
     let Some(state) = shared.world.block_at(p.0, p.1, p.2) else { return };
     let blocks = shared.world.blocks();
-    // Nothing comes out of a note block with something over it.
-    if shared.world.block_at(p.0, p.1 + 1, p.2).is_some_and(|s| !blocks.is_air(s)) {
+    let instrument = blocks.property(state, "instrument").unwrap_or("harp");
+    // Nothing comes out of a note block with something over it, but for a head.
+    let head = of_a_head(instrument);
+    if !head && shared.world.block_at(p.0, p.1 + 1, p.2).is_some_and(|s| !blocks.is_air(s)) {
         return;
     }
-    let instrument = blocks.property(state, "instrument").unwrap_or("harp");
     let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
     let Some(note) = crate::happen::tell(crate::happen::Of::Note, || about![shared.dim, p.0, p.1, p.2, instrument, note]).number(note) else { return };
     shared.mobs.note_played(p);
-    let pitch = 2f32.powf((note - 12) as f32 / 12.0);
-    sound(shared, &format!("block.note_block.{instrument}"), p, 3.0, pitch);
-    let colour = note as f64 / 24.0;
-    let at = (f64::from(p.0) + 0.5, f64::from(p.1) + 1.2, f64::from(p.2) + 0.5);
-    // The note particle takes its colour from the speed given.
-    crate::particles::show(shared, "note", at, (colour as f32, 0.0, 0.0), 1.0, 0);
+    let source = titan_protocol::packets::play::sound_source::RECORDS;
+    let middle = (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
+    match instrument {
+        // A player's head has a sound of its own, if it was given one.
+        "custom_head" => {
+            if let Some(crate::nbt::Tag::String(name)) = shared.world.entities().label((p.0, p.1 + 1, p.2), "note_block_sound") {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::NamedSound { name, source, pos: middle, volume: 3.0, pitch: 1.0 }), p.0, p.2);
+            }
+        }
+        _ if head => {
+            let of = if instrument == "dragon" { "ender_dragon" } else { instrument };
+            crate::sounds::play(shared, &format!("block.note_block.imitate.{of}"), source, middle, 3.0, 1.0);
+        }
+        _ => {
+            crate::sounds::play(shared, &format!("block.note_block.{instrument}"), source, middle, 3.0, 2f32.powf((note - 12) as f32 / 12.0));
+            // The note particle takes its colour from the speed given.
+            let colour = f64::from(note) / 24.0;
+            crate::particles::show(shared, "note", (middle.0, f64::from(p.1) + 1.2, middle.2), (colour as f32, 0.0, 0.0), 1.0, 0);
+        }
+    }
 }
 
 fn door_sound(v: &View<'_>, p: Pos, open: bool) {
@@ -1776,17 +1905,106 @@ pub fn fed(shared: &Shared, p: Pos) -> bool {
     View::new(shared).input(p) > 0
 }
 
-/// How many players and creatures stand on a pressure plate.
+/// Something that can press what it touches, as wide and high as it is.
+#[derive(Clone, Copy)]
+struct Presser {
+    id: i32,
+    pos: (f64, f64, f64),
+    half: f64,
+    tall: f64,
+    /// A player, a creature or an armor stand: what stone plates feel.
+    living: bool,
+    arrow: bool,
+    /// It lies still, so it need not be looked at every tick.
+    still: bool,
+}
+
+impl Presser {
+    /// Whether it touches a box in a block, in sixteenths of it.
+    fn touches(&self, p: Pos, lo: [f64; 3], hi: [f64; 3]) -> bool {
+        let over = |at: f64, long: f64, cell: i32, lo: f64, hi: f64| at < f64::from(cell) + hi / 16.0 && at + long > f64::from(cell) + lo / 16.0;
+        let wide = self.half * 2.0;
+        over(self.pos.0 - self.half, wide, p.0, lo[0], hi[0]) && over(self.pos.1, self.tall, p.1, lo[1], hi[1]) && over(self.pos.2 - self.half, wide, p.2, lo[2], hi[2])
+    }
+
+    /// The blocks it is in.
+    fn cells(self) -> impl Iterator<Item = Pos> {
+        let span = |lo: f64, hi: f64| ((lo + 1.0e-5).floor() as i32)..=((hi - 1.0e-5).floor() as i32);
+        let (x, y, z) = self.pos;
+        span(x - self.half, x + self.half).flat_map(move |cx| span(z - self.half, z + self.half).flat_map(move |cz| span(y, y + self.tall).map(move |cy| (cx, cy, cz))))
+    }
+}
+
+/// Everything in the world that presses what it touches (not bats, markers and displays:
+/// `Entity.isIgnoringBlockTriggers`).
+fn pressers(shared: &Shared, mut f: impl FnMut(Presser)) {
+    for (id, pos, tall) in shared.players.standing() {
+        f(Presser { id, pos, half: 0.3, tall, living: true, arrow: false, still: false });
+    }
+    for (id, pos, wide, tall) in shared.mobs.pressing() {
+        f(Presser { id, pos, half: wide / 2.0, tall, living: true, arrow: false, still: false });
+    }
+    for (id, pos, wide, tall) in shared.props.stands() {
+        f(Presser { id, pos, half: wide / 2.0, tall, living: true, arrow: false, still: true });
+    }
+    crate::things::each(shared, &mut |t| {
+        let (core, (wide, tall)) = (t.core(), t.size());
+        let still = core.vel.0.abs() + core.vel.2.abs() < 1.0e-3 && (core.on_ground || core.vel.1.abs() < 1.0e-3);
+        f(Presser { id: core.id, pos: core.pos, half: wide / 2.0, tall, living: false, arrow: matches!(t.kind(), "arrow" | "spectral_arrow" | "trident"), still });
+    });
+}
+
+/// Whether something that touches a block presses it: a plate from above, a string where it
+/// hangs, a wooden button if it is an arrow.
+fn presses(v: &View<'_>, p: Pos, by: &Presser) -> bool {
+    let name = || v.state(p).map_or("", |s| v.shared.world.blocks().name_of(s));
+    match v.role(p) {
+        Role::Plate if !by.living && matches!(name(), "stone_pressure_plate" | "polished_blackstone_pressure_plate") => false,
+        Role::Plate | Role::WeightedPlate => by.touches(p, [1.0, 0.0, 1.0], [15.0, 4.0, 15.0]),
+        Role::Tripwire if v.is(p, "attached", "true") => by.touches(p, [0.0, 1.0, 0.0], [16.0, 2.5, 16.0]),
+        Role::Tripwire => by.touches(p, [0.0; 3], [16.0, 8.0, 16.0]),
+        Role::Button if by.arrow && !matches!(name(), "stone_button" | "polished_blackstone_button") => {
+            let (lo, hi) = button_box(v, p);
+            by.touches(p, lo, hi)
+        }
+        _ => false,
+    }
+}
+
+/// Where a button sticks out of what it is on.
+fn button_box(v: &View<'_>, p: Pos) -> ([f64; 3], [f64; 3]) {
+    let deep = if v.is(p, "powered", "true") { 1.0 } else { 2.0 };
+    let along_x = v.facing(p).is_some_and(|f| f.0 == 0);
+    let (wide, thick) = if along_x { ([5.0, 6.0], [11.0, 10.0]) } else { ([6.0, 5.0], [10.0, 11.0]) };
+    match (v.prop(p, "face"), v.facing(p)) {
+        (Some("floor"), _) => ([wide[0], 0.0, wide[1]], [thick[0], deep, thick[1]]),
+        (Some("ceiling"), _) => ([wide[0], 16.0 - deep, wide[1]], [thick[0], 16.0, thick[1]]),
+        (_, Some((0, _, -1))) => ([5.0, 6.0, 16.0 - deep], [11.0, 10.0, 16.0]),
+        (_, Some((0, _, 1))) => ([5.0, 6.0, 0.0], [11.0, 10.0, deep]),
+        (_, Some((1, ..))) => ([0.0, 6.0, 5.0], [deep, 10.0, 11.0]),
+        _ => ([16.0 - deep, 6.0, 5.0], [16.0, 10.0, 11.0]),
+    }
+}
+
+/// How many things press what is at `p`.
 fn standing_on(v: &View<'_>, p: Pos) -> usize {
-    let inside = |pos: &(f64, f64, f64)| pos.0.floor() as i32 == p.0 && pos.2.floor() as i32 == p.2 && (pos.1 - f64::from(p.1)).abs() < 0.5;
-    let players = v.shared.players.positions().iter().filter(|q| inside(q)).count();
-    let creatures = v.shared.mobs.positions().iter().filter(|q| inside(q)).count();
-    let items = if v.role(p) == Role::WeightedPlate || v.state(p).is_some_and(|s| v.shared.world.blocks().name_of(s) != "stone_pressure_plate" && !v.shared.world.blocks().name_of(s).contains("blackstone")) {
-        v.shared.drops.positions().iter().chain(&v.shared.vehicles.positions()).filter(|q| inside(q)).count()
-    } else {
-        0
+    let mut n = 0;
+    pressers(v.shared, |by| n += usize::from(presses(v, p, &by)));
+    n
+}
+
+/// The sound of a button or a plate, by what it is made of (`BlockSetType`).
+pub fn pressed_sound(shared: &Shared, name: &str, p: Pos, on: bool) {
+    let of = match name {
+        n if n.contains("stone") => "stone",
+        n if n.contains("weighted") => "metal",
+        n if n.starts_with("cherry") => "cherry_wood",
+        n if n.starts_with("bamboo") => "bamboo_wood",
+        n if n.starts_with("crimson") || n.starts_with("warped") => "nether_wood",
+        _ => "wooden",
     };
-    players + creatures + items
+    let what = if name.ends_with("_button") { "button" } else { "pressure_plate" };
+    sound(shared, &format!("block.{of}_{what}.click_{}", if on { "on" } else { "off" }), p, 1.0, 1.0);
 }
 
 /// A detector rail gives power while a minecart is on it, and looks again every second.
@@ -1812,9 +2030,7 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
     }
     let now = weight > 0;
     if before != now {
-        let wood = !(name.starts_with("stone") || name.contains("blackstone") || v.role(p) == Role::WeightedPlate);
-        let kind = if wood { "wooden_pressure_plate" } else if v.role(p) == Role::WeightedPlate { "metal_pressure_plate" } else { "stone_pressure_plate" };
-        sound(v.shared, &format!("block.{kind}.click_{}", if now { "on" } else { "off" }), p, 0.3, if now { 0.6 } else { 0.5 });
+        pressed_sound(v.shared, name, p, now);
     }
 }
 
@@ -1846,18 +2062,16 @@ fn sneak_step(v: &View<'_>, player: uuid::Uuid, at: (f64, f64, f64)) {
     }
 }
 
-/// Pressure plates under players and creatures go down.
-fn plates(v: &View<'_>) {
+/// Pressure plates under players, creatures and things go down.
+fn plates(v: &View<'_>, ticks: i64) {
     let bodies = v.shared.players.solid_bodies();
-    let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
-    for at in &spots {
-        crate::nature::changing::stood_on(v.shared, *at, None);
+    for at in v.shared.players.positions() {
+        crate::nature::changing::stood_on(v.shared, at, None);
     }
     #[allow(clippy::type_complexity)]
     let mut walkers: Vec<(Option<uuid::Uuid>, bool, (f64, f64, f64))> = bodies.iter().map(|(id, at, sneaking)| (Some(*id), *sneaking, *at)).collect();
     for (kind, at) in v.shared.mobs.walking() {
         crate::nature::changing::stood_on(v.shared, at, Some(kind));
-        spots.push(at);
         walkers.push((None, false, at));
     }
     // Steps make vibrations, heard by sculk sensors; a sneaking player's are quiet.
@@ -1886,31 +2100,41 @@ fn plates(v: &View<'_>) {
             press_rail(v, p);
         }
     }
-    spots.extend(v.shared.vehicles.positions());
-    // String stepped on pulls its hooks.
-    let mut plated = false;
-    for at in &spots {
-        let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-        let role = v.role(p);
-        plated |= matches!(role, Role::Plate | Role::WeightedPlate);
-        if role == Role::Tripwire && !v.is(p, "powered", "true") {
-            v.set(p, &[("powered", "true")]);
-            v.shared.schedule(10, p);
-            for hook in hooks_of(v, p) {
-                hook_update(v, hook);
+    // Plates, string and wooden buttons go down under what touches them. (What is down already
+    // looks again by itself; what lies still is looked at now and then, for a plate put under it.)
+    let mut down: Vec<Pos> = Vec::new();
+    pressers(v.shared, |by| {
+        if by.still && (ticks + i64::from(by.id)) % 10 != 0 {
+            return;
+        }
+        for p in by.cells() {
+            if matches!(v.role(p), Role::Plate | Role::WeightedPlate | Role::Tripwire | Role::Button) && !down.contains(&p) && !is_down(v, p) && presses(v, p, &by) {
+                down.push(p);
             }
         }
-    }
-    if !plated {
-        return;
-    }
-    for at in spots {
-        let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-        if matches!(v.role(p), Role::Plate | Role::WeightedPlate) && !(v.is(p, "powered", "true") || v.prop(p, "power").is_some_and(|w| w != "0")) {
-            set_plate(v, p, standing_on(v, p).max(1));
-            v.shared.schedule(if v.role(p) == Role::WeightedPlate { 10 } else { 20 }, p);
+    });
+    for p in down {
+        let role = v.role(p);
+        match role {
+            Role::Tripwire => {
+                v.set(p, &[("powered", "true")]);
+                for hook in hooks_of(v, p) {
+                    hook_update(v, hook);
+                }
+            }
+            Role::Button => {
+                v.set(p, &[("powered", "true")]);
+                pressed_sound(v.shared, v.state(p).map_or("", |s| v.shared.world.blocks().name_of(s)), p, true);
+            }
+            _ => set_plate(v, p, standing_on(v, p).max(1)),
         }
+        v.shared.schedule(match role { Role::Button => 30, Role::Plate => 20, _ => 10 }, p);
     }
+}
+
+/// Whether a plate, a string or a button is pressed already.
+fn is_down(v: &View<'_>, p: Pos) -> bool {
+    v.is(p, "powered", "true") || v.prop(p, "power").is_some_and(|w| w != "0")
 }
 
 /// Daylight detectors give power by the height of the sun (or of the moon, inverted).
@@ -2564,5 +2788,69 @@ mod tests {
         put(&shared, (2, Y, 2), "air");
         run(&shared, 4);
         assert!(name(&shared, (2, Y, 0)).contains("locked=false"), "{}", name(&shared, (2, Y, 0)));
+    }
+
+    #[test]
+    fn a_wooden_plate_feels_an_item_and_a_stone_one_does_not() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "oak_pressure_plate");
+        put(&shared, (4, Y, 0), "stone_pressure_plate");
+        put(&shared, (8, Y, 0), "light_weighted_pressure_plate");
+        for x in [0, 4, 8] {
+            let stack = crate::menu::Stack::new(crate::drops::item_named("stone").unwrap(), 1).to_raw();
+            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(Y) + 0.02, 0.5), (0.0, 0.0, 0.0), stack, 0);
+        }
+        run(&shared, 11);
+        assert!(name(&shared, (0, Y, 0)).contains("powered=true"));
+        assert!(name(&shared, (4, Y, 0)).contains("powered=false"));
+        assert!(name(&shared, (8, Y, 0)).contains("power=1"));
+    }
+
+    #[test]
+    fn cutting_a_string_gives_a_pulse_unless_it_is_disarmed() {
+        let shared = flat();
+        let hooks = [(0, Y + 1, 0), (4, Y + 1, 0)];
+        let lay = || {
+            put(&shared, (-1, Y + 1, 0), "stone");
+            put(&shared, (5, Y + 1, 0), "stone");
+            put(&shared, hooks[0], "tripwire_hook[facing=east]");
+            put(&shared, hooks[1], "tripwire_hook[facing=west]");
+            for x in 1..4 {
+                put(&shared, (x, Y + 1, 0), "tripwire");
+            }
+            run(&shared, 12);
+        };
+        lay();
+        assert!(name(&shared, hooks[0]).contains("attached=true"), "{}", name(&shared, hooks[0]));
+        put(&shared, (2, Y + 1, 0), "air");
+        run(&shared, 2);
+        assert!(hooks.iter().all(|h| name(&shared, *h).contains("powered=true")));
+        run(&shared, 12);
+        assert!(hooks.iter().all(|h| name(&shared, *h).contains("powered=false")));
+        lay();
+        let string = shared.world.block_at(2, Y + 1, 0).unwrap();
+        shared.edit_block((2, Y + 1, 0), shared.world.blocks().changed(string, &[("disarmed", "true")])).unwrap();
+        put(&shared, (2, Y + 1, 0), "air");
+        run(&shared, 2);
+        assert!(hooks.iter().all(|h| name(&shared, *h).contains("powered=false")));
+    }
+
+    #[test]
+    fn note_blocks_take_after_what_is_under_and_heads_follow_power() {
+        let shared = flat();
+        let of = |under: &str| instrument_of(under);
+        assert_eq!([of("stone"), of("oak_planks"), of("gold_block"), of("dirt")], ["basedrum", "bass", "bell", "harp"]);
+        put(&shared, (0, Y, 0), "dragon_head");
+        put(&shared, (1, Y, 0), "redstone_block");
+        run(&shared, 3);
+        assert!(name(&shared, (0, Y, 0)).contains("powered=true"));
+        put(&shared, (1, Y, 0), "air");
+        run(&shared, 3);
+        assert!(name(&shared, (0, Y, 0)).contains("powered=false"));
+        // A comparator reads a bulb.
+        put(&shared, (5, Y, 0), "copper_bulb[lit=true]");
+        put(&shared, (6, Y, 0), "comparator[facing=west]");
+        run(&shared, 6);
+        assert!(name(&shared, (6, Y, 0)).contains("powered=true"));
     }
 }

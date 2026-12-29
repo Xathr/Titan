@@ -129,21 +129,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
         }
     };
     // Swaps the held item for another (a bucket for a full one, a bottle for a potion).
-    let swap = |into: Vec<u8>| {
-        if creative {
-            return;
-        }
-        let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        if crate::container::item_of(&left).is_none() {
-            slot.record_stack(36 + i16::from(slot.selected_hotbar()), &into);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: into }));
-        } else {
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }));
-            if !slot.give(&into) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), into);
-            }
-        }
-    };
+    let swap = |into: Vec<u8>| crate::building::fill_held(shared, slot, into);
     let stack = |name: &str| crate::drops::item_named(name).map(|i| crate::drops::stack_of(i, 1));
     match name {
         "composter" => {
@@ -166,7 +152,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             Some(true)
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
-            let level = if name == "water_cauldron" { int("level") } else { 0 };
+            let level = int("level");
             // What is in it changes, unless a plugin would not have it.
             macro_rules! to {
                 ($state:expr, $why:expr) => {{
@@ -178,32 +164,35 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 }};
             }
             match (name, held) {
-                ("cauldron", "water_bucket") => {
-                    to!(blocks.parse_state("water_cauldron[level=3]").ok()?, "bucket_empty");
+                // A full bucket goes in whatever was in it before; lava and powder snow not under water.
+                (_, "water_bucket" | "lava_bucket" | "powder_snow_bucket") => {
+                    let under = shared.world.block_at(click.pos.0, click.pos.1 + 1, click.pos.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    if held != "water_bucket" && under {
+                        return Some(true);
+                    }
+                    let (into, sound) = match held {
+                        "water_bucket" => ("water_cauldron[level=3]", "item.bucket.empty"),
+                        "lava_bucket" => ("lava_cauldron", "item.bucket.empty_lava"),
+                        _ => ("powder_snow_cauldron[level=3]", "item.bucket.empty_powder_snow"),
+                    };
+                    to!(blocks.parse_state(into).ok()?, "bucket_empty");
                     swap(stack("bucket")?);
-                    play(shared, "item.bucket.empty", click.pos);
+                    play(shared, sound, click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
-                ("cauldron", "lava_bucket") => {
-                    to!(blocks.state_of("lava_cauldron")?, "bucket_empty");
-                    swap(stack("bucket")?);
-                    play(shared, "item.bucket.empty_lava", click.pos);
-                    shared.statistics.one(slot.uuid(), "fill_cauldron");
-                }
-                ("cauldron", "powder_snow_bucket") => {
-                    to!(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?, "bucket_empty");
-                    swap(stack("bucket")?);
-                }
-                ("water_cauldron", "bucket") if level == 3 => {
+                // And an empty one takes out a whole one's worth.
+                ("water_cauldron" | "lava_cauldron" | "powder_snow_cauldron", "bucket") => {
+                    if name != "lava_cauldron" && level < 3 {
+                        return None;
+                    }
+                    let (full, sound) = match name {
+                        "water_cauldron" => ("water_bucket", "item.bucket.fill"),
+                        "lava_cauldron" => ("lava_bucket", "item.bucket.fill_lava"),
+                        _ => ("powder_snow_bucket", "item.bucket.fill_powder_snow"),
+                    };
                     to!(blocks.state_of("cauldron")?, "bucket_fill");
-                    swap(stack("water_bucket")?);
-                    play(shared, "item.bucket.fill", click.pos);
-                    shared.statistics.one(slot.uuid(), "use_cauldron");
-                }
-                ("lava_cauldron", "bucket") => {
-                    to!(blocks.state_of("cauldron")?, "bucket_fill");
-                    swap(stack("lava_bucket")?);
-                    play(shared, "item.bucket.fill_lava", click.pos);
+                    swap(stack(full)?);
+                    play(shared, sound, click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("water_cauldron", "glass_bottle") => {
@@ -216,7 +205,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                     to!(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?, "bottle_empty");
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
-                    shared.statistics.one(slot.uuid(), "fill_cauldron");
+                    shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 // Water washes the dye out of leather, the colour off a shulker box, and the
                 // last pattern off a banner: a third of a cauldron each.
@@ -243,7 +232,12 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                         "shulker_wash" => "clean_shulker_box",
                         _ => "clean_banner",
                     });
-                    swap(washed.to_raw());
+                    // (Armour is washed as it is held; of banners and boxes, one at a time.)
+                    if why == "armor_wash" {
+                        shared.players.set_slot(slot.uuid(), 36 + slot.selected_hotbar(), washed.to_raw());
+                    } else {
+                        swap(crate::menu::Stack { count: 1, ..washed }.to_raw());
+                    }
                 }
                 _ => return None,
             }
@@ -357,14 +351,16 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
         return true;
     }
     // Shears carve a face into a pumpkin, and four seeds fall out.
-    if held == "shears" && name == "pumpkin" && click.face >= 2 {
-        let facing = ["down", "up", "north", "south", "west", "east"][usize::from(click.face)];
+    if held == "shears" && name == "pumpkin" {
+        // (From the top or underneath the face looks at whoever carves it.)
+        let side = if click.face >= 2 { usize::from(click.face.min(5)) } else { [2, 5, 3, 4][((slot.rotation().0 / 90.0 + 0.5).floor() as i64).rem_euclid(4) as usize] };
+        let facing = ["down", "up", "north", "south", "west", "east"][side];
         if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
             if shared.edit_block(click.pos, carved).is_ok() {
                 play(shared, "block.pumpkin.carve", click.pos);
                 // (What the game's table for it gives: four seeds, unless a data pack says otherwise.)
                 for seeds in crate::script::loot::harvest(shared, "carve/pumpkin", click.pos, state) {
-                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
+                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][side];
                     let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), at, seeds);
                 }
@@ -479,6 +475,18 @@ pub fn trample(shared: &Shared, feet: Pos) {
         }
     }
     back_to_dirt(shared, pos);
+}
+
+/// Something on fire is put out by what is in a cauldron, which costs it a level; powder snow
+/// melts to water (`LayeredCauldronBlock.handleEntityOnFireInside`).
+pub fn douse(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2).filter(|s| matches!(blocks.name_of(*s), "water_cauldron" | "powder_snow_cauldron")) else { return };
+    let left = blocks.property(state, "level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(1).saturating_sub(1);
+    let now = if left == 0 { blocks.state_of("cauldron") } else { blocks.state_of("water_cauldron").map(|s| blocks.changed(s, &[("level", &left.to_string())])) };
+    if let Some(now) = now {
+        let _ = shared.edit_block(pos, now);
+    }
 }
 
 /// Farmland turns to dirt, which is a sixteenth higher: whatever stands on it is lifted with it
@@ -770,5 +778,25 @@ mod tests {
             shared.mobs.tick(&shared, t);
         }
         assert!(shared.mobs.positions().iter().all(|p| p.1 >= -60.0), "{:?}", shared.mobs.positions());
+    }
+
+    #[test]
+    fn a_cauldron_puts_out_what_burns_and_lava_in_one_burns() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let put = |pos: Pos, what: &str| shared.edit_block(pos, blocks.parse_state(what).unwrap()).unwrap();
+        let is = |pos: Pos| blocks.describe(shared.world.block_at(pos.0, pos.1, pos.2).unwrap());
+        put((3, -60, 3), "powder_snow_cauldron[level=3]");
+        douse(&shared, (3, -60, 3));
+        assert!(is((3, -60, 3)).contains("water_cauldron") && is((3, -60, 3)).contains("level=2"));
+        douse(&shared, (3, -60, 3));
+        douse(&shared, (3, -60, 3));
+        assert_eq!(blocks.name_of(shared.world.block_at(3, -60, 3).unwrap()), "cauldron");
+        put((6, -60, 6), "lava_cauldron");
+        let bird = shared.mobs.summon_with(&shared, "chicken", (6.5, -59.74, 6.5), None).unwrap();
+        for t in 1..=60 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(!shared.mobs.alive(bird));
     }
 }

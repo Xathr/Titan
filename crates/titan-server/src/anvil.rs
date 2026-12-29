@@ -349,13 +349,12 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     for (x, z, sections, biomes, block_entities, inhabited) in chunks {
         let data = chunk_data(*x, *z, sections, biomes, block_entities, *inhabited);
         let sector = 2 + body.len() / SECTOR;
-        let length = data.len() as u32 + 1;
+        let length = data.len() as u32;
         body.extend_from_slice(&length.to_be_bytes());
-        body.push(2);
         body.extend_from_slice(&data);
         body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
         let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
-        let count = (5 + data.len()).div_ceil(SECTOR);
+        let count = (4 + data.len()).div_ceil(SECTOR);
         header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
         header[slot + 3] = count as u8;
         header[SECTOR + slot..SECTOR + slot + 4].copy_from_slice(&1u32.to_be_bytes());
@@ -370,15 +369,14 @@ pub fn encode_tag_region(chunks: &[(i32, i32, Tag)]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
     for (x, z, tag) in chunks {
-        let data = nbt::zlib(&nbt::write_root(tag));
+        let data = nbt::pack_chunk(&nbt::write_root(tag));
         let sector = 2 + body.len() / SECTOR;
-        body.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
-        body.push(2);
+        body.extend_from_slice(&(data.len() as u32).to_be_bytes());
         body.extend_from_slice(&data);
         body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
         let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
         header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
-        header[slot + 3] = (5 + data.len()).div_ceil(SECTOR).min(255) as u8;
+        header[slot + 3] = (4 + data.len()).div_ceil(SECTOR).min(255) as u8;
         header[SECTOR + slot..SECTOR + slot + 4].copy_from_slice(&1u32.to_be_bytes());
     }
     header.extend_from_slice(&body);
@@ -400,12 +398,7 @@ pub fn decode_tag_region(bytes: &[u8]) -> Vec<Tag> {
         let Some(start) = sector.checked_mul(SECTOR).filter(|s| s + 5 <= bytes.len()) else { continue };
         let length = u32::from_be_bytes(bytes[start..start + 4].try_into().expect("four")) as usize;
         let Some(data) = (start + 5).checked_add(length.saturating_sub(1)).and_then(|end| bytes.get(start + 5..end)) else { continue };
-        let raw = match bytes[start + 4] {
-            1 => nbt::ungzip(data),
-            2 => nbt::unzlib(data),
-            3 => Ok(data.to_vec()),
-            _ => continue,
-        };
+        let raw = nbt::unpack_chunk(bytes[start + 4], data);
         if let Some(tag) = raw.ok().and_then(|r| nbt::read_root(&r).ok()) {
             out.push(tag);
         }
@@ -413,9 +406,9 @@ pub fn decode_tag_region(bytes: &[u8]) -> Vec<Tag> {
     out
 }
 
-/// One chunk as a region file keeps it: its NBT, compressed with zlib.
+/// One chunk as a region file keeps it: a byte for how it is packed, and its NBT so packed.
 pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64) -> Vec<u8> {
-    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities, inhabited)))
+    nbt::pack_chunk(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities, inhabited)))
 }
 
 /// Reads every finished chunk of a `.mca` file. Chunks that cannot be read are skipped.
@@ -447,12 +440,8 @@ pub fn decode_region_with(bytes: &[u8], besides: &mut Besides) -> Result<Vec<Loa
         let length = u32::from_be_bytes(bytes[start..start + 4].try_into().expect("four")) as usize;
         let kind = bytes[start + 4];
         let Some(data) = (start + 5).checked_add(length.saturating_sub(1)).and_then(|end| bytes.get(start + 5..end)) else { continue };
-        let raw = match kind {
-            1 => nbt::ungzip(data),
-            2 => nbt::unzlib(data),
-            3 => Ok(data.to_vec()),
-            _ => continue, // LZ4 and externally stored chunks are not supported
-        };
+        // (Chunks kept outside the file, in one of their own, are not read.)
+        let raw = nbt::unpack_chunk(kind, data);
         let Some(root) = raw.ok().and_then(|r| nbt::read_root(&r).ok()) else { continue };
         if let Some(chunk) = chunk_from_nbt(&root) {
             if let Some(ticks) = root.get("InhabitedTime").and_then(crate::script::snbt::number).filter(|n| *n > 0.0) {
@@ -530,5 +519,17 @@ mod tests {
             *b = [1, 5, 8][i % 3];
         }
         std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes, &[], 0)])).unwrap();
+    }
+
+    #[test]
+    fn chunks_packed_any_way_the_game_can_are_read() {
+        let tag = compound([("x", Tag::Int(5)), ("words", Tag::String("stone ".repeat(500)))]);
+        let raw = nbt::write_root(&tag);
+        for (name, kind) in [("deflate", 2), ("none", 3), ("lz4", 4)] {
+            assert_eq!(nbt::packing_of(name), Some(kind));
+            let packed = nbt::pack_chunk_as(kind, &raw);
+            assert_eq!((packed[0], nbt::unpack_chunk(packed[0], &packed[1..]).unwrap() == raw), (kind, true), "{name}");
+        }
+        assert!(nbt::packing_of("gzip").is_none() && nbt::unpack_chunk(9, &raw).is_err());
     }
 }

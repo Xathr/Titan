@@ -197,6 +197,17 @@ pub fn decode_region(
     Ok(chunks)
 }
 
+/// Whether a save waits until the disk has it (`sync-chunk-writes`).
+static WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_waits(on: bool) {
+    WAITS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn waits() -> bool {
+    WAITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A directory of region files.
 pub struct Storage {
     dir: PathBuf,
@@ -338,7 +349,9 @@ impl Storage {
         let tmp = path.with_extension("mca.tmp");
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        if waits() {
+            file.sync_all()?;
+        }
         drop(file);
         fs::rename(&tmp, &path)?;
         self.remove_legacy(region)
@@ -368,13 +381,12 @@ impl Storage {
             let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
             match data {
                 Some(data) => {
-                    let sectors = (5 + data.len()).div_ceil(SECTOR);
+                    let sectors = (4 + data.len()).div_ceil(SECTOR);
                     if sectors > 255 {
                         return Ok(false);
                     }
                     let sector = end + body.len() / SECTOR;
-                    body.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
-                    body.push(2); // zlib
+                    body.extend_from_slice(&(data.len() as u32).to_be_bytes());
                     body.extend_from_slice(data);
                     body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
                     header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
@@ -392,10 +404,14 @@ impl Storage {
         }
         file.seek(SeekFrom::Start((end * SECTOR) as u64))?;
         file.write_all(&body)?;
-        file.sync_data()?;
+        if waits() {
+            file.sync_data()?;
+        }
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&header)?;
-        file.sync_data()?;
+        if waits() {
+            file.sync_data()?;
+        }
         Ok(true)
     }
 

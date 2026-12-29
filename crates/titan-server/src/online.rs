@@ -59,12 +59,15 @@ impl Authenticator {
         parse_profile(&reply.into_string().ok()?).ok()
     }
 
-    /// Asks the session server whether `name` has joined with this `hash`.
-    pub async fn verify(&self, name: &str, hash: &str) -> Result<Profile, AuthError> {
+    /// Asks the session server whether `name` has joined with this `hash` (and `from` that address, if given).
+    pub async fn verify(&self, name: &str, hash: &str, from: Option<std::net::IpAddr>) -> Result<Profile, AuthError> {
         // A valid player name can still hold `&`, `=` and other URL punctuation
         // (printable ASCII is all the check allows), so encode both values: a raw
         // `name&serverId=` would let the name rewrite the query.
-        let url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}", self.session_url, url_encode(name), url_encode(hash));
+        let mut url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}", self.session_url, url_encode(name), url_encode(hash));
+        if let Some(from) = from {
+            url.push_str(&format!("&ip={}", url_encode(&from.to_canonical().to_string())));
+        }
         let agent = self.agent.clone();
         let reply = tokio::task::spawn_blocking(move || agent.get(&url).call().map_err(Box::new))
             .await

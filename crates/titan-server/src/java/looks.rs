@@ -408,7 +408,7 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
             let (id, _) = s.players.entity_of(a)?;
             let n: Vec<f64> = b.split(' ').filter_map(|w| w.parse().ok()).collect();
             let border = match n.as_slice() {
-                &[x, z, size, target, ticks, blocks, time] => titan_protocol::packets::play::InitializeBorder { center: (x, z), size, target, ticks: ticks as i64, warning_blocks: blocks as i32, warning_time: time as i32 },
+                &[x, z, size, target, ticks, blocks, time] => titan_protocol::packets::play::InitializeBorder { center: (x, z), size, target, ticks: ticks as i64, most: 29_999_984, warning_blocks: blocks as i32, warning_time: time as i32 },
                 _ => s.border.join_packet(s.world_ticks()),
             };
             s.players.send_to(id, frame(&border));

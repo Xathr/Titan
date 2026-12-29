@@ -45,7 +45,9 @@ fn run(shared: &Shared, line: &str) -> String {
     let command = command.as_ref();
     tracing::info!("§7[{RCON}: {command}]");
     let ctx = crate::commands::Context { players: &shared.players, name: RCON, world: &shared.world, position: shared.world.spawn(), stats: Some(&shared.stats), latency: None, server: Some(shared), op: true, source: None };
-    let lines: Vec<String> = crate::commands::run(command, &ctx).iter().map(|l| titan_protocol::text::strip_codes(l.strip_prefix("# ").or(l.strip_prefix("! ")).unwrap_or(l))).collect();
+    let said = crate::commands::run(command, &ctx);
+    crate::commands::told(shared, RCON, command, &said, shared.config.broadcast_rcon_to_ops);
+    let lines: Vec<String> = said.iter().map(|l| titan_protocol::text::strip_codes(l.strip_prefix("# ").or(l.strip_prefix("! ")).unwrap_or(l))).collect();
     lines.join("\n")
 }
 
@@ -107,7 +109,7 @@ pub async fn rcon(shared: Arc<Shared>, port: u16, password: String) {
     let password: Arc<str> = password.into();
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
-        tracing::info!("§7Remote console connection from {}", peer.ip());
+        tracing::info!("§7Remote console connection from {}", if shared.config.log_ips { peer.ip().to_string() } else { "a hidden address".to_owned() });
         tokio::spawn(serve(stream, shared.clone(), password.clone()));
     }
 }

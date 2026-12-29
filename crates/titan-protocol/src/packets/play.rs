@@ -417,6 +417,10 @@ pub struct LoginPlay {
     pub sea_level: i32,
     /// Where the player last died: the dimension and the block (a recovery compass points there).
     pub last_death: Option<(String, (i32, i32, i32))>,
+    /// Whether players' accounts are checked.
+    pub online_mode: bool,
+    /// Whether chat that is not signed is refused.
+    pub enforces_secure_chat: bool,
 }
 
 impl Packet for LoginPlay {
@@ -446,8 +450,8 @@ impl Encode for LoginPlay {
         write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
-        out.write_bool(false); // online mode
-        out.write_bool(false); // enforces secure chat
+        out.write_bool(self.online_mode);
+        out.write_bool(self.enforces_secure_chat);
     }
 }
 
@@ -3400,6 +3404,8 @@ pub struct InitializeBorder {
     pub size: f64,
     pub target: f64,
     pub ticks: i64,
+    /// The farthest from the middle of the world it can ever be.
+    pub most: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
 }
@@ -3415,7 +3421,7 @@ impl Encode for InitializeBorder {
         out.write_f64(self.size);
         out.write_f64(self.target);
         out.write_varlong(self.ticks);
-        out.write_varint(29_999_984);
+        out.write_varint(self.most);
         out.write_varint(self.warning_blocks);
         out.write_varint(self.warning_time);
     }

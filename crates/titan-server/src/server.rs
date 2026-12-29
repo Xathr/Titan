@@ -58,7 +58,7 @@ impl Server {
         } else {
             format!("saved in \"{}\", {} saved regions (read when needed)", config.world_dir.display(), self.shared.world.unloaded_regions())
         };
-        let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
+        let world = format!("{} (seed {}), {world}", self.shared.world.kind().shown(), self.shared.world.seed() as i64);
         match self.local_addr() {
             Ok(addr) => info!("§aReady§r on §f{addr}§r - up to §f{}§r players, view distance §f{}", config.max_players, config.view_distance),
             Err(_) => info!("Ready"),
@@ -159,7 +159,9 @@ pub(crate) fn run_console_command(shared: &Shared, line: &str) {
         op: true,
         source: None,
     };
-    for answer in crate::commands::run(command, &ctx) {
+    let answers = crate::commands::run(command, &ctx);
+    crate::commands::told(shared, crate::commands::CONSOLE, command, &answers, shared.config.broadcast_console_to_ops);
+    for answer in answers {
         match (answer.strip_prefix("# "), answer.strip_prefix("! ")) {
             (Some(heading), _) => info!("§6{heading}"),
             (_, Some(problem)) => info!("§c{problem}"),
@@ -212,7 +214,7 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 
 /// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
 /// that need it now.
-async fn save_world(shared: &Arc<Shared>, all: bool) {
+pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     // (Nothing is written as on its way to somewhere: what pistons are moving is put down first.)
     if all {
         for dim in shared.dimensions() {
@@ -3427,12 +3429,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_may_keep_out_of_lists_refuse_transfers_and_force_a_game_mode() {
+        let config = Config { server_list: false, accept_transfers: false, force_gamemode: true, default_gamemode: "adventure".into(), rate_limit: 30, ..test_config() };
+        let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
+        let (addr, shared) = (server.local_addr().unwrap(), server.shared.clone());
+        tokio::spawn(server.run(std::future::pending()));
+        // Neither list gets a word.
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Status).await;
+        assert!(read_packet(&mut s).await.is_err());
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut old = TcpStream::connect(addr).await.unwrap();
+        let _ = old.write_all(&[0xFE, 0x01]).await;
+        let mut heard = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), old.read_to_end(&mut heard)).await;
+        assert!(heard.is_empty());
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Transfer).await;
+        assert!(String::from_utf8_lossy(&read_packet(&mut s).await.unwrap().body).contains("does not accept transfers"));
+        let mut amy = login_and_join(addr, "Amy").await;
+        let mode = || shared.players.game_mode_of(shared.players.uuid_of("Amy").unwrap().0);
+        assert_eq!(mode(), Some(2));
+        // `/defaultgamemode` puts those who are on in it too.
+        run_console_command(&shared, "defaultgamemode creative");
+        assert_eq!(mode(), Some(1));
+        // More packets than are allowed.
+        for i in 0..400 {
+            if write_packet(&mut amy, titan_protocol::packets::play::serverbound::CHUNK_BATCH_RECEIVED, &1.0f32.to_be_bytes()).await.is_err() {
+                break;
+            }
+            if i % 20 == 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        assert!(!next_with_id(&mut amy, PlayDisconnect::ID).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn spam_is_dropped_then_punished_and_others_never_see_it() {
         let (addr, _shutdown) = start().await;
         let mut spammer = login_and_join(addr, "Spammer").await;
         let mut witness = login_and_join(addr, "Witness").await;
 
-        // Fire 40 messages as fast as possible.
+        // Fire 40 messages as fast as possible: the tenth is one too many.
         for i in 0..40 {
             let (id, body) = chat_packet(&format!("spam{i}"));
             if write_packet(&mut spammer, id, &body).await.is_err() {
@@ -3440,8 +3479,7 @@ mod tests {
             }
         }
 
-        // The spammer is warned, then disconnected.
-        wait_for_chat(&mut spammer, "too quickly").await;
+        // The spammer is disconnected.
         assert!(!next_with_id(&mut spammer, PlayDisconnect::ID).await.is_empty());
 
         // The witness saw only the allowed burst, never the flood.
@@ -3454,7 +3492,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 5, "exactly the burst allowance reaches other players");
+        assert_eq!(seen, 9, "exactly the burst allowance reaches other players");
     }
 
     #[tokio::test]
@@ -3505,7 +3543,8 @@ mod tests {
     #[tokio::test]
     async fn the_tick_loop_sleeps_without_players() {
         let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
-        let config = test_config();
+        // (A second of twenty ticks, here of five milliseconds.)
+        let config = Config { pause_when_empty_seconds: 1, ..test_config() };
         let server = Server::bind_with_timing(config, timing).await.unwrap();
         let addr = server.local_addr().unwrap();
         let shared = server.shared.clone();
@@ -3514,15 +3553,15 @@ mod tests {
             let _ = rx.await;
         }));
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(shared.world_ticks(), 0, "no players, no ticks");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(shared.world_ticks(), 20, "it rests a second after the last player");
 
         let s = login_and_join(addr, "Waker").await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(shared.world_ticks() > 5, "ticking with a player: {}", shared.world_ticks());
+        assert!(shared.world_ticks() > 25, "ticking with a player: {}", shared.world_ticks());
 
         drop(s);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         let parked = shared.world_ticks();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(shared.world_ticks(), parked, "parked again after the player left");

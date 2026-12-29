@@ -394,7 +394,7 @@ pub struct Jukebox {
 }
 
 /// A stack as the game saves one that is by itself, not in a list of slots.
-fn lone_item(stack: &[u8]) -> Option<Tag> {
+pub fn lone_item(stack: &[u8]) -> Option<Tag> {
     let mut tag = crate::playerdata::item_tag(0, stack)?;
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| k != "Slot");

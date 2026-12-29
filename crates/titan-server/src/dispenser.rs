@@ -203,13 +203,13 @@ impl Going<'_> {
     }
 
     /// Dresses whoever stands in front: a player, an armor stand or a creature.
-    fn dress(&self, name: &str, stack: &Stack) -> bool {
+    fn dress(&self, stack: &Stack) -> bool {
         let (shared, f) = (self.shared, self.front);
         let one = Stack { count: 1, ..stack.clone() };
         if shared.mobs.dispensed(shared, f, &one) {
             return true;
         }
-        let Some(key) = (if name == "shield" { Some(45) } else { crate::menu::Menu::armor_slot(stack.item).map(|s| s as u8) }) else { return false };
+        let Some(key) = crate::uses::worn_at(stack).map(|(key, _)| key) else { return false };
         let inside = |p: V3| p.0 + 0.3 > f64::from(f.0) && p.0 - 0.3 < f64::from(f.0) + 1.0 && p.2 + 0.3 > f64::from(f.2) && p.2 - 0.3 < f64::from(f.2) + 1.0 && p.1 + 1.8 > f64::from(f.1) && p.1 < f64::from(f.1) + 1.0;
         let someone = shared.players.targets_all().into_iter().find(|(who, at)| inside(*at) && shared.players.game_mode_of(*who) != Some(3) && shared.players.slot_of(*who, key).is_none_or(|s| crate::container::item_of(&s).is_none()));
         if let Some((who, _)) = someone {
@@ -322,7 +322,7 @@ impl Going<'_> {
             "brush_armadillo" => if shared.mobs.dispensed(shared, front, &as_if(stack, "brush")) { Done(worn(stack, 16)) } else { No },
             "spawn_golem_from_carved_pumpkin" => used(self.finish("carved_pumpkin")),
             "spawn_wither_from_wither_skeleton_skull" => used(self.finish("wither_skeleton_skull")),
-            "equip" => used(wearable(name) && self.dress(name, stack)),
+            "equip" => used(wearable(name) && self.dress(stack)),
             "equip_chest" => if shared.mobs.dispensed(shared, front, &as_if(stack, "chest")) { Quiet(less(stack)) } else { No },
             "fill_bucket" => {
                 let Some((left, full)) = crate::building::scoop(blocks, self.there(), false) else { return No };

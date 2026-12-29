@@ -55,7 +55,7 @@ pub async fn handle(mut stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>
     let _ = stream.set_nodelay(true);
     // A game older than 1.7 asks the server list in the protocol that came before the handshake.
     // It is answered as the game's own server answers it (it cannot then join).
-    if crate::status::serve_legacy_ping(&mut stream, &shared.config, shared.players.online()).await {
+    if (shared.config.old_server_list && shared.config.server_list) && crate::status::serve_legacy_ping(&mut stream, &shared.config, shared.players.online()).await {
         trace!(%peer, "legacy server-list ping answered");
         return;
     }
@@ -155,6 +155,12 @@ where
     }
 
     match handshake.intent {
+        // (Not answered at all: the server shows as offline.)
+        Intent::Status if !shared.config.server_list => Ok(()),
+        Intent::Transfer if !shared.config.accept_transfers => {
+            write_typed(w, &LoginDisconnect::plain("Server does not accept transfers")).await?;
+            finish(r, w).await
+        }
         Intent::Status => serve_status(r, w, shared, peer).await,
         Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer, trusted).await,
     }
@@ -267,7 +273,7 @@ where
             // claimed name and derives the UUID from it.
             #[cfg(feature = "online")]
             let verified = match &shared.auth {
-                Some(auth) => match verify_online(r, w, auth, &start.name).await? {
+                Some(auth) => match verify_online(r, w, auth, &start.name, shared.config.prevent_proxy_connections.then(|| peer.ip())).await? {
                     Some(profile) => Some(profile),
                     None => return Ok(()),
                 },
@@ -382,6 +388,7 @@ async fn verify_online<R, W>(
     w: &mut FrameWriter<W>,
     auth: &crate::online::Authenticator,
     name: &str,
+    from: Option<std::net::IpAddr>,
 ) -> Result<Option<crate::online::Profile>, ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -425,7 +432,7 @@ where
         return Ok(None);
     }
 
-    let profile = match auth.verify(name, &keys.authentication_digest()).await {
+    let profile = match auth.verify(name, &keys.authentication_digest(), from).await {
         Ok(profile) => profile,
         Err(err) => {
             debug!(%name, %err, "login refused");
@@ -544,7 +551,8 @@ where
         let config = &shared.config;
         // (The same pack has the same id, so a game that has it does not fetch it again.)
         let half = |start: u64| pack.bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
-        let id = u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let made = || u128::from(half(0xCBF2_9CE4_8422_2325)) << 64 | u128::from(half(0x8422_2325_CBF2_9CE4));
+        let id = Uuid::parse_str(&config.resource_pack_id).map_or_else(|_| made(), |id| id.as_u128());
         let prompt = Some(config.resource_pack_prompt.clone()).filter(|p| !p.is_empty());
         write_typed(w, &ResourcePackPush { id, url: pack.clone(), hash: config.resource_pack_sha1.to_lowercase(), required: config.resource_pack_required, prompt }).await?;
         // A big pack takes a while to fetch: the game is kept from thinking the server gone.

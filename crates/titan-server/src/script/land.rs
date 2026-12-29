@@ -92,7 +92,7 @@ pub fn set_block(src: &Source, r: &mut Reader<'_>) -> Deed {
         "destroy" => smash(src, at),
         other => return Err(format!("! {other}? Use replace, keep, destroy or strict")),
     }
-    let changed = put(src, &[(at, new.state)], &|_| new.nbt.clone());
+    let changed = crate::support::strictly(how == "strict", || put(src, &[(at, new.state)], &|_| new.nbt.clone()));
     if changed == 0 && !(how == "destroy" && blocks.is_air(new.state)) {
         return Err("! Could not set the block: it is that already".to_owned());
     }
@@ -140,7 +140,7 @@ pub fn fill(src: &Source, r: &mut Reader<'_>) -> Deed {
         edits.push((c, new.state));
     }
     let filled: std::collections::HashSet<Cell> = edits.iter().filter(|e| e.1 == new.state).map(|e| e.0).collect();
-    let n = put(src, &edits, &|c| new.nbt.clone().filter(|_| filled.contains(&c)));
+    let n = crate::support::strictly(how == "strict", || put(src, &edits, &|c| new.nbt.clone().filter(|_| filled.contains(&c))));
     if n == 0 { Err("! No blocks were filled: those blocks already match".to_owned()) } else { Ok((n as i32, format!("§aChanged §f{n}§a blocks."))) }
 }
 

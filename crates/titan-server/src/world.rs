@@ -569,16 +569,17 @@ impl GenCache {
 }
 
 /// Reads the `titan.world` record of how a world was made.
-fn parse_meta(text: &str) -> Option<(Kind, u64)> {
-    let (mut kind, mut seed) = (None, None);
+fn parse_meta(text: &str) -> Option<(Kind, u64, bool)> {
+    let (mut kind, mut seed, mut structures) = (None, None, true);
     for line in text.lines() {
         match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
             Some(("generator", v)) => kind = Kind::parse(v),
             Some(("seed", v)) => seed = v.parse().ok(),
+            Some(("structures", v)) => structures = v != "false",
             _ => {}
         }
     }
-    Some((kind?, seed?))
+    Some((kind?, seed?, structures))
 }
 
 /// What a save wrote.
@@ -757,48 +758,57 @@ impl World {
         Self::open_with(biome, blocks, dir, Kind::Flat, 0)
     }
 
+    #[cfg(test)]
+    pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
+        Self::open_as(biome, blocks, dir, wanted, seed, true)
+    }
+
     /// A world saved in `dir`, with whatever was saved there before (read as it is needed).
     ///
     /// The kind and seed are remembered in the folder, so a world keeps the
     /// terrain it was made with. A folder that has saved chunks but no record
-    /// is an older superflat world and stays flat.
-    pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
+    /// is an older superflat world and stays flat. A new one may be
+    /// made without structures.
+    pub fn open_as(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64, structures: bool) -> io::Result<Self> {
         set_aside_old_world(dir)?;
         crate::layout::upgrade(dir)?;
         let storage = Storage::open(dir)?;
         // Only which regions are saved is read now; their chunks are read when needed.
         let saved = storage.regions_on_disk()?;
         let meta = dir.join("titan.world");
-        let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
+        let (kind, seed, structures) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
             // (What a data pack's world is made of is for the pack to say.)
-            _ if matches!(wanted, Kind::Pack(_) | Kind::Layers(_)) => (wanted, seed),
+            _ if matches!(wanted, Kind::Pack(_) | Kind::Layers(_)) => (wanted, seed, structures),
             Some(found) => found,
             None => {
                 // A world from the game or Paper carries its seed; use it.
                 let chosen = match crate::leveldat::read_seed(dir) {
                     // the game's world type too: amplified and large biomes are made the same way here
-                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld() || *k == Kind::Superflat).unwrap_or(Kind::Vanilla), found),
-                    None if saved.is_empty() => (wanted, seed),
-                    None => (Kind::Flat, 0),
+                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld() || matches!(k, Kind::Superflat | Kind::Written(_))).unwrap_or(Kind::Vanilla), found, crate::leveldat::read_structures(dir)),
+                    None if saved.is_empty() => (wanted, seed, structures),
+                    None => (Kind::Flat, 0, true),
                 };
-                std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
+                std::fs::write(&meta, format!("generator = {}\nseed = {}\n{}", chosen.0.name(), chosen.1, if chosen.2 { "" } else { "structures = false\n" }))?;
                 chosen
             }
         };
         let mut world = Self::with_generator(biome, blocks, kind, seed);
+        if !structures {
+            world.leave_out_structures();
+        }
         world.unloaded = RwLock::new(saved.into_iter().collect());
         world.storage = Some(storage);
         if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, &crate::land::store_name(kind), seed);
         }
-        if kind.is_vanilla_overworld() || kind == Kind::Superflat {
+        if kind.is_vanilla_overworld() || matches!(kind, Kind::Superflat | Kind::Written(_)) {
             // A world made before already knows its spawn: the generator is not
             // needed (nor built) until a chunk has to be made.
             if let Some(spawn) = crate::leveldat::read_spawn(dir) {
                 world.generator.set_spawn(spawn);
             }
             let (x, y, z) = world.spawn();
-            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), if kind == Kind::Superflat { "flat" } else { kind.overworld_settings() }) {
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), kind, structures) {
                 tracing::warn!(%err, "could not write level.dat");
             }
         } else {
@@ -811,6 +821,15 @@ impl World {
         world.biome_changes = Mutex::new(Self::load_biome_changes(dir));
         world.dwell = crate::dwell::Dwell::open(dir.join("dwell.dat"));
         Ok(world)
+    }
+
+    /// Has the land made without structures (before any of it is).
+    pub fn leave_out_structures(&mut self) {
+        self.generator.leave_out_structures();
+    }
+
+    pub fn has_structures(&self) -> bool {
+        self.generator.has_structures()
     }
 
     /// Makes sure the saved chunks of the region holding `key` are in memory (reading its
@@ -948,7 +967,7 @@ impl World {
         *self.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = Some((f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5));
         if let Some(dir) = dir {
             // (A world of a plain kind has no level.dat till there is something to keep in it.)
-            let kept = crate::leveldat::write_missing(dir, self.seed(), at, "flat").and_then(|()| crate::leveldat::write_spawn(dir, at));
+            let kept = crate::leveldat::write_missing(dir, self.seed(), at, Kind::Superflat, true).and_then(|()| crate::leveldat::write_spawn(dir, at));
             if let Err(err) = kept {
                 tracing::warn!("could not record the new spawn in level.dat: {err}");
             }

@@ -794,6 +794,11 @@ impl Overworld {
 
     /// The structure whose piece holds the block at a spot, if one does (where
     /// a structure brings its own creatures, as a fortress does).
+    /// Leaves every structure out of the land (`generate-structures=false`). They can still be placed by name.
+    pub fn leave_out_structures(&mut self) {
+        self.structures.leave_out();
+    }
+
     /// The names of the structures whose boxes touch a chunk.
     pub fn structures_touching(&self, cx: i32, cz: i32) -> Vec<String> {
         self.structures.reaching(cx, cz, self).iter().map(|s| s.name.clone()).collect()

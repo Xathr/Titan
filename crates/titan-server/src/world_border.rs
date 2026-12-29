@@ -29,11 +29,13 @@ pub struct Shape {
     pub safe: f64,
     pub warning_blocks: i32,
     pub warning_time: i32,
+    /// The farthest from the middle of the world any side of it can be (`max_world_size`).
+    pub most: f64,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { center: (0.0, 0.0), from: LARGEST, target: LARGEST, began: 0, ends: 0, damage: 0.2, safe: 5.0, warning_blocks: 5, warning_time: 15 }
+        Self { center: (0.0, 0.0), from: LARGEST, target: LARGEST, began: 0, ends: 0, damage: 0.2, safe: 5.0, warning_blocks: 5, warning_time: 15, most: 29_999_984.0 }
     }
 }
 
@@ -49,16 +51,14 @@ impl Shape {
 
     /// How far outside it a spot is (0 inside).
     pub fn outside_by(&self, (x, z): (f64, f64), now: i64) -> f64 {
-        let half = self.size(now) / 2.0;
-        let dx = (x - self.center.0).abs() - half;
-        let dz = (z - self.center.1).abs() - half;
-        dx.max(dz).max(0.0)
+        (-self.inside_by((x, z), now)).max(0.0)
     }
 
     /// How far inside its nearest edge a spot is (less than 0 outside).
     fn inside_by(&self, (x, z): (f64, f64), now: i64) -> f64 {
         let half = self.size(now) / 2.0;
-        half - (x - self.center.0).abs().max((z - self.center.1).abs())
+        let along = |at: f64, middle: f64| (at - (middle - half).clamp(-self.most, self.most)).min((middle + half).clamp(-self.most, self.most) - at);
+        along(x, self.center.0).min(along(z, self.center.1))
     }
 }
 
@@ -89,6 +89,7 @@ impl Border {
                 safe: number("safe_zone", 5.0),
                 warning_blocks: number("warning_blocks", 5.0) as i32,
                 warning_time: number("warning_time", 15.0) as i32,
+                ..Shape::default()
             };
         } else if let Some(text) = old.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
             let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
@@ -110,6 +111,11 @@ impl Border {
     /// Writes it as it stands at tick `now` (a change under way goes on from there after a restart).
     pub fn save_now(&self, now: i64) {
         self.save(&self.shape(), now);
+    }
+
+    /// Keeps every side of it within `most` blocks of the middle of the world.
+    pub fn set_most(&self, most: u32) {
+        self.shape.lock().unwrap_or_else(|e| e.into_inner()).most = f64::from(most);
     }
 
     pub fn inside_by(&self, at: (f64, f64), now: i64) -> f64 {
@@ -182,7 +188,7 @@ impl Border {
     /// The whole border, for a player arriving.
     pub fn join_packet(&self, now: i64) -> InitializeBorder {
         let s = self.shape();
-        InitializeBorder { center: s.center, size: s.size(now), target: s.target, ticks: (s.ends - now).max(0), warning_blocks: s.warning_blocks, warning_time: s.warning_time }
+        InitializeBorder { center: s.center, size: s.size(now), target: s.target, ticks: (s.ends - now).max(0), most: s.most as i32, warning_blocks: s.warning_blocks, warning_time: s.warning_time }
     }
 
     /// The harm a second for a player at a spot: past the safe distance beyond the border, so much a block.
@@ -237,5 +243,18 @@ mod tests {
         assert_eq!(b.shape().size(400), 50.0);
         b.recenter((1000.0, -1000.0), 400);
         assert_eq!(b.shape().outside_by((1000.0, -1000.0), 400), 0.0);
+    }
+
+    #[test]
+    fn no_side_of_the_border_goes_past_the_largest_world() {
+        let b = Border::default();
+        b.set_most(100);
+        assert_eq!((b.shape().outside_by((100.0, 0.0), 0), b.shape().outside_by((130.0, -20.0), 0)), (0.0, 30.0));
+        // One well within it is as it was, and one half past it ends where the world does.
+        b.resize(60.0, 0, 0);
+        assert_eq!(b.shape().outside_by((0.0, 45.0), 0), 15.0);
+        b.recenter((90.0, 0.0), 0);
+        assert_eq!((b.shape().outside_by((110.0, 0.0), 0), b.shape().outside_by((50.0, 0.0), 0)), (10.0, 10.0));
+        assert_eq!(b.join_packet(0).most, 100);
     }
 }

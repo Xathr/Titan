@@ -365,7 +365,7 @@ fn flat_of(generator: &Value) -> Option<Flat> {
 
 /// Whether a world is layers, the same everywhere (which clients draw the sky of otherwise).
 pub fn is_flat(kind: Kind) -> bool {
-    kind.is_flat() || kind == Kind::Superflat || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
+    kind.is_flat() || matches!(kind, Kind::Superflat | Kind::Written(_)) || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
 }
 
 /// The kind of a world a pack adds.
@@ -474,7 +474,7 @@ fn dim_of(kind: Kind) -> Option<u8> {
         Kind::Nether => Some(1),
         Kind::End => Some(2),
         Kind::Pack(n) | Kind::Layers(n) => Some(n),
-        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) | Kind::FlatPreset(_) => None,
+        Kind::Flat | Kind::Terrain | Kind::Superflat | Kind::Debug | Kind::SingleBiome(_) | Kind::FlatPreset(_) | Kind::Written(_) => None,
     }
 }
 
@@ -498,6 +498,9 @@ pub fn sea_level(dim: u8) -> Option<i32> {
 
 /// The generator of a world a pack has written, or written over; nothing if it is as the game has it.
 pub fn generator(kind: Kind, data: &Data, seed: i64) -> Option<Overworld> {
+    if let Some(settings) = kind.settings_written() {
+        return Some(Overworld::flat(data, seed, &flat_of(&serde_json::json!({ "type": "flat", "settings": settings }))?, (-64, 319)));
+    }
     let dim = dim_of(kind)?;
     let json = &json_of(dim)?["generator"];
     let name = name_of(dim);

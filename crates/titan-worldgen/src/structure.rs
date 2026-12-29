@@ -609,6 +609,12 @@ impl Structures {
         self
     }
 
+    /// None at all, though each is still known by name.
+    pub fn leave_out(&mut self) {
+        self.rings = None;
+        self.sets.iter_mut().for_each(|s| s.entries.clear());
+    }
+
     /// The structures with a piece in a chunk.
     pub fn reaching(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<Arc<Start>> {
         // Every start whose box covers the chunk, from the chunks round it west to east, north to south in each.
@@ -708,12 +714,18 @@ impl Structures {
             .collect()
     }
 
+    /// Whether the land has a biome a structure goes in.
+    fn can_be(&self, name: &str) -> bool {
+        self.definitions.iter().any(|d| d.name == name && !d.biomes.is_empty())
+    }
+
     /// The nearest structure by a name (`village` finds any village,
     /// `village_desert` only those, `stronghold` the nearest stronghold), as the
     /// chunk it starts in: looked for in rings of its grid outward, no further
     /// than `most_chunks` away.
     pub fn nearest(&self, name: &str, chunk_x: i32, chunk_z: i32, most_chunks: i32, land: &dyn Land) -> Option<(i32, i32)> {
-        let matches = |structure: &str| structure == name || structure.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'));
+        // (One whose biomes this land has none of is not looked for at all.)
+        let matches = |structure: &str| (structure == name || structure.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'))) && self.can_be(structure);
         if name == "stronghold" {
             return self.nearest_ring_place(chunk_x, chunk_z, land);
         }
@@ -754,7 +766,7 @@ impl Structures {
     /// (the chunk's corner, moved by the set's `locate_offset`).
     pub fn nearest_for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool, land: &dyn Land) -> Option<((i32, i32), (i32, i32))> {
         let (chunk_x, chunk_z) = (x >> 4, z >> 4);
-        let sets: Vec<&Set> = self.sets.iter().filter(|s| s.entries.iter().any(|(d, _)| names.contains(&self.definitions[*d].name.as_str()))).collect();
+        let sets: Vec<&Set> = self.sets.iter().filter(|s| s.entries.iter().any(|(d, _)| names.contains(&self.definitions[*d].name.as_str()) && !self.definitions[*d].biomes.is_empty())).collect();
         let far = |p: (i32, i32)| i64::from(p.0 - x).pow(2) + i64::from(p.1 - z).pow(2);
         for ring in 0..=rings {
             let mut best: Option<((i32, i32), (i32, i32))> = None;
@@ -1257,7 +1269,7 @@ impl Structures {
                     return None;
                 }
                 let corners = [(min_x, min_z), (min_x, min_z + depth), (min_x + width, min_z), (min_x + width, min_z + depth)];
-                if corners.iter().map(|&(x, z)| land.top_y(x, z)).min().unwrap_or(0) < SEA_LEVEL {
+                if corners.iter().map(|&(x, z)| land.top_y(x, z)).min().unwrap_or(0) < self.sea_level {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;

@@ -2,12 +2,46 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
-- **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; 1.21.11's creative-slot and spectator packet IDs and 26.1's serverbound ID breaks match the game's; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync and name-to-ID tables keep their trailing fields and first matching name.
+- **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; 1.21.11's creative-slot and spectator packet IDs and 26.1's serverbound ID breaks match the game's; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync keeps its trailing fields.
 - **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
 - **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.
 - **Cake gives the right saturation.** A slice of cake, with or without a candle, gives 0.8 saturation points (the game's 0.4 saturation modifier on two food), not 0.4.
 - **Unlit campfires cool past their old cap.** Cooking progress on an out campfire now drops the full two ticks per tick down to zero.
 - **Older 26.2 clients keep their footing after a teleport.** The teleport answer forwarded x, y, z, yaw and pitch but dropped the trailing on-ground byte; all of it is now passed on, as in the game.
+- **The world rests after a minute, not at once.** With nobody on it runs for `pause_when_empty_seconds` (60) more, saves, and stands still. `0` keeps it running always.
+- **Spam rules are the game's.** Ten messages at once, or ten commands, and a player is sent away; operators are let off. `chat_spam_seconds` and `command_spam_seconds` set how many. The "too quickly" warning before it is gone, as the game has none.
+- **Operators hear what the console does.** Commands typed there, or through the remote console, are told to operators who are on, as the game does. `broadcast_console_to_ops` and `broadcast_rcon_to_ops` turn that off.
+- **Flat worlds of your own.** `generator_settings` takes the game's own text for them: layers, biome, structures, features and lakes. Flat worlds made that way in the game open with their layers too.
+- **Temples in low worlds.** Desert pyramids and jungle temples are built in flat worlds and in data packs' worlds that lie below the overworld's sea.
+- **Worlds without structures.** `generate_structures = false` makes a new world with no villages, strongholds or the rest. It is remembered with the world.
+- **A stuck server stops itself.** If one tick takes `max_tick_seconds` (60), Titan says what it was doing, saves what it can and stops, so a panel can start it again.
+- **Force a game mode.** With `force_gamemode`, everyone gets `default_gamemode` each time they join.
+- **Smaller worlds.** `max_world_size` sets how far the world border can ever reach.
+- **Choose what the server list shows.** `server_list`, `old_server_list` and `hide_online_players`.
+- **Signed chat can be required.** With `require_signed_chat`, words that are not signed are refused.
+- **LZ4 and unpacked chunks.** `region_compression` picks how chunks are packed, and worlds the game saved with LZ4 can be read.
+- **More of the game's settings.** `accept_transfers`, `log_ips`, `prevent_proxy_connections`, `rate_limit`, `function_permission_level`, `resource_pack_id`, `disabled_packs` and `sync_writes`.
+- **Buckets fill one at a time.** Filling a bucket or bottle from a stack no longer destroys the rest: one is filled and the others stay.
+- **A worn-out carrot on a stick leaves its rod.** So does a warped fungus on a stick.
+- **Shift-click puts things where the game does.** A shield goes to the off hand, lapis to its own place, and a smithing table never gets the wrong thing in the template slot.
+- **Eating in creative.** Golden apples, chorus fruit and the rest can be eaten there.
+- **Aiming goes by where your eyes are.** Buckets, bottles and boats aim lower while you sneak, swim or glide.
+- **Items and arrows press things.** Dropped items press wooden and weighted plates and pull tripwire, and arrows press wooden buttons. What lies on the rim of a plate counts too.
+- **Cut string gives a pulse.** Breaking a tripwire sets off its hooks for a moment, unless it is cut with shears.
+- **Comparators read more.** Lit copper bulbs, creaking hearts and sculk sensors all give the right signal.
+- **Note blocks play the right instrument.** Every block underneath now counts as it does in the game, and a mob head on top makes its own sound.
+- **Dragon and piglin heads move with redstone.** They flap and snap their jaws while they have power.
+- **Redstone ore glows for as long as it should.** It goes out by a random tick, about a minute later, and not after a moment.
+- **Fences, walls and bars join up however they came.** After `/setblock`, `/fill`, a piston or a blast. `strict` leaves them alone. What each joins is the game's own list.
+- **Snowy grass, buried paths.** Grass, podzol and mycelium turn snowy under snow, and a dirt path or farmland under a solid block turns to dirt.
+- **Icicles and sulfur spikes grow.** Icicles also melt by light, and brittle ice does too.
+- **Cauldrons burn and put out.** Lava in one burns what stands in it, water or powder snow puts out what burns and goes down a level, and powder snow can be taken back out.
+- **Creaking hearts and shriekers you place yourself work.** A heart wakes between two pale oak logs, whoever put it there.
+- **Shulker boxes lift what stands on them.** A lid also stays open until the last player looking in has left.
+- **Ravagers trample crops, and eyeblossoms poison bees.** As in the game.
+- **Brushing takes ten strokes.** The item comes out bit by bit, and sand left half brushed settles back.
+- **Bells take their time.** The hum comes a moment after the ring, and raiders glow after that.
+- **Smaller things with blocks.** Unstable TNT goes off when broken, a dried ghast dries out again without water, pale moss climbs with bone meal, and pumpkins can be carved from the top.
 - **Plugins can open anvils, workbenches and shops.** A Java plugin can open any workstation anywhere with its own title and items already in it, set what an anvil makes, and make traders that sell what it likes. Its own inventories now show as the right window (a furnace, a brewing stand, a dropper) and not as a chest. Server plugins can open a workstation anywhere too.
 - **Windows close when they should.** Break an open chest, furnace or anvil, or walk away from it, and its window shuts, as in the game.
 - **Anvils show results you can't afford.** The item shows with its price in red, as in the game, and stays put until you have the levels.

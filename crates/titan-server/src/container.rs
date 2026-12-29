@@ -252,18 +252,23 @@ fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stack
     id
 }
 
-/// Whether the lid of a shulker box has the half block it needs to go up (`ShulkerBoxBlock.canOpen`).
-fn lid_has_room(shared: &Shared, pos: Pos) -> bool {
-    let blocks = shared.world.blocks();
-    let facing = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| blocks.property(s, "facing"));
-    let way = match facing {
+/// Which way the lid of a shulker box facing so goes.
+fn lid_way(facing: Option<&str>) -> Pos {
+    match facing {
         Some("down") => (0, -1, 0),
         Some("north") => (0, 0, -1),
         Some("south") => (0, 0, 1),
         Some("west") => (-1, 0, 0),
         Some("east") => (1, 0, 0),
         _ => (0, 1, 0),
-    };
+    }
+}
+
+/// Whether the lid of a shulker box has the half block it needs to go up (`ShulkerBoxBlock.canOpen`).
+fn lid_has_room(shared: &Shared, pos: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    let facing = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| blocks.property(s, "facing"));
+    let way = lid_way(facing);
     let side = |b: i32, d: i32| match d {
         1 => (f64::from(b) + 1.0, f64::from(b) + 1.5),
         -1 => (f64::from(b) - 0.5, f64::from(b)),
@@ -754,7 +759,6 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return };
     let name = blocks.name_of(state);
     let kind = if name == "barrel" {
-        let _ = shared.edit_block(pos, blocks.changed(state, &[("open", if open { "true" } else { "false" })]));
         "barrel"
     } else if name == "ender_chest" {
         "ender_chest"
@@ -763,8 +767,27 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     } else {
         return;
     };
+    // How many look into it now: it opens for the first and shuts after the last.
+    let lookers = {
+        let mut lids = lids(shared);
+        let lookers = lids.entry(pos).or_insert(0);
+        *lookers = if open { *lookers + 1 } else { lookers.saturating_sub(1) };
+        let now = *lookers;
+        if now == 0 {
+            lids.remove(&pos);
+        }
+        now
+    };
     if let Some(block) = lid_block(blocks, state) {
-        shared.players.broadcast_near(frame(&BlockEvent { pos, action: 1, param: u8::from(open), block }), pos.0, pos.2);
+        shared.players.broadcast_near(frame(&BlockEvent { pos, action: 1, param: lookers.min(255) as u8, block }), pos.0, pos.2);
+    }
+    if lookers != u32::from(open) {
+        return;
+    }
+    if kind == "barrel" {
+        let _ = shared.edit_block(pos, blocks.changed(state, &[("open", if open { "true" } else { "false" })]));
+    } else if kind == "shulker_box" && open {
+        crate::redstone::lid_lifts(shared, pos, lid_way(blocks.property(state, "facing")));
     }
     sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
 }
