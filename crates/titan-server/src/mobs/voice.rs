@@ -65,6 +65,9 @@ pub(super) fn says(m: &Mob, what: &str) -> Option<i32> {
 /// What it says now and then, by its mood.
 pub(super) fn idle(m: &Mob, rng: &mut Rng) -> Option<i32> {
     let what = match m.kind {
+        // (A bat at rest is mostly quiet.)
+        Kind::Bat if m.view.ways.hangs && rng.next() % 4 != 0 => return None,
+        Kind::Sniffer if sniffing::quiet(m) => return None,
         Kind::Wolf if m.angry > 0 => "growl",
         Kind::Wolf if rng.next() % 3 == 0 => if m.tamed && m.health < 20.0 { "whine" } else { "pant" },
         Kind::Cat if !m.tamed => "stray_ambient",

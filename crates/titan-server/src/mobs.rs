@@ -28,7 +28,10 @@ pub mod script;
 mod spawner;
 pub(crate) mod touch;
 mod allay;
+mod breath;
 mod breeding;
+mod breeze;
+mod camel;
 mod foes;
 mod cube;
 mod dolphin;
@@ -40,6 +43,8 @@ pub mod raiding;
 mod repute;
 pub(crate) mod trial;
 mod voice;
+mod sniffing;
+mod ways;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
 
@@ -594,7 +599,7 @@ fn evoker_casts(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), ticks: i64, ve
 
 /// The nearest soul fire, soul torch, soul lantern or lit soul campfire within eight
 /// blocks across and four up or down, nearest first (the game's piglin repellents).
-fn repellent_near(shared: &Shared, pos: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+fn repellent_near(shared: &Shared, pos: (f64, f64, f64), repels: fn(&Shared, u16, &str) -> bool) -> Option<(f64, f64, f64)> {
     let (x, y, z) = (cell(pos.0), cell(pos.1), cell(pos.2));
     let blocks = shared.world.blocks();
     let mut best: Option<((i32, i32, i32), i32)> = None;
@@ -604,15 +609,19 @@ fn repellent_near(shared: &Shared, pos: (f64, f64, f64)) -> Option<(f64, f64, f6
                 let at = (x + dx, y + dy, z + dz);
                 let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2) else { continue };
                 let name = blocks.name_of(state);
-                let repels = matches!(name, "soul_fire" | "soul_torch" | "soul_wall_torch" | "soul_lantern") || (name == "soul_campfire" && blocks.property(state, "lit") == Some("true"));
                 let far = dx.abs() + dy.abs() + dz.abs();
-                if repels && best.is_none_or(|b| far < b.1) {
+                if best.is_none_or(|b| far < b.1) && repels(shared, state, name) {
                     best = Some((at, far));
                 }
             }
         }
     }
     best.map(|(at, _)| (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5))
+}
+
+/// What piglins cannot stand (the game's `piglin_repellents`): soul fire, however it burns.
+fn piglins_shun(shared: &Shared, state: u16, name: &str) -> bool {
+    matches!(name, "soul_fire" | "soul_torch" | "soul_wall_torch" | "soul_lantern") || (name == "soul_campfire" && shared.world.blocks().property(state, "lit") == Some("true"))
 }
 
 /// What piglins love (the game's `piglin_loved` tag): gold, and things of gold.
@@ -1094,6 +1103,7 @@ impl Kind {
     /// How it fights, if it is a monster.
     fn style(self) -> Style {
         match self {
+            Kind::Rabbit => Style::Melee(8.0),
             Kind::Skeleton => Style::Arrows("entity.skeleton.shoot"),
             Kind::Pillager => Style::Arrows("item.crossbow.shoot"),
             Kind::Creeper => Style::Explodes,
@@ -1305,7 +1315,7 @@ impl Kind {
 
     /// Gets about by hopping (slimes and the like).
     fn hops(self) -> bool {
-        matches!(self, Kind::MagmaCube | Kind::Breeze | Kind::Slime | Kind::SulfurCube)
+        matches!(self, Kind::MagmaCube | Kind::Slime | Kind::SulfurCube)
     }
 
     fn category(self) -> Category {
@@ -1445,19 +1455,6 @@ impl Kind {
     }
 
     /// Experience for killing it: animals give a little, zombies five.
-    fn experience(self) -> u32 {
-        match self {
-            Kind::Wither => 50,
-            Kind::Warden => 5,
-            Kind::Evoker | Kind::ElderGuardian | Kind::Blaze => 10,
-            Kind::Allay | Kind::SnowGolem | Kind::CopperGolem | Kind::WanderingTrader | Kind::Giant => 0,
-            Kind::PiglinBrute => 20,
-            Kind::Endermite => 3,
-            kind if kind.hostile() || kind.neutral() => 5,
-            _ => 2,
-        }
-    }
-
     /// The sound it makes now and then.
     fn ambient(self) -> &'static str {
         match self {
@@ -1715,6 +1712,13 @@ struct View {
     swirls: crate::effects::Swirls,
     /// Ticks a fish has been out of water.
     dry: u16,
+    /// What a breeze is at.
+    gale: breeze::Gale,
+    /// What a sniffer is at, and how a camel sits.
+    nose: sniffing::Nose,
+    hump: camel::Hump,
+    /// How many ticks of its breath one under water has used up.
+    wanting: u16,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
     /// ticks more; its sonic boom being charged (ticks left) and the wait before the next;
     /// and the target it last roared at.
@@ -1854,6 +1858,7 @@ struct View {
     admire_keeps: bool,
     gold_time: u16,
     no_gold: u16,
+    ways: ways::Ways,
     /// The lead it is on, and where it is led this tick.
     lead: Option<leads::Lead>,
     tow: Option<(f64, f64, f64)>,
@@ -2262,6 +2267,9 @@ struct Mind {
     /// The voice it was given (see `voice`).
     voice: Option<u8>,
     mannequin: Mannequin,
+    /// How long a sniffer rests yet and where it has dug, and since when a camel has sat or stood.
+    nose: (u16, Vec<(i32, i32, i32)>),
+    hump: i64,
     /// How long it is yet in love, and rests after having young.
     love: u32,
     rest: u32,
@@ -2332,6 +2340,8 @@ impl Mind {
         let (timer, charge) = counts(m.kind);
         let quirk = &m.view.quirk;
         Self {
+            nose: sniffing::kept(m),
+            hump: m.view.hump.since,
             yaw: Some(m.yaw),
             sitting: m.sitting && told_to_sit(m.kind),
             temper: m.temper,
@@ -2354,6 +2364,8 @@ impl Mind {
     fn put(self, m: &mut Mob) {
         m.view.under = self.under;
         m.view.voice = self.voice;
+        sniffing::put(m, self.nose);
+        m.view.hump.since = self.hump;
         m.view.mannequin = self.mannequin;
         m.view.allay.set_note(self.note);
         m.view.dolphin.fed = self.fed;
@@ -2461,6 +2473,12 @@ impl Mind {
             out.extend(self.beach.map(|(x, y, z)| ("home_pos".to_owned(), Tag::IntArray(vec![x, y, z]))));
             out.push(("has_egg".to_owned(), Tag::Byte(i8::from(self.egg))));
         }
+        if camel::is(kind) {
+            out.push(("LastPoseTick".to_owned(), Tag::Long(self.hump)));
+        }
+        if kind == Kind::Sniffer && self.nose != Default::default() {
+            out.push(("Brain".to_owned(), crate::nbt::compound([("memories", Tag::Compound(sniffing::memories(&self.nose)))])));
+        }
         if kind == Kind::Frog && self.egg {
             let egg = crate::nbt::compound([("value", Tag::Compound(Vec::new()))]);
             out.push(("Brain".to_owned(), crate::nbt::compound([("memories", crate::nbt::compound([("minecraft:is_pregnant", egg)]))])));
@@ -2558,6 +2576,8 @@ impl Mind {
             // (How long it has left is not kept; a minute at most.)
             stung: if number("HasStung").is_some_and(|n| n != 0.0) { 600 } else { 0 },
             voice: voice::from_game(tag),
+            nose: sniffing::from_game(tag),
+            hump: number("LastPoseTick").map_or(0, |n| n as i64),
             love: number("InLove").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
             rest: number("Age").filter(|_| kind != Some(Kind::Tadpole)).map_or(0, |n| n.clamp(0.0, 1e9) as u32),
             beach: match tag.get("home_pos") {
@@ -3643,7 +3663,7 @@ impl Mobs {
             return None;
         }
         let State { list, rng, .. } = &mut *state;
-        let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && m.kind.rideable())?;
+        let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && m.kind.rideable() && (m.kind != Kind::SkeletonHorse || m.tamed))?;
         let horse = m.kind.tamed_by_riding();
         // A happy ghast takes a harness (of any colour) where others take a saddle.
         let fits = if m.kind == Kind::HappyGhast { held.is_some_and(|h| h.ends_with("_harness")) } else { held == Some("saddle") };
@@ -3664,13 +3684,14 @@ impl Mobs {
             return Some(true);
         }
         // A harnessed happy ghast takes three more riders behind the one who steers.
-        if m.kind == Kind::HappyGhast && m.saddled && m.rider.is_some() && m.passengers.len() < 3 && held.is_none_or(|h| !h.ends_with("_harness")) {
+        // (And a camel one, saddled or not.)
+        if m.rider.is_some() && (camel::is(m.kind) && m.passengers.is_empty() || m.kind == Kind::HappyGhast && m.saddled && m.passengers.len() < 3 && held.is_none_or(|h| !h.ends_with("_harness"))) {
             m.passengers.push(rider);
             shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: riders_of(m) }));
             return Some(false);
         }
         // A horse can be got on to tame it; the others only with a saddle on.
-        let bareback = horse || m.tamed && matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus);
+        let bareback = horse || camel::is(m.kind) || m.tamed && matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus);
         if m.rider.is_some() || !(m.saddled || bareback) {
             return None;
         }
@@ -4142,6 +4163,9 @@ impl Mobs {
     pub fn steer(&self, shared: &Shared, rider: Uuid, pos: (f64, f64, f64), yaw: f32) -> Option<&'static str> {
         let mut state = self.state();
         let m = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider))?;
+        if camel::is(m.kind) && !m.saddled {
+            return None;
+        }
         if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
             return None;
         }
@@ -4265,6 +4289,7 @@ impl Mobs {
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
         if let Some(look) = look {
             m.look = look;
+            ways::named(&mut m);
             show_variety(shared, &m);
         }
         list.push(m);
@@ -4914,7 +4939,7 @@ impl Mobs {
         if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
             return Hurt::No;
         }
-        let marked = Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: by.is_some() || w.other.is_some() || cause == "magic", dead: false, xp: if m.baby == 0 { m.kind.experience() } else { 0 } };
+        let marked = Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: by.is_some() || w.other.is_some() || cause == "magic", dead: false, xp: ways::experience(m, rng) };
         if m.kind == Kind::Wither {
             if m.view.break_in == 0 {
                 m.view.break_in = 20;
@@ -5021,6 +5046,7 @@ impl Mobs {
         }
         if m.health > 0.0 && full {
             let bullet = w.direct.as_ref().is_some_and(|d| d.kind == "shulker_bullet");
+            ways::hurt(shared, m, by.map(|b| foes::By::Player(b.0)).or(other), rng);
             budded = quirks::hurt(shared, m, by.map(|b| b.0), w.other, cause, bullet, rng);
         }
         if m.health <= 0.0 {
@@ -5032,7 +5058,7 @@ impl Mobs {
             if m.rider.take().is_some() {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
             }
-            reward = m.kind.experience();
+            reward = ways::experience(m, rng);
             killed = Some((m.kind.name(), m.uuid));
             died_at = m.pos;
             // A raider captain's ominous banner makes the kill `voluntary_exile`.
@@ -5085,7 +5111,7 @@ impl Mobs {
             (m.panic, m.target, m.wait) = (100, None, 0);
             m.path.clear();
         // (A panda bites back whoever hurt it: `PandaHurtByTargetGoal`.)
-        } else if (m.kind.neutral() || (m.kind == Kind::Panda && m.baby == 0) || (m.kind == Kind::IronGolem && !m.marks.has(PLAYER_MADE))) && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
+        } else if ((m.kind.neutral() && !(m.kind == Kind::PolarBear && m.baby > 0)) || (matches!(m.kind, Kind::Panda | Kind::Dolphin) && m.baby == 0) || (m.kind == Kind::IronGolem && !m.marks.has(PLAYER_MADE))) && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
             m.angry = ANGRY_TICKS;
             // With the `universal_anger` rule it is angry with players at large, not with one.
             m.view.grudge = by.map(|b| b.0).filter(|_| !universal);
@@ -5288,6 +5314,8 @@ impl Mobs {
         let players = shared.players.positions();
         let targets = shared.players.targets();
         let sneaking = shared.players.sneaking();
+        // How plain each is to creatures, unseen or in another's head.
+        let veils = ways::Veils::now(shared);
         let (dark_sky, bright_sky) = (crate::environment::dark_outside(shared), crate::environment::bright_outside(shared));
         let mut state = self.state();
         if players.is_empty() {
@@ -5364,6 +5392,14 @@ impl Mobs {
         // Where every creature is, for those that fight other creatures, and where each player is.
         let bodies: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind)).collect();
         let seats = shared.vehicles.seats();
+        // What a pet will not go for, whoever its owner strikes: tame creatures (but others' wolves),
+        // creepers and ghasts (`Wolf.wantsToAttack`).
+        let tame: std::collections::HashMap<i32, (Kind, Option<Uuid>)> = list.iter().filter(|m| m.tamed && m.dead == 0).map(|m| (m.id, (m.kind, m.owner))).collect();
+        let fair = |id: i32, owner: Option<Uuid>| match tame.get(&id) {
+            Some((Kind::Wolf, whose)) => *whose != owner,
+            Some(_) => false,
+            None => !bodies.iter().any(|b| b.0 == id && matches!(b.2, Kind::Creeper | Kind::Ghast)),
+        };
         let owners: std::collections::HashMap<Uuid, (f64, f64, f64)> = shared.players.targets_all().into_iter().collect();
         // What players hold (animals follow their food), the animals in love, the grown ones
         // (their young keep by them) and the smallest cubes (frogs eat them).
@@ -5373,7 +5409,7 @@ impl Mobs {
         let villagers: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0 && m.baby == 0).map(|m| m.pos).collect();
         let hated = repute::hated(list);
         // The young of those that some monsters tell from the grown.
-        let young: std::collections::HashSet<i32> = list.iter().filter(|m| m.baby > 0 && matches!(m.kind, Kind::Turtle | Kind::Villager)).map(|m| m.id).collect();
+        let young: std::collections::HashSet<i32> = list.iter().filter(|m| m.baby > 0 && matches!(m.kind, Kind::Turtle | Kind::Villager | Kind::PolarBear)).map(|m| m.id).collect();
         // What creatures' bites do besides (poison and the like): to whom.
         let mut doses: Vec<(i32, crate::effects::Effect)> = Vec::new();
         let golden = shared.players.wearing(|item| item.starts_with("golden_"));
@@ -5388,7 +5424,8 @@ impl Mobs {
         // Who is struck, how hard, from where, and by what (the kind of harm, and which creature dealt it).
         let mut blows: Vec<Blow> = Vec::new();
         // Those an iron golem struck, which it throws up as well.
-        let mut lifted: Vec<i32> = Vec::new();
+        // Those a golem or a hoglin throws, and how.
+        let mut thrown: Vec<(i32, (f64, f64, f64))> = Vec::new();
         // Copper golems given a poppy, sheep to turn red, and where the blue ones are.
         let (mut gifts, mut dyed): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
         const BLUE: i32 = 11;
@@ -5416,6 +5453,9 @@ impl Mobs {
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         let mut turn: Option<(&'static str, (i32, i32, i32), std::time::Instant)> = None;
         let traders: Vec<(Uuid, u32)> = list.iter().filter(|m| m.kind == Kind::WanderingTrader && m.dead == 0).map(|m| (m.uuid, m.view.leaves)).collect();
+        // Wandering traders somebody hurt: who did, and when.
+        let laden: std::collections::HashSet<i32> = list.iter().filter_map(|m| m.mount).collect();
+        let wronged: Vec<ways::Wronged> = list.iter().filter(|m| m.kind == Kind::WanderingTrader && m.dead == 0).filter_map(ways::wronged).collect();
         let mut lit: Vec<(i32, u16)> = Vec::new();
         for m in list.iter_mut() {
             if let Some((whose, at, started)) = turn.replace((m.kind.name(), (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), std::time::Instant::now())) {
@@ -5607,6 +5647,7 @@ impl Mobs {
                     }
                 }
                 voice::tread(shared, m);
+                breath::tick(shared, m, ticks, &mut blows);
                 // What falls out of the world does not last there.
                 if m.pos.1 < shared.void_y() && ticks % 10 == 0 {
                     blows.push((m.id, 4.0, m.pos, ("out_of_world", None)));
@@ -5817,33 +5858,6 @@ impl Mobs {
                             }
                         }
                     }
-                    // A pufferfish poisons whoever swims up against it.
-                    Kind::Pufferfish if ticks % 20 == i64::from(m.id.rem_euclid(20)) => {
-                        let (reach, effect, time) = (2.0, crate::effects::effect_id("poison"), 60);
-                        for (uuid, _) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < reach * reach) {
-                            if let Some(id) = effect {
-                                shared.players.give_effect(*uuid, crate::effects::Effect { id, amplifier: 0, ticks: time, how: 0 });
-                            }
-                            shared.players.hit_player(*uuid, shared.rules.monster_damage(2.0), m.id, (0.0, 0.0));
-                        }
-                    }
-                    // A sniffer digs up an old seed every eight minutes or so, where there is earth to dig.
-                    Kind::Sniffer if m.baby == 0 => {
-                        m.timer += 1;
-                        if m.timer > 9600 && m.on_ground && matches!(block_here(shared, cell(m.pos.0), cell(m.pos.1 - 0.5), cell(m.pos.2)), "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots") {
-                            m.timer = 0;
-                            // What it digs up comes from the game's own table.
-                            let at = (m.pos.0, m.pos.1 + 0.5, m.pos.2);
-                            if let Some(stacks) = crate::script::loot::named("gameplay/sniffer_digging", &crate::script::loot::Case::at(shared, at)) {
-                                for stack in stacks {
-                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
-                                }
-                            }
-                            if let Some(sound) = crate::sounds::id("entity.sniffer.drop_seed") {
-                            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                        }
-                        }
-                    }
                     // A snow golem leaves snow where it walks, throws snowballs at monsters
                     // and melts where it is hot.
                     Kind::SnowGolem => {
@@ -5920,23 +5934,6 @@ impl Mobs {
                 }
                 wither_heads(shared, m, &bodies, ticks, rng);
             }
-            // A shorn sheep now and then eats the grass under it, and its wool grows back.
-            if m.kind == Kind::Sheep && m.sheared && m.dead == 0 && rng.next() % 1000 == 0 {
-                let under = (cell(m.pos.0), cell(m.pos.1) - 1, cell(m.pos.2));
-                if shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == "grass_block") {
-                    if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
-                        if let Some(dirt) = shared.world.blocks().state_of("dirt") {
-                            self.would(shared, m, under, dirt, move |shared| {
-                                let _ = shared.edit_block(under, dirt);
-                            });
-                        }
-                    }
-                    m.sheared = false;
-                    crate::happen::later(crate::happen::Of::Regrow, || about![m.id]);
-                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 10 }), cell(m.pos.0), cell(m.pos.2));
-                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
-                }
-            }
             // An enderman now and then picks up a block near it (the game's `enderman_holdable`
             // blocks: grass, dirt, sand, flowers and the like), and later puts it down somewhere.
             if m.kind == Kind::Enderman && m.dead == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
@@ -5969,8 +5966,12 @@ impl Mobs {
                     _ => {}
                 }
             }
-            // Ridden: its rider's game moves it. A horse not yet tamed throws them off.
-            if m.rider.is_some() {
+            if camel::is(m.kind) && m.dead == 0 {
+                camel::tick(shared, m, laden.contains(&m.id), rng);
+            }
+            // Ridden: its rider's game moves it (but not a camel without a saddle). A horse not
+            // yet tamed throws them off.
+            if m.rider.is_some() && (m.saddled || !camel::is(m.kind)) {
                 if m.kind.tamed_by_riding() && !m.tamed {
                     if m.cooldown > 0 {
                         m.cooldown -= 1;
@@ -6025,7 +6026,7 @@ impl Mobs {
                 if m.kind == Kind::IronGolem {
                     repute::defend(m, &hated, &targets);
                 }
-                let prey = if m.kind == Kind::IronGolem && m.angry > 0 { prey_of(shared, m, &targets, &sneaking, ticks, rng) } else { None };
+                let prey = if m.kind == Kind::IronGolem && m.angry > 0 { prey_of(shared, m, &targets, (&sneaking, &veils), ticks, rng) } else { None };
                 if let Some((who, p, d2)) = prey {
                     (m.hunting, m.panic, m.target, m.high) = (true, 0, Some((p.0, p.2)), p.1);
                     if m.cooldown == 0 && within_melee(m, &p) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
@@ -6050,7 +6051,7 @@ impl Mobs {
                         found
                     }
                     // (Or whatever hurt it.)
-                    Kind::Wolf if !m.sitting => m.owner.and_then(|o| foes.get(&o)).copied().into_iter().chain(m.view.foe).find_map(|id| bodies.iter().find(|b| b.0 == id && b.0 != m.id).filter(|b| d2(b.1) < 256.0).copied())
+                    Kind::Wolf if !m.sitting => m.owner.and_then(|o| foes.get(&o)).copied().filter(|id| fair(*id, m.owner)).into_iter().chain(m.view.foe).find_map(|id| bodies.iter().find(|b| b.0 == id && b.0 != m.id).filter(|b| d2(b.1) < 256.0).copied())
                         // (Tame or not, wolves go for skeletons.)
                         .or_else(|| {
                             let bony = bodies.iter().filter(|b| foes::archer(b.2) && d2(b.1) < 256.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied();
@@ -6074,7 +6075,7 @@ impl Mobs {
                         let damage = if m.kind == Kind::IronGolem { 7.5 + (rng.next() % 15) as f32 } else { 4.0 };
                         blows.push((foe_id, damage, m.pos, ("mob_attack", Some(m.id))));
                         if m.kind == Kind::IronGolem {
-                            lifted.push(foe_id);
+                            thrown.push((foe_id, (0.0, 0.4, 0.0)));
                         }
                         m.yaw = (-(at.0 - m.pos.0)).atan2(at.2 - m.pos.2).to_degrees() as f32;
                         if m.kind == Kind::IronGolem {
@@ -6162,7 +6163,8 @@ impl Mobs {
                 _ => false,
             };
             habits::beside(shared, m, (dark_sky, bright_sky), rng);
-            let busy = trading || (m.kind == Kind::Fox && m.dead == 0 && habits::fox(shared, m, &habits::Eyes { bodies: &bodies, targets: &targets, sneaking: &sneaking, bright: bright_sky }, rng)) || (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
+            let seen = ways::Seen { bodies: &bodies, targets: &targets, young: &young, tame: &tame, wronged: &wronged, bright: bright_sky, ticks };
+            let busy = (m.dead == 0 && ways::mind(shared, m, &seen, &mut blows, &mut doses, rng)) || trading || (m.kind == Kind::Fox && m.dead == 0 && habits::fox(shared, m, &habits::Eyes { bodies: &bodies, targets: &targets, sneaking: &sneaking, bright: bright_sky }, rng)) || (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
             if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 if m.kind == Kind::Fox {
                     gear::fox_mouth(shared, m, !m.hunting && m.panic == 0 && m.view.flee.is_none() && !m.sitting, rng);
@@ -6187,9 +6189,9 @@ impl Mobs {
                 // What it dreads comes first: a creeper runs from a cat, a skeleton from a wolf.
                 // A piglin looks round for soul fire once a second (its brain's sensor), and keeps from it.
                 if m.kind == Kind::Piglin && (ticks + i64::from(m.id)) % 20 == 0 {
-                    m.view.repellent = repellent_near(shared, m.pos);
+                    m.view.repellent = repellent_near(shared, m.pos, piglins_shun);
                 }
-                let dread = dread_of(m, &bodies, &targets, &sneaking).or_else(|| m.view.repellent.filter(|_| m.kind == Kind::Piglin).map(|from| Dread { from, walk: 1.0, sprint: 1.0 }));
+                let dread = dread_of(m, &bodies, &targets, &sneaking).or_else(|| m.view.repellent.filter(|_| matches!(m.kind, Kind::Piglin | Kind::Hoglin)).map(|from| Dread { from, walk: 1.0, sprint: 1.0 }));
                 m.view.speed_mod = None;
                 match dread {
                     Some(d) => flee(shared, m, d, rng),
@@ -6198,19 +6200,24 @@ impl Mobs {
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
                 // A creature it is after: one that hurt it comes before any player, one it hunts after.
-                let cowed = dread.is_some() && m.kind != Kind::Evoker;
+                let cowed = (dread.is_some() && m.kind != Kind::Evoker) || m.view.ways.pacified > 0;
                 let mut quarry = foes::kept(shared, m, &bodies, &young, ticks, rng);
+                // (By day the drowned go only for what is in the water.)
+                let ashore = |m: &Mob, p: (f64, f64, f64)| m.kind != Kind::Drowned || !bright_sky || water_at(shared, cell(p.0), cell(p.1 + 0.1), cell(p.2));
                 let bound = quarry.is_some() && (m.view.foe_hurt || m.kind.neutral());
-                let prey = if cowed || bound { None } else { prey_of(shared, m, &targets, &sneaking, ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
+                let prey = if cowed || bound { None } else { prey_of(shared, m, &targets, (&sneaking, &veils), ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id))).filter(|(_, p, _)| ashore(m, *p));
                 if prey.is_some() {
                     m.view.drops_foe();
                     quarry = None;
                 } else if quarry.is_none() && !cowed && !(m.kind.neutral() && m.angry > 0) {
                     quarry = foes::look(shared, m, &bodies, &young, rng);
                 }
-                let quarry = quarry.filter(|_| !cowed);
+                let quarry = quarry.filter(|q| !cowed && ashore(m, q.at));
                 let prey = prey.or(quarry.map(|q| (q.uuid, q.at, (q.at.0 - m.pos.0).powi(2) + (q.at.2 - m.pos.2).powi(2))));
                 m.hunting = prey.is_some();
+                if prey.is_none() && m.kind == Kind::Breeze {
+                    breeze::rests(shared, m);
+                }
                 if prey.is_none() && m.view.beam.is_some() {
                     guardian_beam_off(shared, m);
                 }
@@ -6339,6 +6346,10 @@ impl Mobs {
                                 blows.extend(struck.map(|q| (q, damage, m.pos, ("mob_attack", Some(m.id)))));
                             }
                         }
+                        Style::Spell(..) if m.kind == Kind::Breeze => {
+                            let facing = if quarry.is_some() { m.yaw + 180.0 } else { shared.players.yaw_of(id) };
+                            breeze::fights(shared, m, p, facing, rng);
+                        }
                         Style::Spell(..) if m.kind == Kind::Evoker => {
                             let vexes = bodies.iter().filter(|b| b.2 == Kind::Vex && (b.1.0 - m.pos.0).powi(2) + (b.1.1 - m.pos.1).powi(2) + (b.1.2 - m.pos.2).powi(2) < 256.0).count();
                             evoker_casts(shared, m, p, ticks, vexes, &mut summons, &mut new_fangs, rng);
@@ -6391,9 +6402,6 @@ impl Mobs {
                                     }
                                     Kind::Wither => {
                                         shared.shots.fire(shared, crate::shots::Kind::WitherSkull, m.id, (m.pos.0, m.pos.1 + 3.0, m.pos.2), (p.0, p.1 + 1.0, p.2), None);
-                                    }
-                                    Kind::Breeze => {
-                                        shared.shots.fire(shared, crate::shots::Kind::WindCharge, m.id, (m.pos.0 + ux * 0.6, m.pos.1 + 1.0, m.pos.2 + uz * 0.6), (p.0, p.1 + 0.9, p.2), None);
                                     }
                                     Kind::Shulker => {
                                         m.cooldown = every + (rng.next() % 50) as u32;
@@ -6469,8 +6477,15 @@ impl Mobs {
                         Style::Melee(damage) if quarry.is_some() => {
                             if let Some(q) = quarry.filter(|q| m.cooldown == 0 && foes::within(m, q.at, q.kind) && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (q.at.0, q.at.1 + q.kind.attr().eye, q.at.2))) {
                                 m.cooldown = HIT_EVERY;
+                                let mut harm = blow_of(m, damage);
+                                if matches!(m.kind, Kind::Hoglin | Kind::Zoglin) {
+                                    let (hard, toss) = ways::tosses(m, q.at, rng);
+                                    (harm, m.cooldown) = (hard, ways::rests(m));
+                                    thrown.push((q.id, toss));
+                                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
+                                }
                                 // (The difficulty is for players alone.)
-                                blows.push((q.id, blow_of(m, damage), m.pos, ("mob_attack", Some(m.id))));
+                                blows.push((q.id, harm, m.pos, ("mob_attack", Some(m.id))));
                                 doses.extend(bite_of(shared, m).map(|(id, ticks)| (q.id, crate::effects::Effect { id, amplifier: 0, ticks, how: 0 })));
                                 if m.kind == Kind::Ravager {
                                     ravager_bites(shared, m);
@@ -6513,14 +6528,26 @@ impl Mobs {
                                 m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
                                 // A cube hits by its size; the smallest slime not at all.
-                                let damage = blow_of(m, damage);
+                                let mut damage = blow_of(m, damage);
+                                let (mut push, mut lift) = (((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far), 0.0);
+                                // A hoglin throws whoever it hits up, and off any way.
+                                if matches!(m.kind, Kind::Hoglin | Kind::Zoglin) {
+                                    let (hard, toss) = ways::tosses(m, p, rng);
+                                    (damage, m.cooldown, lift) = (hard, ways::rests(m), toss.1);
+                                    push = (push.0 + toss.0 / 0.4, push.1 + toss.2 / 0.4);
+                                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
+                                    copper::heard(shared, m, if m.kind == Kind::Hoglin { "entity.hoglin.attack" } else { "entity.zoglin.attack" });
+                                }
+                                if ways::killer(m) {
+                                    copper::heard(shared, m, "entity.rabbit.attack");
+                                }
                                 // An axe knocks a raised shield aside.
                                 let aside = if m.held().is_some_and(|p| p.1.ends_with("_axe")) { 5.0 } else { 0.0 };
                                 // What the enchantments on its weapon add is worked out where the blow lands.
                                 let weapon = m.enchanted_weapon();
                                 let unweighed = weapon.is_some().then_some(damage);
                                 let weapon = weapon.map(|w| w.to_raw()).unwrap_or_default();
-                                shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far)), aside, weapon, unweighed, ..Default::default() });
+                                shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(push), lift, aside, weapon, unweighed, ..Default::default() });
                                 if m.kind == Kind::Warden {
                                     m.cooldown = 18;
                                     m.view.sonic_wait = 40;
@@ -6591,7 +6618,8 @@ impl Mobs {
                     m.dirty = true;
                 }
                 None => {
-                    let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)), m.pos);
+                    let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) || sniffing::still(m) || camel::still(shared, m), m.pos);
+                    sniffing::hurries(m);
                     step(shared, m, rng);
                     if held {
                         (m.pos.0, m.pos.2, m.vel.0, m.vel.2) = (before.0, before.2, 0.0, 0.0);
@@ -6748,6 +6776,7 @@ impl Mobs {
             m.hurt = HURT_TICKS;
             if m.health > 0.0 {
                 foes::struck(shared, m, other, cause.0);
+                ways::hurt(shared, m, other, rng);
                 calls.extend(other.map(|o| (id, o)));
             }
             if let Some(by) = cause.1 {
@@ -6760,9 +6789,10 @@ impl Mobs {
                 let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
                 physics::knockback(&mut body, 0.4, dx, dz, m.resist());
                 m.vel = body.vel;
-                // An iron golem's blow throws it up as well.
-                if lifted.contains(&id) {
-                    m.vel.1 += 0.4 * (1.0 - m.resist()).max(0.0);
+                // An iron golem's blow throws it up as well, and a hoglin's any way.
+                if let Some((_, by)) = thrown.iter().find(|t| t.0 == id) {
+                    let much = (1.0 - m.resist()).max(0.0);
+                    m.vel = (m.vel.0 + by.0 * much, m.vel.1 + by.1 * much, m.vel.2 + by.2 * much);
                 }
                 if m.vel.1 > 0.0 {
                     m.on_ground = false;
@@ -6783,14 +6813,14 @@ impl Mobs {
                 turned.push((id, m.pos, m.trader.take(), m.look, m.view.dealings.take()));
                 continue;
             }
-            blown.push(Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: cause.1.is_some() || cause.0 == "magic", dead: m.health <= 0.0, xp: if m.baby == 0 { m.kind.experience() } else { 0 } });
+            blown.push(Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: cause.1.is_some() || cause.0 == "magic", dead: m.health <= 0.0, xp: ways::experience(m, rng) });
             if m.health <= 0.0 {
                 m.dead = 1;
                 m.target = None;
                 obituaries.extend(obituary(m, cause));
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
                 let drops = (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS);
-                let xp = if m.baby == 0 { m.kind.experience() } else { 0 };
+                let xp = ways::experience(m, rng);
                 fallen.push((script::fallen(m, cause.0, cause.1), drops, xp, std::mem::take(&mut m.gear)));
             }
         }
@@ -7039,8 +7069,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         Kind::Vex => return fly_vex(shared, m, rng),
         _ => {}
     }
-    // A villager shuts the door it opened once it is through.
-    if let Some(door) = m.door.filter(|_| m.kind == Kind::Villager) {
+    // A villager or piglin shuts the door it opened once it is through.
+    if let Some(door) = m.door.filter(|_| ways::opens_doors(m.kind)) {
         let gap = (f64::from(door.0) + 0.5 - m.pos.0).hypot(f64::from(door.2) + 0.5 - m.pos.2);
         if gap > 1.6 {
             set_door(shared, door, false);
@@ -7210,7 +7240,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     // The game's MoveControl: turned towards the next point by up to 90 degrees a
     // tick and walking at its speed; jumping when that point is up more than a
     // step close by, or when it stands in something low it cannot step out of.
-    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), drifts: !m.kind.swims_free(), strafe: None, ball: cube::ball(m) };
+    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), drifts: !m.kind.swims_free(), strafe: None, ball: cube::ball(m).or_else(|| breeze::bounding(m)) };
     if let Some((gx, gy, gz, speed)) = wanted {
         let (xd, yd, zd) = (gx - m.pos.0, gy - m.pos.1, gz - m.pos.2);
         if xd * xd + yd * yd + zd * zd >= 2.5e-7 {
@@ -7242,7 +7272,6 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 m.burst = (10 + (rng.next() % 20) as u8) / if m.hunting { 3 } else { 1 };
                 let jump = match m.kind {
                     Kind::MagmaCube => "entity.magma_cube.jump",
-                    Kind::Breeze => "entity.breeze.jump",
                     Kind::SulfurCube if m.baby > 0 => "entity.small_sulfur_cube.jump",
                     Kind::SulfurCube => "entity.sulfur_cube.jump",
                     _ => "entity.slime.jump",
@@ -7328,8 +7357,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         let ahead = (m.pos.0 - f64::from(m.yaw.to_radians().sin()) * 0.6, m.pos.2 + f64::from(m.yaw.to_radians().cos()) * 0.6);
         let door_here = wooden_door(shared, cell(m.pos.0), y, cell(m.pos.2)) || wooden_door(shared, cell(m.pos.0), y + 1, cell(m.pos.2));
         let (cx, cz) = if door_here { (cell(m.pos.0), cell(m.pos.2)) } else { (cell(ahead.0), cell(ahead.1)) };
-        // A villager opens a wooden door in its way (and shuts it behind it, above).
-        if m.kind == Kind::Villager && (wooden_door(shared, cx, y, cz) || wooden_door(shared, cx, y + 1, cz)) {
+        // A villager or piglin opens a wooden door in its way (and shuts it behind it, above).
+        if ways::opens_doors(m.kind) && (wooden_door(shared, cx, y, cz) || wooden_door(shared, cx, y + 1, cz)) {
             set_door(shared, (cx, y, cz), true);
             m.door = Some((cx, y, cz));
         }
@@ -7450,7 +7479,7 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
         Kind::Creeper => (&[(|k| matches!(k, Kind::Cat | Kind::Ocelot), 6.0, 1.0, 1.2)], None),
         Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton => (&[(|k| k == Kind::Wolf, 6.0, 1.0, 1.2)], None),
         Kind::Spider | Kind::CaveSpider => (&[(|k| k == Kind::Armadillo, 6.0, 1.0, 1.2)], None),
-        Kind::Rabbit => (&[(|k| k == Kind::Wolf, 10.0, 2.2, 2.2), (|k| k.hostile(), 4.0, 2.2, 2.2)], Some((8.0, 2.2, 2.2))),
+        Kind::Rabbit if m.look != ways::KILLER => (&[(|k| k == Kind::Wolf, 10.0, 2.2, 2.2), (|k| k.hostile(), 4.0, 2.2, 2.2)], Some((8.0, 2.2, 2.2))),
         Kind::Fox => (&[(|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 1.6, 1.4)], Some((16.0, 1.6, 1.4))),
         Kind::Ocelot if !m.view.quirk.trusting => (&[], Some((16.0, 0.8, 1.33))),
         // A worried panda keeps away from players and from monsters (`PandaAvoidGoal`).
@@ -8584,8 +8613,8 @@ fn dark_here(shared: &Shared, m: &Mob) -> bool {
 /// three seconds; without one it looks about every half second for the
 /// nearest player in range and in plain sight. Sneaking players are noticed
 /// from four fifths as far. Returns who, where, and how far across the ground.
-fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
-    let found = hunted_by(shared, m, targets, sneaking, ticks, rng).filter(|p| m.view.spares.is_empty() || !m.view.spares.contains(&p.0));
+fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], (sneaking, veils): (&std::collections::HashSet<Uuid>, &ways::Veils), ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
+    let found = hunted_by(shared, m, targets, (sneaking, veils), ticks, rng).filter(|p| m.view.spares.is_empty() || !m.view.spares.contains(&p.0));
     let who = found.map(|p| p.0);
     if m.view.quarry != who {
         m.view.quarry = who;
@@ -8596,7 +8625,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
     found
 }
 
-fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
+fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], (sneaking, veils): (&std::collections::HashSet<Uuid>, &ways::Veils), ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
     let range = m.marks.follow.unwrap_or(m.kind.attr().follow.max(8.0));
     let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
     let d3 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
@@ -8607,7 +8636,7 @@ fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], 
         m.view.grudge = None;
     }
     // Angry with one player, it leaves the others alone.
-    let grudge = m.view.grudge.filter(|_| m.kind.neutral() || matches!(m.kind, Kind::Panda | Kind::IronGolem));
+    let grudge = m.view.grudge.filter(|_| m.kind.neutral() || matches!(m.kind, Kind::Panda | Kind::IronGolem | Kind::Dolphin));
     if let Some(id) = m.prey {
         let kept = targets.iter().find(|t| t.0 == id).filter(|t| d3(&t.1) <= range * range);
         match kept {
@@ -8624,7 +8653,7 @@ fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], 
             None => m.prey = None,
         }
     } else if rng.next() % 10 == 0 && !(spider && !dark_here(shared, m)) {
-        let reach = |id: &Uuid| if sneaking.contains(id) { range * 0.8 } else { range };
+        let reach = |id: &Uuid| (range * if sneaking.contains(id) { 0.8 } else { 1.0 } * veils.of(*id, m.kind)).max(2.0);
         m.prey = targets.iter().filter(|(id, p)| grudge.is_none_or(|g| g == *id) && d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
         m.unseen = 0;
     }
@@ -8730,7 +8759,9 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         m.dirty = m.pos != before;
         return;
     }
-    m.panic = 0;
+    if !ways::fish(m.kind) {
+        m.panic = 0;
+    }
     m.view.dry = 0;
     // Back in the water after a leap; or up out of it.
     if habits::leaping(m) && m.vel.1 <= 0.0 {
@@ -8738,7 +8769,11 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         m.vel.1 *= 0.5;
     }
     habits::leaps(shared, m, rng);
-    let minded = if m.kind == Kind::Dolphin { dolphin::mind(shared, m, rng) } else { None };
+    let driven = m.view.ways.drive;
+    let minded = match m.kind {
+        Kind::Dolphin => driven.map(|(to, _)| (to, 0.24)).or_else(|| dolphin::mind(shared, m, rng)),
+        _ => driven,
+    };
     // Where to: its prey, or now and then somewhere new close by.
     let goal = match m.target {
         _ if minded.is_some() => {
@@ -8761,11 +8796,11 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
     }
     .or_else(|| m.target.map(|(tx, tz)| (tx, m.high, tz)));
     if matches!(m.kind, Kind::Squid | Kind::GlowSquid) {
-        return squid_strokes(shared, m, rng, goal, before);
+        return squid_strokes(shared, m, rng, goal, driven.map_or(0.2, |d| d.1), before);
     }
     // How fast each gets going, a tick (its push there by what the water leaves of its pace).
     let speed: f64 = match m.kind {
-        Kind::Dolphin => minded.map_or(0.24, |(_, speed)| speed),
+        Kind::Dolphin => minded.map_or(if m.hunting { 0.288 } else { 0.24 }, |(_, speed)| speed),
         Kind::Nautilus => 0.11,
         Kind::ZombieNautilus => 0.121,
         Kind::Guardian | Kind::ElderGuardian => m.speed(),
@@ -8775,7 +8810,7 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         Kind::Turtle => 0.1,
         Kind::Tadpole => 0.05,
         Kind::Drowned => 0.05,
-        _ => 0.07,
+        _ => 0.07 * driven.map_or(1.0, |d| d.1),
     };
     if let Some(g) = goal {
         let d = (g.0 - m.pos.0, g.1 - m.pos.1, g.2 - m.pos.2);
@@ -8797,6 +8832,7 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
             m.vel = (m.vel.0 * 0.9, m.vel.1 * 0.9, m.vel.2 * 0.9);
         } else {
             m.target = None;
+            m.view.ways.drive = None;
             m.vel = (0.0, 0.0, 0.0);
         }
     }
@@ -8809,7 +8845,7 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
 /// way round, it shoots off; between strokes it slows by a tenth a tick. Each
 /// time round the players near are told (entity event 19), which is what
 /// starts the tentacles moving again in their game.
-fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64, f64, f64)>, before: (f64, f64, f64)) {
+fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64, f64, f64)>, pace: f64, before: (f64, f64, f64)) {
     let cycle = |rng: &mut Rng| (std::f64::consts::TAU / (0.2 / (rng.unit() + 1.0))).round() as u8;
     if m.burst == 0 {
         m.burst = cycle(rng);
@@ -8832,7 +8868,7 @@ fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64,
         };
         let length = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
         let first = m.vel.0.abs() + m.vel.2.abs() < 0.05;
-        m.vel = (dx / length * 0.2, dy / length * 0.2, dz / length * 0.2);
+        m.vel = (dx / length * pace, dy / length * pace, dz / length * pace);
         m.yaw = (-dx).atan2(dz).to_degrees() as f32;
         if first {
             send(m);
@@ -8867,6 +8903,7 @@ fn bees_stay_in(shared: &Shared, at: (i32, i32, i32)) -> bool {
 /// last age.
 fn bee_grows(name: &str) -> Option<(&'static str, u8)> {
     match name {
+        "torchflower_crop" => Some(("age", 2)),
         "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => Some(("age", 7)),
         "beetroots" | "sweet_berry_bush" => Some(("age", 3)),
         _ => None,
@@ -8890,10 +8927,20 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         for down in 1..=2 {
             let at = (cell(m.pos.0), cell(m.pos.1) - down, cell(m.pos.2));
             let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2) else { continue };
+            // (Cave vines get berries.)
+            if blocks.name_of(state).starts_with("cave_vines") {
+                if blocks.property(state, "berries") == Some("false") && shared.edit_block(at, blocks.changed(state, &[("berries", "true")])).is_ok() {
+                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2011, pos: at, data: 15 }), at.0, at.2);
+                    m.view.crops_grown += 1;
+                }
+                continue;
+            }
             let Some((property, most)) = bee_grows(blocks.name_of(state)) else { continue };
             let age = blocks.property(state, property).and_then(|a| a.parse::<u8>().ok()).unwrap_or(most);
             if age < most {
-                let _ = shared.edit_block(at, blocks.changed(state, &[(property, &(age + 1).to_string())]));
+                // (A torchflower's last step is the flower itself.)
+                let grown = if most == 2 && age == 1 { blocks.state_of("torchflower").unwrap_or(state) } else { blocks.changed(state, &[(property, &(age + 1).to_string())]) };
+                let _ = shared.edit_block(at, grown);
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2011, pos: at, data: 15 }), at.0, at.2);
                 m.view.crops_grown += 1;
             }
@@ -9015,6 +9062,9 @@ fn watched(shared: &Shared, at: (f64, f64, f64)) -> bool {
 
 /// A bat flutters from spot to spot (the game's `Bat.customServerAiStep`).
 fn fly_bat(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    if m.view.ways.hangs {
+        return ways::hang(m);
+    }
     let before = m.pos;
     let free = |at: (f64, f64, f64)| {
         let at = (cell(at.0), cell(at.1), cell(at.2));
@@ -10072,7 +10122,7 @@ fn spawn_try(shared: &Shared, players: &[(f64, f64, f64)], (category, table, _):
             if shared.like() == 1 && !room_by_cost(block_here(shared, px, y - 1, pz), kind, (px, y, pz), list) {
                 continue;
             }
-            put_wild(shared, kind, (px, y, pz), list, rng);
+            put_wild(shared, kind, (px, y, pz), made, list, rng);
             made += 1;
             cluster += 1;
             if cluster >= most_together(kind) {
@@ -10106,6 +10156,10 @@ fn creature_for(shared: &Shared, category: Category, table: &str, (x, y, z): (i3
             Some("pillager_outpost") => return Some((Kind::Pillager, 1)),
             _ => {}
         }
+    }
+    // Nothing whatever comes of itself in trial chambers and ancient cities.
+    if shared.dim == 0 && y < 40 && shared.world.haunts_known(x >> 4, z >> 4) && matches!(shared.world.haunt_at((x, y, z)), Some("trial_chambers" | "ancient_city")) {
+        return None;
     }
     let biome = light.biome(shared, x, y, z)?;
     // Rivers have few fish: nearly every try there comes to nothing.
@@ -10188,6 +10242,8 @@ fn own_rules(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Li
             Kind::ElderGuardian => false,
             Kind::GlowSquid => y <= SEA_LEVEL - 33 && light.seen(shared, x, y, z, 0) == Some(0),
             Kind::Axolotl => below == "clay",
+            // Five to twenty-five blocks under the sea's surface.
+            Kind::Nautilus | Kind::ZombieNautilus => (SEA_LEVEL - 25..=SEA_LEVEL - 5).contains(&y) && water(y - 1) && water(y + 1),
             Kind::TropicalFish => water(y - 1) && water(y + 1) && (surface_water(y) || light.biome(shared, x, y, z).is_some_and(|b| b == "lush_caves")),
             _ => surface_water(y),
         };
@@ -10243,8 +10299,29 @@ fn animal_ground(kind: Kind, below: &str, y: i32) -> bool {
     }
 }
 
-/// One wild creature, where the spawner put it.
-fn put_wild(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut Vec<Mob>, rng: &mut Rng) {
+/// How likely each of a group after its first is to be young (the game's `AgeableMobGroupData`),
+/// `nth` being how many came before it.
+fn young_odds(kind: Kind, nth: u32) -> f64 {
+    match kind {
+        _ if nth == 0 || !(matches!(kind.category(), Category::Creature | Category::Water | Category::Underground) || matches!(kind, Kind::Axolotl | Kind::Strider | Kind::ZombieHorse)) => 0.0,
+        Kind::Villager | Kind::WanderingTrader | Kind::TraderLlama | Kind::Parrot | Kind::Frog | Kind::Tadpole | Kind::Allay | Kind::Wolf | Kind::Hoglin => 0.0,
+        Kind::Fox | Kind::Axolotl => f64::from(u8::from(nth >= 2)),
+        Kind::Rabbit | Kind::PolarBear | Kind::Ocelot => 1.0,
+        Kind::Strider => 0.5,
+        Kind::Donkey | Kind::Mule | Kind::ZombieHorse | Kind::Panda => 0.2,
+        Kind::Dolphin => 0.1,
+        _ => 0.05,
+    }
+}
+
+/// Makes a creature a young one, and shows it so.
+fn young(shared: &Shared, m: &mut Mob) {
+    m.baby = GROW_TICKS;
+    shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(m)] }));
+}
+
+/// One wild creature, where the spawner put it: the `nth` of its group.
+fn put_wild(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), nth: u32, list: &mut Vec<Mob>, rng: &mut Rng) {
     let wet = in_water_spawner(kind);
     // A strider sits on top of its lava.
     let y = if kind == Kind::Strider { (y..y + 64).find(|&h| fluid_here(shared, x, h, z) != Some(crate::fluid::Fluid::Lava)).unwrap_or(y) } else { y };
@@ -10260,12 +10337,36 @@ fn put_wild(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut 
         Kind::Zombie | Kind::Husk | Kind::ZombieVillager if m.baby == ALWAYS_A_BABY && rng.next() % 20 == 0 => Some((Kind::Chicken, false)),
         // One husk in ten comes riding a camel husk, spear in hand, with a parched behind it.
         Kind::Husk if m.baby == 0 && rng.next() % 10 == 0 => Some((Kind::CamelHusk, false)),
+        // Half of the drowned that come with a trident come on a zombie nautilus, but not in rivers.
+        Kind::Drowned if m.baby == 0 && m.holds("trident") && rng.next() % 2 == 0 && !shared.world.biome_at(x, y, z).contains("river") => Some((Kind::ZombieNautilus, false)),
+        Kind::ZombieHorse => Some((Kind::Zombie, true)),
+        // One strider in thirty carries a zombified piglin, and a tenth of the others a young one.
+        Kind::Strider if m.baby == 0 && rng.next() % 30 == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) => Some((Kind::ZombifiedPiglin, true)),
+        Kind::Strider if m.baby == 0 && rng.next() % 10 == 0 => Some((Kind::Strider, true)),
         _ => None,
     };
+    if rng.unit() < young_odds(kind, nth) && jockey.is_none() {
+        young(shared, &mut m);
+    }
     let id = m.id;
     list.push(m);
     if let Some((other, other_rides)) = jockey {
         ride_together(shared, id, other, other_rides, list, rng);
+        if other_rides && matches!(kind, Kind::ZombieHorse | Kind::Strider) {
+            let Some(at) = list.iter().position(|m| m.mount == Some(id)) else { return };
+            if other == Kind::Strider {
+                young(shared, &mut list[at]);
+                return;
+            }
+            let held = if kind == Kind::ZombieHorse { "iron_spear" } else { "warped_fungus_on_a_stick" };
+            list[at].gear.retain(|g| g.0 != 0);
+            list[at].gear.push((0, held).into());
+            shared.players.broadcast(frame(&gear_packet(&list[at])));
+            if let Some(strider) = list.iter_mut().find(|m| m.id == id && m.kind == Kind::Strider) {
+                strider.saddled = true;
+                shared.players.broadcast(frame(&saddle_packet(strider)));
+            }
+        }
         if other == Kind::CamelHusk {
             if let Some(husk) = list.iter_mut().find(|m| m.id == id) {
                 husk.gear.retain(|g| g.0 != 0);
@@ -10484,6 +10585,7 @@ fn back(shared: &Shared, k: Kept, home: Option<(i32, i32)>, rng: &mut Rng) -> Mo
     m.gear = k.gear;
     script::show_gear(shared, &m, &made);
     let mut shown = quirks::data(&m);
+    shown.extend(ways::data(&m));
     shown.extend(habits::data(&m));
     if !m.view.under.is_empty() || m.burning > 0 {
         shown.push(DataEntry::Byte(0, flags(&m)));
@@ -10663,12 +10765,15 @@ fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> 
             let first = (rng.next() % 16, rng.next() % 16);
             let first = (cx * 16 + first.0 as i32, cz * 16 + first.1 as i32);
             let (mut x, mut z) = first;
-            for _ in 0..count {
+            for nth in 0..count {
                 for _ in 0..4 {
                     let good = surface(x, z).filter(|&(y, below)| animal_ground(kind, below, y));
                     if let Some((y, _)) = good {
                         let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), Some((cx, cz)), &mut rng);
                         m.on_ground = true;
+                        if rng.unit() < young_odds(kind, nth) {
+                            young(shared, &mut m);
+                        }
                         list.push(m);
                         any = true;
                     }
@@ -10868,6 +10973,8 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    // (A bat starts out at rest, if there is anything over it.)
+    m.view.ways.hangs = kind == Kind::Bat;
     if kind == Kind::TraderLlama {
         m.view.leaves = LLAMA_STAYS;
     }
@@ -10960,15 +11067,11 @@ fn variety_for(shared: &Shared, kind: Kind, at: (f64, f64, f64), rng: &mut Rng) 
     };
     match kind {
         Kind::CopperGolem => 0,
-        // Mostly white; one in 610 is pink.
-        Kind::Sheep => match rng.next() % 100 {
-            0..5 => 15,
-            5..10 => 7,
-            10..15 => 8,
-            15..18 => 12,
-            _ if rng.next() % 500 == 0 => 6,
-            _ => 0,
-        },
+        // Mostly white where it is mild, brown where it is warm and black where it is cold.
+        Kind::Sheep => {
+            let biome = biome();
+            ways::fleece(if biome_is(&biome, "cold") { "cold" } else if biome_is(&biome, "warm") { "warm" } else { "mild" }, rng)
+        }
         Kind::Cow => by_warmth("cow_variant", "cold", "warm"),
         Kind::Pig => by_warmth("pig_variant", "cold", "warm"),
         Kind::Chicken => by_warmth("chicken_variant", "cold", "warm"),
@@ -11193,6 +11296,9 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     }
     // Rolled up, a horn short, or sitting against a wall.
     let mut quirk = quirks::data(m);
+    quirk.extend(ways::data(m));
+    quirk.extend(sniffing::data(m));
+    quirk.extend(camel::data(m));
     quirk.extend(habits::data(m));
     if !quirk.is_empty() {
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: quirk })?;
@@ -12702,7 +12808,7 @@ pub(crate) mod tests {
             let mut state = shared.mobs.state();
             let State { list, rng, .. } = &mut *state;
             list[0].prey = None;
-            (0..400).find_map(|t| prey_of(shared, &mut list[0], targets, &Default::default(), t, rng).map(|p| p.0))
+            (0..400).find_map(|t| prey_of(shared, &mut list[0], targets, (&Default::default(), &Default::default()), t, rng).map(|p| p.0))
         };
         let near = (43.5, -60.0, 40.5);
         wolf(&shared);

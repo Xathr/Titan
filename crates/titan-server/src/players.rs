@@ -1308,6 +1308,20 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()
     }
 
+    /// The players creatures notice less than others: how plain each is (1 for in full view), from
+    /// being invisible and how much of them their armour gives away; and a creature's head they wear.
+    pub fn veils(&self) -> std::collections::HashMap<Uuid, (f64, Option<&'static str>)> {
+        let worn = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
+        self.members().iter().filter_map(|(id, m)| {
+            let head = worn(m, 5).filter(|h| h.ends_with("_head") || h.ends_with("_skull"));
+            let hidden = m.look.invisible || m.look.veiled;
+            (hidden || head.is_some()).then(|| {
+                let covered = (5..=8).filter(|s| worn(m, *s).is_some()).count() as f64 / 4.0;
+                (*id, (if hidden { 0.7 * covered.max(0.1) } else { 1.0 }, head))
+            })
+        }).collect()
+    }
+
     pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }

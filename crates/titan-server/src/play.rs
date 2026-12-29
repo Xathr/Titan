@@ -1811,6 +1811,7 @@ where
                             }
                         } else {
                             shared.vehicles.press(slot.uuid(), input.flags);
+                            shared.mobs.press(slot.uuid(), input.flags & 1 != 0);
                         }
                     }
                     // An operator changed game rules on the game's own screen.
@@ -1859,6 +1860,8 @@ where
                                         container::open_cart(&shared, slot, &hotbar, store, kind, &title);
                                     }
                                 }
+                                // The one who rides a camel sets it dashing.
+                                CommandAction::Other(3) => shared.mobs.leaps(&shared, slot.uuid()),
                                 // Starting to glide: only with an elytra on (not worn out), and in the air.
                                 CommandAction::Other(6) => {
                                     let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);

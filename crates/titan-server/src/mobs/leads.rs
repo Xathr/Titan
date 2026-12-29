@@ -337,6 +337,7 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
             if m.vel.1 > 0.0 {
                 m.on_ground = false;
             }
+            camel::pulled(shared, m);
             // Hanging from it is not falling.
             if m.vel.1 > -0.5 && m.fall > 1.0 {
                 m.fall = 1.0;

@@ -2128,7 +2128,7 @@ impl World {
     }
 
     pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
-        const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
+        const HAUNTS: [&str; 5] = ["monument", "swamp_hut", "pillager_outpost", "trial_chambers", "ancient_city"];
         let chunk = (pos.0 >> 4, pos.2 >> 4);
         let known = crate::stats::locked("light and biomes kept", &self.looked).haunts.get(&chunk).copied();
         let any = match known {

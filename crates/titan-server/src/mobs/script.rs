@@ -545,6 +545,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         m.pack = k.pack;
         k.mind.put(m);
         (m.gear, m.saddled, m.sheared, m.owner, m.baby, m.name, m.collar) = (k.gear, k.saddled, k.sheared, k.owner, k.baby, k.name, k.collar);
+        ways::named(m);
         if k.lead != m.view.lead.as_ref().map(|l| l.to) {
             if k.lead.is_none() {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityLink { entity: m.id, holder: None }));
@@ -593,6 +594,9 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         entries.push(DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried));
     }
     entries.extend(quirks::data(m));
+    entries.extend(ways::data(m));
+    entries.extend(sniffing::data(m));
+    entries.extend(camel::data(m));
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

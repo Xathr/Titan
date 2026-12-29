@@ -567,6 +567,13 @@ impl Arrow {
         if crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, Some(body.id), None) {
             return None;
         }
+        // A breeze turns it back, at half its speed.
+        if shared.mobs.turns_back(shared, body.id) {
+            self.been.push(body.id);
+            self.vel = (-self.vel.0 * 0.5, -self.vel.1 * 0.5, -self.vel.2 * 0.5);
+            self.sync(shared);
+            return Some(true);
+        }
         let trident = self.kind == Kind::Trident;
         let cause = if trident { "trident" } else { "arrow" };
         let me = self.being(shared);

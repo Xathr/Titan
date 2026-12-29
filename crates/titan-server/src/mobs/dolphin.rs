@@ -67,7 +67,8 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> Option<(V3, f
         return lead(shared, m, rng);
     }
     let d2 = |p: V3| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
-    let swimmers = shared.players.swimmers();
+    // (Not one it is angry with.)
+    let swimmers: Vec<_> = shared.players.swimmers().into_iter().filter(|(who, _)| m.angry == 0 || m.prey != Some(*who)).collect();
     let with = m.view.dolphin.with;
     let reach = |who: Uuid| if with == Some(who) { 256.0 } else { 100.0 };
     let near = swimmers.into_iter().filter(|(who, at)| d2(*at) < reach(*who)).min_by(|a, b| (with != Some(a.0)).cmp(&(with != Some(b.0))).then(d2(a.1).total_cmp(&d2(b.1))));

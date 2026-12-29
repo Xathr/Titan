@@ -60,6 +60,8 @@ fn turns_on(m: &Mob, by: Kind) -> bool {
         kind if piglin(kind) => !piglin(by) && !(m.baby > 0),
         Kind::Hoglin | Kind::Zoglin => by != m.kind && m.baby == 0,
         Kind::ZombifiedPiglin | Kind::Frostbite | Kind::Blaze | Kind::Creeper | Kind::Enderman | Kind::Endermite | Kind::Silverfish | Kind::Spider | Kind::CaveSpider | Kind::Wither | Kind::Wolf | Kind::Bee | Kind::PolarBear | Kind::IronGolem => true,
+        Kind::Dolphin => m.baby == 0 && !matches!(by, Kind::Guardian | Kind::ElderGuardian),
+        Kind::Rabbit => super::ways::killer(m),
         kind => undead_walker(kind) || archer(kind),
     }
 }
@@ -82,8 +84,11 @@ fn panics(shared: &Shared, m: &Mob, cause: &str) -> bool {
 pub(super) fn struck(shared: &Shared, m: &mut Mob, by: Option<By>, cause: &str) {
     if let Some(By::Creature(id, kind, uuid)) = by {
         if turns_on(m, kind) {
-            goes_for(m, id, uuid, true);
-            return;
+            // (A cub runs, and leaves it to the grown ones.)
+            if !(m.kind == Kind::PolarBear && m.baby > 0) {
+                goes_for(m, id, uuid, true);
+                return;
+            }
         }
     }
     if panics(shared, m, cause) {
@@ -98,7 +103,7 @@ pub(super) fn struck(shared: &Shared, m: &mut Mob, by: Option<By>, cause: &str) 
 fn goes_for(m: &mut Mob, id: i32, uuid: Uuid, hurt: bool) {
     (m.view.foe, m.view.foe_uuid, m.view.foe_hurt) = (Some(id), uuid, hurt);
     (m.prey, m.unseen, m.view.grudge) = (None, 0, None);
-    if m.kind.neutral() && !m.tamed {
+    if (m.kind.neutral() || m.kind == Kind::Dolphin) && !m.tamed {
         m.angry = ANGRY_TICKS;
     }
 }
@@ -112,6 +117,9 @@ fn heeded(m: &Mob) -> Option<(f64, f64, Kin)> {
         Kind::Husk | Kind::ZombieVillager | Kind::Drowned | Kind::Frostbite | Kind::Blaze | Kind::Endermite | Kind::Silverfish | Kind::Evoker | Kind::Illusioner | Kind::Pillager | Kind::Vindicator | Kind::Ravager | Kind::Vex | Kind::Shulker => Some((follow, 10.0, |me, other| me == other)),
         kind if piglin(kind) => Some((16.0, 16.0, |_, other| piglin(other))),
         Kind::Hoglin if m.baby == 0 => Some((16.0, 16.0, |me, other| me == other)),
+        Kind::Dolphin if m.baby == 0 => Some((follow, 10.0, |me, other| me == other)),
+        Kind::Rabbit if super::ways::killer(m) => Some((follow, 10.0, |me, other| me == other)),
+        Kind::PolarBear if m.baby > 0 => Some((follow, 10.0, |me, other| me == other)),
         _ => None,
     }
 }
@@ -141,7 +149,7 @@ pub(super) fn rally(shared: &Shared, list: &mut [Mob], id: i32, by: By, rng: &mu
     let Some((across, up, heeds)) = heeded(m) else { return };
     let (at, kind) = (m.pos, m.kind);
     for o in list.iter_mut() {
-        if o.id == id || o.dead > 0 || !heeds(kind, o.kind) || o.prey.is_some() || o.view.foe.is_some() || (piglin(o.kind) || o.kind == Kind::Hoglin) && o.baby > 0 {
+        if o.id == id || o.dead > 0 || !heeds(kind, o.kind) || o.prey.is_some() || o.view.foe.is_some() || (piglin(o.kind) || matches!(o.kind, Kind::Hoglin | Kind::PolarBear | Kind::Dolphin)) && o.baby > 0 || o.kind == Kind::Rabbit && !super::ways::killer(o) {
             continue;
         }
         if (o.pos.0 - at.0).abs() > across || (o.pos.2 - at.2).abs() > across || (o.pos.1 - at.1).abs() > up {
@@ -150,7 +158,7 @@ pub(super) fn rally(shared: &Shared, list: &mut [Mob], id: i32, by: By, rng: &mu
         match by {
             By::Player(who) => {
                 (o.prey, o.unseen) = (Some(who), 0);
-                if piglin(o.kind) {
+                if piglin(o.kind) || matches!(o.kind, Kind::PolarBear | Kind::Dolphin) {
                     (o.angry, o.view.grudge) = (ANGRY_TICKS, Some(who));
                 }
             }
@@ -168,6 +176,7 @@ fn hunts(m: &Mob, other: Kind, child: bool) -> Option<(u8, bool)> {
     let hatchling = other == Kind::Turtle && child;
     match m.kind {
         Kind::Drowned if other == Kind::Axolotl => Some((3, true)),
+        Kind::Rabbit => (super::ways::killer(m) && other == Kind::Wolf).then_some((3, true)),
         kind if undead_walker(kind) || kind == Kind::Frostbite => match () {
             _ if folk => Some((3, false)),
             _ if golem => Some((3, true)),
@@ -197,7 +206,7 @@ fn illager(kind: Kind) -> bool {
 
 /// Whether a kind ever goes for creatures of its own accord.
 fn hunter(kind: Kind) -> bool {
-    undead_walker(kind) || archer(kind) || piglin(kind) || matches!(kind, Kind::Frostbite | Kind::Spider | Kind::CaveSpider | Kind::Slime | Kind::MagmaCube | Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Ravager | Kind::Guardian | Kind::ElderGuardian | Kind::Enderman | Kind::Zoglin)
+    undead_walker(kind) || archer(kind) || piglin(kind) || matches!(kind, Kind::Rabbit | Kind::Frostbite | Kind::Spider | Kind::CaveSpider | Kind::Slime | Kind::MagmaCube | Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Ravager | Kind::Guardian | Kind::ElderGuardian | Kind::Enderman | Kind::Zoglin)
 }
 
 fn d3(a: Spot, b: Spot) -> f64 {
@@ -229,7 +238,7 @@ pub(super) fn kept(shared: &Shared, m: &mut Mob, bodies: &Bodies, young: &HashSe
 
 /// It leaves the creature it was after alone.
 pub(super) fn forget(m: &mut Mob) {
-    if m.view.foe.take().is_some() && m.kind.neutral() && m.prey.is_none() && m.view.grudge.is_none() {
+    if m.view.foe.take().is_some() && (m.kind.neutral() || m.kind == Kind::Dolphin) && m.prey.is_none() && m.view.grudge.is_none() {
         m.angry = 0;
     }
     m.view.foe_hurt = false;

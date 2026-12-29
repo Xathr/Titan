@@ -480,6 +480,7 @@ impl Mob {
         let born = match (self.marks.armor, self.kind) {
             (Some(own), _) => own as f32,
             (None, Kind::MagmaCube) => f32::from(self.size) * 3.0,
+            (None, Kind::Rabbit) if super::ways::killer(self) => 8.0,
             (None, kind) => kind.attr().armor as f32,
         };
         // (A shut shulker's comes on top.)
