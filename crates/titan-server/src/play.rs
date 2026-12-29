@@ -860,6 +860,8 @@ where
                                     let (dx, dy, dz) = (x - px, y - py, z - pz);
                                     if was_on_ground && !mv.on_ground && dy > 0.2 {
                                         vitals.exhaust(if slot.is_sprinting() { 0.2 } else { 0.05 });
+                                        let boost = vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| 0.1 * (f64::from(a) + 1.0));
+                                        vitals.drift.jump(slot.attribute("jump_strength") + boost, slot.is_sprinting().then(|| slot.rotation().0));
                                         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::JUMP, 1);
                                     }
                                     // How far, and how, in centimetres, and what it tires them
@@ -3374,7 +3376,8 @@ async fn hurt<W: AsyncWrite + Unpin>(
         // A hit pushes the player back and a little up, as the game does, less what they resist.
         let keeps = 1.0 - slot.attribute("knockback_resistance");
         if keeps > 0.0 {
-            write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (dx * 0.4 * keeps, 0.36 * keeps, dz * 0.4 * keeps) }).await?;
+            let velocity = vitals.drift.knock((dx, dz), keeps, slot.on_ground(), blow.striker.is_none());
+            write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
         }
     }
     if died {

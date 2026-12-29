@@ -34,6 +34,7 @@ pub struct Vitals {
     cap: Option<f64>,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
+    pub drift: Drift,
     /// The height they last moved to, unless the server has moved them since.
     last: Option<f64>,
     /// When they were last hurt, and how hard (before armour).
@@ -51,7 +52,56 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, last: None, last_hit: None, cap: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, last: None, drift: Drift::default(), last_hit: None, cap: None, timer: 0, age: 0 }
+    }
+}
+
+/// How fast the game's server believes a player to be going. It leaves their moves to them, so
+/// all it knows of is jumps and knocks, wearing off a fiftieth a tick; and a knock is reckoned from it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drift {
+    speed: (f64, f64, f64),
+    since: Option<std::time::Instant>,
+}
+
+impl Drift {
+    /// How fast that is by now (`LivingEntity.aiStep`: what is hardly any is none).
+    fn now(&self) -> (f64, f64, f64) {
+        let ticks = self.since.map_or(0.0, |t| (t.elapsed().as_secs_f64() * 20.0).floor());
+        let left = 0.98f64.powf(ticks);
+        let (x, y, z) = (self.speed.0 * left, self.speed.1 * left, self.speed.2 * left);
+        let (x, z) = if x * x + z * z < 9.0e-6 { (0.0, 0.0) } else { (x, z) };
+        (x, if y.abs() < 0.003 { 0.0 } else { y }, z)
+    }
+
+    fn set(&mut self, speed: (f64, f64, f64)) {
+        *self = Self { speed, since: Some(std::time::Instant::now()) };
+    }
+
+    /// They jumped (`LivingEntity.jumpFromGround`), further ahead if `sprinting` where they look.
+    pub fn jump(&mut self, power: f64, sprinting: Option<f32>) {
+        let (x, y, z) = self.now();
+        let (ax, az) = sprinting.map_or((0.0, 0.0), |yaw| (-f64::from(yaw.to_radians().sin()) * 0.2, f64::from(yaw.to_radians().cos()) * 0.2));
+        self.set((x + ax, y.max(power), z + az));
+    }
+
+    /// How a blow sends them off (`LivingEntity.knockback`): pushed `(x, z)`, a length of 1
+    /// being the usual 0.4 and more than that a second push on top of the first; `keeps` is what
+    /// they do not resist. It wears off from there, unless a player dealt it (`stays` false).
+    pub fn knock(&mut self, (x, z): (f64, f64), keeps: f64, on_ground: bool, stays: bool) -> (f64, f64, f64) {
+        let (east, up, south) = self.now();
+        let force = x.hypot(z) * 0.4;
+        let more = (force > 0.4 + 1.0e-6).then_some(force - 0.2);
+        let lift = |y: f64, power: f64| if on_ground { (y / 2.0 + power * keeps).min(0.4) } else { y };
+        let y = lift(up, force.min(0.4));
+        let y = more.map_or(y, |power| lift(y, power));
+        // (Halved for each push.)
+        let left = if more.is_some() { 0.25 } else { 0.5 };
+        let speed = (east * left + x * 0.4 * keeps, y, south * left + z * 0.4 * keeps);
+        if stays {
+            self.set(speed);
+        }
+        speed
     }
 }
 
@@ -465,6 +515,24 @@ mod tests {
         assert_eq!(onto("straw_bed"), 20.0);
         assert_eq!(onto("pointed_dripstone[thickness=tip,vertical_direction=up]"), 45.0);
         assert_eq!(onto("pointed_dripstone[thickness=tip,vertical_direction=down]"), 20.0);
+    }
+
+    #[test]
+    fn a_knock_lifts_by_what_the_game_has_it() {
+        let close = |a: (f64, f64, f64), b: (f64, f64, f64)| assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9, "{a:?} {b:?}");
+        let mut d = Drift::default();
+        close(d.knock((1.0, 0.0), 1.0, true, false), (0.4, 0.4, 0.0));
+        close(d.knock((1.0, 0.0), 1.0, false, false), (0.4, 0.0, 0.0));
+        // In netherite, a plain blow and one at a sprint (0.4, then 0.5 on top).
+        close(d.knock((1.0, 0.0), 0.6, true, false), (0.24, 0.24, 0.0));
+        close(d.knock((1.75, 0.0), 0.6, true, false), (0.42, 0.4, 0.0));
+        // A creature's blow after another: half of the first is still in it.
+        close(d.knock((1.0, 0.0), 1.0, true, true), (0.4, 0.4, 0.0));
+        close(d.knock((0.0, 1.0), 1.0, true, false), (0.2, 0.4, 0.4));
+        // Someone who jumped is still going up.
+        let mut d = Drift::default();
+        d.jump(0.42, None);
+        close(d.knock((1.0, 0.0), 1.0, false, false), (0.4, 0.42, 0.0));
     }
 
     #[test]
