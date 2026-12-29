@@ -372,6 +372,19 @@ impl Fight {
         true
     }
 
+    /// `/summon end_crystal`: a crystal where it is put, with nothing under it needed.
+    pub fn summon_crystal(&self, shared: &Shared, pos: (f64, f64, f64)) -> bool {
+        if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
+            return false;
+        }
+        let mut state = self.state();
+        self.load(&mut state);
+        let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
+        shared.players.broadcast(frame(&crystal_spawn(&c)));
+        state.crystals.push(c);
+        true
+    }
+
     /// An ender dragon spawn egg used in the end: the fight starts at once,
     /// as it would when a player first arrives. False when one is already
     /// running (or waiting to be called back by four crystals).

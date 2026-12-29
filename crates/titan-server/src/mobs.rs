@@ -3238,6 +3238,18 @@ fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) -> Option<(i32,
     None
 }
 
+/// `/summon evoker_fangs`: fangs at a spot, made by nobody (owner 0), that snap up at once.
+pub fn summon_fangs(shared: &Shared, pos: (f64, f64, f64)) -> bool {
+    if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
+        return false;
+    }
+    let mut state = shared.mobs.state();
+    let f = Fang { id: shared.next_entity_id(), pos, warmup: 0, life: 0, owner: 0 };
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SpawnObject { entity_id: f.id, uuid: Uuid::new_v4(), kind: EVOKER_FANGS, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }), cell(pos.0), cell(pos.2));
+    state.fangs.push(f);
+    true
+}
+
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     cell_flags(shared, x, y, z) & PASS != 0
 }
