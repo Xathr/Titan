@@ -380,6 +380,7 @@ pub fn blow_horn(shared: &Shared, slot: &PlayerSlot<'_>) -> Option<i32> {
         let pos = slot.position();
         shared.players.broadcast_except(frame(&Sound { sound, source: sound_source::RECORDS, pos, volume: (range / 16.0) as f32, pitch: 1.0 }), slot.entity_id());
     }
+    crate::vibrations::by(shared, slot, "instrument_play");
     Some((lasts * 20.0) as i32)
 }
 

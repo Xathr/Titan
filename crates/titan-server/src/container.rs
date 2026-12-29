@@ -789,6 +789,7 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     } else if kind == "shulker_box" && open {
         crate::redstone::lid_lifts(shared, pos, lid_way(blocks.property(state, "facing")));
     }
+    crate::vibrations::at_block(shared, if open { "container_open" } else { "container_close" }, pos, crate::vibrations::Who::Nobody);
     sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
 }
 
@@ -817,6 +818,9 @@ pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
         if let Some(block) = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks, s)) {
             shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
         }
+    }
+    if let Some(at) = parts.first() {
+        crate::vibrations::at_block(shared, if open { "container_open" } else { "container_close" }, *at, crate::vibrations::Who::Nobody);
     }
     let copper = parts.first().and_then(|p| shared.world.block_at(p.0, p.1, p.2)).map_or("", |s| blocks.name_of(s)).strip_suffix("copper_chest").map(|n| n.trim_start_matches("waxed_"));
     let kind = match copper {

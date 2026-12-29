@@ -344,8 +344,14 @@ pub fn put_record(shared: &Shared, at: Pos, stack: Stack) {
     let song = song_of(&stack);
     kept.set_jukebox(at, Jukebox { since: song.map(|_| 0), ..now }, true);
     match song {
-        Some(song) => event(shared, 1010, at, song.id),
-        None if now.since.is_some() => event(shared, 1011, at, 0),
+        Some(song) => {
+            crate::vibrations::at_block(shared, "jukebox_play", at, crate::vibrations::Who::Nobody);
+            event(shared, 1010, at, song.id);
+        }
+        None if now.since.is_some() => {
+            crate::vibrations::at_block(shared, "jukebox_stop_play", at, crate::vibrations::Who::Nobody);
+            event(shared, 1011, at, 0);
+        }
         None => {}
     }
     shared.redstone.changed(at);
@@ -428,6 +434,7 @@ pub fn tick_jukeboxes(shared: &Shared) {
         let over = song_of(&record(shared, at)).is_none_or(|s| since >= s.ticks + 20);
         if over {
             kept.set_jukebox(at, Jukebox { since: None, ..now }, true);
+            crate::vibrations::at_block(shared, "jukebox_stop_play", at, crate::vibrations::Who::Nobody);
             event(shared, 1011, at, 0);
             shared.redstone.changed(at);
             if list {

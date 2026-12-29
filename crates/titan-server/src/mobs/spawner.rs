@@ -238,7 +238,7 @@ mod tests {
         let mut solid = Vec::new();
         shared.vehicles.hulls(&mut solid);
         let world = physics::World { shared: &shared, on_lava: false };
-        let build = physics::Build { width: 0.6, height: 1.8, step: 0.0, jump: 0.0, gravity: 0.08, on_lava: false };
+        let build = physics::Build { width: 0.6, height: 1.8, step: 0.0, jump: 0.0, gravity: 0.08, on_lava: false, low: false };
         let mut body = physics::Body { pos: (6.0, -60.0, 8.5), vel: (3.0, 0.0, 0.0), on_ground: true, ..Default::default() };
         physics::move_among(&world, &mut body, &build, &solid);
         assert!(body.horizontal_collision && body.pos.0 < 7.6, "{:?}", body.pos);

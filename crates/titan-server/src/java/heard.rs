@@ -232,6 +232,7 @@ pub fn launched(shared: &Shared, id: i32) {
 
 /// Something thrown or shot hits: an entity, or a block. True if a plugin would have it go on.
 pub fn landed(shared: &Shared, (id, kind, at): (i32, &str, (f64, f64, f64)), by: i32, victim: Option<i32>, block: Option<Pos>) -> bool {
+    crate::vibrations::landed(shared, id, at, by);
     happening(LAND, "land", || {
         let mut about = format!("{} {id} {kind} {:.3} {:.3} {:.3} {by} {}", shared.dim, at.0, at.1, at.2, victim.unwrap_or(-1));
         if let Some(b) = block {

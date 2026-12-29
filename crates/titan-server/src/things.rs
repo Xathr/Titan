@@ -130,7 +130,7 @@ impl Core {
             self.vel = (self.vel.0 * 0.25, self.vel.1 * 0.05, self.vel.2 * 0.25);
         }
         let mut body = Body { pos: self.pos, vel: self.vel, on_ground: self.on_ground, horizontal_collision: false, fall: self.fall, jump_delay: 0 };
-        let landed = physics::move_among(&world, &mut body, &Build { width, height, step, jump: 0.0, gravity: 0.04, on_lava: false }, others);
+        let landed = physics::move_among(&world, &mut body, &Build { width, height, step, jump: 0.0, gravity: 0.04, on_lava: false, low: false }, others);
         (self.pos, self.vel, self.on_ground, self.bumped, self.fall) = (body.pos, body.vel, body.on_ground, body.horizontal_collision, body.fall);
         if web {
             (self.vel, self.fall) = ((0.0, 0.0, 0.0), 0.0);
@@ -432,6 +432,9 @@ fn show(shared: &Shared, t: &mut dyn Thing) {
 /// Puts a new one in the world: shown to everybody.
 pub fn born(shared: &Shared, t: &mut dyn Thing) {
     crate::java::heard::launched(shared, t.core().id);
+    if crate::vibrations::wanted(shared) && !crate::vehicles::is_vehicle(t.kind()) && !matches!(t.kind(), "tnt" | "falling_block" | "eye_of_ender") {
+        crate::vibrations::emit(shared, "projectile_shoot", t.core().pos, crate::vibrations::Who::of(shared, t.owner().0));
+    }
     show(shared, t);
 }
 

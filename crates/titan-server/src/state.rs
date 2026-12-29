@@ -93,6 +93,10 @@ pub struct Shared {
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    /// The beds, bells and workstations villagers live by.
+    pub places: crate::places::Places,
+    /// What there is to be heard.
+    pub vibrations: crate::vibrations::Vibrations,
     /// Who is writing on which sign.
     writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
     /// Blocks that may have lost what held them.
@@ -266,6 +270,8 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            places: Default::default(),
+            vibrations: Default::default(),
             loose: Default::default(),
             light_dirty: Default::default(),
             trials: Default::default(),
@@ -418,6 +424,8 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            places: Default::default(),
+            vibrations: Default::default(),
             loose: Default::default(),
             light_dirty: Default::default(),
             trials: Default::default(),
@@ -636,7 +644,8 @@ impl Shared {
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
-            self.redstone.vibration_at(self, pos, old, state);
+            crate::vibrations::block(self, pos, old, state);
+            self.places.changed(self, pos, old, state);
         }
         changed.len()
     }
@@ -651,7 +660,8 @@ impl Shared {
                 crate::fluid::touch(self, pos);
                 self.redstone.changed_from(self, pos, old, state);
                 crate::support::changed(self, pos, old, state);
-                self.redstone.vibration_at(self, pos, old, state);
+                crate::vibrations::block(self, pos, old, state);
+                self.places.changed(self, pos, old, state);
                 if self.world.light_changed(old, state) {
                     lit.push(pos);
                 }
@@ -939,7 +949,8 @@ impl Shared {
             crate::happen::later(crate::happen::Of::Block, || about![self.dim, pos.0, pos.1, pos.2, self.world.blocks().describe(old), self.world.blocks().describe(state)]);
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
-            self.redstone.vibration_at(self, pos, old, state);
+            crate::vibrations::block(self, pos, old, state);
+            self.places.changed(self, pos, old, state);
             crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);

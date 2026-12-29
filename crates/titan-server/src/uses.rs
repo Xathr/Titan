@@ -119,6 +119,8 @@ impl Eating {
         self.sound(shared, slot);
         shared.statistics.item(who, crate::statistics::kind::USED, Some(self.stack.item), 1);
         let name = crate::drops::item_name(self.stack.item).unwrap_or("");
+        crate::vibrations::by(shared, slot, if self.drunk { "drink" } else { "eat" });
+        crate::vibrations::by(shared, slot, "item_interact_finish");
         crate::advancements::award(shared, who, "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
         if let Some(food) = crate::iteminfo::food(&self.stack) {
             vitals.eat(food.nutrition, food.saturation);
@@ -196,6 +198,7 @@ pub fn does(shared: &Shared, slot: &PlayerSlot<'_>, what: Option<&Tag>) -> Vec<E
 fn whisk_away(shared: &Shared, slot: &PlayerSlot<'_>, across: f64) -> bool {
     let from = slot.position();
     let Some(to) = landing(shared, from, across) else { return false };
+    crate::vibrations::by(shared, slot, "teleport");
     shared.vehicles.dismount(shared, slot.uuid());
     shared.mobs.dismount(shared, slot.uuid());
     shared.players.teleport(slot.name(), to);
@@ -371,11 +374,17 @@ pub fn put_on(shared: &Shared, slot: &PlayerSlot<'_>) -> bool {
 pub fn dressed(shared: &Shared, slot: &PlayerSlot<'_>, before: &mut Option<[Vec<u8>; 4]>) {
     let now: [Vec<u8>; 4] = std::array::from_fn(|i| shared.players.slot_of(slot.uuid(), 5 + i as u8).unwrap_or_default());
     if let Some(was) = before.as_ref().filter(|was| **was != now && slot.game_mode() != 3) {
+        if was.iter().zip(&now).any(|(was, now)| crate::container::item_of(was).is_some() && crate::container::item_of(now).is_none()) {
+            crate::vibrations::by(shared, slot, "unequip");
+        }
         for (i, (was, now)) in was.iter().zip(&now).enumerate().filter(|(_, (a, b))| a != b && !b.is_empty()) {
             crate::happen::tell(crate::happen::Of::ArmorChange, || about![slot.uuid(), ["head", "chest", "legs", "feet"][i], crate::java::looks::item(was), crate::java::looks::item(now)]);
             let (was, now) = (Stack::from_raw(if was.is_empty() { &[0] } else { was }), Stack::from_raw(now));
             // (Worn a little more, it is still what they had on.)
             let same = was.item == now.item && crate::enchant::with_damage(&was, 0).data == crate::enchant::with_damage(&now, 0).data;
+            if !same {
+                crate::vibrations::by(shared, slot, "equip");
+            }
             if let Some((_, how)) = worn_at(&now).filter(|(key, _)| !same && *key == 5 + i as u8) {
                 let sound = sound_of(how.get("equip_sound")).unwrap_or_else(|| "item.armor.equip_generic".to_owned());
                 crate::sounds::play(shared, &sound, titan_protocol::packets::play::sound_source::PLAYERS, slot.position(), 1.0, 1.0);

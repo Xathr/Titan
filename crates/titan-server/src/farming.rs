@@ -68,9 +68,15 @@ pub fn compost_chance(item: &str) -> Option<f64> {
 
 /// Something goes into a composter, which may raise its level.
 pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
+    let rose = into_composter(shared, at, held);
+    shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
+}
+
+/// As [`fill_composter`], with nobody told: whether its level rose.
+pub fn into_composter(shared: &Shared, at: (i32, i32, i32), held: &str) -> bool {
     let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return };
-    let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return };
+    let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return false };
+    let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return false };
     // The first always takes.
     let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
     let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&crate::drops::item_named(held).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1))), u8::from(rose)]).number(u8::from(rose)).unwrap_or(0) > 0 && level < 7;
@@ -81,7 +87,7 @@ pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
             shared.schedule(20, at);
         }
     }
-    shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
+    rose
 }
 
 /// A composter seven levels full is ready.

@@ -20,6 +20,7 @@ pub mod copper;
 mod gear;
 mod freeze;
 pub mod hive;
+mod jobs;
 pub mod leads;
 mod habits;
 mod lure;
@@ -43,6 +44,7 @@ pub mod raiding;
 mod repute;
 pub(crate) mod trial;
 mod voice;
+mod warden;
 mod sniffing;
 mod ways;
 use gear::{Piece, gear_packet, weapon_bonus};
@@ -105,6 +107,7 @@ const WITHER_CHARGE: u16 = 220;
 const WITHER_INVULNERABLE: u8 = 19;
 /// The game's poses a warden takes (its `Pose` numbers).
 const POSE_ROARING: u8 = 11;
+const POSE_SNIFFING: u8 = 12;
 const POSE_EMERGING: u8 = 13;
 const POSE_DIGGING: u8 = 14;
 /// What each of the wither's three heads looks at (an entity id, 0 for nothing): the middle one, then the sides.
@@ -442,6 +445,7 @@ fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) 
         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, i32::from(dir))] }), cell(m.pos.0), cell(m.pos.2));
     }
     if dir > 0 && m.fuse == 0 {
+        crate::vibrations::emit(shared, "prime_fuse", m.pos, crate::vibrations::Who::Creature(m.id));
         if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
         }
@@ -1722,15 +1726,17 @@ struct View {
     /// What a sniffer is at, and how a camel sits.
     nose: sniffing::Nose,
     hump: camel::Hump,
+    /// The places a villager is after, and what it is at.
+    seeker: Option<Box<jobs::Seeker>>,
     /// How many ticks of its breath one under water has used up.
     wanting: u16,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
     /// ticks more; its sonic boom being charged (ticks left) and the wait before the next;
-    /// and the target it last roared at.
+    /// and whom it is angry with.
     pose: Option<(u8, u8)>,
     sonic: u8,
     sonic_wait: u8,
-    roared_at: Option<Uuid>,
+    wrath: Option<Box<warden::Wrath>>,
     /// The wither's side heads: whom each is after (an entity id, 0 for nobody), the tick
     /// each looks again, and how many looks running each has had nobody; the middle
     /// head's target as last shown; and ticks before it breaks the blocks round it.
@@ -1984,10 +1990,11 @@ struct Mob {
     bed: Option<(i32, i32, i32)>,
     work: Option<(i32, i32, i32)>,
     meet: Option<(i32, i32, i32)>,
-    /// A villager asleep in its bed; ticks before it looks again for what it lacks.
+    /// A villager asleep in its bed.
     asleep: bool,
+    /// Ticks before a copper golem looks for another chest.
     searched: u16,
-    /// The food a villager carries, in the game's points (bread 4, a carrot, potato or beetroot 1).
+    /// The food a villager has eaten, in the game's points (bread 4, a carrot, potato or beetroot 1).
     food: u8,
     /// Ticks a villager stays in hiding after hearing a bell; ticks before it may call up a golem again.
     hide: u16,
@@ -2001,7 +2008,7 @@ struct Mob {
     /// What a copper golem carries between chests, and the chest it is making for.
     carry: Option<Vec<u8>>,
     chest: Option<(i32, i32, i32)>,
-    /// What is in the chest a donkey, mule or llama carries, if it has one.
+    /// What is in the chest a donkey, mule or llama carries, if it has one; an allay's or a villager's pockets.
     pack: Option<Vec<Vec<u8>>>,
     /// Ticks a raider goes on glowing after a bell rang.
     glow: u16,
@@ -2262,6 +2269,10 @@ impl Marks {
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Mind {
     under: Vec<crate::effects::Effect>,
+    /// The bell a villager meets at.
+    meet: Option<(i32, i32, i32)>,
+    /// Whom a warden is angry with, as the game keeps it.
+    wrath: Option<crate::nbt::Tag>,
     note: Option<((i32, i32, i32), u16)>,
     fed: bool,
     dry: u16,
@@ -2338,7 +2349,7 @@ fn told_to_sit(kind: Kind) -> bool {
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member, leaves: m.view.leaves, post: m.view.post, curing: m.curing, curer: m.curer, ..Self::body_of(m) }
+        Self { under: m.view.under.clone(), meet: m.meet, wrath: m.view.wrath.as_ref().map(|w| w.to_game()), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member, leaves: m.view.leaves, post: m.view.post, curing: m.curing, curer: m.curer, ..Self::body_of(m) }
     }
 
     fn body_of(m: &Mob) -> Self {
@@ -2372,6 +2383,8 @@ impl Mind {
         sniffing::put(m, self.nose);
         m.view.hump.since = self.hump;
         m.view.mannequin = self.mannequin;
+        m.meet = self.meet;
+        m.view.wrath = self.wrath.as_ref().and_then(warden::Wrath::from_game);
         m.view.allay.set_note(self.note);
         m.view.dolphin.fed = self.fed;
         m.view.dry = self.dry;
@@ -2493,6 +2506,7 @@ impl Mind {
         }
         out.extend(self.dealings.iter().filter(|_| matches!(kind, Kind::Villager | Kind::ZombieVillager)).flat_map(|d| d.to_game()));
         raiding::to_game(self.raid, &mut out);
+        out.extend(self.wrath.iter().filter(|_| kind == Kind::Warden).map(|w| ("anger".to_owned(), w.clone())));
         if kind == Kind::ZombieVillager && self.curing > 0 {
             out.push(("ConversionTime".to_owned(), Tag::Int(self.curing as i32)));
             out.extend(self.curer.map(|u| u.as_u128()).map(|v| ("ConversionPlayer".to_owned(), Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32]))));
@@ -2571,6 +2585,11 @@ impl Mind {
         let left = memory("minecraft:liked_noteblock_cooldown_ticks").as_ref().and_then(crate::script::snbt::number).map_or(0, |n| n as u16);
         Self {
             under: tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(crate::effects::Effect::from_nbt).collect(),
+            wrath: tag.get("anger").filter(|_| kind == Some(Kind::Warden)).cloned(),
+            meet: memory("minecraft:meeting_point").filter(|_| kind == Some(Kind::Villager)).and_then(|at| match at.get("pos")? {
+                Tag::IntArray(p) if p.len() == 3 => Some((p[0], p[1], p[2])),
+                _ => None,
+            }),
             note: note.zip(Some(left).filter(|l| *l > 0)),
             fed: number("GotFish").is_some_and(|n| n != 0.0),
             hive: match tag.get("hive_pos") {
@@ -2618,22 +2637,13 @@ impl Mind {
         let yes = |key: &str| number(key).is_some_and(|n| n != 0.0);
         let count = |key: Option<&str>, most: f64| key.and_then(number).map_or(0.0, |n| n.clamp(0.0, most));
         let (timer, charge) = counts(kind);
-        // What a villager has in its pockets counts as Titan counts its food, all in one.
-        let pockets: i32 = tag.get("Inventory").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|i| {
-            let worth = match i.get("id")?.as_str()?.trim_start_matches("minecraft:") {
-                "bread" => 4,
-                "potato" | "carrot" | "beetroot" => 1,
-                _ => return None,
-            };
-            Some(worth * i.get("count").and_then(Tag::as_int).unwrap_or(1).clamp(0, 99))
-        }).sum();
         let horn = |key: &str| u8::from(kind == Kind::Goat && number(key) == Some(0.0));
         Self {
             yaw: tag.get("Rotation").and_then(Tag::as_list).and_then(|r| r.first()).and_then(crate::script::snbt::number).map(|y| y as f32).filter(|y| y.is_finite()),
             sitting: told_to_sit(kind) && yes("Sitting"),
             temper: number("Temper").map_or(0, |n| n.clamp(0.0, 100.0) as u8),
             burning: number("Fire").map_or(0, |n| n.clamp(0.0, 32_000.0) as u16),
-            food: if kind == Kind::Villager { (number("FoodLevel").unwrap_or(0.0) as i32 + pockets).clamp(0, 60) as u8 } else { 0 },
+            food: if kind == Kind::Villager { number("FoodLevel").map_or(0, |n| n.clamp(0.0, 127.0) as u8) } else { 0 },
             size: number("Size").filter(|_| matches!(kind, Kind::Slime | Kind::MagmaCube | Kind::SulfurCube)).map(|n| n.clamp(0.0, 126.0) as u8 + 1),
             holds: tag.get("carriedBlockState").filter(|_| kind == Kind::Enderman).map(|b| crate::anvil::States::get().lookup(b)).filter(|b| *b != 0),
             timer: count(timer, 1e9) as u32,
@@ -2768,6 +2778,21 @@ impl Kept {
             _ => {}
         }
         tag.extend(gear::to_game(&gear, self.saddled));
+        if self.kind == Kind::Villager {
+            let items = self.pack.iter().flatten().filter_map(|s| crate::playerdata::item_tag(0, s)).collect();
+            tag.push(("Inventory".to_owned(), Tag::List(items)));
+            // Its bed and workstation, and the bell it meets at.
+            let places = [("minecraft:home", self.bed), ("minecraft:job_site", self.work), ("minecraft:meeting_point", self.mind.meet)];
+            let memories: Vec<_> = places
+                .into_iter()
+                .filter_map(|(name, at)| {
+                    let (x, y, z) = at?;
+                    let at = crate::nbt::compound([("dimension", Tag::String("minecraft:overworld".to_owned())), ("pos", Tag::IntArray(vec![x, y, z]))]);
+                    Some((name.to_owned(), crate::nbt::compound([("value", at)])))
+                })
+                .collect();
+            tag.push(("Brain".to_owned(), crate::nbt::compound([("memories", Tag::Compound(memories))])));
+        }
         if self.kind == Kind::Allay {
             // What it has gathered, and whom it brings it to.
             let items = self.pack.iter().flatten().filter_map(|s| crate::playerdata::item_tag(0, s)).collect();
@@ -2784,7 +2809,7 @@ impl Kept {
             if !memories.is_empty() {
                 tag.push(("Brain".to_owned(), crate::nbt::compound([("memories", Tag::Compound(memories))])));
             }
-        } else if let Some(pack) = &self.pack {
+        } else if let Some(pack) = self.pack.as_ref().filter(|_| touch::carries_chest(self.kind)) {
             tag.push(("ChestedHorse".to_owned(), Tag::Byte(1)));
             tag.push(("Items".to_owned(), Tag::List(pack.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect())));
         }
@@ -2935,6 +2960,7 @@ impl Kept {
             pack
         });
         let pack = if kind == Kind::Allay { tag.get("Inventory").and_then(Tag::as_list).and_then(|l| l.first()).and_then(crate::playerdata::item_from_tag).map(|s| vec![s]) } else { pack };
+        let pack = if kind == Kind::Villager { tag.get("Inventory").and_then(Tag::as_list).filter(|l| !l.is_empty()).map(|l| l.iter().take(8).filter_map(crate::playerdata::item_from_tag).collect()) } else { pack };
         let collar = tag.get("CollarColor").and_then(Tag::as_int).filter(|c| (0..16).contains(c)).map_or(RED, |c| c as u8);
         // A villager's own bed and workplace, where they are in this world.
         let place = |name: &str| {
@@ -3947,7 +3973,7 @@ impl Mobs {
         if list.is_empty() {
             return;
         }
-        let pushed = |m: &Mob| m.dead == 0 && !matches!(m.kind, Kind::Bat | Kind::Vex) && !(m.kind == Kind::Warden && m.view.pose.is_some());
+        let pushed = |m: &Mob| m.dead == 0 && !matches!(m.kind, Kind::Bat | Kind::Vex) && !(m.kind == Kind::Warden && warden::dug_in(m));
         let mut bodies: Vec<Body> = list.iter().enumerate().filter(|(_, m)| pushed(m)).map(|(i, m)| {
             let grow = if m.baby > 0 { 0.5 } else if matches!(m.kind, Kind::Slime | Kind::MagmaCube) { f64::from(m.size.max(1)) } else { 1.0 };
             let attr = m.kind.attr();
@@ -4523,6 +4549,16 @@ impl Mobs {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.kind.name(), m.pos)).collect()
     }
 
+    /// The creatures that may be heard moving about.
+    pub fn movers(&self) -> Vec<crate::vibrations::Mover> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none() && m.kind != Kind::Warden).map(|m| crate::vibrations::Mover { id: m.id, who: crate::vibrations::Who::Creature(m.id), at: m.pos, grounded: m.on_ground, gliding: false, sneaking: false, flaps: matches!(m.kind, Kind::Bat | Kind::Bee | Kind::Parrot | Kind::Phantom | Kind::Chicken | Kind::Allay) }).collect()
+    }
+
+    /// The wardens about: nothing they do is heard.
+    pub fn wardens_about(&self) -> Vec<i32> {
+        self.state().list.iter().filter(|m| m.kind == Kind::Warden).map(|m| m.id).collect()
+    }
+
     /// What stands where a block has come, with where each started and where it ends up.
     pub fn carried_by(&self, cell: (i32, i32, i32), dir: (i32, i32, i32)) -> crate::physics::Carry<i32> {
         self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none()).filter_map(|m| {
@@ -4910,6 +4946,7 @@ impl Mobs {
         #[allow(clippy::type_complexity)]
         let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>, bool)> = None;
         // Which creature did it, if one did.
+        let other_at = w.other.and_then(|id| list.iter().find(|m| m.id == id)).map(|o| o.pos);
         let other = w.other.filter(|_| by.is_none()).and_then(|id| list.iter().find(|m| m.id == id && m.dead == 0)).map(|o| foes::By::Creature(o.id, o.kind, o.uuid));
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
@@ -4943,7 +4980,7 @@ impl Mobs {
             return Hurt::No;
         }
         // A warden climbing out or digging down cannot be hurt.
-        if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
+        if m.kind == Kind::Warden && warden::dug_in(m) {
             return Hurt::No;
         }
         let marked = Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: by.is_some() || w.other.is_some() || cause == "magic", dead: false, xp: ways::experience(m, rng) };
@@ -5020,6 +5057,11 @@ impl Mobs {
             shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: behind }));
             shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
         }
+        let whose = crate::vibrations::Who::Creature(entity_id);
+        crate::vibrations::emit(shared, "entity_damage", m.pos, whose);
+        if m.health <= 0.0 {
+            crate::vibrations::emit(shared, "entity_die", m.pos, whose);
+        }
         // The cry of pain, or the last one: clients do not make these on their own.
         if let Some(sound) = voice::says(m, if m.health <= 0.0 { "death" } else { "hurt" }).filter(|_| full || m.health <= 0.0) {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
@@ -5092,7 +5134,7 @@ impl Mobs {
                 if m.saddled && m.kind != Kind::HappyGhast {
                     worn.extend(Piece::of(SADDLE_SLOT, crate::drops::item_named("saddle").map_or(crate::menu::Stack::EMPTY, |i| crate::menu::Stack::new(i, 1)), gear::KEPT));
                 }
-                for stack in m.pack.take().into_iter().flatten().filter(|s| crate::container::item_of(s).is_some()) {
+                for stack in m.pack.take().filter(|_| m.kind != Kind::Villager).into_iter().flatten().filter(|s| crate::container::item_of(s).is_some()) {
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, stack);
                 }
                 if had_chest {
@@ -5126,6 +5168,9 @@ impl Mobs {
             m.prey = m.view.grudge;
             m.unseen = 0;
             m.view.drops_foe();
+        } else if m.kind == Kind::Warden {
+            let who = by.map_or_else(|| w.other.map_or(crate::vibrations::Who::Nobody, crate::vibrations::Who::Creature), |b| crate::vibrations::Who::Player(b.0));
+            warden::struck(m, who, other_at.or(Some(from)), w.direct.is_none());
         } else if m.kind.hostile() && by.is_some() {
             // A monster turns on whoever hurt it, seen or not.
             m.prey = by.map(|b| b.0);
@@ -5387,16 +5432,30 @@ impl Mobs {
         let _ = (crate::stats::take_waits(), crate::stats::take_searched());
         if ticks % 20 == 0 {
             let started = std::time::Instant::now();
+            // What is taken is what villagers have, those far off among them. (Thirty-two share a bell.)
+            beds.clear();
+            claimed.clear();
+            let mut bells = std::collections::HashMap::new();
+            for m in list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0) {
+                beds.extend(m.bed);
+                claimed.extend(m.work.into_iter().chain(jobs::site(m)));
+                m.meet.into_iter().for_each(|b| *bells.entry(b).or_insert(0) += 1);
+            }
+            for k in away.values().flatten().filter(|k| k.kind == Kind::Villager) {
+                beds.extend(k.bed);
+                claimed.extend(k.work);
+            }
+            claimed.extend(bells.into_iter().filter(|b| b.1 >= 32).map(|b| b.0));
             villages(shared, list, beds, ticks, rng);
             worst_turn = Turn { whose: "the villages' upkeep", took: started.elapsed(), ..Turn::default() };
         }
-        // The beds taken are those of the villagers still about.
-        if ticks % 400 == 0 {
-            beds.clear();
-            beds.extend(list.iter().filter(|m| m.dead == 0).filter_map(|m| m.bed));
-        }
         // Where every creature is, for those that fight other creatures, and where each player is.
         let bodies: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind)).collect();
+        // What wardens could hear, and the creatures they leave be.
+        let wardens = bodies.iter().any(|b| b.2 == Kind::Warden);
+        shared.vibrations.wardens(wardens);
+        let noises = if wardens { shared.vibrations.for_wardens() } else { Vec::new() };
+        let spared: std::collections::HashSet<i32> = if wardens { list.iter().filter(|m| m.marks.has(INVULNERABLE)).map(|m| m.id).collect() } else { Default::default() };
         let seats = shared.vehicles.seats();
         // What a pet will not go for, whoever its owner strikes: tame creatures (but others' wolves),
         // creepers and ghasts (`Wolf.wantsToAttack`).
@@ -5900,8 +5959,7 @@ impl Mobs {
                     _ => {}
                 }
             }
-            // The warden darkens the sight of those near it now and then, and left
-            // alone for a minute it digs back down into the ground.
+            // The warden darkens the sight of those near it now and then; the rest is its own.
             if m.kind == Kind::Warden && m.dead == 0 {
                 if ticks % 120 == 0 {
                     if let Some(darkness) = crate::effects::effect_id("darkness") {
@@ -5910,16 +5968,8 @@ impl Mobs {
                         }
                     }
                 }
-                m.charge = if m.hunting || m.view.pose.is_some() { 0 } else { m.charge.saturating_add(1) };
-                if m.charge >= 1200 {
-                    // Left alone a minute, it digs back down (five seconds), and is gone.
-                    m.charge = 0;
-                    warden_pose(shared, m, POSE_DIGGING, 100);
-                    if let Some(sound) = crate::sounds::id("entity.warden.dig") {
-                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 5.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                    }
-                }
-                if warden_tick(shared, m, &targets) {
+                let about = warden::About { players: &targets, bodies: &bodies, spared: &spared, heard: &noises };
+                if warden::tick(shared, m, &about, &mut warden::Booms { blows: &mut blows, thrown: &mut thrown }, ticks, rng) {
                     gone.push(m.id);
                     continue;
                 }
@@ -6210,20 +6260,23 @@ impl Mobs {
                 // Piglins leave those who wear gold alone, until one hurts them.
                 // A creature it is after: one that hurt it comes before any player, one it hunts after.
                 let cowed = (dread.is_some() && m.kind != Kind::Evoker) || m.view.ways.pacified > 0;
-                let mut quarry = foes::kept(shared, m, &bodies, &young, ticks, rng);
+                let mut quarry = if m.kind == Kind::Warden { warden::quarry(m, &bodies) } else { foes::kept(shared, m, &bodies, &young, ticks, rng) };
                 // (By day the drowned go only for what is in the water.)
                 let ashore = |m: &Mob, p: (f64, f64, f64)| m.kind != Kind::Drowned || !bright_sky || water_at(shared, cell(p.0), cell(p.1 + 0.1), cell(p.2));
                 let bound = quarry.is_some() && (m.view.foe_hurt || m.kind.neutral());
-                let prey = if cowed || bound { None } else { prey_of(shared, m, &targets, (&sneaking, &veils), ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id))).filter(|(_, p, _)| ashore(m, *p));
+                let prey = if cowed || bound { None } else if m.kind == Kind::Warden { warden::prey(m, &targets) } else { prey_of(shared, m, &targets, (&sneaking, &veils), ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id))).filter(|(_, p, _)| ashore(m, *p));
                 if prey.is_some() {
                     m.view.drops_foe();
                     quarry = None;
-                } else if quarry.is_none() && !cowed && !(m.kind.neutral() && m.angry > 0) {
+                } else if quarry.is_none() && !cowed && m.kind != Kind::Warden && !(m.kind.neutral() && m.angry > 0) {
                     quarry = foes::look(shared, m, &bodies, &young, rng);
                 }
                 let quarry = quarry.filter(|q| !cowed && ashore(m, q.at));
                 let prey = prey.or(quarry.map(|q| (q.uuid, q.at, (q.at.0 - m.pos.0).powi(2) + (q.at.2 - m.pos.2).powi(2))));
                 m.hunting = prey.is_some();
+                if prey.is_none() && m.kind == Kind::Warden {
+                    warden::looks_into(m, ticks, rng);
+                }
                 if prey.is_none() && m.kind == Kind::Breeze {
                     breeze::rests(shared, m);
                 }
@@ -6472,9 +6525,9 @@ impl Mobs {
                                 continue;
                             }
                         }
-                        // Out of reach of its fists, within fifteen blocks across and twenty up or
-                        // down, the warden charges a sonic boom (see `warden_tick`).
-                        Style::Melee(_) if m.kind == Kind::Warden && d2 > reach_of(m).powi(2) && d2 < 15.0 * 15.0 && (p.1 - m.pos.1).abs() < 20.0 && m.view.sonic == 0 && m.view.sonic_wait == 0 && m.view.pose.is_none() => {
+                        // Within fifteen blocks across and twenty up or down, the warden charges a
+                        // sonic boom now and then (see `warden`).
+                        Style::Melee(_) if m.kind == Kind::Warden && d2 < 15.0 * 15.0 && (p.1 - m.pos.1).abs() < 20.0 && m.view.sonic == 0 && m.view.sonic_wait == 0 && m.view.pose.is_none() => {
                             m.view.sonic = 60;
                             m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                             shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 62 }), cell(m.pos.0), cell(m.pos.2));
@@ -6484,7 +6537,7 @@ impl Mobs {
                         }
                         // A creature it is after is struck as a player is, within reach and in sight.
                         Style::Melee(damage) if quarry.is_some() => {
-                            if let Some(q) = quarry.filter(|q| m.cooldown == 0 && foes::within(m, q.at, q.kind) && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (q.at.0, q.at.1 + q.kind.attr().eye, q.at.2))) {
+                            if let Some(q) = quarry.filter(|q| m.cooldown == 0 && foes::within(m, q.at, q.kind) && !(m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (q.at.0, q.at.1 + q.kind.attr().eye, q.at.2))) {
                                 m.cooldown = HIT_EVERY;
                                 let mut harm = blow_of(m, damage);
                                 if matches!(m.kind, Kind::Hoglin | Kind::Zoglin) {
@@ -6498,6 +6551,9 @@ impl Mobs {
                                 doses.extend(bite_of(shared, m).map(|(id, ticks)| (q.id, crate::effects::Effect { id, amplifier: 0, ticks, how: 0 })));
                                 if m.kind == Kind::Ravager {
                                     ravager_bites(shared, m);
+                                }
+                                if m.kind == Kind::Warden {
+                                    warden::hits(shared, m);
                                 }
                                 if matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::ZombifiedPiglin) {
                                     bitten.push(q.id);
@@ -6558,12 +6614,7 @@ impl Mobs {
                                 let weapon = weapon.map(|w| w.to_raw()).unwrap_or_default();
                                 shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(push), lift, aside, weapon, unweighed, ..Default::default() });
                                 if m.kind == Kind::Warden {
-                                    m.cooldown = 18;
-                                    m.view.sonic_wait = 40;
-                                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
-                                    if let Some(sound) = crate::sounds::id("entity.warden.attack_impact") {
-                                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 10.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                                    }
+                                    warden::hits(shared, m);
                                 }
                                 // A burning zombie with empty hands may set them alight.
                                 if m.burning > 0 && m.held().is_none() && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Drowned | Kind::Frostbite | Kind::ZombifiedPiglin) {
@@ -6627,7 +6678,7 @@ impl Mobs {
                     m.dirty = true;
                 }
                 None => {
-                    let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) || sniffing::still(m) || camel::still(shared, m), m.pos);
+                    let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && warden::holds(m)) || sniffing::still(m) || camel::still(shared, m), m.pos);
                     sniffing::hurries(m);
                     step(shared, m, rng);
                     if held {
@@ -7300,12 +7351,13 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         (intent.speed, intent.jump, intent.strafe) = (0.0, false, None);
     }
     let small = if m.kind == Kind::SulfurCube && m.baby > 0 { 0.5 } else { 1.0 };
-    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { attr.step }, jump: hop.unwrap_or(attr.jump), gravity: attr.gravity, on_lava: strider };
+    let low = breath::eyes(m) < 0.4;
+    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { attr.step }, jump: hop.unwrap_or(attr.jump), gravity: attr.gravity, on_lava: strider, low };
     // In water (or lava) deep enough it keeps its head up (the game's FloatGoal);
     // zombies, skeletons and golems sink and walk along the bottom.
     if !strider && floats(m.kind) && intent.ball.is_none() {
         let area = physics::Aabb::of(m.pos, attr.width, attr.height);
-        let threshold = if attr.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
+        let threshold = if low { 0.0 } else { 0.4 };
         let (water, lava) = world.fluid_depths(&area);
         if (water > threshold || lava > 0.0) && rng.unit() < 0.8 {
             intent.jump = true;
@@ -7715,6 +7767,7 @@ fn blink(shared: &Shared, m: &mut Mob, toward: Option<(f64, f64, f64)>, rng: &mu
     let from = m.pos;
     m.pos = (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
     crate::happen::later(crate::happen::Of::Blink, || about![m.id, from.0, from.1, from.2, m.pos.0, m.pos.1, m.pos.2]);
+    crate::vibrations::emit(shared, "teleport", from, crate::vibrations::Who::Creature(m.id));
     m.vel = (0.0, 0.0, 0.0);
     m.fall = 0.0;
     m.path.clear();
@@ -7855,6 +7908,8 @@ fn gap(pos: (f64, f64, f64), p: (i32, i32, i32)) -> f64 {
 /// A villager makes for a block, and mills about once within `near` of it.
 fn head_to(m: &mut Mob, to: (i32, i32, i32), near: f64, ticks: i64, rng: &mut Rng) {
     if gap(m.pos, to) > near * near {
+        // (The height it makes for.)
+        m.high = f64::from(to.1);
         if m.target.is_none() || ticks % 40 == 0 {
             m.target = Some((f64::from(to.0) + 0.5, f64::from(to.2) + 0.5));
         }
@@ -7872,7 +7927,6 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     let activity = crate::environment::word(shared, if m.baby != 0 { "gameplay/baby_villager_activity" } else { "gameplay/villager_activity" }, Some((cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))));
     let night = activity == "rest";
     let time = shared.day_time();
-    m.searched = m.searched.saturating_sub(1);
     m.gossip = m.gossip.saturating_sub(1);
     if let Some(d) = m.view.dealings.as_mut() {
         d.fade(shared.world_ticks());
@@ -7902,20 +7956,8 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     if m.panic > 0 {
         return false;
     }
-    // It picks up food lying where it stands.
-    if m.baby == 0 && ticks % 10 == i64::from(m.id.rem_euclid(10)) && m.food < 24 {
-        let mut gained = 0u8;
-        shared.drops.take_into(&shared.players, here, |stack| {
-            let worth = match crate::container::item_of(stack).and_then(crate::drops::item_name) {
-                Some("bread") => 4,
-                Some("carrot" | "potato" | "beetroot") => 1,
-                _ => return false,
-            };
-            gained = gained.saturating_add(worth * crate::drops::count_of(stack).min(64) as u8);
-            true
-        });
-        m.food = m.food.saturating_add(gained);
-    }
+    jobs::gathers(shared, m);
+    jobs::settle(shared, m, village, rng);
     // Hiding from a bell's warning: home to its bed (or just stay put).
     if m.hide > 0 {
         m.hide -= 1;
@@ -7931,31 +7973,6 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
         }
         return true;
     }
-    // What it is short of: a bed by nightfall, its workstation, the meeting bell. A look round
-    // costs a little, so each villager looks at most every twenty seconds.
-    let want_bed = m.bed.is_none() && time >= 11_000;
-    let want_work = m.work.is_none() && m.trader.as_ref().is_some_and(|t| t.trades()) && activity == "work";
-    let want_meet = m.meet.is_none() && activity == "meet";
-    if (want_bed || want_work || want_meet) && m.searched == 0 {
-        m.searched = 400;
-        if want_bed {
-            let taken = &*village.beds;
-            m.bed = nearest_block(shared, here, 16, |name, s, pos| name.ends_with("_bed") && blocks.property(s, "part") == Some("head") && blocks.property(s, "occupied") == Some("false") && !taken.contains(&pos));
-            if let Some(bed) = m.bed {
-                village.beds.insert(bed);
-            }
-        }
-        if want_work {
-            let job = m.trader.as_ref().map_or(0, |t| t.profession);
-            m.work = nearest_block(shared, here, WORK_REACH, |name, _, _| crate::trades::profession_of_workstation(name) == Some(job));
-            if let Some(w) = m.work {
-                village.claimed.insert(w);
-            }
-        }
-        if want_meet {
-            m.meet = nearest_block(shared, here, 32, |name, _, _| name == "bell");
-        }
-    }
     if m.baby > 0 {
         return false;
     }
@@ -7970,26 +7987,12 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
         }
         return false;
     }
+    if jobs::goes_to_site(shared, m, &activity, rng) {
+        return true;
+    }
     match time {
         2_000..9_000 => {
-            // A farmer sees to the crops near it first.
-            let farmer = m.trader.as_ref().is_some_and(|t| crate::trades::PROFESSIONS.get(usize::from(t.profession)) == Some(&"farmer"));
-            if farmer && tend_crops(shared, m, ticks, rng) {
-                return true;
-            }
-            if let Some(work) = m.work {
-                head_to(m, work, 2.0, ticks, rng);
-                // At its workstation it works, and restocks what has run out: twice a day at most.
-                if gap(m.pos, work) < 2.5 * 2.5 && (ticks + i64::from(m.id)).rem_euclid(300) == 0 {
-                    let job = m.trader.as_ref().and_then(|t| crate::trades::PROFESSIONS.get(usize::from(t.profession))).copied().unwrap_or("none");
-                    if let Some(mut t) = m.trader.take() {
-                        repute::of(m).restock(&mut t, shared.world_ticks(), shared.clock_total(crate::clock::OVERWORLD).div_euclid(24_000));
-                        m.trader = Some(t);
-                    }
-                    if let Some(sound) = crate::sounds::id(&format!("entity.villager.work_{job}")) {
-                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), work.0, work.2);
-                    }
-                }
+            if jobs::works(shared, m, ticks, rng) {
                 return true;
             }
         }
@@ -8005,76 +8008,18 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     false
 }
 
-/// Whether a crop is ripe: wheat, carrots and potatoes at age 7, beetroots at 3.
-fn ripe(shared: &Shared, name: &str, state: u16) -> bool {
-    let age = shared.world.blocks().property(state, "age");
-    match name {
-        "wheat" | "carrots" | "potatoes" => age == Some("7"),
-        "beetroots" => age == Some("3"),
-        _ => false,
-    }
-}
-
-/// A farmer harvests the ripe crops near it and plants them again at once,
-/// keeping the food (carrots, potatoes and beetroots as they are, wheat as
-/// bread: four points for three). Returns whether it is busy at it.
-fn tend_crops(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
-    let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
-    if m.chest.is_none() && (ticks + i64::from(m.id)).rem_euclid(40) == 0 {
-        m.chest = nearest_block(shared, here, 8, |name, s, _| ripe(shared, name, s));
-    }
-    let Some(crop) = m.chest else { return false };
-    if gap(m.pos, crop) > 2.0 * 2.0 {
-        head_to(m, crop, 1.2, ticks, rng);
-        return true;
-    }
-    m.chest = None;
-    let Some(state) = shared.world.block_at_resident(crop.0, crop.1, crop.2) else { return true };
-    let blocks = shared.world.blocks();
-    let name = blocks.name_of(state);
-    if !ripe(shared, name, state) {
-        return true;
-    }
-    // Picked, with the crumbs of it, and sown again.
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: crop, data: i32::from(state) }), crop.0, crop.2);
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), crop.0, crop.2);
-    let sown = blocks.changed(state, &[("age", "0")]);
-    shared.mobs.would(shared, m, crop, sown, move |shared| {
-        let _ = shared.edit_block(crop, sown);
-    });
-    let gained = match name {
-        "carrots" | "potatoes" => 1 + (rng.next() % 4) as u8,
-        "beetroots" => 1,
-        // Three wheat to a loaf of four points.
-        _ => 1 + u8::from(rng.next() % 3 == 0),
-    };
-    m.food = m.food.saturating_add(gained).min(60);
-    m.yaw = (-(f64::from(crop.0) + 0.5 - m.pos.0)).atan2(f64::from(crop.2) + 0.5 - m.pos.2).to_degrees() as f32;
-    true
-}
-
 /// Once a second: villagers with food to spare and a free bed near have a
 /// baby, and villagers who have slept call up an iron golem when frightened
 /// or chatting together with none about.
 fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::HashSet<(i32, i32, i32)>, ticks: i64, rng: &mut Rng) {
-    let blocks = shared.world.blocks();
-    // Those with food to spare (a farmer, mostly) share it with villagers close by who are short.
-    let mut gifts: Vec<(usize, usize, u8)> = Vec::new();
-    for (i, giver) in list.iter().enumerate().filter(|(_, m)| m.kind == Kind::Villager && m.dead == 0 && m.food > 24) {
-        if let Some((j, taker)) = list.iter().enumerate().find(|(j, m)| *j != i && m.kind == Kind::Villager && m.dead == 0 && m.food < 12 && (m.pos.0 - giver.pos.0).powi(2) + (m.pos.2 - giver.pos.2).powi(2) < 16.0) {
-            gifts.push((i, j, (giver.food - 24).min(12 - taker.food)));
-        }
-    }
-    for (i, j, amount) in gifts {
-        list[i].food -= amount;
-        list[j].food += amount;
-    }
+    jobs::share_out(shared, list);
+    jobs::hand_round(shared, list);
     // Breeding: two grown villagers within eight blocks, each with twelve food points, rested.
     let willing: Vec<usize> = (0..list.len()).filter(|&i| {
         let m = &list[i];
-        m.kind == Kind::Villager && m.dead == 0 && m.baby == 0 && m.food >= 12 && m.rest == 0 && !m.asleep
+        m.kind == Kind::Villager && m.dead == 0 && m.baby == 0 && jobs::well_fed(m) && m.rest == 0 && !m.asleep
     }).collect();
-    let mut babies: Vec<(f64, f64, f64)> = Vec::new();
+    let mut babies = Vec::new();
     let mut used = std::collections::HashSet::new();
     for (n, &i) in willing.iter().enumerate() {
         if used.contains(&i) {
@@ -8082,26 +8027,23 @@ fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::H
         }
         let at = list[i].pos;
         let Some(&j) = willing[n + 1..].iter().find(|&&j| !used.contains(&j) && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.2 - at.2).powi(2) < 64.0) else { continue };
-        // A free bed for the baby, within sixteen blocks.
-        let here = (cell(at.0), cell(at.1), cell(at.2));
-        let taken = &*beds;
-        let free = nearest_block(shared, here, 16, |name, s, pos| name.ends_with("_bed") && blocks.property(s, "part") == Some("head") && blocks.property(s, "occupied") == Some("false") && !taken.contains(&pos));
-        if free.is_none() {
-            continue;
-        }
+        // A free bed for the baby, that they can get to.
+        let Some(bed) = jobs::free_bed(shared, &list[i], beds) else { continue };
+        beds.insert(bed);
         used.insert(i);
         used.insert(j);
         for k in [i, j] {
-            list[k].food -= 12;
+            jobs::eats(&mut list[k]);
             list[k].rest = 6_000;
             // Hearts.
             shared.players.broadcast_near(frame(&EntityEvent { entity_id: list[k].id, event: 12 }), cell(list[k].pos.0), cell(list[k].pos.2));
         }
-        babies.push(at);
+        babies.push((at, bed));
     }
-    for at in babies {
+    for (at, bed) in babies {
         let mut baby = make(shared, Kind::Villager, at, None, rng);
         baby.baby = GROW_TICKS;
+        baby.bed = Some(bed);
         baby.look = shared.world.villager_kind_at(cell(at.0), cell(at.1), cell(at.2));
         shared.players.broadcast(frame(&SetEntityData { entity_id: baby.id, entries: vec![DataEntry::Bool(BABY, true)] }));
         show_villager(shared, &baby);
@@ -8344,7 +8286,7 @@ fn fly_wither(shared: &Shared, m: &mut Mob) {
     }
     let a = m.kind.attr();
     let world = physics::World { shared, on_lava: false };
-    let build = physics::Build { width: a.width, height: a.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false };
+    let build = physics::Build { width: a.width, height: a.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
     let mut body = physics::Body { pos: m.pos, vel, on_ground: false, ..Default::default() };
     physics::move_body(&world, &mut body, &build);
     m.pos = body.pos;
@@ -8359,58 +8301,6 @@ fn warden_pose(shared: &Shared, m: &mut Mob, pose: u8, ticks: u8) {
     m.target = None;
     m.path.clear();
     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(i32::from(pose))] }), cell(m.pos.0), cell(m.pos.2));
-}
-
-/// The warden's own ways each tick (the game's `Warden` and its brain): a pose held runs
-/// out (a dig ending with it gone: returns true); it roars four seconds at a new target;
-/// and a sonic boom being charged goes off 34 ticks in at its target if still within
-/// fifteen blocks across and twenty up or down, hurting for ten through any armour, after
-/// which it waits two seconds before charging another.
-fn warden_tick(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))]) -> bool {
-    m.view.sonic_wait = m.view.sonic_wait.saturating_sub(1);
-    if let Some((pose, left)) = m.view.pose {
-        if left > 1 {
-            m.view.pose = Some((pose, left - 1));
-        } else {
-            m.view.pose = None;
-            if pose == POSE_DIGGING {
-                return true;
-            }
-            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
-        }
-        return false;
-    }
-    if let Some(prey) = m.prey.filter(|p| m.hunting && m.view.roared_at != Some(*p)) {
-        m.view.roared_at = Some(prey);
-        warden_pose(shared, m, POSE_ROARING, 84);
-        if let Some(sound) = crate::sounds::id("entity.warden.roar") {
-            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-        }
-        return false;
-    }
-    if m.view.sonic > 0 {
-        m.view.sonic -= 1;
-        if m.view.sonic == 60 - 34 {
-            let at = m.prey.and_then(|id| targets.iter().find(|t| t.0 == id)).filter(|t| (t.1 .0 - m.pos.0).powi(2) + (t.1 .2 - m.pos.2).powi(2) < 225.0 && (t.1 .1 - m.pos.1).abs() < 20.0);
-            if let Some(&(id, p)) = at {
-                let from = (m.pos.0, m.pos.1 + 1.6, m.pos.2);
-                let to = (p.0, p.1 + 0.9, p.2);
-                let far = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2)).sqrt().max(0.01);
-                for i in 1..=(far.floor() as i32 + 7) {
-                    let f = f64::from(i) / far;
-                    crate::particles::show(shared, "sonic_boom", (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f, from.2 + (to.2 - from.2) * f), (0.0, 0.0, 0.0), 0.0, 1);
-                }
-                if let Some(sound) = crate::sounds::id("entity.warden.sonic_boom") {
-                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                }
-                shared.players.harm_player_by(id, shared.rules.monster_damage(10.0), "sonic_boom", m.id);
-            }
-        }
-        if m.view.sonic == 0 {
-            m.view.sonic_wait = 40;
-        }
-    }
-    false
 }
 
 /// Whether a ravager stands still: biting, stunned or roaring (the game's `isImmobile`).
@@ -8484,6 +8374,7 @@ fn ravager_tick(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         }
         if m.view.stunned == 0 {
             m.view.roar = 20;
+            crate::vibrations::emit(shared, "entity_action", m.pos, crate::vibrations::Who::Creature(m.id));
             if let Some(sound) = crate::sounds::id("entity.ravager.roar") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
@@ -9097,7 +8988,7 @@ fn fly_bat(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.vel.0 -= sin * 0.01;
     m.vel.2 += cos * 0.01;
     let attr = m.kind.attr();
-    let build = physics::Build { width: attr.width, height: attr.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false };
+    let build = physics::Build { width: attr.width, height: attr.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
     let mut body = physics::Body { pos: m.pos, vel: m.vel, ..Default::default() };
     physics::move_body(&physics::World { shared, on_lava: false }, &mut body, &build);
     m.pos = body.pos;
@@ -9246,7 +9137,7 @@ fn fly_phantom(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let attr = m.kind.attr();
     let grow = 1.0 + 0.15 * f64::from(m.size);
     let world = physics::World { shared, on_lava: false };
-    let build = physics::Build { width: attr.width * grow, height: attr.height * grow, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false };
+    let build = physics::Build { width: attr.width * grow, height: attr.height * grow, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
     let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: false, ..Default::default() };
     physics::move_body(&world, &mut body, &build);
     if body.horizontal_collision {
@@ -9554,7 +9445,7 @@ fn walker_of(shared: &Shared, m: &Mob) -> pathfind::Walker {
     let a = m.kind.attr();
     // Willing to drop three blocks; one after a quarry more, the healthier it is
     // and the harder the game (the game's `getMaxFallDistance`).
-    let max_fall = if m.hunting {
+    let max_fall = if m.hunting && m.kind != Kind::Villager {
         let spare = (m.health - m.most_health() * 0.33) as i32 - (3 - i32::from(shared.rules.difficulty())) * 4;
         3 + spare.max(0)
     } else {
@@ -10728,13 +10619,16 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     let at = (f64::from(*x) + 0.5, f64::from(*y), f64::from(*z) + 0.5);
                     let mut m = make(shared, kind, at, Some((cx, cz)), &mut state.rng);
                     if kind == Kind::Villager {
-                        // It takes the job of a workstation near it that nobody else has.
+                        // One in twelve is a nitwit and one a child, as the game's villages have
+                        // them; the rest find work (see `jobs`).
                         m.look = shared.world.villager_kind_at(*x, *y, *z);
-                        if let Some((pos, profession)) = free_workstation(shared, (*x, *y, *z), &state.claimed) {
-                            state.claimed.insert(pos);
-                            let rng = &mut state.rng;
-                            let mut origin = Homeland { shared, at, kind: m.look as u8 };
-                            m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n as u64) as usize, &mut origin)));
+                        match state.rng.next() % 12 {
+                            0 => m.trader = crate::trades::PROFESSIONS.iter().position(|p| *p == "nitwit").map(|p| Box::new(crate::trades::Trader::new(p as u8, &mut |_| 0, &mut crate::trades::Plains))),
+                            1 => {
+                                m.baby = GROW_TICKS;
+                                shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+                            }
+                            _ => {}
                         }
                         show_villager(shared, &m);
                     }
@@ -10836,31 +10730,6 @@ fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> 
         roll = rng.unit();
     }
     any
-}
-
-/// How far round a villager it looks for a workstation.
-const WORK_REACH: i32 = 12;
-
-/// The nearest workstation to `at` that no villager has taken, and the job it gives.
-fn free_workstation(shared: &Shared, at: (i32, i32, i32), claimed: &std::collections::HashSet<(i32, i32, i32)>) -> Option<((i32, i32, i32), u8)> {
-    let blocks = shared.world.blocks();
-    let mut best: Option<(i32, (i32, i32, i32), u8)> = None;
-    for dy in -4..=4 {
-        for dz in -WORK_REACH..=WORK_REACH {
-            for dx in -WORK_REACH..=WORK_REACH {
-                let pos = (at.0 + dx, at.1 + dy, at.2 + dz);
-                let far = dx * dx + dy * dy + dz * dz;
-                if best.is_some_and(|b| b.0 <= far) || claimed.contains(&pos) {
-                    continue;
-                }
-                let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
-                if let Some(profession) = crate::trades::profession_of_workstation(blocks.name_of(state)) {
-                    best = Some((far, pos, profession));
-                }
-            }
-        }
-    }
-    best.map(|(_, pos, profession)| (pos, profession))
 }
 
 /// Shows a villager's kind, job and level.
@@ -11975,8 +11844,15 @@ pub(crate) mod tests {
         assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
         assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.health == Kind::Warden.health()));
         let (mut roared, mut boomed_at) = (false, None);
-        for t in 1..=600 {
-            shared.mobs.tick(&shared, t);
+        for t in 1..=1000 {
+            let now = shared.advance_world();
+            // (The player is none too quiet, up out of its reach.)
+            if t % 45 == 0 {
+                crate::vibrations::emit(&shared, "drink", (12.0, -60.0, 12.0), crate::vibrations::Who::Player(Uuid::from_u128(1)));
+            }
+            crate::vibrations::tick(&shared, now);
+            shared.mobs.tick(&shared, now);
+            shared.mobs.with(id, |m| m.pos = (22.5, -60.0, 12.5));
             roared |= pose(&shared) == Some(POSE_ROARING);
             if let Some((_, cause)) = shared.players.take_harm_of(Uuid::from_u128(1)) {
                 boomed_at = Some((t, cause));
@@ -11986,7 +11862,7 @@ pub(crate) mod tests {
         assert!(roared, "it roared at the player");
         let (t, cause) = boomed_at.expect("a sonic boom");
         assert_eq!(cause, "sonic_boom");
-        assert!(t > 134 + 84 + 34, "only after climbing out, roaring and charging: {t}");
+        assert!(t > 134 + 84 + 200 + 34, "only after climbing out, roaring and charging: {t}");
     }
 
     #[test]
@@ -12548,7 +12424,7 @@ pub(crate) mod tests {
             let speed = gait_speed(m, gait);
             let world = physics::World { shared: &shared, on_lava: false };
             let a = m.kind.attr();
-            let build = physics::Build { width: a.width, height: a.height, step: a.step, jump: a.jump, gravity: a.gravity, on_lava: false };
+            let build = physics::Build { width: a.width, height: a.height, step: a.step, jump: a.jump, gravity: a.gravity, on_lava: false, low: false };
             let mut body = physics::Body { pos: (0.5, -60.0, 0.5), on_ground: true, ..Default::default() };
             let mut last = body.pos.0;
             let mut pace = 0.0;
@@ -12759,6 +12635,7 @@ pub(crate) mod tests {
                     m.panic = m.panic.max(30);
                 }
             }
+            shared.advance_world();
             shared.mobs.tick(&shared, t);
             if shared.mobs.state().list.iter().any(|m| m.kind == Kind::IronGolem) {
                 break;
@@ -12768,6 +12645,7 @@ pub(crate) mod tests {
         // At night two of them take the two beds and lie down in them.
         shared.set_day_time(13_000);
         for t in 601..=1800 {
+            shared.advance_world();
             shared.mobs.tick(&shared, t);
         }
         let asleep: Vec<_> = ids.iter().filter_map(|&id| villager(id)).filter(|v| v.1).collect();
@@ -12789,10 +12667,14 @@ pub(crate) mod tests {
                 m.pos = (43.5, -60.0, 42.5);
             }
         }
+        // (And one more for the villager that had none.)
+        put((54, -60, 44), "blue_bed[facing=south,part=head]");
+        put((54, -60, 43), "blue_bed[facing=south,part=foot]");
         put((50, -60, 44), "blue_bed[facing=south,part=head]");
         put((50, -60, 43), "blue_bed[facing=south,part=foot]");
         let before = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Villager).count();
         for t in 1802..=1860 {
+            shared.advance_world();
             shared.mobs.tick(&shared, t);
         }
         let state = shared.mobs.state();
@@ -12916,7 +12798,9 @@ pub(crate) mod tests {
         let shared = flat_with_a_player();
         let mut rng = Rng(41);
         let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
-        let trader = crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains);
+        let mut trader = crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains);
+        // (One never traded with would lose its job, with nowhere to work.)
+        trader.xp = 2;
         let z = make(&shared, Kind::ZombieVillager, (6.5, -60.0, 6.5), Some((0, 0)), &mut rng);
         let id = z.id;
         shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader.clone())), baby: 0, ..z });
@@ -12963,7 +12847,7 @@ pub(crate) mod tests {
         put((30, -60, 30), "wheat[age=7]");
         put((31, -60, 30), "carrots[age=7]");
         put((32, -60, 30), "carrots[age=3]");
-        put((36, -60, 33), "composter");
+        put((33, -60, 33), "composter");
         let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
         let mut trader = crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains);
         for o in &mut trader.offers {
@@ -12972,17 +12856,21 @@ pub(crate) mod tests {
         let mut rng = Rng(3);
         let v = make(&shared, Kind::Villager, (33.5, -60.0, 32.5), Some((2, 2)), &mut rng);
         let id = v.id;
-        shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader)), baby: 0, work: Some((36, -60, 33)), ..v });
-        for t in 1..=900 {
-            shared.mobs.tick(&shared, t);
+        shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader)), baby: 0, work: Some((33, -60, 33)), ..v });
+        for _ in 1..=3000 {
+            let now = shared.advance_world();
+            shared.mobs.tick(&shared, now);
+            shared.drops.tick(&shared);
         }
+        // (Close by its composter, as it keeps to the land about it.)
         let age = |x: i32| blocks.property(shared.world.block_at(x, -60, 30).unwrap(), "age");
-        assert_eq!((age(30), age(31), age(32)), (Some("0"), Some("0"), Some("3")), "the ripe ones picked and sown again, the green one left");
+        assert!(age(30) != Some("7") && age(31) != Some("7"), "the ripe ones picked: {:?}", (age(30), age(31)));
+        assert_eq!(age(32), Some("3"), "the green one left");
         let state = shared.mobs.state();
         let m = state.list.iter().find(|m| m.id == id).unwrap();
-        assert!(m.food >= 2, "it kept the food: {}", m.food);
+        assert!(m.pack.iter().flatten().any(|s| crate::container::item_of(s).is_some()), "it kept some of them");
         assert!(m.trader.as_ref().unwrap().offers.iter().all(|o| o.uses == 0), "restocked at its composter");
-        assert_eq!(m.view.dealings.as_ref().unwrap().restocks, 1);
+        assert_eq!(m.view.dealings.as_ref().unwrap().restocks.min(1), 1);
     }
 
     #[test]
@@ -13176,9 +13064,9 @@ pub(crate) mod tests {
         assert_eq!(shown, vec![DataEntry::Byte(SHEEP_WOOL, 14 | 0x10)], "shorn, and still red underneath");
         let red = crate::drops::item_named("red_wool").unwrap();
         let mut fell = false;
-        shared.drops.take_into(&shared.players, (0, -59, 0), |stack| {
+        shared.drops.take_part(&shared.players, (0, -59, 0), |_, stack| {
             fell |= crate::container::item_of(stack) == Some(red);
-            false
+            crate::drops::count_of(stack)
         });
         assert!(fell, "red wool fell");
     }

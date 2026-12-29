@@ -194,7 +194,7 @@ pub(super) fn strength(look: i32) -> i32 {
 /// Columns of three in a creature's pack.
 fn columns(m: &Mob) -> usize {
     match m.kind {
-        _ if m.pack.is_none() => 0,
+        _ if m.pack.is_none() || !carries_chest(m.kind) => 0,
         Kind::Llama | Kind::TraderLlama => strength(m.look) as usize,
         _ => 5,
     }

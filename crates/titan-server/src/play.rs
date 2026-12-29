@@ -1640,6 +1640,7 @@ where
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
                             }
                         } else if slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("shears") && shared.mobs.shear(&shared, entity) {
+                            crate::vibrations::by(&shared, slot, "shear");
                             // Shorn: the shears wear.
                             if slot.spends() {
                                 building::wear_held_tool(&shared, slot, |_| 1);
@@ -1659,10 +1660,16 @@ where
                             }
                         } else if slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
-                                if shared.mobs.feed(&shared, entity, food, slot.uuid()) && slot.spends() {
-                                    let _ = slot.use_one(slot.selected_hotbar());
+                                if shared.mobs.feed(&shared, entity, food, slot.uuid()) {
+                                    crate::vibrations::by(&shared, slot, "entity_interact");
+                                    if slot.spends() {
+                                        let _ = slot.use_one(slot.selected_hotbar());
+                                    }
                                 }
                             }
+                        }
+                        if crate::vibrations::wanted(&shared) && shared.mount_of(slot.uuid()).is_some_and(|m| Some(m.0) != before_mount) {
+                            crate::vibrations::by(&shared, slot, "entity_mount");
                         }
                         // (Got on: a plugin may have them get off again.)
                         if crate::happen::wanted(crate::happen::Of::Mount)
@@ -1811,6 +1818,7 @@ where
                                 continue;
                             }
                             if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid())) {
+                                crate::vibrations::by(&shared, slot, "entity_dismount");
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
@@ -3521,6 +3529,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
         vitals.exhaust(tires(cause));
     }
     let mut died = vitals.hurt(amount);
+    if amount > 0.0 {
+        crate::vibrations::by(shared, slot, "entity_damage");
+    }
     // A totem in either hand saves them.
     if died {
         if let Some(given) = crate::uses::saved(shared, slot, cause) {
@@ -3538,6 +3549,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     }
     // Scoreboards that count deaths, and kills of players by players.
     if died {
+        crate::vibrations::by(shared, slot, "entity_die");
         shared.scoreboard.count(&shared.players, slot.name(), "deathCount", 1, false);
         if let Some(killer) = hit_by.and_then(|id| shared.players.name_of(id)) {
             shared.scoreboard.count(&shared.players, &killer, "playerKillCount", 1, false);

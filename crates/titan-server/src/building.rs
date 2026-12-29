@@ -211,6 +211,7 @@ pub fn finish_dig(shared: &Shared, slot: &PlayerSlot<'_>) {
 
 /// Handles the digging packet.
 pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerAction) {
+    crate::vibrations::handled(shared, action.pos, slot.uuid());
     // Adventure and spectator players cannot break blocks; survival players
     // break them when their own digging finishes, creative players at once.
     let mode = slot.game_mode();
@@ -788,6 +789,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     && shared.edit_block(ray.hit, left).is_ok()
                 {
                     others_hear(shared, slot, fill_sound(full), ray.hit);
+                    crate::vibrations::at_block(shared, "fluid_pickup", ray.hit, crate::vibrations::Who::Player(slot.uuid()));
                     crate::support::settle(shared);
                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                     // The empty bucket becomes a full one.
@@ -823,6 +825,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 } else if let Some(target) = before {
                     let there = state_at(target).unwrap_or(0);
                     if pour(shared, target, there, kind) {
+                        crate::vibrations::at_block(shared, "fluid_place", target, crate::vibrations::Who::Player(slot.uuid()));
                         if animal.is_some() {
                             shared.mobs.out_of_bucket(shared, target, &slot.held_stack());
                         } else {
@@ -1022,6 +1025,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let (item_before, block_before) = (slot.held_item().and_then(crate::drops::item_name), shared.world.block_at(click.pos.0, click.pos.1, click.pos.2));
     // (A jukebox takes the record from the hand, so whether it was playable is asked before.)
     let playable = crate::blockuse::song_of(&slot.held_stack()).is_some();
+    crate::vibrations::handled(shared, click.pos, slot.uuid());
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     // (Where a plugin lets the block be used but not the item, a bed is still slept in; what else is done here takes something in hand.)
     let served = opened || block_first && reaches && (!empty_handed || clicked.ends_with("_bed")) && crate::farming::use_block(shared, slot, click);
@@ -1037,7 +1041,13 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_water_bottle(shared, slot, click));
+    let used = served || (crate::farming::use_on(shared, slot, click) || [use_spawn_egg, use_vehicle, use_frame, use_crystal].into_iter().any(|puts| {
+        let put = puts(shared, slot, click);
+        if put {
+            crate::vibrations::at_block(shared, "entity_place", click.pos, crate::vibrations::Who::Player(slot.uuid()));
+        }
+        put
+    }) || use_water_bottle(shared, slot, click));
     let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
     if used || opened {

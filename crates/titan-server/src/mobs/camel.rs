@@ -134,6 +134,7 @@ impl Mobs {
             return;
         }
         heard(shared, m, &sound(m, "dash"));
+        crate::vibrations::emit(shared, "entity_action", m.pos, crate::vibrations::Who::Creature(m.id));
         (m.view.hump.dashing, m.view.hump.dash_wait) = (true, 55);
         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(DASHES, true)] }), cell(m.pos.0), cell(m.pos.2));
     }

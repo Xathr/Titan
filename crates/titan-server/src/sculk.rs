@@ -21,7 +21,7 @@ const SHRIEK_TICKS: i64 = 90;
 const WARNING_GAP: i64 = 200;
 /// A warning is forgotten after ten minutes without another.
 const FORGET_TICKS: i64 = 12_000;
-/// How near the sensor that heard a player, and the player who set it off, a shrieker must be.
+/// How near the sensor that heard a player a shrieker must be.
 const REACH: f64 = 8.0;
 
 #[derive(Default)]
@@ -30,7 +30,7 @@ pub struct Sculk {
     scanned: Mutex<HashSet<(i32, i32)>>,
     shriekers: Mutex<BTreeSet<Pos>>,
     /// Sensors that went off since the last tick.
-    heard: Mutex<Vec<Pos>>,
+    heard: Mutex<Vec<(Pos, Option<Uuid>)>>,
     /// Each player's warning level (0 to 4) and the tick of their last warning.
     warnings: Mutex<HashMap<Uuid, (u8, i64)>>,
     /// Shriekers shrieking, until when.
@@ -40,9 +40,9 @@ pub struct Sculk {
 }
 
 impl Sculk {
-    /// A sculk sensor went off.
-    pub fn heard(&self, sensor: Pos) {
-        self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sensor);
+    /// A sculk sensor went off, by a player's doing or not.
+    pub fn heard(&self, sensor: Pos, by: Option<Uuid>) {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).push((sensor, by));
     }
 
     /// A chunk is to be looked through again.
@@ -121,17 +121,17 @@ impl Sculk {
             return;
         }
         let targets = shared.players.targets();
-        // A player standing on a shrieker, or near a sensor that just went off, sets off shriekers near it.
+        // A player standing on a shrieker, or whom a sensor heard, sets off the shriekers near it.
         let mut set_off: Vec<(Pos, Uuid)> = Vec::new();
         for (uuid, p) in &targets {
             let below = (p.0.floor() as i32, (p.1 - 0.1).floor() as i32, p.2.floor() as i32);
             if shriekers.contains(&below) {
                 set_off.push((below, *uuid));
             }
-            for sensor in &heard {
-                if dist(*sensor, *p) <= REACH {
-                    set_off.extend(shriekers.iter().filter(|s| dist(**s, *p) <= REACH * 2.0 && dist_blocks(**s, *sensor) <= REACH).map(|s| (*s, *uuid)));
-                }
+        }
+        for (sensor, by) in heard {
+            if let Some(player) = by {
+                set_off.extend(shriekers.iter().filter(|s| dist_blocks(**s, sensor) <= REACH).map(|s| (*s, player)));
             }
         }
         for (shrieker, player) in set_off {
@@ -156,6 +156,7 @@ impl Sculk {
         set(shared, pos, "shrieking", "true");
         let centre = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
         sound(shared, "block.sculk_shrieker.shriek", centre);
+        crate::vibrations::emit(shared, "shriek", centre, crate::vibrations::Who::Player(player));
         crate::particles::show(shared, "sculk_soul", (centre.0, centre.1 + 0.6, centre.2), (0.2, 0.2, 0.2), 0.02, 6);
         // Only an ancient city's shriekers warn, and call the warden.
         if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {

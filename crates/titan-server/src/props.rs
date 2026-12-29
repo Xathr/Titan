@@ -1956,7 +1956,7 @@ fn stand(shared: &Shared, p: &mut Prop, turn: u64) -> Fate {
     }
     let before = p.pos;
     let mut body = Body { pos: p.pos, vel: p.vel, on_ground: p.on_ground, fall: p.fall, ..Default::default() };
-    crate::physics::tick(&world, &mut body, &Build { width: w, height: h, step: 0.0, jump: 0.0, gravity: 0.08, on_lava: false }, Intent::default());
+    crate::physics::tick(&world, &mut body, &Build { width: w, height: h, step: 0.0, jump: 0.0, gravity: 0.08, on_lava: false, low: false }, Intent::default());
     // (It stays in its chunk: nothing pushes it sideways but a command's Motion, a few blocks at most.)
     if chunk(body.pos) != chunk(before) {
         (body.pos.0, body.pos.2) = (before.0, before.2);

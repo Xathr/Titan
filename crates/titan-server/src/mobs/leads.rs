@@ -544,6 +544,7 @@ impl Mobs {
         }
         if any {
             hears(shared, "item.lead.tied", spot);
+            crate::vibrations::emit(shared, "block_attach", spot, crate::vibrations::Who::Player(who));
         }
         any
     }
@@ -586,6 +587,7 @@ impl Mobs {
             }
             if any {
                 hears(shared, "item.lead.tied", spot);
+                crate::vibrations::emit(shared, "entity_action", spot, crate::vibrations::Who::Player(who));
             }
             return Some(Used::Done);
         }

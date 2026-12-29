@@ -146,6 +146,8 @@ pub struct Build {
     pub gravity: f64,
     /// Whether it walks on lava (a strider) and through which doors it fits (none).
     pub on_lava: bool,
+    /// Whether its eyes are so low that it swims up from the first of the water (a small one).
+    pub low: bool,
 }
 
 /// A moving body: where it is and how it is moving, and what it bumped into last.
@@ -677,7 +679,7 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
     let lava = if build.on_lava { 0.0 } else { lava };
     let (in_water, in_lava) = (water > 0.0, lava > 0.0);
     // The depth past which it swims up instead of jumping (the game's `getFluidJumpThreshold`).
-    let threshold = if build.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
+    let threshold = if build.low { 0.0 } else { 0.4 };
     if intent.jump {
         if (in_water && water > threshold) || (in_lava && lava > threshold) {
             body.vel.1 += 0.04;

@@ -22,7 +22,7 @@ fn smothers(shared: &Shared, at: (i32, i32, i32)) -> bool {
 }
 
 /// How high its eyes are: a young one's are half way down.
-fn eyes(m: &Mob) -> f64 {
+pub(super) fn eyes(m: &Mob) -> f64 {
     m.kind.attr().eye * if m.baby > 0 { 0.5 } else { 1.0 }
 }
 
@@ -107,6 +107,8 @@ mod tests {
         assert_eq!(hp(held), Some(20.0), "it still has breath");
         for tick in 310..770 {
             shared.mobs.tick(&shared, tick);
+            // (Nothing that comes by may bite them.)
+            shared.mobs.state().list.retain(|m| m.id == held || m.id == dead || floats.contains(&m.id));
         }
         assert!(hp(held).is_none_or(|h| h <= 0.0), "{:?}", hp(held));
         assert_eq!(hp(dead), Some(20.0));

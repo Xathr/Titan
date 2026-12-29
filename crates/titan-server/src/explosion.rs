@@ -254,6 +254,7 @@ pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
 pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: bool, by: By, setter: Setter, kind: &str) {
     use crate::gamerules::rule;
     let Some(power) = crate::happen::tell(crate::happen::Of::Prime, || about![shared.dim, kind, center.0, center.1, center.2, power]).number(power) else { return };
+    crate::vibrations::emit(shared, "explode", center, crate::vibrations::Who::Nobody);
     let by_monster = by == By::Monster;
     let who = if let Setter::Player(p) = setter { Some(p) } else { None };
     let breaks_blocks = by != By::Air && (!by_monster || shared.rules.on(rule::MOB_GRIEFING));
@@ -540,6 +541,7 @@ pub fn prime_by(shared: &Shared, pos: Pos, fuse: i64, owner: i32, why: Option<&s
     things::born(shared, &mut lit);
     crate::sounds::play(shared, "entity.tnt.primed", titan_protocol::packets::play::sound_source::BLOCKS, at, 1.0, 1.0);
     shared.primed.list().push(lit);
+    crate::vibrations::emit(shared, "prime_fuse", at, crate::vibrations::Who::of(shared, owner.0));
 }
 
 /// Flint and steel (or a fire charge) on TNT lights it. True if that is what the click was.

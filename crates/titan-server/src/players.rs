@@ -1055,6 +1055,12 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
     }
 
+    /// Everyone who may be heard moving about. (Who rides something does not walk.)
+    pub fn movers(&self) -> Vec<crate::vibrations::Mover> {
+        let on = |m: &Member| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0 && !m.flying;
+        self.members().iter().filter(|(_, m)| on(m)).map(|(id, m)| crate::vibrations::Mover { id: m.entity_id, who: crate::vibrations::Who::Player(*id), at: (m.motion.x, m.motion.y, m.motion.z), grounded: m.motion.on_ground, gliding: m.look.gliding, sneaking: m.look.sneaking, flaps: false }).collect()
+    }
+
     /// Everyone who presses what they stand on, with how tall they are as they stand.
     pub fn standing(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
         self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|m| (m.entity_id, (m.motion.x, m.motion.y, m.motion.z), pose_height(m.look.pose()))).collect()
