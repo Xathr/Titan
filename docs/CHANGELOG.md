@@ -2,6 +2,19 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Villagers remember you.** Trading and curing make a villager think better of you, hitting one or killing one in sight of others makes them think worse, and they tell each other. Prices follow, and it all fades a little each day and is saved. Before, only curing counted, and it was forgotten on a restart.
+- **Iron golems fight back.** Hit one, or make a village hate you, and its golem comes for you and throws you in the air. One you built yourself never does. Before, a golem you hit ran away.
+- **Villager trading.** Prices no longer creep up for good each time the server restarts. Villagers restock as in the game (twice a day, two minutes apart), say yes or no to what you offer, shake their heads when they have nothing to sell, and give more experience and heal when they level up.
+- **Breeding redone.** Horses and donkeys make mules, breeding gives experience, sniffers drop an egg, frogs lay spawn, pandas want bamboo nearby, young take after their parents, and the rest between litters is saved. Anyone can feed a wolf, and feeding a pup or kitten helps it grow.
+- **Horses differ.** Each horse, donkey and llama has its own speed, jump and health, which its young inherit.
+- **Fishing redone.** The bobber flies, floats and bites as in the game, and hooks creatures and items.
+- **Throwing.** Snowballs, eggs, pearls and potions carry your own movement, leave at the right angle and hit exactly what they touch. Pearls no longer put you inside walls.
+- **Fighting.** Knockback from a sprint or an enchantment goes the way you face, swinging at the air resets the cooldown, switching weapons does too, and a blow that does no harm costs no hunger or durability.
+- **Picking up items.** With an almost full inventory you take the part of a stack that fits, the off hand is topped up too, and someone with a full inventory no longer keeps others from an item. Dropped items scatter a little.
+- **Hoppers.** A hopper fills its first free place, takes part of a stack lying on it when that is all it can hold, and only waits after being handed something if it was empty.
+- **Furnaces.** One that goes out cools down bit by bit instead of losing everything, and drying a wet sponge fills a bucket in the fuel slot.
+- **Anvils, grindstones and experience.** Combining, disenchanting and enchanting follow the game more closely, and spending levels keeps your progress bar.
+- **Small fixes.** Bone meal moves beetroots on by one stage at most, and Peaceful also refills saturation.
 - **`/effect give` counts strength as the game does.** The last number is now the game's amplifier: `0` is level I and `1` is level II. Titan took it for the level, so data packs and command blocks gave effects a level too weak. If you typed `2` for level II, type `1` now. It also takes the game's `true` at the end to hide the particles and the icon.
 - **Potion effects can be seen.** Players and creatures with an effect have its coloured swirls round them, fainter from a beacon or conduit. Titan never sent them.
 - **A stronger effect no longer wipes out a longer one.** Drink Speed II with a long Speed I running and the Speed I carries on afterwards, as in the game.

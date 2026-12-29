@@ -142,7 +142,7 @@ fn horse_meal(kind: Kind, food: &str) -> Option<(f32, u32, u8, bool)> {
 }
 
 /// Horses, donkeys, llamas and their dead kin.
-fn horse(kind: Kind) -> bool {
+pub(super) fn horse(kind: Kind) -> bool {
     matches!(kind, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama)
 }
 
@@ -807,6 +807,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
         }
         if m.health < m.most_health() {
             m.health = (m.health + heal).min(m.most_health());
+            show(shared, m, vec![DataEntry::Float(9, m.health)]);
             used = true;
         }
         if !grown && seconds > 0 && !m.marks.has(AGE_LOCKED) && m.baby != ALWAYS_A_BABY {

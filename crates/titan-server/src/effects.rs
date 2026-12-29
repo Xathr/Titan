@@ -697,18 +697,14 @@ pub struct Splashes {
 }
 
 impl Splashes {
-    /// Throws `stack` (one splash or lingering potion) from `eyes` the way the player looks.
-    pub fn throw(&self, shared: &crate::state::Shared, thrower: i32, eyes: (f64, f64, f64), yaw: f32, pitch: f32, stack: Vec<u8>) {
-        let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch - 20.0).to_radians());
-        let speed = 0.5;
-        let vel = (-yaw.sin() * pitch.cos() * speed, -pitch.sin() * speed, yaw.cos() * pitch.cos() * speed);
+    /// A player throws `stack` (one splash or lingering potion) from `eyes` at that speed.
+    pub fn throw(&self, shared: &crate::state::Shared, thrower: i32, (eyes, vel): (things::V3, things::V3), stack: Vec<u8>) {
         let lingering = potion_of(&stack).and_then(|(item, _)| crate::drops::item_name(item)) == Some("lingering_potion");
         let thrower = (thrower, shared.players.uuid_of_entity(thrower));
         let mut thrown = Thrown { core: Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), vel), stack, thrower, lingering, age: 0 };
         things::born(shared, &mut thrown);
-        if let Some(sound) = crate::sounds::id(if lingering { "entity.lingering_potion.throw" } else { "entity.splash_potion.throw" }) {
-            shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: eyes, volume: 0.5, pitch: 0.4 }), eyes.0.floor() as i32, eyes.2.floor() as i32);
-        }
+        let (name, source) = if lingering { ("entity.lingering_potion.throw", titan_protocol::packets::play::sound_source::NEUTRAL) } else { ("entity.splash_potion.throw", titan_protocol::packets::play::sound_source::PLAYERS) };
+        crate::sounds::play(shared, name, source, eyes, 0.5, 0.4 / (shared.drops.roll() as f32 * 0.4 + 0.8));
         self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
 
@@ -728,26 +724,31 @@ impl Splashes {
         }
         let blocks = shared.world.blocks();
         let mut broken = Vec::new();
-        let (bodies, crystals) = (everybody(shared), shared.fight.boxes());
+        let bodies = crate::arrows::everything(shared);
         for (i, t) in list.iter_mut().enumerate() {
             if !t.awake(shared) {
                 continue;
             }
             t.age += 1;
-            let next = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2);
-            let cell = (next.0.floor() as i32, next.1.floor() as i32, next.2.floor() as i32);
-            let solid = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_none_or(|s| !blocks.is_air(s) && !crate::mobs::walk_through(blocks.name_of(s)));
-            // (Whoever threw it is missed for the first ticks.)
-            let mine = |who: Who| t.age < 5 && match who { Who::Player(u) => Some(u) == t.thrower.1, Who::Creature(id) => id == t.thrower.0 };
-            let within = |p: (f64, f64, f64), wide: f64, high: f64| (p.0 - next.0).abs() < wide / 2.0 + 0.4 && (p.2 - next.2).abs() < wide / 2.0 + 0.4 && next.1 > p.1 - 0.4 && next.1 < p.1 + high + 0.3;
-            let on = bodies.iter().find(|b| !mine(b.0) && within(b.1, b.2, b.3)).map(|b| b.1);
-            let part = crystals.iter().find(|b| within(b.1, b.2, b.3)).map(|b| b.0);
-            if solid || on.is_some() || part.is_some() || t.lost(shared) {
-                broken.push((i, on, part));
+            let cell = t.cell();
+            let wet = shared.world.block_at_resident(cell.0, cell.1, cell.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+            let drag = if wet { 0.8 } else { 0.99 };
+            t.vel = (t.vel.0 * drag, (t.vel.1 - if t.floats() { 0.0 } else { 0.05 }) * drag, t.vel.2 * drag);
+            // (Whoever threw it, and what they ride, are missed for the first ticks.)
+            let mine = t.age < 5 && t.thrower.0 != 0;
+            let ridden = t.thrower.1.filter(|_| mine).and_then(|u| shared.mount_of(u)).map(|m| m.0);
+            let spared = [t.thrower.0, ridden.unwrap_or(t.thrower.0)];
+            let met = crate::arrows::first_met(shared, t.pos, t.vel, t.age, &bodies, if mine { &spared } else { &[] });
+            if met.is_some() || t.lost(shared) {
+                let body = met.and_then(|m| match m.0 {
+                    crate::arrows::Met::Body(id, _) => bodies.iter().find(|b| b.id == id),
+                    crate::arrows::Met::Block(_) => None,
+                });
+                t.pos = met.map_or(t.pos, |m| m.1);
+                broken.push((i, body.map(|b| b.pos), body.map(|b| b.id)));
                 continue;
             }
-            t.pos = next;
-            t.vel = (t.vel.0 * 0.99, t.vel.1 * 0.99 - if t.floats() { 0.0 } else { 0.05 }, t.vel.2 * 0.99);
+            t.pos = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2);
         }
         let gone: Vec<_> = broken.into_iter().rev().map(|(i, on, part)| (list.swap_remove(i), on, part)).collect();
         drop(list);

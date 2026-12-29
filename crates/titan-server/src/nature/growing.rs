@@ -575,7 +575,7 @@ fn hatch(here: &Here<'_>, pos: Pos, state: u16) {
     here.set(pos, 0);
     for i in 0..here.number(state, "eggs") {
         here.event(titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, i32::from(state));
-        shared.mobs.summon_baby(shared, "turtle", (f64::from(pos.0) + 0.3 + f64::from(i) * 0.2, f64::from(pos.1), f64::from(pos.2) + 0.3));
+        shared.mobs.summon_baby(shared, "turtle", (f64::from(pos.0) + 0.3 + f64::from(i) * 0.2, f64::from(pos.1), f64::from(pos.2) + 0.3), None);
     }
 }
 
@@ -767,7 +767,8 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
     let some = || 2 + chance(4);
     match name {
         "wheat" | "carrots" | "potatoes" if age < 7 => grow_crop(&here, pos, state, some()),
-        "beetroots" if age < 3 => grow_crop(&here, pos, state, some()),
+        // (A third as much as the others: once in four it does nothing.)
+        "beetroots" if age < 3 => grow_crop(&here, pos, state, some() / 3),
         "torchflower_crop" => grow_crop(&here, pos, state, 1),
         "pumpkin_stem" | "melon_stem" if age < 7 => {
             let to = (age + some()).min(7);
@@ -780,6 +781,9 @@ pub fn feed(shared: &Shared, pos: Pos) -> Option<bool> {
             let lower = if blocks.property(state, "half") == Some("upper") { down(pos, 1) } else { pos };
             let Some(s) = here.state(lower).filter(|s| here.number(*s, "age") < 4) else { return Some(false) };
             grow_pitcher(&here, lower, s);
+            if here.state(lower) == Some(s) {
+                return Some(false);
+            }
         }
         "cocoa" if age < 2 => here.age(pos, state, age + 1),
         "sweet_berry_bush" if age < 3 => here.age(pos, state, age + 1),
@@ -894,17 +898,18 @@ mod tests {
     }
 
     #[test]
-    fn bone_meal_always_advances_beetroots() {
+    fn bone_meal_moves_beetroots_on_by_one_mostly() {
         let shared = flat(None);
-        for n in 0..20 {
-            let p = (10 + n, -60, 10);
+        let mut moved = 0;
+        for n in 0..200 {
+            let p = (10 + n % 20, -60, 10 + n / 20);
             put(&shared, p, "beetroots[age=0]");
-            assert_eq!(feed(&shared, p), Some(true));
+            assert_eq!(feed(&shared, p), Some(true), "it is used up either way");
             let age = prop(&shared, p, "age");
-            assert!(matches!(age.as_str(), "2" | "3"), "bone meal left beetroots at {age}");
-            let _ = feed(&shared, p);
-            assert_eq!(prop(&shared, p, "age"), "3", "bone meal brings them to full age");
+            assert!(matches!(age.as_str(), "0" | "1"), "bone meal brought beetroots to {age}");
+            moved += usize::from(age == "1");
         }
+        assert!((120..180).contains(&moved), "three times in four: {moved} of 200");
     }
 
     #[test]

@@ -449,6 +449,7 @@ impl Mobs {
                 "scale" => m.marks.scale = Some(value),
                 "spawn_reinforcements" => m.marks.reinforcements = Some(value),
                 "tempt_range" => m.marks.tempt = Some(value),
+                "jump_strength" => m.marks.jump = Some(value),
                 _ => return,
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);
@@ -537,8 +538,8 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         }
         m.tamed = m.owner.is_some() || tag.get("Tame").and_then(Tag::as_int).is_some_and(|t| t != 0);
     }
-    if let Some(scale) = m.marks.scale {
-        shared.players.broadcast(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]).into());
+    if let Some(own) = breeding::attributes(m) {
+        shared.players.broadcast(own.into());
     }
     m.sitting = number("Sitting").is_some_and(|s| s != 0.0);
     m.burning = number("Fire").map_or(m.burning, |f| f.clamp(0.0, 32_000.0) as u16);

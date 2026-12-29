@@ -165,30 +165,36 @@ impl Furnace {
             None => true,
             Some(_) => merged(out, result).is_some(),
         };
+        let fuel = crate::container::item_of(&self.items[1]);
+        if self.burn == 0 && (input.is_none() || fuel.is_none()) {
+            // Cold, with nothing to change that: what was done is lost bit by bit.
+            self.cook = self.cook.saturating_sub(2);
+            return *self != before;
+        }
         match recipe {
             Some((recipe, result)) if fits(&self.items[2], &result) => {
-                let time = recipe.cook_ticks();
-                if self.burn == 0 {
-                    if let Some(fuel) = crate::container::item_of(&self.items[1]) {
-                        if let Some(ticks) = crate::smelting::burn_time(fuel) {
-                            // Fuel lasts half as long where cooking is twice as fast.
-                            let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
-                            self.burn = ticks;
-                            self.burn_total = ticks;
-                            // A lava bucket leaves its bucket behind.
-                            self.items[1] = if crate::drops::item_name(fuel) == Some("lava_bucket") {
-                                crate::drops::item_named("bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1))
-                            } else {
-                                one_less(&self.items[1]).flatten().unwrap_or_else(|| EMPTY.to_vec())
-                            };
-                        }
-                    }
+                if let Some((fuel, ticks)) = fuel.filter(|_| self.burn == 0).and_then(|f| Some((f, crate::smelting::burn_time(f)?))) {
+                    // Fuel lasts half as long where cooking is twice as fast.
+                    let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
+                    self.burn = ticks;
+                    self.burn_total = ticks;
+                    // A lava bucket leaves its bucket behind.
+                    self.items[1] = if crate::drops::item_name(fuel) == Some("lava_bucket") {
+                        crate::drops::item_named("bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1))
+                    } else {
+                        one_less(&self.items[1]).flatten().unwrap_or_else(|| EMPTY.to_vec())
+                    };
                 }
                 if self.burn > 0 {
-                    self.cook_total = time;
+                    self.cook_total = recipe.cook_ticks();
                     self.cook += 1;
-                    if self.cook >= time {
+                    if self.cook >= self.cook_total {
                         self.cook = 0;
+                        // A wet sponge dries into a bucket waiting where the fuel goes.
+                        let named = |stack: &[u8]| crate::container::item_of(stack).and_then(crate::drops::item_name);
+                        if named(&self.items[0]) == Some("wet_sponge") && named(&self.items[1]) == Some("bucket") {
+                            self.items[1] = crate::drops::item_named("water_bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1));
+                        }
                         self.items[0] = one_less(&self.items[0]).flatten().unwrap_or_else(|| EMPTY.to_vec());
                         self.items[2] = merged(&self.items[2], &result).unwrap_or(result);
                         *self.used.entry(recipe.id.clone()).or_default() += 1;
@@ -197,7 +203,9 @@ impl Furnace {
                     self.cook = 0;
                 }
             }
-            _ => self.cook = self.cook.saturating_sub(2),
+            // Nothing in it, or no room for what it would make.
+            None if input.is_some() => {}
+            _ => self.cook = 0,
         }
         *self != before
     }
@@ -837,6 +845,11 @@ impl BlockEntities {
     /// Replaces what lies in a furnace's three slots; progress carries on.
     pub fn set_furnace_items(&self, pos: Pos, items: [Vec<u8>; 3]) {
         if let Some(f) = self.furnaces().get_mut(&pos) {
+            // Something else to cook starts from nothing.
+            let kind = |stack: &[u8]| crate::menu::Stack { count: 1, ..crate::menu::Stack::from_raw(stack) };
+            if crate::container::item_of(&items[0]).is_none() || kind(&f.items[0]) != kind(&items[0]) {
+                f.cook = 0;
+            }
             f.items = items;
             self.changed(pos);
         }
@@ -857,7 +870,8 @@ impl BlockEntities {
         let mut changed = Vec::new();
         let mut any = false;
         for (pos, f) in self.furnaces().iter_mut() {
-            let (lit, active) = (f.lit(), f.lit() || crate::container::item_of(&f.items[0]).is_some() || f.cook > 0);
+            let has = |i: usize| crate::container::item_of(&f.items[i]).is_some();
+            let (lit, active) = (f.lit(), f.lit() || f.cook > 0 || has(0) && has(1));
             if !active || !loaded(*pos) {
                 continue;
             }
@@ -1432,6 +1446,36 @@ mod tests {
         assert_eq!(f.items[2], stack_of(item("iron_ingot"), 2), "the second one needs no new fuel: coal burns 1600 ticks");
         assert_eq!(f.items[0], EMPTY.to_vec());
         assert_eq!(f.used, BTreeMap::from([("iron_ingot_from_smelting_raw_iron".into(), 2)]));
+    }
+
+    #[test]
+    fn a_furnace_dries_a_sponge_into_a_bucket_and_cools_bit_by_bit() {
+        use crate::drops::stack_of;
+        let mut f = Furnace { burn: 300, ..Default::default() };
+        f.items[0] = stack_of(item("wet_sponge"), 1);
+        f.items[1] = stack_of(item("bucket"), 1);
+        for _ in 0..200 {
+            f.tick();
+        }
+        assert_eq!(f.items[1], stack_of(item("water_bucket"), 1));
+        // Out of fuel half way: two ticks' work is lost each tick, not all of it at once.
+        let mut f = Furnace { burn: 51, ..Default::default() };
+        f.items[0] = stack_of(item("raw_iron"), 1);
+        for _ in 0..50 {
+            f.tick();
+        }
+        assert_eq!((f.cook, f.burn), (50, 1));
+        f.tick();
+        assert_eq!(f.cook, 48);
+        // Other things to cook start afresh; more of the same do not.
+        let all = BlockEntities::default();
+        all.furnaces().insert((1, 2, 3), f.clone());
+        f.items[0] = stack_of(item("raw_iron"), 5);
+        all.set_furnace_items((1, 2, 3), f.items.clone());
+        assert_eq!(all.furnace((1, 2, 3)).unwrap().cook, 48);
+        f.items[0] = stack_of(item("raw_gold"), 5);
+        all.set_furnace_items((1, 2, 3), f.items.clone());
+        assert_eq!(all.furnace((1, 2, 3)).unwrap().cook, 0);
     }
 
     #[test]

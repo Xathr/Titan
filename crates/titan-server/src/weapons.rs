@@ -531,6 +531,14 @@ fn carried_along(me: &Being, v: Vec3) -> Vec3 {
     (v.0 + s.0, v.1 + if me.goes.on_ground { 0.0 } else { s.1 }, v.2 + s.2)
 }
 
+/// How something a player throws leaves them (`Projectile.shootFromRotation`): from their eyes, the
+/// way they look and `lift` degrees off that upward, with their own speed added.
+pub fn thrown_from(shared: &Shared, me: &Being, (yaw, pitch): (f32, f32), lift: f32, power: f64) -> (Vec3, Vec3) {
+    let level = look(yaw, pitch);
+    let dir = (level.0, look(yaw, pitch + lift).1, level.2);
+    (eyes(me), carried_along(me, crate::arrows::scattered(shared, dir, power, 1.0)))
+}
+
 /// A player throws a wind charge the way they look.
 pub fn throw_wind(shared: &Shared, me: &Being) {
     let vel = carried_along(me, crate::arrows::scattered(shared, look(me.rot.0, me.rot.1), 1.5, 1.0));

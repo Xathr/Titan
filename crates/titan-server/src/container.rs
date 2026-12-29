@@ -465,15 +465,16 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
-        slot.take_levels(need as u32);
     }
+    // (Levels are spent in creative as well.)
+    slot.take_levels(need as u32);
     hotbar.enchant_seed.set(crate::enchant::chance(u32::MAX) as i32);
     for i in 0..2 {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: window.grid[i].clone() }));
     }
     if let Some(sound) = crate::sounds::id("block.enchantment_table.use") {
         let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
-        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 1.0, pitch: 1.0 }));
+        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 1.0, pitch: shared.drops.roll() as f32 * 0.1 + 0.9 }));
     }
     show_enchanting(shared, slot, hotbar, window);
 }
@@ -487,7 +488,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
-    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid(), slot.hero()))));
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
@@ -498,7 +499,8 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     let mut guard = hotbar.window.borrow_mut();
     let Some(w) = guard.as_mut() else { return };
     let Kind::Merchant { villager, pick } = &mut w.kind else { return };
-    let Some(Some(trader)) = shared.mobs.trader(*villager) else { return };
+    let villager = *villager;
+    let Some(Some(trader)) = shared.mobs.trader(villager) else { return };
     let Some(offer) = usize::try_from(index).ok().and_then(|i| trader.offers.get(i)) else { return };
     *pick = index;
     let returned: Vec<Vec<u8>> = w.grid.drain(..2).collect();
@@ -534,8 +536,11 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     w.grid[0] = payments[0].to_raw();
     w.grid[1] = payments[1].to_raw();
     let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
-    menu.offers = trader.for_player(slot.uuid(), slot.hero()).offers;
+    menu.offers = trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()).offers;
     menu.refresh_result();
+    if !payments.iter().all(Stack::is_empty) {
+        shared.mobs.answer(shared, villager, Some(!menu.slots[2].is_empty()));
+    }
     let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
     let at = player_stacks(slot);
     stacks.extend((9..=35).map(&at));
@@ -1165,13 +1170,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event { amount: Some(slot.position().1), ..Default::default() });
-        if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
-            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid(), slot.hero()))));
+        let mut xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
+        if let Some((trader, levelled)) = shared.mobs.record_trades(shared, slot.uuid(), villager, &menu.trades_made) {
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
+            // (Five more for each level it rose.)
+            xp += 5 * levelled;
         }
-        let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
         // The villager gives the experience as orbs, by it.
         let at = shared.mobs.position_of(villager).unwrap_or_else(|| slot.position());
         shared.orbs.drop_xp(shared, (at.0, at.1 + 0.5, at.2), xp);
+    }
+    // Something else was put down to pay with: yes, or no.
+    if let Some(villager) = villager.filter(|_| menu.trades_made.is_empty() && menu.slots[..2] != before[..2] && !menu.slots[..2].iter().all(Stack::is_empty)) {
+        shared.mobs.answer(shared, villager, Some(!menu.slots[2].is_empty()));
     }
     for (i, stack) in menu.slots.iter().enumerate() {
         if let Some(p) = player_slot(kind, i).filter(|_| *stack != before[i]) {
@@ -1379,7 +1390,7 @@ fn show_result(shared: &Shared, slot: &PlayerSlot<'_>, window: &Window) {
         return;
     }
     let inputs: Vec<Stack> = window.grid[..slots - 1].iter().map(|s| Stack::from_raw(s)).collect();
-    let (made, cost) = crate::station::result(*station, &inputs, *pick, rename.as_deref());
+    let (made, cost) = crate::station::result(*station, &inputs, *pick, rename.as_deref(), slot.game_mode() == 1);
     let affordable = slot.game_mode() == 1 || cost <= crate::xp::level_of(slot.xp()) as i32;
     let stack = if affordable { made.to_raw() } else { EMPTY.to_vec() };
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: (slots - 1) as i16, stack }));

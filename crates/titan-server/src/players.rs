@@ -457,6 +457,8 @@ pub struct Blow {
     /// Which way it came from (none for harm that comes from nowhere) and how hard it pushes:
     /// a length of 1 is the usual 0.4.
     pub push: Option<(f64, f64)>,
+    /// How much further up it throws them, as an iron golem does.
+    pub lift: f64,
     /// The enchanted weapon it was dealt with, for what that does once it lands.
     pub weapon: Vec<u8>,
     /// Whoever is behind it, as they were as they struck, if a player.
@@ -477,7 +479,7 @@ impl Blow {
 
 impl Default for Blow {
     fn default() -> Self {
-        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, aside: 0.0, unweighed: None }
+        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, lift: 0.0, weapon: Vec::new(), striker: None, aside: 0.0, unweighed: None }
     }
 }
 
@@ -1683,27 +1685,75 @@ impl Players {
             .map(|(id, m)| (*id, m.entity_id))
     }
 
-    /// Puts a stack in the player's inventory, hotbar first. False if there is no room.
+    /// The closest players within reach of an item lying at `pos`, nearest first (not spectators).
+    pub fn takers(&self, pos: (f64, f64, f64), xz: f64, dy: (f64, f64)) -> Vec<(Uuid, i32)> {
+        let members = self.members();
+        let near = |m: &Member| (m.motion.x - pos.0).abs() <= xz && (m.motion.z - pos.2).abs() <= xz && (dy.0..=dy.1).contains(&(pos.1 - m.motion.y));
+        let mut found: Vec<(f64, Uuid, i32)> = members.iter().filter(|(_, m)| near(m) && m.announced && m.health > 0.0 && self.sees(m) && m.game_mode != 3).map(|(id, m)| ((m.motion.x - pos.0).powi(2) + (m.motion.z - pos.2).powi(2), *id, m.entity_id)).collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, id, entity)| (id, entity)).collect()
+    }
+
+    /// Puts a stack in the player's inventory. False (and nothing is) if there is no room for all of it.
     pub fn give(&self, uuid: Uuid, stack: &[u8]) -> bool {
+        self.put_in(uuid, stack, true) == Some(0)
+    }
+
+    /// Puts as much of a stack in the player's inventory as there is room for: how many of it
+    /// are left over. In creative, what there is no room for at all is gone.
+    pub fn take_in(&self, uuid: Uuid, stack: &[u8]) -> Option<u32> {
+        let left = self.put_in(uuid, stack, false)?;
+        Some(if left == crate::drops::count_of(stack) && self.in_creative(uuid) { 0 } else { left })
+    }
+
+    /// As the game does it (`Inventory.add`): on top of the same in the hand, the off hand, the
+    /// hotbar and the rest, then into empty places, the hotbar's first. `whole` for all or nothing.
+    fn put_in(&self, uuid: Uuid, stack: &[u8], whole: bool) -> Option<u32> {
+        use crate::drops::{count_of, with_count};
+        const OFF_HAND: u8 = 45;
         let mut members = self.members();
-        let Some(m) = members.get_mut(&uuid) else { return false };
+        let m = members.get_mut(&uuid)?;
         let order: Vec<u8> = (36..=44).chain(9..=35).collect();
-        let target = order
-            .iter()
-            .find_map(|s| m.slots.get(s).and_then(|held| crate::drops::merged(held, stack)).map(|merged| (*s, merged)))
-            .or_else(|| order.iter().find(|s| !m.slots.contains_key(s)).map(|s| (*s, stack.to_vec())));
-        let Some((slot, new)) = target else { return false };
-        m.slots.insert(slot, new.clone());
-        let index = if slot >= 36 { slot - 36 } else { slot };
-        let selected_hand = slot == 36 + m.selected;
+        let most = crate::iteminfo::most(&crate::menu::Stack::from_raw(stack));
+        let mut left = count_of(stack);
+        let mut into: Vec<(u8, Vec<u8>)> = Vec::new();
+        let selected = 36 + m.selected;
+        for slot in [selected, OFF_HAND].into_iter().chain(order.iter().copied().filter(|s| *s != selected)) {
+            let Some(held) = m.slots.get(&slot).filter(|_| left > 0) else { continue };
+            let more = most.saturating_sub(count_of(held)).min(left);
+            if let Some(both) = with_count(stack, more).filter(|_| more > 0).and_then(|part| crate::drops::merged(held, &part)) {
+                into.push((slot, both));
+                left -= more;
+            }
+        }
+        for slot in order.iter().filter(|s| !m.slots.contains_key(s)) {
+            if left == 0 {
+                break;
+            }
+            let some = left.min(most.max(1));
+            into.push((*slot, with_count(stack, some)?));
+            left -= some;
+        }
+        if whole && left > 0 {
+            return Some(left);
+        }
         let (entity, announced, dim) = (m.entity_id, m.announced, m.dim);
-        if selected_hand && announced {
+        let in_hands = into.iter().any(|(slot, _)| *slot == selected || *slot == OFF_HAND);
+        for (slot, new) in into {
+            m.slots.insert(slot, new.clone());
+            let index = match slot {
+                OFF_HAND => 40,
+                36.. => i32::from(slot) - 36,
+                _ => i32::from(slot),
+            };
+            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None, chat: None });
+        }
+        if in_hands && announced {
             if let Some(equipment) = m.equipment() {
                 let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim), chat: None });
             }
         }
-        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None, chat: None });
-        true
+        Some(left)
     }
 
     /// Who stands where a block has come, with where each started and where it ends up.
@@ -2241,11 +2291,10 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).is_some_and(|m| m.spawn_forced)
     }
 
-    /// Spends levels (at an anvil).
+    /// Spends levels (at an anvil or an enchanting table). How full the bar is stays as it was.
     pub fn take_levels(&self, levels: u32) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            let level = crate::xp::level_of(m.xp);
-            m.xp = crate::xp::points_at(level.saturating_sub(levels));
+            m.xp = crate::xp::less(m.xp, levels);
             m.xp_changed = true;
         }
     }
@@ -2823,6 +2872,28 @@ mod tests {
             players.members().get_mut(&id(1)).unwrap().slots.insert(slot, crate::drops::stack_of(2, 64));
         }
         assert!(!players.give(id(1), &stone), "no room");
+        // Ten more on sixty: four on top of it and six in a place of their own. With no such
+        // place only the four go in, and nothing at all where all of it must.
+        let ten = crate::drops::stack_of(1, 10);
+        let set = |slot: u8, n: Option<u32>| {
+            let mut members = players.members();
+            let slots = &mut members.get_mut(&id(1)).unwrap().slots;
+            match n {
+                Some(n) => slots.insert(slot, crate::drops::stack_of(1, n)),
+                None => slots.remove(&slot),
+            }
+        };
+        let held = |slot: u8| players.members().get(&id(1)).unwrap().slots.get(&slot).map(|s| crate::drops::count_of(s));
+        set(20, Some(60));
+        assert!(!players.give(id(1), &ten) && held(20) == Some(60));
+        assert_eq!((players.take_in(id(1), &ten), held(20)), (Some(6), Some(64)));
+        set(20, Some(60));
+        set(30, None);
+        assert_eq!((players.take_in(id(1), &ten), held(20), held(30)), (Some(0), Some(64), Some(6)));
+        // The off hand is topped up too, before the rest.
+        set(45, Some(1));
+        assert_eq!((players.take_in(id(1), &ten), held(45), held(30)), (Some(0), Some(11), Some(6)));
+        set(45, None);
         let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
         assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
         assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());

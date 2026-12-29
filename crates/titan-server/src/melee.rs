@@ -47,6 +47,8 @@ pub struct Done {
     /// There was somebody or something there.
     pub landed: bool,
     pub hurt: bool,
+    /// Whether that was somebody living, whom a weapon wears on.
+    pub alive: bool,
     /// The blow without what enchantments added, which a sweep goes by.
     pub plain: f32,
     /// Whether a mace came down hard, which breaks the player's fall.
@@ -54,15 +56,25 @@ pub struct Done {
 }
 
 /// The push for a player struck from `(dx, dz)`: the blow's 0.4, which any further push halves
-/// and then adds to, as `LivingEntity.knockback` does twice over. The length of what comes
-/// back, times 0.4, is how far across they go.
-pub fn player_push((dx, dz): (f64, f64), push: f64) -> (f64, f64) {
+/// and then adds to, as `LivingEntity.knockback` does twice over. The further push goes the way
+/// a striker faces, `aim` (`Player.causeExtraKnockback`), where there is one. The length of what
+/// comes back, times 0.4, is how far across they go.
+pub fn player_push((dx, dz): (f64, f64), push: f64, aim: Option<f32>) -> (f64, f64) {
     // (Two in the very same spot go any way.)
     let (dx, dz) = if dx.hypot(dz) < 1.0e-4 { f64::from(crate::enchant::chance(360)).to_radians().sin_cos() } else { (dx, dz) };
     let flat = dx.hypot(dz);
-    let across = if push > 0.0 { 0.2 + push } else { 0.4 };
-    let scale = across / 0.4 / flat;
-    (dx * scale, dz * scale)
+    let (dx, dz) = (dx / flat, dz / flat);
+    if push <= 0.0 {
+        return (dx, dz);
+    }
+    let (ax, az) = aim.map_or((dx, dz), facing);
+    ((dx * 0.2 + ax * push) / 0.4, (dz * 0.2 + az * push) / 0.4)
+}
+
+/// Which way across a yaw looks.
+pub fn facing(yaw: f32) -> (f64, f64) {
+    let yaw = f64::from(yaw).to_radians();
+    (-yaw.sin(), yaw.cos())
 }
 
 /// The kind of harm a weapon does in somebody's hand.
@@ -107,10 +119,15 @@ pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
     if s.pushes {
         let stood = shared.props.attack(shared, target, (by.0, me.pos), me.mode).unwrap_or(false);
         if stood || (me.mode != 2 && shared.mobs.cut_knot(shared, target)) || shared.shots.attack(shared, (me.pos.0, me.pos.1 + me.eye, me.pos.2), by, target) || shared.vehicles.attack(shared, me.pos, me.mode == 1, by, total, target) || shared.fight.attack(shared, by, me.pos, target, total) {
-            return Done { landed: true, hurt: true, ..done };
+            return Done { landed: true, hurt: true, alive: strike.is_some(), ..done };
         }
     }
     let Some(strike) = strike else { return done };
+    done.alive = true;
+    // (One too weak to do any harm does nothing at all.)
+    if s.harms && total <= 0.0 {
+        return done;
+    }
     // A blow's push: its own `knockback`, halved as the game does, plus the attacker's
     // attack_knockback attribute, plus a half more when sprinting (`LivingEntity.knockback`).
     let base = strike.weigh(shared, "knockback", 0.0) / 2.0
@@ -129,7 +146,7 @@ pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
             if strike.victim.mode != 1 && may_strike(shared, &me.name, victim) {
                 let aside = crate::uses::knocks_aside(s.weapon);
                 let weapon = if crate::enchant::on(s.weapon).is_empty() { Vec::new() } else { s.weapon.to_raw() };
-                shared.players.strike(victim, Blow { amount: total, cause, by: by.1, striker: Some(Box::new(me.clone())), push: s.pushes.then(|| player_push((dx, dz), push)), weapon, aside, ..Blow::default() });
+                shared.players.strike(victim, Blow { amount: total, cause, by: by.1, striker: Some(Box::new(me.clone())), push: s.pushes.then(|| player_push((dx, dz), push, Some(me.rot.0))), weapon, aside, ..Blow::default() });
                 if boost > 0.0 {
                     sparkle(shared, target, at);
                 }
@@ -236,7 +253,7 @@ pub fn sweep_round(shared: &Shared, slot: &PlayerSlot<'_>, struck: i32, base: f3
             }
             let Some(victim) = select::player_of(shared, uuid) else { continue };
             let raw = if crate::enchant::on(weapon).is_empty() { Vec::new() } else { weapon.to_raw() };
-            shared.players.strike(uuid, Blow { amount: enchanted(victim), cause: "player_attack", by: slot.entity_id(), striker: Some(Box::new(me.clone())), push: Some(player_push((pos.0 - me.pos.0, pos.2 - me.pos.2), 0.4)), weapon: raw, ..Blow::default() });
+            shared.players.strike(uuid, Blow { amount: enchanted(victim), cause: "player_attack", by: slot.entity_id(), striker: Some(Box::new(me.clone())), push: Some(player_push((pos.0 - me.pos.0, pos.2 - me.pos.2), 0.4, Some(me.rot.0))), weapon: raw, ..Blow::default() });
         }
     }
     // The sweep's arc, a block in front of them at waist height.
@@ -258,8 +275,11 @@ mod tests {
 
     #[test]
     fn a_further_push_halves_the_first() {
-        assert_eq!(player_push((2.0, 0.0), 0.0), (1.0, 0.0));
-        let (x, _) = player_push((2.0, 0.0), 1.0);
+        assert_eq!(player_push((2.0, 0.0), 0.0, None), (1.0, 0.0));
+        // The further push goes the way they face: here south, at somebody to the east.
+        let (x, z) = player_push((2.0, 0.0), 1.0, Some(0.0));
+        assert!((x - 0.5).abs() < 1e-9 && (z - 2.5).abs() < 1e-9);
+        let (x, _) = player_push((2.0, 0.0), 1.0, None);
         assert!((x * 0.4 - 1.2).abs() < 1e-9);
     }
 }

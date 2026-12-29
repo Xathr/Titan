@@ -342,7 +342,7 @@ impl Offer {
     pub fn price(&self) -> (i32, i32) {
         let (item, base) = self.base_price();
         let sought = ((base * self.demand) as f32 * self.trade.discount).floor().max(0.0) as i32;
-        (item, (base + sought + self.special).clamp(1, 64))
+        (item, (base + sought + self.special).clamp(1, crate::iteminfo::max_stack(item) as i32))
     }
 
     /// A new offer of a trade (`VillagerTrade.getOffer`), its item made now: enchanted, dyed,
@@ -461,14 +461,12 @@ pub struct Trader {
     pub level: u8,
     pub xp: u32,
     pub offers: Vec<Offer>,
-    /// The players who cured it of being a zombie: they get its curing discount.
-    pub cured_by: Vec<uuid::Uuid>,
 }
 
 impl Trader {
     /// A villager that has just taken a job: the offers of the first level.
     pub fn new(profession: u8, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Self {
-        let mut trader = Self { profession, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
+        let mut trader = Self { profession, level: 1, xp: 0, offers: Vec::new() };
         trader.add_offers(roll, origin);
         trader
     }
@@ -487,7 +485,7 @@ impl Trader {
 
     /// A wandering trader: two things it buys, five common wares and two rarer ones, for good.
     pub fn wandering(roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Self {
-        let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
+        let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new() };
         for part in 1..=3 {
             trader.level = part;
             trader.add_offers(roll, origin);
@@ -558,6 +556,17 @@ impl Trader {
         }
     }
 
+    /// The restocking it missed by the end of a day: everything is there again, and what
+    /// nobody wanted goes down in price (`Villager.catchUpDemand`).
+    pub fn catch_up(&mut self, missed: i32) {
+        if missed > 0 {
+            self.offers.iter_mut().for_each(|o| o.uses = 0);
+        }
+        for _ in 0..missed {
+            self.offers.iter_mut().for_each(|o| o.demand -= o.trade.max_uses);
+        }
+    }
+
     /// For `creatures.txt`: `profession:level:xp:name=uses=extra=enchantment.level/...,...`.
     pub fn to_token(&self) -> String {
         let offers: Vec<String> = self
@@ -576,22 +585,17 @@ impl Trader {
                 format!("{}={}={}={}={made}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
             })
             .collect();
-        let cured: Vec<String> = self.cured_by.iter().map(uuid::Uuid::to_string).collect();
-        format!("{}:{}:{}:{}:{}", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","), cured.join(","))
+        format!("{}:{}:{}:{}:", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","))
     }
 
-    /// What it offers one player: those who cured it pay the game's curing price
-    /// (its reputation with them, 125, times each trade's discount, off the price).
+    /// What it offers one player: their reputation with it times each trade's discount goes
+    /// off the price, or, if they are ill thought of, on top of it.
     /// A hero of the village (`hero`: the effect's level) pays about a third less, and
     /// never less than one off.
-    pub fn for_player(&self, player: uuid::Uuid, hero: Option<u8>) -> Self {
+    pub fn for_player(&self, reputation: i32, hero: Option<u8>) -> Self {
         let mut view = self.clone();
-        let cured = self.cured_by.contains(&player);
         for o in &mut view.offers {
-            o.special = 0;
-            if cured {
-                o.special -= (125.0 * o.trade.discount).floor() as i32;
-            }
+            o.special = -((reputation as f32 * o.trade.discount).floor() as i32);
             if let Some(level) = hero {
                 let part = f64::from(0.3f32 + 0.0625 * f32::from(level));
                 o.special -= ((part * f64::from(o.base_price().1)).floor() as i32).max(1);
@@ -631,8 +635,7 @@ impl Trader {
             Some(Offer { trade, uses, demand: 0, special: 0, result, extra })
         });
         let offers = offers.collect();
-        let cured_by = parts.next().unwrap_or("").split(',').filter_map(|u| u.parse().ok()).collect();
-        Some(Self { profession, level, xp, offers, cured_by })
+        Some(Self { profession, level, xp, offers })
     }
 
     /// The offers as the game saves a villager's (`Offers`): what each costs and gives, how
@@ -650,7 +653,7 @@ impl Trader {
             .offers
             .iter()
             .map(|o| {
-                let mut fields = vec![("buy".to_owned(), cost(o.price(), &o.trade.needs[0]))];
+                let mut fields = vec![("buy".to_owned(), cost(o.base_price(), &o.trade.needs[0]))];
                 if let Some(b) = o.trade.also {
                     fields.push(("buyB".to_owned(), cost(b, &o.trade.needs[1])));
                 }
@@ -699,13 +702,18 @@ impl Trader {
             let extra = buy.1 - trade.wants.1;
             made.push(Offer { trade, uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), demand: recipe.get("demand").and_then(Tag::as_int).unwrap_or(0), special: 0, result, extra });
         }
-        Some(Self { profession, level: level.clamp(1, 5), xp, offers: made, cured_by: Vec::new() })
+        Some(Self { profession, level: level.clamp(1, 5), xp, offers: made })
     }
 
     /// The level bar: progress toward the next level is shown until the last.
     pub fn shows_progress(&self) -> bool {
         self.level < 5 && self.profession != WANDERING
     }
+}
+
+/// Who cured the villager of an old `creatures.txt` token (see [`Trader::to_token`]).
+pub fn cured_in(token: &str) -> Vec<uuid::Uuid> {
+    token.splitn(5, ':').nth(4).unwrap_or("").split(',').filter_map(|u| u.parse().ok()).collect()
 }
 
 /// The body of a Merchant Offers packet for window `window`.
@@ -807,7 +815,7 @@ mod tests {
         let emerald = crate::drops::item_named("emerald").unwrap();
         let book = crate::drops::item_named("book").unwrap();
         let offer = |price: i32, discount: f32| Offer { trade: Trade { name: "x".into(), wants: (emerald, price), gives: (book, 1), max_uses: 12, xp: 1, discount, ..Trade::default() }, uses: 0, demand: 0, special: 0, result: Stack::new(book, 1), extra: 0 };
-        let mut trader = Trader { profession: 1, level: 1, xp: 0, offers: vec![offer(10, 0.05), offer(1, 0.05)], cured_by: Vec::new() };
+        let mut trader = Trader { profession: 1, level: 1, xp: 0, offers: vec![offer(10, 0.05), offer(1, 0.05)] };
         // Sold out, then restocked: twelve in demand, and 10 * 12 * 0.05 = 6 more to pay.
         trader.offers[0].uses = 12;
         trader.restock();
@@ -818,12 +826,11 @@ mod tests {
         trader.restock();
         assert_eq!((trader.offers[0].demand, trader.offers[0].price().1), (-12, 10));
         // A hero of the village pays three tenths less (rounded down), and at least one less; never under one.
-        let me = uuid::Uuid::from_u128(5);
-        let hero = trader.for_player(me, Some(0));
+        let hero = trader.for_player(0, Some(0));
         assert_eq!((hero.offers[0].special, hero.offers[0].price().1), (-3, 7));
         assert_eq!((hero.offers[1].special, hero.offers[1].price().1), (-1, 1));
-        assert_eq!(trader.for_player(me, Some(4)).offers[0].price().1, 5, "a greater hero, a greater discount");
-        assert_eq!(trader.for_player(me, None).offers[0].price().1, 10);
+        assert_eq!(trader.for_player(0, Some(4)).offers[0].price().1, 5, "a greater hero, a greater discount");
+        assert_eq!(trader.for_player(0, None).offers[0].price().1, 10);
         // What the game is sent: the first price, with the demand and the discount beside it.
         let sent = offers_packet(1, &hero);
         assert_eq!((sent.offers[0].cost_a.1, sent.offers[0].special_price, sent.offers[0].demand), (10, -3, -12));
@@ -892,7 +899,7 @@ mod tests {
         let maps: Vec<String> = every_offer(job("cartographer"), 2, &mut drawer).into_iter().map(|o| o.trade.name).filter(|n| n.contains("map")).collect();
         assert!(!maps.iter().any(|m| m.contains("plains_map")) && maps.iter().any(|m| m.contains("savanna_map")), "{maps:?}");
         // With nothing to draw a map of, a map trade is passed over for another.
-        let mut trader = Trader { profession: job("cartographer"), level: 3, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
+        let mut trader = Trader { profession: job("cartographer"), level: 3, xp: 0, offers: Vec::new() };
         trader.add_offers(&mut |_| 0, &mut Plains);
         assert!(trader.offers.iter().all(|o| !o.trade.name.contains("map")) && !trader.offers.is_empty(), "{:?}", trader.offers.iter().map(|o| &o.trade.name).collect::<Vec<_>>());
     }
@@ -914,7 +921,7 @@ mod tests {
         assert_eq!(arrows.result.count, 5);
         assert!(crate::effects::potion_of(&arrows.result.to_raw()).is_some());
         // What was made is kept as it was.
-        let trader = Trader { profession: job("leatherworker"), level: 1, xp: 0, offers: vec![armour.clone(), arrows.clone()], cured_by: Vec::new() };
+        let trader = Trader { profession: job("leatherworker"), level: 1, xp: 0, offers: vec![armour.clone(), arrows.clone()] };
         assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
     }
 
@@ -928,7 +935,7 @@ mod tests {
         assert!(offer.paid_by(&water, &Stack::EMPTY));
         assert!(!offer.paid_by(&poison, &Stack::EMPTY));
         // And asks for one by its potion, so the game shows a water bottle.
-        let packet = offers_packet(1, &Trader { profession: WANDERING, level: 1, xp: 0, offers: vec![offer], cured_by: Vec::new() });
+        let packet = offers_packet(1, &Trader { profession: WANDERING, level: 1, xp: 0, offers: vec![offer] });
         assert_eq!(packet.offers[0].cost_a_components[0], 1);
     }
 
@@ -986,7 +993,7 @@ mod tests {
         let (emerald, stick) = (Stack::new(hat.trade.wants.0, 9), Stack::new(hat.trade.also.unwrap().0, 1));
         assert!(!hat.paid_by(&emerald, &stick), "the stick has no name");
         assert!(hat.paid_by(&emerald, &Stack { data: hat.trade.needs[1].clone(), ..stick }));
-        assert_eq!(offers_packet(1, &Trader { profession: 1, level: 1, xp: 0, offers: vec![hat], cured_by: Vec::new() }).offers[0].cost_b_components[0], 1);
+        assert_eq!(offers_packet(1, &Trader { profession: 1, level: 1, xp: 0, offers: vec![hat] }).offers[0].cost_b_components[0], 1);
         assert!(Offer::of(&set.pool[1], (1, 1), &mut |_| 0, &mut here).is_none(), "not a villager of the desert");
         let books = &table[usize::from(job("librarian"))][0];
         assert!(books.twice && books.by.is_some());

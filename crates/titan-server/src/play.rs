@@ -1175,7 +1175,7 @@ where
                                 // An eye of ender thrown into the air flies towards the nearest stronghold.
                                 Some("ender_eye") if shared.dim == 0 => {
                                     let (x, y, z) = slot.position();
-                                    if shared.eyes.throw(&shared, (x, y + 1.62, z)) {
+                                    if shared.eyes.throw(&shared, (x, y + 0.9, z)) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -1196,24 +1196,26 @@ where
                                 }
                                 // A fishing rod casts its line, or reels it in.
                                 Some("fishing_rod") => {
-                                    let (x, y, z) = slot.position();
-                                    let (xp, worn) = shared.fishing.use_rod(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, &slot.held_stack());
-                                    if xp > 0 {
-                                        // The catch's experience falls by the player, as orbs.
-                                        shared.orbs.drop_xp(&shared, (x, y + 0.5, z + 0.5), xp);
-                                    }
-                                    if worn > 0 && slot.spends() {
-                                        building::wear_held_tool(&shared, slot, if worn >= 5 { |_| 5 } else { |_| 1 });
+                                    if let Some(me) = crate::script::select::player_of(&shared, slot.uuid()) {
+                                        let eyes = (me.pos.0, me.pos.1 + me.eye, me.pos.2);
+                                        let did = shared.fishing.use_rod(&shared, (slot.uuid(), slot.entity_id()), eyes, (used.yaw, used.pitch), &slot.held_stack());
+                                        if let crate::fishing::Used::Reeled(worn @ 1..) = did {
+                                            if slot.spends() {
+                                                crate::wear::change(&shared, slot.uuid(), 36 + slot.selected_hotbar(), worn as i32);
+                                            }
+                                        }
                                     }
                                 }
                                 // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl rests a second after).
                                 Some(name) if crate::throwables::Kind::of_item(name).is_some() => {
                                     let kind = crate::throwables::Kind::of_item(name).unwrap_or(crate::throwables::Kind::Snowball);
                                     let hand = 36 + usize::from(slot.selected_hotbar());
-                                    if let Some(stack) = slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
-                                        let (x, y, z) = slot.position();
+                                    let me = crate::script::select::player_of(&shared, slot.uuid());
+                                    if let (Some(stack), Some(me)) = (slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)), me) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
-                                        shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), (used.yaw, used.pitch), stack);
+                                        let (lift, power) = kind.launch();
+                                        let leaves = crate::weapons::thrown_from(&shared, &me, (used.yaw, used.pitch), lift, power);
+                                        shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), leaves, stack);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                             write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
@@ -1233,10 +1235,11 @@ where
                                 }
                                 // Splash and lingering potions are thrown.
                                 Some("splash_potion" | "lingering_potion") => {
-                                    if let Some(stack) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
-                                        let (x, y, z) = slot.position();
+                                    let me = crate::script::select::player_of(&shared, slot.uuid());
+                                    if let (Some(stack), Some(me)) = (slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)), me) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
-                                        shared.splashes.throw(&shared, slot.entity_id(), (x, y + 1.62, z), used.yaw, used.pitch, stack);
+                                        let leaves = crate::weapons::thrown_from(&shared, &me, (used.yaw, used.pitch), -20.0, 0.5);
+                                        shared.splashes.throw(&shared, slot.entity_id(), leaves, stack);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                             write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
@@ -1332,14 +1335,22 @@ where
                                     shared.players.soften(slot.uuid());
                                 }
                             }
+                            let sound = |name: &str| {
+                                if let Some(sound) = crate::sounds::id(name) {
+                                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }), me.0.floor() as i32, me.2.floor() as i32);
+                                }
+                            };
                             if done.landed {
-                                let sound = |name: &str| {
-                                    if let Some(sound) = crate::sounds::id(name) {
-                                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }), me.0.floor() as i32, me.2.floor() as i32);
-                                    }
-                                };
                                 if sprint_blow {
                                     sound("entity.player.attack.knockback");
+                                }
+                                if !done.hurt {
+                                    sound("entity.player.attack.nodamage");
+                                }
+                            }
+                            // (A blow that did no harm costs nothing.)
+                            if done.hurt {
+                                if sprint_blow {
                                     slot.set_sprinting(false);
                                 }
                                 if critical {
@@ -1353,7 +1364,7 @@ where
                                     sound(if full { "entity.player.attack.strong" } else { "entity.player.attack.weak" });
                                 }
                                 vitals.exhaust(0.1);
-                                if slot.game_mode() != 1 {
+                                if slot.game_mode() != 1 && done.alive {
                                     if item.is_some_and(|_| crate::wear::cost_of_hitting(&slot.held_stack()) > 0) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                     }
@@ -1414,7 +1425,12 @@ where
                         if !hotbar.select(selected.slot) {
                             return kick(w, name, &crate::lang::tr("kick_bad_hotbar")).await;
                         }
+                        let before = slot.held_item();
                         slot.select_hotbar(selected.slot as u8);
+                        // Another weapon has yet to be raised.
+                        if slot.held_item() != before {
+                            last_attack = Instant::now();
+                        }
                     }
                     serverbound::ACCEPT_TELEPORTATION => {
                         // A teleport is not a fall, whatever height it started from.
@@ -1766,6 +1782,11 @@ where
                         if last_swing.elapsed() >= MIN_SWING_GAP {
                             last_swing = Instant::now();
                             slot.swing();
+                        }
+                        // Every swing starts the weapon's recovery again. (1.8's games swing before
+                        // they strike, not after, so theirs would always be weak.)
+                        if slot.game_protocol() > 47 {
+                            last_attack = Instant::now();
                         }
                     }
                     serverbound::CLIENT_INFORMATION => {
@@ -2154,7 +2175,7 @@ where
                     let mut blow = blow;
                     if let Some((plain, strike)) = blow.unweighed.zip(strike.as_ref()) {
                         blow.amount = shared.rules.monster_damage(strike.weigh(&shared, "damage", f64::from(plain)) as f32);
-                        blow.push = blow.push.map(|p| crate::melee::player_push(p, strike.weigh(&shared, "knockback", 0.0) / 2.0));
+                        blow.push = blow.push.map(|p| crate::melee::player_push(p, strike.weigh(&shared, "knockback", 0.0) / 2.0, None));
                     }
                     let immune = !bypasses && strike.as_ref().is_some_and(|s| shared.players.look_of(slot.uuid()).is_some_and(|l| s.immune(&shared, &l.gear)));
                     if !immune && let Some((lands, afresh)) = vitals.lands(blow.amount, bypasses) {
@@ -2374,7 +2395,7 @@ where
                     }
                 }
                 // Putting the rod away takes the line in.
-                if shared.fishing.has_line(slot.uuid()) && slot.held_item().and_then(crate::drops::item_name) != Some("fishing_rod") {
+                if shared.fishing.has_line(slot.uuid()) && ![36 + slot.selected_hotbar(), 45].iter().any(|key| slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[usize::from(*key)]).and_then(crate::drops::item_name) == Some("fishing_rod"))) {
                     shared.fishing.reel_away(&shared, slot.uuid());
                 }
                 // What is being eaten or drunk, until it is gone.
@@ -3376,7 +3397,8 @@ async fn hurt<W: AsyncWrite + Unpin>(
         // A hit pushes the player back and a little up, as the game does, less what they resist.
         let keeps = 1.0 - slot.attribute("knockback_resistance");
         if keeps > 0.0 {
-            let velocity = vitals.drift.knock((dx, dz), keeps, slot.on_ground(), blow.striker.is_none());
+            let mut velocity = vitals.drift.knock((dx, dz), keeps, slot.on_ground(), blow.striker.is_none());
+            velocity.1 += blow.lift * keeps;
             write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
         }
     }

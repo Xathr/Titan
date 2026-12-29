@@ -244,11 +244,40 @@ pub fn aim(from: Vec3, at: Vec3, speed: f64) -> Vec3 {
     (dx / length * speed, dy / length * speed, dz / length * speed)
 }
 
+/// What something thrown came upon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Met {
+    Block((i32, i32, i32)),
+    /// An entity, and which player it is if it is one.
+    Body(i32, Option<Uuid>),
+}
+
+/// Everybody and everything something thrown can come upon.
+pub fn everything(shared: &Shared) -> Vec<Body> {
+    let players = shared.players.solid_bodies().into_iter().filter_map(|(uuid, pos, low)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: if low { 1.5 } else { 1.8 }, thing: false }));
+    let body = |thing: bool| move |(id, pos, width, height)| Body { id, player: None, pos, width, height, thing };
+    players.chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().chain(shared.fight.boxes()).map(body(true))).collect()
+}
+
+/// The first thing in the way of something thrown (`ProjectileUtil.getHitResultOnMoveVector`): what
+/// it is, and where it is met. The longer it has flown the wider bodies are taken to be, and
+/// whoever `spared` names is missed.
+pub fn first_met(shared: &Shared, from: Vec3, d: Vec3, age: u32, bodies: &[Body], spared: &[i32]) -> Option<(Met, Vec3)> {
+    let margin = ((f64::from(age) - 2.0) / 20.0).clamp(0.0, 0.3);
+    let block = blocked(shared, from, d).map(|(t, cell, _)| (t, Met::Block(cell)));
+    let body = bodies.iter().filter(|b| !spared.contains(&b.id)).filter_map(|b| Some((b.met(from, d, margin)?, Met::Body(b.id, b.player)))).min_by(|a, b| a.0.total_cmp(&b.0));
+    let (t, what) = match (block, body) {
+        (Some(a), Some(b)) => if b.0 <= a.0 { b } else { a },
+        (a, b) => a.or(b)?,
+    };
+    Some((what, (from.0 + d.0 * t, from.1 + d.1 * t, from.2 + d.2 * t)))
+}
+
 /// Somebody or something an arrow might hit.
-struct Body {
-    id: i32,
-    player: Option<Uuid>,
-    pos: Vec3,
+pub struct Body {
+    pub id: i32,
+    pub player: Option<Uuid>,
+    pub pos: Vec3,
     width: f64,
     height: f64,
     /// A boat, a minecart, or part of the dragon's fight.

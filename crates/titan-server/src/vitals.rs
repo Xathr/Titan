@@ -373,6 +373,10 @@ impl Vitals {
                 self.health = (self.health + 1.0).min(self.most);
                 changed = true;
             }
+            if self.saturation < 20.0 && passed(20) {
+                self.saturation += 1.0;
+                changed = true;
+            }
             if self.food < 20 && passed(10) {
                 self.food += 1;
                 changed = true;

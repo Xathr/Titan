@@ -29,14 +29,17 @@ pub(super) struct Quirk {
     /// A llama: what hurt it, to be spat at, and in how many ticks.
     spit_at: Option<Foe>,
     spit_in: u8,
-    /// A turtle: where it came into the world, whether it carries eggs, and how long it
-    /// has been digging.
-    home: Option<(i32, i32, i32)>,
-    egg: bool,
+    /// A turtle: where it came into the world, whether it carries eggs (a frog too), and
+    /// how long it has been digging.
+    pub(super) home: Option<(i32, i32, i32)>,
+    pub(super) egg: bool,
     digging: u16,
     /// An axolotl: ticks more it plays dead, and what hurt it, when.
     limp: u16,
     avenged: Option<(i32, i64)>,
+    /// A panda in love with no bamboo about it, and the ticks until it says so again.
+    pub(super) no_bamboo: bool,
+    pub(super) unhappy: u16,
     /// A villager: ticks until it may next throw a hero a gift.
     gift_in: u32,
     /// A shulker: the side it sits against (the game's number for the direction; 0 is down).
@@ -124,7 +127,11 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64)
         Kind::Goat => goat(shared, m, bodies, targets, blows, rng),
         Kind::Llama | Kind::TraderLlama => llama(shared, m, bodies, targets, blows),
         Kind::Turtle => turtle(shared, m, rng),
-        Kind::Panda => panda(shared, m, rng),
+        Kind::Frog => frog(shared, m, ticks),
+        Kind::Panda => {
+            breeding::panda_wants_bamboo(shared, m);
+            panda(shared, m, rng)
+        }
         Kind::Villager => {
             gift(shared, m, ticks, rng);
             false
@@ -618,7 +625,7 @@ fn gift(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
 
 // ---- Turtles (`Turtle.TurtleLayEggGoal`) ----
 
-/// One of a pair of turtles that have mated carries the eggs.
+/// One of a pair of turtles, or frogs, that have mated carries the eggs.
 pub(super) fn with_egg(m: &mut Mob) {
     m.view.quirk.egg = true;
     m.view.quirk.digging = 0;
@@ -665,6 +672,46 @@ fn turtle(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         m.view.quirk.digging = 0;
         m.love = 0;
     }
+    true
+}
+
+// ---- Frogs (`TryFindLandNearLiquid`, `TryLaySpawnOnFluidNearLand`) ----
+
+/// A frog with spawn to lay looks for a bank to sit on, and lays it on the water beside it.
+fn frog(shared: &Shared, m: &mut Mob, ticks: i64) -> bool {
+    if !m.view.quirk.egg {
+        return false;
+    }
+    let blocks = shared.world.blocks();
+    let state = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2);
+    let bare = |p: (i32, i32, i32)| state(p).is_some_and(|s| crate::physics::boxes_of(s).is_empty());
+    let water = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.fluid_of(s) == Some((crate::fluid::Fluid::Water, 0)));
+    let clear = |p: (i32, i32, i32)| state(p).is_some_and(|s| blocks.is_air(s));
+    // Beside a place there is still water with nothing over it.
+    let beside = |p: (i32, i32, i32)| [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().map(|(x, z)| (p.0 + x, p.1, p.2 + z)).find(|&q| clear(q) && water((q.0, q.1 - 1, q.2)) && bare((q.0, q.1 - 1, q.2)));
+    let here = spot_of(m.pos);
+    if m.on_ground && !water(here) {
+        if let Some((at, spawn)) = beside(here).zip(blocks.state_of("frogspawn")) {
+            let _ = shared.edit_block(at, spawn);
+            crate::redstone::sound(shared, "entity.frog.lay_spawn", at, 1.0, 1.0);
+            m.view.quirk.egg = false;
+            m.target = None;
+            m.path.clear();
+            return false;
+        }
+    }
+    // Every two seconds it looks for the nearest bank within eight blocks.
+    if (ticks + i64::from(m.id)) % 40 == 0 {
+        let near = |r: i32| (-r..=r).flat_map(move |x| (-r..=r).flat_map(move |z| (-3..=3i32).map(move |y| (x, y, z))));
+        let banks = near(8).filter(|d| (d.0, d.2) != (0, 0)).map(|d: (i32, i32, i32)| (d.0.abs() + d.1.abs() + d.2.abs(), (here.0 + d.0, here.1 + d.1, here.2 + d.2)));
+        let bank = banks.filter(|(_, p)| bare(*p) && !water(*p) && !bare((p.0, p.1 - 1, p.2)) && beside(*p).is_some()).min_by_key(|b| b.0);
+        m.view.quirk.home = bank.map(|b| b.1);
+    }
+    let Some(bank) = m.view.quirk.home else { return false };
+    m.target = Some((f64::from(bank.0) + 0.5, f64::from(bank.2) + 0.5));
+    m.high = f64::from(bank.1);
+    m.hunting = true;
+    m.view.speed_mod = Some(1.0);
     true
 }
 

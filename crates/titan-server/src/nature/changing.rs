@@ -161,7 +161,7 @@ pub fn due(shared: &Shared, pos: Pos, state: u16) -> bool {
             }
             sound(shared, "block.sniffer_egg.hatch", pos, 0.7, pitch());
             shatter(shared, pos, state);
-            shared.mobs.summon_baby(shared, "sniffer", (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            shared.mobs.summon_baby(shared, "sniffer", (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), None);
         }
         "big_dripleaf" => {
             let tilt = blocks.property(state, "tilt").unwrap_or("none");

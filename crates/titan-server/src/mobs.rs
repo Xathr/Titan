@@ -25,11 +25,13 @@ pub mod script;
 mod spawner;
 pub(crate) mod touch;
 mod allay;
+mod breeding;
 mod cube;
 mod dolphin;
 mod parrot;
 mod quirks;
 mod rabbit;
+mod repute;
 pub(crate) mod trial;
 mod voice;
 use gear::{Piece, gear_packet, weapon_bonus};
@@ -238,7 +240,7 @@ pub fn entity_name_of(id: i32) -> Option<&'static str> {
 }
 
 /// A villager a zombie killed, to rise as a zombie villager: its id, where, its job and trades, its look.
-type Infected = (i32, (f64, f64, f64), Option<Box<crate::trades::Trader>>, i32);
+type Infected = (i32, (f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Box<repute::Dealings>>);
 
 /// Ticks a dried ghast in water takes for each of its four steps (twenty minutes in all, as in the game).
 const DRIED_GHAST_STEP: i64 = 6000;
@@ -293,7 +295,7 @@ fn riders_of(m: &Mob) -> Vec<i32> {
 }
 
 /// A zombie villager just cured: where, its job and trades, its look, and who cured it.
-type CuredVillager = ((f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Uuid>);
+type CuredVillager = ((f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Uuid>, Option<Box<repute::Dealings>>);
 
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
 type Split = (Kind, (f64, f64, f64), u8, u32);
@@ -1670,6 +1672,10 @@ struct View {
     quirk: quirks::Quirk,
     /// A rabbit after somebody's carrots.
     raid: rabbit::Raid,
+    /// What a villager thinks of players, and its restocking.
+    dealings: Option<Box<repute::Dealings>>,
+    /// Whom a fox trusts: it does not run from them.
+    trusts: Vec<Uuid>,
     /// The potion effects it is under that Titan has creatures feel.
     under: Vec<crate::effects::Effect>,
     /// The player who made it angry: it goes for nobody else.
@@ -1942,8 +1948,6 @@ struct Mob {
     gossip: u16,
     /// Riders after the first (a happy ghast carries four; the first steers).
     passengers: Vec<(Uuid, i32)>,
-    /// The day (by the world's ticks) a villager last restocked at its workstation, and how often it did that day.
-    restocks: (i64, u8),
     /// Ticks of weakness left (a splash potion's); ticks left before a zombie villager is cured, and who cured it.
     weak: u32,
     curing: u32,
@@ -2122,14 +2126,18 @@ struct Marks {
     speed: Option<f64>,
     most_health: Option<f64>,
     scale: Option<f64>,
+    /// How hard a horse jumps, each its own way.
+    jump: Option<f64>,
     /// Its own spawn reinforcements odds and tempt range, where not the default.
     reinforcements: Option<f64>,
     tempt: Option<f64>,
 }
 
 /// The switches: their names in a creature's NBT.
-const SWITCHES: [&str; 11] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited", "IsScreamingGoat"];
+const SWITCHES: [&str; 12] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity", "CanPickUpLoot", "AgeLocked", "ignited", "IsScreamingGoat", "PlayerCreated"];
 const NO_AI: u16 = 1;
+/// An iron golem somebody built, which never goes for a player.
+const PLAYER_MADE: u16 = 2048;
 const SILENT: u16 = 2;
 const INVULNERABLE: u16 = 4;
 const NAME_SHOWN: u16 = 8;
@@ -2166,7 +2174,7 @@ impl Marks {
         if !self.tags.is_empty() {
             out.push(("Tags".to_owned(), Tag::List(self.tags.iter().cloned().map(Tag::String).collect())));
         }
-        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
+        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt), ("jump_strength", self.jump)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
         if !own.is_empty() {
             out.push(("attributes".to_owned(), Tag::List(own)));
         }
@@ -2185,7 +2193,7 @@ impl Marks {
         set = if picked { set | PICKS_UP } else { set & !PICKS_UP };
         let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
         let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
-        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range") }
+        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range"), jump: own("jump_strength") }
     }
 }
 
@@ -2204,11 +2212,19 @@ struct Mind {
     /// The voice it was given (see `voice`).
     voice: Option<u8>,
     mannequin: Mannequin,
+    /// How long it is yet in love, and rests after having young.
+    love: u32,
+    rest: u32,
+    /// A turtle's beach, and whether it (or a frog) has eggs to lay; whom a fox trusts.
+    beach: Option<(i32, i32, i32)>,
+    egg: bool,
+    trusts: Vec<Uuid>,
+    dealings: Option<Box<repute::Dealings>>,
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone() }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone() }
     }
 
     fn put(self, m: &mut Mob) {
@@ -2218,6 +2234,9 @@ impl Mind {
         m.view.allay.set_note(self.note);
         m.view.dolphin.fed = self.fed;
         m.view.dry = self.dry;
+        (m.love, m.rest, m.view.trusts) = (self.love, self.rest, self.trusts);
+        (m.view.quirk.home, m.view.quirk.egg) = (self.beach, self.egg);
+        m.view.dealings = self.dealings;
         if m.kind == Kind::Bee {
             (m.hive, m.view.stay_out, m.charge) = (self.hive, self.out, self.stung);
         }
@@ -2248,7 +2267,7 @@ impl Mind {
         Self { under, note, fed: parts.next() == Some("1"), dry: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), hive: parts.next().and_then(|h| match numbers(h)[..] {
             [x, y, z] => Some((x, y, z)),
             _ => None,
-        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), voice: parts.next().and_then(|v| v.parse().ok()), mannequin: None }
+        }), out: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), stung: parts.next().and_then(|d| d.parse().ok()).unwrap_or(0), voice: parts.next().and_then(|v| v.parse().ok()), ..Self::default() }
     }
 
     /// As the game writes it; the memories of an allay's brain go in with whom it likes.
@@ -2263,6 +2282,24 @@ impl Mind {
             out.push(("CannotEnterHiveTicks".to_owned(), Tag::Int(i32::from(self.out))));
         }
         out.extend(self.mannequin.iter().flat_map(|f| f.iter().cloned()));
+        if self.love > 0 {
+            out.push(("InLove".to_owned(), Tag::Int(self.love as i32)));
+        }
+        if self.rest > 0 {
+            out.push(("Age".to_owned(), Tag::Int(self.rest as i32)));
+        }
+        if kind == Kind::Turtle {
+            out.extend(self.beach.map(|(x, y, z)| ("home_pos".to_owned(), Tag::IntArray(vec![x, y, z]))));
+            out.push(("has_egg".to_owned(), Tag::Byte(i8::from(self.egg))));
+        }
+        if kind == Kind::Frog && self.egg {
+            let egg = crate::nbt::compound([("value", Tag::Compound(Vec::new()))]);
+            out.push(("Brain".to_owned(), crate::nbt::compound([("memories", crate::nbt::compound([("minecraft:is_pregnant", egg)]))])));
+        }
+        if !self.trusts.is_empty() {
+            out.push(("Trusted".to_owned(), Tag::List(self.trusts.iter().map(|u| u.as_u128()).map(|v| Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])).collect())));
+        }
+        out.extend(self.dealings.iter().filter(|_| matches!(kind, Kind::Villager | Kind::ZombieVillager)).flat_map(|d| d.to_game()));
         if kind == Kind::Dolphin {
             out.push(("GotFish".to_owned(), Tag::Byte(i8::from(self.fed))));
             out.push(("Moistness".to_owned(), Tag::Int(2400 - i32::from(self.dry))));
@@ -2291,7 +2328,19 @@ impl Mind {
             // (How long it has left is not kept; a minute at most.)
             stung: if number("HasStung").is_some_and(|n| n != 0.0) { 600 } else { 0 },
             voice: voice::from_game(tag),
+            love: number("InLove").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
+            rest: number("Age").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
+            beach: match tag.get("home_pos") {
+                Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+                _ => None,
+            },
+            egg: number("has_egg").is_some_and(|n| n != 0.0) || memory("minecraft:is_pregnant").is_some(),
+            trusts: tag.get("Trusted").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|t| match t {
+                Tag::IntArray(v) if v.len() == 4 => Some(Uuid::from_u128(v.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)))),
+                _ => None,
+            }).collect(),
             mannequin: mannequin_fields(tag),
+            dealings: repute::Dealings::from_game(tag),
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
         }
     }
@@ -2603,7 +2652,7 @@ impl Kept {
         self.uuid = words.get(7).and_then(|u| Uuid::parse_str(u).ok()).unwrap_or_default();
         let mut own = words.get(10).map(|w| w.split(',').map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).unwrap_or_default().into_iter();
         let mut next = || own.next().flatten();
-        self.marks = Marks { speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
+        self.marks = Marks { speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), jump: None, set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
         self.lead = words.get(11).and_then(|w| leads::End::from_text(w));
         let bytes = |h: &str| (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>();
         self.pack = words.get(12).and_then(|w| w.strip_prefix('p')).map(|w| w.split(',').filter(|s| !s.is_empty()).map(|s| bytes(s).unwrap_or_else(|| vec![0])).collect());
@@ -2686,6 +2735,9 @@ impl State {
                         let flags = parts.get(10).copied().unwrap_or("-");
                         let mut kept = Kept { pack: None, lead: None, kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), sheared: flags.contains('h'), tamed: flags.contains('t'), owner: parts.get(11).and_then(|o| Uuid::parse_str(o).ok()), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() };
                         kept.read_extra(parts.get(12..).unwrap_or(&[]));
+                        for who in parts.get(9).map(|t| crate::trades::cured_in(t)).unwrap_or_default() {
+                            repute::cured_by(&mut kept.mind.dealings, who);
+                        }
                         self.away.entry((cx, cz)).or_default().push(kept);
                     }
                 }
@@ -3163,28 +3215,33 @@ impl Mobs {
     }
 
     /// A player made these trades with a villager: it learns from them, and
-    /// may reach a new level with new offers. Returns what it offers now.
-    pub fn record_trades(&self, shared: &Shared, entity_id: i32, made: &[usize]) -> Option<crate::trades::Trader> {
+    /// may reach a new level with new offers, and thinks the better of them. Returns what it
+    /// offers now, and how many levels it rose.
+    pub fn record_trades(&self, shared: &Shared, who: Uuid, entity_id: i32, made: &[usize]) -> Option<(crate::trades::Trader, u32)> {
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0)?;
         let trader = m.trader.as_mut()?;
-        let mut levelled = false;
+        let mut levelled = 0;
         let mut origin = Homeland { shared, at: m.pos, kind: m.look as u8 };
         for &offer in made {
-            levelled |= trader.traded(offer, &mut |n| (rng.next() % n as u64) as usize, &mut origin);
+            levelled += u32::from(trader.traded(offer, &mut |n| (rng.next() % n as u64) as usize, &mut origin));
         }
         let now = (**trader).clone();
-        let sound = if m.kind == Kind::WanderingTrader { "entity.wandering_trader.trade" } else if levelled { "entity.villager.celebrate" } else { "entity.villager.trade" };
-        if let Some(sound) = crate::sounds::id(sound) {
-            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-        }
-        if levelled {
-            show_villager(shared, m);
-            // Green sparkles round a villager that learnt more.
+        let id = m.id;
+        if m.kind == Kind::Villager {
+            repute::of(m).add(who, repute::TRADING, 2);
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 14 }), cell(m.pos.0), cell(m.pos.2));
         }
-        Some(now)
+        if levelled > 0 {
+            show_villager(shared, m);
+        }
+        drop(state);
+        self.answer(shared, id, None);
+        if levelled > 0 {
+            self.give_effect(shared, id, crate::effects::Effect { id: crate::effects::id::REGENERATION, amplifier: 0, ticks: 200, how: 0 });
+        }
+        Some((now, levelled))
     }
 
     /// A note block played (allays hear it in the next tick).
@@ -3199,8 +3256,7 @@ impl Mobs {
     pub fn refuse(&self, shared: &Shared, entity_id: i32) {
         let state = self.state();
         if let Some(m) = state.list.iter().find(|m| m.id == entity_id) {
-            // Shaking its head.
-            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 13 }), cell(m.pos.0), cell(m.pos.2));
+            repute::shake(shared, m);
         }
         if let (Some(m), Some(sound)) = (state.list.iter().find(|m| m.id == entity_id), crate::sounds::id("entity.villager.no")) {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -3376,24 +3432,22 @@ impl Mobs {
         let State { list, rng, earned, lovers, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && matches!(m.kind, Kind::Wolf | Kind::Cat))?;
         if m.tamed {
-            if m.owner != Some(player) {
-                return None;
-            }
-            // Its food heals it when hurt; at full health it is ready to breed (the game's
-            // `mobInteract`). A dye is for its collar, not for sitting down.
+            let owned = m.owner == Some(player);
+            // Its food heals it when hurt (a cat's, from its owner); at full health it is ready
+            // to breed, and a young one grows, whoever feeds it (the game's `mobInteract`).
+            // A dye is for its collar, not for sitting down.
             if let Some(food) = held.filter(|f| m.kind.eats(f)) {
                 let most = if m.kind == Kind::Wolf { 40.0 } else { m.most_health() };
-                if m.health < most {
+                if m.health < most && (owned || m.kind == Kind::Wolf) {
                     let heal = if m.kind == Kind::Wolf { 2.0 * wolf_food(food).unwrap_or(1.0) } else { 2.0 };
                     m.health = (m.health + heal).min(most);
                     return Some(true);
                 }
-                if m.baby == 0 && m.love == 0 && m.rest == 0 {
-                    m.love = LOVE_TICKS;
-                    shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
-                    lovers.insert(entity_id, player);
+                if breeding::fed(shared, m, player, lovers) {
                     return Some(true);
                 }
+            }
+            if !owned {
                 return None;
             }
             if held.is_some_and(|h| h.ends_with("_dye")) {
@@ -3410,7 +3464,9 @@ impl Mobs {
             _ => matches!(held, Some("cod" | "salmon")),
         };
         if !food || m.angry > 0 {
-            return None;
+            // A wild wolf eats too, though it has no young until it is tamed.
+            let eaten = m.kind == Kind::Wolf && held.is_some_and(|f| m.kind.eats(f)) && breeding::fed(shared, m, player, lovers);
+            return eaten.then_some(true);
         }
         if rng.next() % 3 == 0 {
             m.tamed = true;
@@ -3860,13 +3916,17 @@ impl Mobs {
 
     /// A creature built from blocks (the wither, an iron golem) comes to life at `at`.
     /// Makes a baby of a kind (a chick from an egg) that grows up in time.
-    pub fn summon_baby(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
+    pub fn summon_baby(&self, shared: &Shared, name: &str, at: (f64, f64, f64), look: Option<i32>) {
         let Some(kind) = Kind::of_structure(name) else { return };
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
         let mut m = make(shared, kind, at, None, rng);
         m.baby = GROW_TICKS;
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+        if let Some(look) = look {
+            m.look = look;
+            show_variety(shared, &m);
+        }
         list.push(m);
     }
 
@@ -3979,6 +4039,7 @@ impl Mobs {
         // A golem someone built stays where it was built, kept like a village's.
         if kind == Kind::IronGolem {
             m.home = Some((cell(at.0) >> 4, cell(at.2) >> 4));
+            m.marks.set |= PLAYER_MADE;
         }
         if kind == Kind::Warden {
             // It climbs out of the ground, still and unharmed, for nearly seven seconds.
@@ -4220,19 +4281,14 @@ impl Mobs {
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 16 }), cell(m.pos.0), cell(m.pos.2));
             return true;
         }
-        // Wolves and cats are fed by their owners only (see `tame_or_sit`).
+        // (Wolves and cats: see `tame_or_sit`.)
         if !m.kind.eats(food) || matches!(m.kind, Kind::Wolf | Kind::Cat) {
             return false;
         }
-        let was_baby = m.baby > 0;
-        let sniffer_baby = m.kind == Kind::Sniffer && was_baby;
-        if m.baby > 0 {
-            m.baby -= (m.baby / 10).max(1);
-        } else if m.love == 0 && m.rest == 0 {
-            m.love = LOVE_TICKS;
-            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
-            state.lovers.insert(entity_id, player);
-        } else {
+        let sniffer_baby = m.kind == Kind::Sniffer && m.baby > 0;
+        let State { list, lovers, .. } = &mut *state;
+        let Some(m) = list.iter_mut().find(|m| m.id == entity_id) else { return false };
+        if !breeding::fed(shared, m, player, lovers) {
             return false;
         }
         if sniffer_baby {
@@ -4546,6 +4602,7 @@ impl Mobs {
             touch::armour_worn(shared, m, i, dealt.ceil() as u32);
         }
         m.health -= damage;
+        m.love = 0;
         gear::saved(shared, m, cause);
         // On Hard, a hurt zombie with a target calls one more beside it (its
         // spawn_reinforcements attribute, which the game sets to 0.1 on spawning).
@@ -4576,6 +4633,8 @@ impl Mobs {
             let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
             physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
             if push > 0.0 {
+                // (What a player adds goes the way they face.)
+                let (dx, dz) = by.map_or((dx, dz), |b| crate::melee::facing(shared.players.yaw_of(b.0)));
                 physics::knockback(&mut body, push, dx, dz, m.kind.attr().resist);
             }
             m.vel = body.vel;
@@ -4583,7 +4642,7 @@ impl Mobs {
                 m.on_ground = false;
             }
         }
-        if m.kind == Kind::IronGolem {
+        if m.kind == Kind::IronGolem || touch::horse(m.kind) {
             shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Float(9, m.health.max(0.0))] }), cell(m.pos.0), cell(m.pos.2));
         }
         if m.kind.boss() {
@@ -4654,7 +4713,7 @@ impl Mobs {
             (m.panic, m.target, m.wait) = (100, None, 0);
             m.path.clear();
         // (A panda bites back whoever hurt it: `PandaHurtByTargetGoal`.)
-        } else if (m.kind.neutral() || (m.kind == Kind::Panda && m.baby == 0)) && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
+        } else if (m.kind.neutral() || (m.kind == Kind::Panda && m.baby == 0) || (m.kind == Kind::IronGolem && !m.marks.has(PLAYER_MADE))) && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
             m.angry = ANGRY_TICKS;
             // With the `universal_anger` rule it is angry with players at large, not with one.
             m.view.grudge = by.map(|b| b.0).filter(|_| !universal);
@@ -4667,14 +4726,23 @@ impl Mobs {
         } else {
             // It panics for as long as the game remembers the blow (two seconds), running
             // from spot to spot near it (see `step`).
-            m.panic = 40;
+            m.panic = if m.kind == Kind::IronGolem { 0 } else { 40 };
             m.target = None;
             m.path.clear();
             m.wait = 0;
         }
+        // A villager remembers who hurt it, and so do those who see one killed.
+        let mut murdered = None;
+        if let Some(who) = by.map(|b| b.0).filter(|_| m.kind == Kind::Villager) {
+            repute::struck(shared, m, who);
+            murdered = (m.dead > 0).then_some((m.pos, who));
+        }
         let pack = (m.kind == Kind::Wolf && m.dead == 0 && by.is_some()).then(|| (m.pos, m.owner, by.map(|b| b.0)));
         // Bees likewise: those within forty-eight blocks across (ten up or down) that have not stung.
         let swarm = (m.kind == Kind::Bee && m.dead == 0 && by.is_some()).then(|| (m.pos, by.map(|b| b.0)));
+        if m.kind == Kind::IronGolem && by.is_none() {
+            m.view.foe = w.other.or(m.view.foe);
+        }
         // Zombified piglins stand together: those near one that is hurt turn on the player too.
         if m.kind == Kind::ZombifiedPiglin && by.is_some() {
             let at = m.pos;
@@ -4691,6 +4759,9 @@ impl Mobs {
         // A wolf calls its pack: wolves near it (sixteen blocks across, ten up or down) with
         // nobody to go for and the same owner turn on whoever hurt it, unless it is their
         // owner (the game's HurtByTargetGoal, alerting others).
+        if let Some((at, who)) = murdered {
+            repute::saw_murder(shared, list, at, who);
+        }
         if let Some((at, who)) = swarm {
             for other in list.iter_mut().filter(|o| o.kind == Kind::Bee && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.charge == 0) {
                 if (other.pos.0 - at.0).abs() <= 48.0 && (other.pos.2 - at.2).abs() <= 48.0 && (other.pos.1 - at.1).abs() <= 10.0 {
@@ -4899,75 +4970,10 @@ impl Mobs {
         trial::run(shared, &Light::now(shared), list, rng, trials, shared.world_ticks());
         part("spawners and breeding");
         let mut gone = Vec::new();
-        // Two fed animals of a kind that meet have a baby.
         if ticks % 200 == 0 {
             lovers.retain(|id, _| list.iter().any(|m| m.id == *id && m.love > 0 && m.dead == 0));
         }
-        // Two fed animals of a kind that meet have a baby, which takes after one of them.
-        // Young to come: what, where, which look, and whose (a tamed pair's).
-        type Young = (Kind, (f64, f64, f64), i32, Option<Uuid>, u8);
-        let mut born: Vec<Young> = Vec::new();
-        for i in 0..list.len() {
-            if list[i].love == 0 || list[i].dead > 0 {
-                continue;
-            }
-            let (kind, at) = (list[i].kind, list[i].pos);
-            let courted = |j: usize| list[i].view.courting >= 60 || list[j].view.courting >= 60;
-            // Wolves and cats mate only tamed, and not while sitting (the game's `canMate`).
-            let pet = |k: usize| !matches!(kind, Kind::Wolf | Kind::Cat) || (list[k].tamed && !list[k].sitting);
-            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0 && courted(j) && pet(i) && pet(j));
-            if let Some(j) = mate {
-                for k in [i, j] {
-                    list[k].love = 0;
-                    list[k].rest = REST_TICKS;
-                }
-                let (a, b) = (lovers.remove(&list[i].id), lovers.remove(&list[j].id));
-                for who in [a, b].into_iter().flatten().collect::<std::collections::BTreeSet<_>>() {
-                    shared.statistics.one(who, "animals_bred");
-                    earned.push((who, "bred_animals", kind.name(), None));
-                }
-                let owner = list[i].owner.filter(|_| matches!(kind, Kind::Wolf | Kind::Cat));
-                // A lamb's wool, and a tamed pair's young's collar, are their parents' colours mixed.
-                let look = if kind == Kind::Sheep {
-                    i32::from(mixed_colour((list[i].look & 15) as u8, (list[j].look & 15) as u8, rng))
-                } else {
-                    list[if rng.next() % 2 == 0 { i } else { j }].look
-                };
-                let collar = if owner.is_some() { mixed_colour(list[i].collar, list[j].collar, rng) } else { RED };
-                // Turtles have no young there and then: one of the two goes home to lay eggs.
-                if kind == Kind::Turtle {
-                    quirks::with_egg(&mut list[i]);
-                    continue;
-                }
-                born.push((kind, at, look, owner, collar));
-            }
-        }
-        for (kind, at, look, owner, collar) in born {
-            // Frogs have tadpoles, a few at a time, which grow into frogs of wherever they grow up.
-            if kind == Kind::Frog {
-                for _ in 0..2 + rng.next() % 4 {
-                    let tadpole = make(shared, Kind::Tadpole, (at.0 + rng.range(-0.4, 0.4), at.1, at.2 + rng.range(-0.4, 0.4)), None, rng);
-                    list.push(tadpole);
-                }
-                continue;
-            }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, pack: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
-            shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
-            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-            let mut m = Mob { look, collar, ..m };
-            show_variety(shared, &m);
-            // A tamed pair's young is their owner's too.
-            if let Some(owner) = owner {
-                m.tamed = true;
-                m.owner = Some(owner);
-                m.home = Some((cell(at.0) >> 4, cell(at.2) >> 4));
-                if kind == Kind::Wolf {
-                    m.health = 40.0;
-                }
-                shared.players.broadcast_near(frame(&tame_data(&m)), cell(at.0), cell(at.2));
-            }
-            list.push(m);
-        }
+        breeding::run(shared, list, lovers, earned, rng);
         // (Whose turn takes longest is kept, for the warning when a tick runs late.)
         let mut worst_turn = Turn::default();
         let processor_before = crate::stats::thread_cpu();
@@ -4996,12 +5002,13 @@ impl Mobs {
         // Where the iron golems and the grown villagers are, for villagers deciding to call up a golem.
         let golems: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::IronGolem && m.dead == 0).map(|m| m.pos).collect();
         let villagers: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0 && m.baby == 0).map(|m| m.pos).collect();
+        let hated = repute::hated(list);
         let golden = shared.players.wearing(|item| item.starts_with("golden_"));
         let gazes = shared.players.gazes();
         let masked = shared.players.wearing(|item| item == "carved_pumpkin");
         // Villagers a zombie struck this tick: one that dies of it rises as a zombie villager.
         let mut bitten: Vec<i32> = Vec::new();
-        let in_love: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0 && m.love > 0).map(|m| (m.id, m.pos, m.kind)).collect();
+        let in_love: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| breeding::ready(m)).map(|m| (m.id, m.pos, m.kind)).collect();
         let grown: Vec<((f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0 && m.baby == 0 && !m.kind.hostile()).map(|m| (m.pos, m.kind)).collect();
         let small: std::collections::HashSet<i32> = list.iter().filter(|m| m.size == 1).map(|m| m.id).collect();
         // Blows creatures dealt other creatures this tick: whom, how hard, from where.
@@ -5304,13 +5311,10 @@ impl Mobs {
                             if let Some(sound) = crate::sounds::id("entity.zombie_villager.converted") {
                                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                             }
-                            let mut trader = m.trader.take();
-                            if let (Some(t), Some(curer)) = (trader.as_mut(), m.curer) {
-                                if !t.cured_by.contains(&curer) {
-                                    t.cured_by.push(curer);
-                                }
+                            if let Some(curer) = m.curer {
+                                repute::cured_by(&mut m.view.dealings, curer);
                             }
-                            cured.push((m.pos, trader, m.look, m.curer));
+                            cured.push((m.pos, m.trader.take(), m.look, m.curer, m.view.dealings.take()));
                             gone.push(m.id);
                             continue;
                         }
@@ -5593,6 +5597,11 @@ impl Mobs {
             }
             m.love = m.love.saturating_sub(1);
             m.rest = m.rest.saturating_sub(1);
+            // Horses mend a little now and then.
+            if touch::horse(m.kind) && m.health < m.most_health() && m.dead == 0 && rng.next() % 900 == 0 {
+                m.health = (m.health + 1.0).min(m.most_health());
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Float(9, m.health)] }), cell(m.pos.0), cell(m.pos.2));
+            }
             if m.baby > 0 && m.baby != ALWAYS_A_BABY && !m.marks.has(AGE_LOCKED) {
                 m.baby -= 1;
                 if m.baby == 0 {
@@ -5621,8 +5630,26 @@ impl Mobs {
                 if m.cooldown > 0 {
                     m.cooldown -= 1;
                 }
+                // A golem goes for a player its village hates, or who hurt it, before anything else.
+                if m.kind == Kind::IronGolem {
+                    repute::defend(m, &hated, &targets);
+                }
+                let prey = if m.kind == Kind::IronGolem && m.angry > 0 { prey_of(shared, m, &targets, &sneaking, ticks, rng) } else { None };
+                if let Some((who, p, d2)) = prey {
+                    (m.hunting, m.panic, m.target, m.high) = (true, 0, Some((p.0, p.2)), p.1);
+                    if m.cooldown == 0 && within_melee(m, &p) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                        m.cooldown = 20;
+                        let far = d2.sqrt().max(0.01);
+                        let damage = shared.rules.monster_damage(7.5 + (rng.next() % 15) as f32);
+                        shared.players.strike(who, crate::players::Blow { amount: damage, cause: "mob_attack", by: m.id, push: Some(((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far)), lift: 0.4, ..Default::default() });
+                        foes.insert(who, m.id);
+                        m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+                        shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
+                    }
+                }
                 let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
                 let foe = match m.kind {
+                    Kind::IronGolem if prey.is_some() => None,
                     // A golem keeps after the monster it has; it looks for one at a chance in six a tick
                     // (the game's NearestAttackableTargetGoal for its enemies, creepers apart).
                     Kind::IronGolem => {
@@ -5657,12 +5684,12 @@ impl Mobs {
                             shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
                         }
                     }
-                } else {
+                } else if prey.is_none() {
                     m.hunting = false;
                     // A pet in love goes to its mate within eight blocks, unless its owner is more
                     // than ten off (the game's FollowOwnerGoal comes before its BreedGoal).
                     let owner_far = m.owner.and_then(|o| owners.get(&o)).is_some_and(|&at| d2(at) > 100.0);
-                    let mate = (m.love > 0 && !m.sitting && !owner_far).then(|| in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))).flatten();
+                    let mate = (breeding::ready(m) && !owner_far).then(|| in_love.iter().filter(|l| l.0 != m.id && breeding::kinds_pair(l.2, m.kind) && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))).flatten();
                     if let Some(mate) = mate {
                         m.target = Some((mate.1 .0, mate.1 .2));
                         m.view.courting = m.view.courting.saturating_add(1);
@@ -6188,9 +6215,10 @@ impl Mobs {
             show_variety(shared, &m);
             list.push(m);
         }
-        for (at, trader, look, curer) in cured {
+        for (at, trader, look, curer, dealings) in cured {
             let m = make(shared, Kind::Villager, at, None, rng);
-            let m = Mob { trader, look, ..m };
+            let mut m = Mob { trader, look, ..m };
+            m.view.dealings = dealings;
             show_villager(shared, &m);
             if let Some(curer) = curer {
                 earned.push((curer, "cured_zombie_villager", "zombie_villager", None));
@@ -6253,6 +6281,7 @@ impl Mobs {
             let (armor, toughness) = if crate::powers::harm_is(shared, cause.0, "bypasses_armor") { (0.0, 0.0) } else { m.armour() };
             let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
             m.health -= damage;
+            m.love = 0;
             gear::saved(shared, m, cause.0);
             m.hurt = HURT_TICKS;
             if let Some(by) = cause.1 {
@@ -6285,7 +6314,7 @@ impl Mobs {
                 _ => false,
             } {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: 1026, pos: (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), data: 0 }));
-                turned.push((id, m.pos, m.trader.take(), m.look));
+                turned.push((id, m.pos, m.trader.take(), m.look, m.view.dealings.take()));
                 continue;
             }
             blown.push(Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: cause.1.is_some() || cause.0 == "magic", dead: m.health <= 0.0, xp: if m.baby == 0 { m.kind.experience() } else { 0 } });
@@ -6300,10 +6329,11 @@ impl Mobs {
             }
         }
         // It keeps its job and trades, to have them back if it is cured.
-        for (id, at, trader, look) in turned {
+        for (id, at, trader, look, dealings) in turned {
             gone.push(id);
             let m = make(shared, Kind::ZombieVillager, at, None, rng);
-            let m = Mob { trader, look, ..m };
+            let mut m = Mob { trader, look, ..m };
+            m.view.dealings = dealings;
             show_villager(shared, &m);
             list.push(m);
         }
@@ -6950,7 +6980,7 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
     if let Some((r, walk, sprint)) = players {
         // A fox pays no heed to a player creeping up.
         let fox = m.kind == Kind::Fox;
-        found.extend(targets.iter().filter(|(id, p)| near(*p, r) && !(fox && sneaking.contains(id))).map(|t| Dread { from: t.1, walk, sprint }));
+        found.extend(targets.iter().filter(|(id, p)| near(*p, r) && !(fox && (sneaking.contains(id) || m.view.trusts.contains(id)))).map(|t| Dread { from: t.1, walk, sprint }));
     }
     found.into_iter().min_by(|a, b| d2(a.from).total_cmp(&d2(b.from)))
 }
@@ -7025,8 +7055,8 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     }
     // Animals in love within eight blocks go to each other (the game's BreedGoal),
     // and have their young after three seconds of it, close together.
-    if m.love > 0 {
-        if let Some(mate) = around.in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
+    if breeding::ready(m) {
+        if let Some(mate) = around.in_love.iter().filter(|l| l.0 != m.id && breeding::kinds_pair(l.2, m.kind) && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
             m.target = Some((mate.1 .0, mate.1 .2));
             m.high = mate.1 .1;
             m.hunting = true;
@@ -7312,6 +7342,9 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     let time = shared.day_time();
     m.searched = m.searched.saturating_sub(1);
     m.gossip = m.gossip.saturating_sub(1);
+    if let Some(d) = m.view.dealings.as_mut() {
+        d.fade(shared.world_ticks());
+    }
     let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
     let blocks = shared.world.blocks();
     // Its bed, if it is still a bed.
@@ -7415,17 +7448,11 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
             if let Some(work) = m.work {
                 head_to(m, work, 2.0, ticks, rng);
                 // At its workstation it works, and restocks what has run out: twice a day at most.
-                if gap(m.pos, work) < 2.5 * 2.5 && (ticks + i64::from(m.id)).rem_euclid(100) == 0 {
-                    let day = shared.world_ticks().div_euclid(24_000);
-                    if m.restocks.0 != day {
-                        m.restocks = (day, 0);
-                    }
+                if gap(m.pos, work) < 2.5 * 2.5 && (ticks + i64::from(m.id)).rem_euclid(300) == 0 {
                     let job = m.trader.as_ref().and_then(|t| crate::trades::PROFESSIONS.get(usize::from(t.profession))).copied().unwrap_or("none");
-                    if let Some(t) = m.trader.as_mut() {
-                        if m.restocks.1 < 2 && t.offers.iter().any(|o| o.uses > 0) {
-                            t.restock();
-                            m.restocks.1 += 1;
-                        }
+                    if let Some(mut t) = m.trader.take() {
+                        repute::of(m).restock(&mut t, shared.world_ticks(), shared.clock_total(crate::clock::OVERWORLD).div_euclid(24_000));
+                        m.trader = Some(t);
                     }
                     if let Some(sound) = crate::sounds::id(&format!("entity.villager.work_{job}")) {
                         shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), work.0, work.2);
@@ -7581,6 +7608,7 @@ fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::H
     for (i, j) in chats {
         list[i].gossip = 1200;
         list[j].gossip = 1200;
+        repute::tell(list, j, i, rng);
     }
     if let Some(at) = called {
         // Ten tries at somewhere to stand within eight blocks across and six up or down.
@@ -8053,7 +8081,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
         m.view.grudge = None;
     }
     // Angry with one player, it leaves the others alone.
-    let grudge = m.view.grudge.filter(|_| m.kind.neutral() || m.kind == Kind::Panda);
+    let grudge = m.view.grudge.filter(|_| m.kind.neutral() || matches!(m.kind, Kind::Panda | Kind::IronGolem));
     if let Some(id) = m.prey {
         let kept = targets.iter().find(|t| t.0 == id).filter(|t| d3(&t.1) <= range * range);
         match kept {
@@ -10217,7 +10245,7 @@ fn panda_lazy(m: &Mob) -> bool {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, pack: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), weak: 0, curing: 0, curer: None, carry: None, chest: None, pack: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // A zombie villager has the look of the biome it is in and any job (a nitwit and none
@@ -10249,6 +10277,7 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     if matches!(kind, Kind::Zombie | Kind::ZombieVillager | Kind::Husk | Kind::Drowned | Kind::ZombifiedPiglin | Kind::Frostbite) {
         m.marks.reinforcements = Some(0.1);
     }
+    breeding::roll(&mut m, rng);
     show_variety(shared, &m);
     let hard = gear::hardness(shared, at);
     m.gear = gear::equipment(kind, shared.rules.difficulty(), hard, rng);
@@ -10561,6 +10590,11 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     if !variety.is_empty() {
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: variety })?;
     }
+    // A horse's health, speed and jump, which its rider's game goes by.
+    if let Some(own) = breeding::attributes(m) {
+        out.extend(own);
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Float(9, m.health)] })?;
+    }
     if m.sheared && m.kind == Kind::Bee {
         // A bee carrying nectar.
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
@@ -10596,6 +10630,10 @@ fn show_variety(shared: &Shared, m: &Mob) {
     let entries = variety_data(m);
     if !entries.is_empty() {
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
+    }
+    if let Some(own) = breeding::attributes(m) {
+        shared.players.broadcast(own.into());
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Float(9, m.health)] }));
     }
 }
 
@@ -11107,7 +11145,8 @@ pub(crate) mod tests {
         assert!(shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[0], 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
         assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.5));
         assert!((speed(ids[0]) - 0.4).abs() < 1e-6);
-        assert!((speed(ids[1]) - 0.7).abs() < 1e-6, "halved to 0.2, then half a block more");
+        // (The sprint's part goes the way the player faces: south, and the pig was to the east.)
+        assert!((speed(ids[1]) - 0.2f64.hypot(0.5)).abs() < 1e-6, "halved, then half a block more");
     }
 
     #[test]
@@ -12079,12 +12118,14 @@ pub(crate) mod tests {
         assert!(!state.list.iter().any(|m| m.id == id && m.dead == 0), "the zombie villager is gone");
         let villager = state.list.iter().find(|m| m.kind == Kind::Villager).expect("a villager again");
         let back = villager.trader.as_ref().unwrap();
-        assert_eq!((back.profession, back.offers.len(), back.cured_by.clone()), (farmer, trader.offers.len(), vec![amy]));
-        let cheaper = back.for_player(amy, None);
-        let usual = back.for_player(Uuid::from_u128(2), None);
+        assert_eq!((back.profession, back.offers.len()), (farmer, trader.offers.len()));
+        let thinks = |who| villager.view.dealings.as_ref().unwrap().reputation(who);
+        assert_eq!((thinks(amy), thinks(Uuid::from_u128(2))), (125, 0));
+        let cheaper = back.for_player(125, None);
+        let usual = back.for_player(0, None);
         assert!(cheaper.offers.iter().zip(&usual.offers).all(|(c, u)| c.price().1 <= u.price().1));
         assert!(cheaper.offers.iter().zip(&usual.offers).any(|(c, u)| c.price().1 < u.price().1), "a discount for the one who cured it");
-        assert_eq!(crate::trades::Trader::from_token(&back.to_token()).unwrap().cured_by, vec![amy]);
+        assert_eq!(Mind::from_game(&crate::nbt::Tag::Compound(Mind::of(villager).to_game(Kind::Villager))).dealings, villager.view.dealings);
     }
 
     #[test]
@@ -12119,7 +12160,7 @@ pub(crate) mod tests {
         let m = state.list.iter().find(|m| m.id == id).unwrap();
         assert!(m.food >= 2, "it kept the food: {}", m.food);
         assert!(m.trader.as_ref().unwrap().offers.iter().all(|o| o.uses == 0), "restocked at its composter");
-        assert_eq!(m.restocks.1, 1);
+        assert_eq!(m.view.dealings.as_ref().unwrap().restocks, 1);
     }
 
     #[test]
@@ -12328,7 +12369,7 @@ pub(crate) mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, pack: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), weak: 0, curing: 0, curer: None, carry: None, chest: None, pack: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() }
     }
 
     #[test]
@@ -12709,7 +12750,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_creature_has_in_mind_is_kept() {
-        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1, how: 0 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77, how: 0 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None };
+        let mind = Mind { under: vec![crate::effects::Effect { id: 5, amplifier: 1, ticks: -1, how: 0 }, crate::effects::Effect { id: 9, amplifier: 0, ticks: 77, how: 0 }], note: Some(((4, -60, -9), 512)), fed: true, dry: 40, hive: None, out: 0, stung: 0, voice: None, mannequin: None, ..Mind::default() };
         assert_eq!(Mind::from_text(&mind.to_text()), mind);
         assert_eq!(Mind::default().to_text(), "-");
         let shared = flat_with_a_player();

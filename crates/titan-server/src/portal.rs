@@ -532,7 +532,7 @@ impl Eyes {
         // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
         let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
         let id = shared.next_entity_id();
-        let pos = (eyes.0, eyes.1 - 0.4, eyes.2);
+        let pos = eyes;
         shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
         if let Some(eye) = crate::drops::item_named("ender_eye") {
             shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
