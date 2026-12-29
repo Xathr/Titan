@@ -361,6 +361,9 @@ struct Attr {
     follow: f64,
     /// How much of a blow's push it shrugs off, from none (0) to all (1).
     resist: f64,
+    /// How hard its blows are and how much armour it is born with, before what it holds and wears.
+    attack: f64,
+    armor: f64,
     width: f64,
     height: f64,
     /// How high its eyes are.
@@ -381,7 +384,7 @@ fn attrs() -> &'static [Attr] {
             let p: Vec<&str> = line.split_whitespace().collect();
             let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
             let num = |i: usize| p.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0, step: 0.6, jump: 0.42, gravity: 0.08 };
+            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), attack: num(2), armor: num(6), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0, step: 0.6, jump: 0.42, gravity: 0.08 };
         }
         // How each steps, jumps and falls (the game's step height, jump strength and gravity).
         for line in include_str!("../data/mob_physics.txt").lines().filter(|l| !l.starts_with('#')) {
@@ -2180,6 +2183,11 @@ struct Marks {
     /// Its own spawn reinforcements odds and tempt range, where not the default.
     reinforcements: Option<f64>,
     tempt: Option<f64>,
+    /// Its own follow range, knockback resistance, attack damage and armour, where not its kind's.
+    follow: Option<f64>,
+    resist: Option<f64>,
+    attack: Option<f64>,
+    armor: Option<f64>,
 }
 
 /// The switches: their names in a creature's NBT.
@@ -2211,6 +2219,10 @@ impl Marks {
             scale: self.scale.filter(|v| *v != 1.0),
             reinforcements: self.reinforcements.filter(|v| *v != 0.0),
             tempt: self.tempt.filter(|v| *v != 10.0),
+            follow: self.follow.filter(|v| (v - attr.follow).abs() > 1e-6),
+            resist: self.resist.filter(|v| (v - attr.resist).abs() > 1e-6),
+            attack: self.attack.filter(|v| (v - attr.attack).abs() > 1e-6),
+            armor: self.armor.filter(|v| (v - attr.armor).abs() > 1e-6),
             ..self
         }
     }
@@ -2225,7 +2237,7 @@ impl Marks {
         if !self.tags.is_empty() {
             out.push(("Tags".to_owned(), Tag::List(self.tags.iter().cloned().map(Tag::String).collect())));
         }
-        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt), ("jump_strength", self.jump)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
+        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt), ("jump_strength", self.jump), ("follow_range", self.follow), ("knockback_resistance", self.resist), ("attack_damage", self.attack), ("armor", self.armor)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
         if !own.is_empty() {
             out.push(("attributes".to_owned(), Tag::List(own)));
         }
@@ -2244,7 +2256,7 @@ impl Marks {
         set = if picked { set | PICKS_UP } else { set & !PICKS_UP };
         let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
         let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
-        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range"), jump: own("jump_strength") }
+        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range"), jump: own("jump_strength"), follow: own("follow_range"), resist: own("knockback_resistance"), attack: own("attack_damage"), armor: own("armor") }
     }
 }
 
@@ -2936,7 +2948,7 @@ impl Kept {
         let name = self.name.as_ref().map_or_else(|| "-".to_owned(), |n| n.bytes().map(|b| format!("{b:02x}")).collect());
         let pack = self.pack.as_ref().map_or_else(|| "-".to_owned(), |p| format!("p{}", p.iter().map(|s| s.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",")));
         let tags = if self.marks.tags.is_empty() { "-".to_owned() } else { self.marks.tags.iter().map(|t| t.bytes().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",") };
-        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text(self.kind))
+        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt, self.marks.jump, self.marks.follow, self.marks.resist, self.marks.attack, self.marks.armor].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text(self.kind))
     }
 
     fn read_extra(&mut self, words: &[&str]) {
@@ -2954,7 +2966,7 @@ impl Kept {
         self.uuid = words.get(7).and_then(|u| Uuid::parse_str(u).ok()).unwrap_or_default();
         let mut own = words.get(10).map(|w| w.split(',').map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).unwrap_or_default().into_iter();
         let mut next = || own.next().flatten();
-        self.marks = Marks { speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), jump: None, set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
+        self.marks = Marks { speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), jump: next(), follow: next(), resist: next(), attack: next(), armor: next(), set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
         self.lead = words.get(11).and_then(|w| leads::End::from_text(w));
         let bytes = |h: &str| (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>();
         self.pack = words.get(12).and_then(|w| w.strip_prefix('p')).map(|w| w.split(',').filter(|s| !s.is_empty()).map(|s| bytes(s).unwrap_or_else(|| vec![0])).collect());
@@ -3230,6 +3242,18 @@ fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) -> Option<(i32,
         }
     }
     None
+}
+
+/// `/summon evoker_fangs`: fangs at a spot, made by nobody (owner 0), that snap up at once.
+pub fn summon_fangs(shared: &Shared, pos: (f64, f64, f64)) -> bool {
+    if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
+        return false;
+    }
+    let mut state = shared.mobs.state();
+    let f = Fang { id: shared.next_entity_id(), pos, warmup: 0, life: 0, owner: 0 };
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SpawnObject { entity_id: f.id, uuid: Uuid::new_v4(), kind: EVOKER_FANGS, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }), cell(pos.0), cell(pos.2));
+    state.fangs.push(f);
+    true
 }
 
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
@@ -4983,11 +5007,11 @@ impl Mobs {
         // own extra (half a block for each level of knockback, half for a sprint, 0.4 for a sweep).
         if full && shoved {
             let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
-            physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+            physics::knockback(&mut body, 0.4, dx, dz, m.resist());
             if push > 0.0 {
                 // (What a player adds goes the way they face.)
                 let (dx, dz) = by.map_or((dx, dz), |b| crate::melee::facing(shared.players.yaw_of(b.0)));
-                physics::knockback(&mut body, push, dx, dz, m.kind.attr().resist);
+                physics::knockback(&mut body, push, dx, dz, m.resist());
             }
             m.vel = body.vel;
             if m.vel.1 > 0.0 {
@@ -6736,11 +6760,11 @@ impl Mobs {
             // Harm from where it stands (fire, a fall) does not throw it; a blow does, less the more it resists.
             if far > 0.02 {
                 let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
-                physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+                physics::knockback(&mut body, 0.4, dx, dz, m.resist());
                 m.vel = body.vel;
                 // An iron golem's blow throws it up as well.
                 if lifted.contains(&id) {
-                    m.vel.1 += 0.4 * (1.0 - m.kind.attr().resist).max(0.0);
+                    m.vel.1 += 0.4 * (1.0 - m.resist()).max(0.0);
                 }
                 if m.vel.1 > 0.0 {
                     m.on_ground = false;
@@ -8553,7 +8577,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
 }
 
 fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
-    let range = m.kind.attr().follow.max(8.0);
+    let range = m.marks.follow.unwrap_or(m.kind.attr().follow.max(8.0));
     let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
     let d3 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
     let seen = |p: &(f64, f64, f64)| m.kind.senses_unseen() || in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
@@ -10710,6 +10734,11 @@ impl Mob {
         (self.marks.speed.unwrap_or(kind_speed) - freeze::drag(self)).max(0.0) * pace
     }
 
+    /// Its knockback resistance: its own where set, else its kind's.
+    fn resist(&self) -> f64 {
+        self.marks.resist.unwrap_or(self.kind.attr().resist)
+    }
+
     /// The most health it can have.
     fn most_health(&self) -> f32 {
         if let Some(h) = self.marks.most_health {
@@ -11153,9 +11182,10 @@ fn baby_data(m: &Mob) -> DataEntry {
 
 /// How hard a creature's own blow is: a cube's goes by its size, the others' by what they hold.
 fn blow_of(m: &Mob, damage: f32) -> f32 {
-    let damage = match (m.kind, m.size) {
-        (Kind::Slime, size) => f32::from(size),
-        (Kind::MagmaCube, size) => f32::from(size) + 2.0,
+    let damage = match (m.marks.attack, m.kind, m.size) {
+        (Some(own), ..) => own as f32 + weapon_bonus(&m.gear),
+        (None, Kind::Slime, size) => f32::from(size),
+        (None, Kind::MagmaCube, size) => f32::from(size) + 2.0,
         _ => damage + weapon_bonus(&m.gear),
     };
     (damage + might(m)).max(0.0)

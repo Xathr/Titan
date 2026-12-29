@@ -477,13 +477,13 @@ pub(super) fn armor_of(gear: &[Piece]) -> (f32, f32) {
 impl Mob {
     /// Its armour and toughness: its own, and what it wears.
     pub(super) fn armour(&self) -> (f32, f32) {
-        let own = match self.kind {
-            Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Drowned | Kind::Frostbite | Kind::ZombifiedPiglin => 2.0,
-            Kind::Wither => 4.0,
-            Kind::MagmaCube => f32::from(self.size) * 3.0,
-            Kind::Shulker if self.burst == 0 => 20.0,
-            _ => 0.0,
+        let born = match (self.marks.armor, self.kind) {
+            (Some(own), _) => own as f32,
+            (None, Kind::MagmaCube) => f32::from(self.size) * 3.0,
+            (None, kind) => kind.attr().armor as f32,
         };
+        // (A shut shulker's comes on top.)
+        let own = born + if self.kind == Kind::Shulker && self.burst == 0 { 20.0 } else { 0.0 };
         let (points, toughness) = armor_of(&self.gear);
         ((own + points).min(30.0), toughness.min(20.0))
     }

@@ -419,6 +419,10 @@ once** (not when the event returns). It gives the length of the answer, or -1 if
 | `scoreboard_get` | objective, holder | score | A score, or the smallest `i32` (-2147483648) if there is none. |
 
 Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
+Words can also have a box and a click: `§<What the box says§>words§<§>` shows the box when the
+pointer rests on the words, and `§[url:https://example.com§]words§[§]` opens a page when they are
+clicked (`run:/list` runs a command as the player, `suggest:/msg ` puts one in their chat box and
+`copy:text` copies). Take `§` out of anything a player wrote before you put it in such a line.
 
 ### The network
 

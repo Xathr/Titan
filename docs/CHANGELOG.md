@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **`/version` has boxes and links.** Rest the pointer on the version, the players, the world, the
+  plugins or the running time for more about each, and click to open the website, the docs, the
+  list of changes, the source or a new bug report, or to copy the version for one. It says when a
+  newer release is out. The console, which has no links, prints the addresses.
 - **Plugins hear far more of the game.** There is now one list of what happens on the server, and
   both kinds of plugin listen to it. It has over 70 new events: fishing, wear and breaking of
   items, experience, levels, portals, shearing, leads, books, armour, bows, healing, effects,

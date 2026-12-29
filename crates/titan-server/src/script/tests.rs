@@ -305,6 +305,12 @@ fn players_and_creatures_are_moved_marked_and_changed() {
     say(&shared, "attribute @e[tag=c,limit=1] max_health modifier add t:x 0.5 add_multiplied_total").unwrap();
     assert_eq!(say(&shared, "attribute @e[tag=c,limit=1] max_health get"), Ok(60));
     assert_eq!(say(&shared, "attribute Amy luck get"), Ok(0));
+    // A creature's own armour and blow are what its kind is born with, until they are set to something else.
+    say(&shared, "summon zombie 4 -60 4 {Tags:[z],NoAI:1b,attributes:[{id:\"minecraft:armor\",base:2.0},{id:\"minecraft:attack_damage\",base:3.0}]}").unwrap();
+    assert_eq!(say(&shared, "attribute @e[tag=z,limit=1] armor get"), Ok(2));
+    assert_eq!(say(&shared, "attribute @e[tag=z,limit=1] attack_damage get"), Ok(3));
+    say(&shared, "attribute @e[tag=z,limit=1] armor base set 0").unwrap();
+    assert_eq!(say(&shared, "attribute @e[tag=z,limit=1] armor get"), Ok(0));
     assert!(say(&shared, "attribute @e[tag=c,limit=1] luck get").unwrap_err().contains("Titan does not change"));
     say(&shared, "xp set Amy 5 levels").unwrap();
     say(&shared, "xp add Amy 3").unwrap();
