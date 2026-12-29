@@ -12,7 +12,7 @@ pub(super) const KEPT: f32 = 2.0;
 
 pub(super) const MAIN: u8 = 0;
 const OFF: u8 = 1;
-const HEAD: u8 = 5;
+pub(super) const HEAD: u8 = 5;
 
 /// One thing a creature has on it: the slot (as [`SLOT_NAMES`] has them), the item's name, and the
 /// rest only where there is something to say, since nearly all of it is plain.

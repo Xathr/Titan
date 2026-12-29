@@ -117,13 +117,26 @@ fn heeded(m: &Mob) -> Option<(f64, f64, Kin)> {
 }
 
 /// One was hurt: those of its kind near it with nobody to go for go for whoever did it.
-pub(super) fn rally(shared: &Shared, list: &mut [Mob], id: i32, by: By) {
+pub(super) fn rally(shared: &Shared, list: &mut [Mob], id: i32, by: By, rng: &mut Rng) {
     if matches!(by, By::Player(_)) && shared.rules.on(crate::gamerules::rule::UNIVERSAL_ANGER) {
         return;
     }
     let Some(m) = list.iter().find(|m| m.id == id) else { return };
     if matches!(by, By::Creature(_, kind, _) if !turns_on(m, kind)) {
         return;
+    }
+    // Piglins that hoglins outnumber keep away from them a while instead (`broadcastRetreat`).
+    if let (Kind::Piglin, 0, By::Creature(hoglin, Kind::Hoglin, _)) = (m.kind, m.baby, by) {
+        let at = m.pos;
+        if outnumbered(list, at) {
+            for o in list.iter_mut().filter(|o| o.kind == Kind::Piglin && o.dead == 0 && o.baby == 0 && d3(o.pos, at) <= 256.0) {
+                forget(o);
+                o.target = None;
+                o.view.shun = Some((hoglin, 100 + (rng.next() % 301) as u32));
+                o.view.hunted = Some(rest(rng));
+            }
+            return;
+        }
     }
     let Some((across, up, heeds)) = heeded(m) else { return };
     let (at, kind) = (m.pos, m.kind);
@@ -250,6 +263,12 @@ pub(super) fn look(shared: &Shared, m: &mut Mob, bodies: &Bodies, young: &HashSe
 /// those of a bastion never do. Asked once a second.
 pub(super) fn hunt(shared: &Shared, list: &mut [Mob], rng: &mut Rng) {
     let grown = |m: &Mob, kind: Kind| m.kind == kind && m.dead == 0 && m.baby == 0;
+    for i in 0..list.len() {
+        if let Some((hoglin, left)) = list[i].view.shun {
+            let enough = !outnumbered(list, list[i].pos);
+            list[i].view.shun = (left > 20 && !enough).then(|| (hoglin, left - 20));
+        }
+    }
     let mut start: Option<(i32, Spot, i32, Uuid)> = None;
     for i in 0..list.len() {
         if !grown(&list[i], Kind::Piglin) || list[i].home.is_some() {
@@ -276,6 +295,12 @@ pub(super) fn hunt(shared: &Shared, list: &mut [Mob], rng: &mut Rng) {
             goes_for(m, hoglin, uuid, true);
         }
     }
+}
+
+/// Whether there are more grown hoglins about a piglin than grown piglins.
+fn outnumbered(list: &[Mob], at: Spot) -> bool {
+    let count = |which: fn(Kind) -> bool| list.iter().filter(|o| which(o.kind) && o.dead == 0 && o.baby == 0 && d3(o.pos, at) <= 256.0).count();
+    count(|k| k == Kind::Hoglin) > count(piglin)
 }
 
 /// How long piglins leave hoglins be: half a minute to two.
@@ -391,6 +416,23 @@ mod tests {
         ] {
             assert_eq!(finds(kind, other, child), does, "{kind:?} and {other:?}, child {child}");
         }
+    }
+
+    #[test]
+    fn piglins_that_hoglins_outnumber_run() {
+        let shared = flat_with_a_player();
+        let piglin = put(&shared, Kind::Piglin, (3.5, -60.0, 3.5));
+        let hoglins = [put(&shared, Kind::Hoglin, (5.5, -60.0, 3.5)), put(&shared, Kind::Hoglin, (6.5, -60.0, 3.5))];
+        let mut state = shared.mobs.state();
+        let list = &mut state.list;
+        rally(&shared, list, piglin, By::Creature(hoglins[0], Kind::Hoglin, Uuid::nil()), &mut Rng(1));
+        let bodies: Vec<_> = list.iter().map(|m| (m.id, m.pos, m.kind)).collect();
+        assert_eq!(list[0].view.shun.map(|s| s.0), Some(hoglins[0]));
+        assert!(list[0].view.foe.is_none() && super::super::dread_of(&list[0], &bodies, &[], &Default::default()).is_some());
+        // One of them gone, it is even.
+        list.pop();
+        hunt(&shared, list, &mut Rng(1));
+        assert!(list[0].view.shun.is_none());
     }
 
     #[test]

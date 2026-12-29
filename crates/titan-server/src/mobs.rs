@@ -30,6 +30,7 @@ mod foes;
 mod cube;
 mod dolphin;
 mod parrot;
+mod callers;
 mod quirks;
 mod rabbit;
 pub mod raiding;
@@ -979,18 +980,25 @@ impl Kind {
     #[cfg(test)]
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
 
-    /// Whether it belongs to a structure (and so does not count against the wild animals).
-    /// The game keeps it however far players go (`Animal.removeWhenFarAway` is false): every
-    /// animal but cats and ocelots, which wander off untamed, and fish and squid.
+    /// The game keeps it however far players go (its `removeWhenFarAway` is false): people,
+    /// golems and every animal but cats and ocelots, which wander off untamed, hoglins,
+    /// axolotls, and fish and squid.
     fn kept_when_far(self) -> bool {
         matches!(
             self,
-            Kind::Pig | Kind::Cow | Kind::Sheep | Kind::Chicken | Kind::Wolf | Kind::PolarBear | Kind::Rabbit | Kind::Fox | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::Llama | Kind::Goat | Kind::Parrot | Kind::Panda | Kind::Frog | Kind::Turtle | Kind::Mooshroom | Kind::Camel | Kind::Armadillo | Kind::Bee | Kind::Sniffer | Kind::Strider | Kind::Hoglin | Kind::Axolotl | Kind::HappyGhast
+            Kind::Pig | Kind::Cow | Kind::Sheep | Kind::Chicken | Kind::Wolf | Kind::PolarBear | Kind::Rabbit | Kind::Fox | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::Llama | Kind::Goat | Kind::Parrot | Kind::Panda | Kind::Frog | Kind::Turtle | Kind::Mooshroom | Kind::Camel | Kind::Armadillo | Kind::Bee | Kind::Sniffer | Kind::Strider | Kind::HappyGhast
+                | Kind::Villager | Kind::WanderingTrader | Kind::TraderLlama | Kind::IronGolem | Kind::SnowGolem | Kind::CopperGolem | Kind::Shulker | Kind::Allay | Kind::Warden | Kind::ElderGuardian
         )
     }
 
-    fn resident(self) -> bool {
-        matches!(self, Kind::Villager | Kind::IronGolem | Kind::Cat | Kind::Horse | Kind::Allay | Kind::SnowGolem | Kind::CopperGolem | Kind::WanderingTrader | Kind::TraderLlama | Kind::HappyGhast | Kind::Sniffer)
+    /// It counts toward no limit of how many creatures there may be (the game's `MISC`).
+    fn uncounted(self) -> bool {
+        matches!(self, Kind::Villager | Kind::IronGolem | Kind::SnowGolem | Kind::CopperGolem)
+    }
+
+    /// How far from every player it is gone at once, if it is not kept.
+    fn despawns_at(self) -> f64 {
+        if self.category() == Category::Fish { 64.0 } else { DESPAWN_DISTANCE }
     }
 
     /// The game's name for it (as [`of_structure`](Self::of_structure) reads it).
@@ -1683,6 +1691,10 @@ struct View {
     band: raiding::Band,
     /// Whom a villager is trading with, and for how many ticks more unless they are seen at it again.
     customer: Option<(Uuid, u8)>,
+    /// How many ticks a wandering trader or its llama stays yet (none: a trader for good), and
+    /// where it keeps about, once it has got there.
+    leaves: u32,
+    post: Option<((i32, i32, i32), bool)>,
     /// What a villager thinks of players, and its restocking.
     dealings: Option<Box<repute::Dealings>>,
     /// Whom a fox trusts: it does not run from them.
@@ -1847,6 +1859,8 @@ struct View {
     foe_uuid: Uuid,
     /// Ticks before a piglin may hunt again.
     hunted: Option<u32>,
+    /// The hoglin a piglin keeps away from, there being too many of them, and for how long.
+    shun: Option<(i32, u32)>,
     foe_hurt: bool,
     /// An enderman: ticks since its target changed, whether its target stares at it now,
     /// and ticks it has been far from its target unstared at.
@@ -2051,6 +2065,9 @@ struct State {
     visits: (u32, u32),
     /// Ticks until the next pillager patrol may set out.
     patrol: u32,
+    /// Ticks until phantoms may come.
+    phantoms: u32,
+    callers: callers::Due,
     /// An evoker's fangs, rising out of the ground.
     fangs: Vec<Fang>,
     /// The knots of leads on fences.
@@ -2159,6 +2176,8 @@ const INVULNERABLE: u16 = 4;
 const NAME_SHOWN: u16 = 8;
 const GLOWING: u16 = 16;
 const STAYS: u16 = 32;
+/// How long a trader's llama stays without its trader.
+const LLAMA_STAYS: u32 = 47_999;
 const NO_GRAVITY: u16 = 64;
 const PICKS_UP: u16 = 128;
 /// A baby that a golden dandelion keeps one, and a creeper set alight.
@@ -2238,11 +2257,16 @@ struct Mind {
     dealings: Option<Box<repute::Dealings>>,
     /// A raider's raid, and the wave it came with.
     raid: Option<(i32, i32)>,
+    leaves: u32,
+    post: Option<((i32, i32, i32), bool)>,
+    /// How long a zombie villager's cure has yet to take, and who gave it.
+    curing: u32,
+    curer: Option<Uuid>,
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member, leaves: m.view.leaves, post: m.view.post, curing: m.curing, curer: m.curer }
     }
 
     fn put(self, m: &mut Mob) {
@@ -2256,6 +2280,7 @@ impl Mind {
         (m.view.quirk.home, m.view.quirk.egg) = (self.beach, self.egg);
         m.view.dealings = self.dealings;
         m.view.band.member = self.raid;
+        (m.view.leaves, m.view.post, m.curing, m.curer) = (self.leaves, self.post, self.curing, self.curer);
         if m.kind == Kind::Bee {
             (m.hive, m.view.stay_out, m.charge) = (self.hive, self.out, self.stung);
         }
@@ -2320,6 +2345,19 @@ impl Mind {
         }
         out.extend(self.dealings.iter().filter(|_| matches!(kind, Kind::Villager | Kind::ZombieVillager)).flat_map(|d| d.to_game()));
         raiding::to_game(self.raid, &mut out);
+        if kind == Kind::ZombieVillager && self.curing > 0 {
+            out.push(("ConversionTime".to_owned(), Tag::Int(self.curing as i32)));
+            out.extend(self.curer.map(|u| u.as_u128()).map(|v| ("ConversionPlayer".to_owned(), Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32]))));
+        }
+        if matches!(kind, Kind::WanderingTrader | Kind::TraderLlama) {
+            out.push(("DespawnDelay".to_owned(), Tag::Int(self.leaves as i32)));
+        }
+        if let Some(((x, y, z), arrived)) = self.post {
+            out.extend([("home_pos".to_owned(), Tag::IntArray(vec![x, y, z])), ("home_radius".to_owned(), Tag::Int(16))]);
+            if !arrived {
+                out.push(("wander_target".to_owned(), Tag::IntArray(vec![x, y, z])));
+            }
+        }
         if kind == Kind::Dolphin {
             out.push(("GotFish".to_owned(), Tag::Byte(i8::from(self.fed))));
             out.push(("Moistness".to_owned(), Tag::Int(2400 - i32::from(self.dry))));
@@ -2362,6 +2400,16 @@ impl Mind {
             mannequin: mannequin_fields(tag),
             dealings: repute::Dealings::from_game(tag),
             raid: raiding::from_game(tag),
+            curing: number("ConversionTime").map_or(0, |n| n.clamp(0.0, 1e9) as u32),
+            curer: match tag.get("ConversionPlayer") {
+                Some(Tag::IntArray(v)) if v.len() == 4 => Some(Uuid::from_u128(v.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)))),
+                _ => None,
+            },
+            leaves: number("DespawnDelay").map_or(if tag.get("id").and_then(Tag::as_str).is_some_and(|id| id.ends_with("trader_llama")) { LLAMA_STAYS } else { 0 }, |n| n.clamp(0.0, 1e9) as u32),
+            post: match (tag.get("home_pos"), number("home_radius")) {
+                (Some(Tag::IntArray(p)), Some(_)) if p.len() == 3 && tag.get("id").and_then(Tag::as_str).is_some_and(|id| id.ends_with("wandering_trader")) => Some(((p[0], p[1], p[2]), tag.get("wander_target").is_none())),
+                _ => None,
+            },
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
         }
     }
@@ -2598,7 +2646,7 @@ impl Kept {
             Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
             None => None,
         }.filter(|n| !n.is_empty());
-        if !(kind.kept_when_far() || kind.resident() || owner.is_some() || stays || name.is_some()) {
+        if !(kind.kept_when_far() || kind == Kind::Cat || kind == Kind::ZombieVillager && tag.get("ConversionTime").and_then(crate::script::snbt::number).is_some_and(|n| n > 0.0) || owner.is_some() || stays || name.is_some()) {
             return None;
         }
         let data = tag.get("VillagerData");
@@ -2890,7 +2938,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raids: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raids: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -4432,9 +4480,14 @@ impl Mobs {
                 _ => None,
             };
             if let Some(into) = into {
+                let name = self.with(id, |m| m.name.clone()).flatten();
                 self.despawn(shared, id);
                 let new = shared.next_entity_id();
                 if self.summon_as(shared, into, pos, new) {
+                    self.with(new, |m| {
+                        m.marks.set |= STAYS;
+                        m.name = name;
+                    });
                     hit.push(new);
                 }
                 continue;
@@ -4778,7 +4831,7 @@ impl Mobs {
         // nobody to go for and the same owner turn on whoever hurt it, unless it is their
         // owner (the game's HurtByTargetGoal, alerting others).
         if let Some(call) = call {
-            foes::rally(shared, list, entity_id, call);
+            foes::rally(shared, list, entity_id, call, rng);
         }
         if let Some((at, who)) = murdered {
             repute::saw_murder(shared, list, at, who);
@@ -4964,7 +5017,7 @@ impl Mobs {
                 wake(shared, &mut state, c);
             }
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, obituaries, knots, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, phantoms, callers, beds, claimed, dried, fangs, obituaries, knots, .. } = &mut *state;
         leads::tick(shared, list, knots, ticks);
         {
             let mut solid = self.solid.lock().unwrap_or_else(|e| e.into_inner());
@@ -5058,6 +5111,8 @@ impl Mobs {
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         let mut turn: Option<(&'static str, (i32, i32, i32), std::time::Instant)> = None;
+        let traders: Vec<(Uuid, u32)> = list.iter().filter(|m| m.kind == Kind::WanderingTrader && m.dead == 0).map(|m| (m.uuid, m.view.leaves)).collect();
+        let mut lit: Vec<(i32, u16)> = Vec::new();
         for m in list.iter_mut() {
             if let Some((whose, at, started)) = turn.replace((m.kind.name(), (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), std::time::Instant::now())) {
                 let took = started.elapsed();
@@ -5139,22 +5194,22 @@ impl Mobs {
                 continue;
             }
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
-            m.idle = if m.hunting || m.hurt > 0 { 0 } else { m.idle.saturating_add(1) };
+            m.idle = if m.hunting || m.hurt > 0 || nearest < 32.0 { 0 } else { m.idle.saturating_add(1) };
             // One told to think of nothing (`NoAI`) stays just as it is.
             if (m.marks.has(NO_AI) || held_still(m)) && nearest < DESPAWN_DISTANCE {
                 m.hurt = m.hurt.saturating_sub(1);
                 continue;
             }
-            // A wild, unnamed monster nobody is near, left idle for half a minute, may wander off now and
+            // A wild, unnamed monster (or cat, or fish) nobody is near, left idle for half a minute, may wander off now and
             // then (one chance in 800 a tick, as in the game), so the ones out of sight do not
             // use up the room for more.
-            if m.idle > 600 && m.home.is_none() && m.name.is_none() && m.view.lead.is_none() && !m.marks.has(STAYS) && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && m.view.band.member.is_none() && !m.view.band.patrol && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.idle > 600 && m.kept_home().is_none() && m.dead == 0 && !m.kind.boss() && !m.view.band.patrol && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
             // A boss stays wherever it is.
             // Neither do those the game keeps, in a chunk `/forceload` holds.
-            let near = m.kind.boss() || nearest < DESPAWN_DISTANCE || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
+            let near = m.kind.boss() || nearest < if m.kept_home().is_some() { DESPAWN_DISTANCE } else { m.kind.despawns_at() } || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
             if !near {
                 if let (true, Some(bed)) = (m.asleep, m.bed) {
                     crate::farming::free_bed(shared, bed);
@@ -5311,21 +5366,18 @@ impl Mobs {
                         }
                     }
                     // An endermite lasts two minutes; a wandering trader and its llamas two days.
-                    Kind::Endermite | Kind::WanderingTrader | Kind::TraderLlama if m.home.is_none() && !m.tamed => {
-                        m.timer += 1;
-                        if m.timer > if m.kind == Kind::Endermite { 2400 } else { 48_000 } {
-                            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 60 }), cell(m.pos.0), cell(m.pos.2));
+                    Kind::WanderingTrader | Kind::TraderLlama => {
+                        if callers::leaves(m, &traders) {
                             gone.push(m.id);
                             continue;
                         }
-                        // The llamas keep by their trader, and go when it has gone.
-                        if m.kind == Kind::TraderLlama && ticks % 40 == 0 && m.rider.is_none() {
-                            let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2);
-                            match bodies.iter().filter(|b| b.2 == Kind::WanderingTrader && d2(b.1) < 64.0 * 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
-                                Some(trader) if d2(trader.1) > 36.0 => m.target = Some((trader.1 .0, trader.1 .2)),
-                                Some(_) => {}
-                                None => m.timer = m.timer.max(47_000),
-                            }
+                    }
+                    Kind::Endermite if m.home.is_none() && !m.stays() => {
+                        m.timer += 1;
+                        if m.timer > 2400 {
+                            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 60 }), cell(m.pos.0), cell(m.pos.2));
+                            gone.push(m.id);
+                            continue;
                         }
                     }
                     // A zombie villager being cured: once its time is up, a villager again, with its old job.
@@ -5846,6 +5898,10 @@ impl Mobs {
                 }
                 if m.view.band.member.is_some() {
                     raiding::march(shared, m, rng);
+                } else if m.view.band.patrol {
+                    raiding::on_patrol(m);
+                } else if m.kind == Kind::WanderingTrader && m.view.flee.is_none() && !trading {
+                    callers::keep_about(m);
                 }
                 if let Some((_, p, d2)) = prey {
                     // A spider (or an angry wolf) a few blocks off springs at its prey.
@@ -6089,6 +6145,13 @@ impl Mobs {
                                 }
                                 if matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::ZombifiedPiglin) {
                                     bitten.push(q.id);
+                                    // A burning one with empty hands may set it alight.
+                                    if m.burning > 0 && m.held().is_none() {
+                                        let hard = crate::dwell::hard_at(shared, m.pos.0, m.pos.2);
+                                        if rng.unit() < 0.3 * hard {
+                                            lit.push((q.id, 40 * hard as u16));
+                                        }
+                                    }
                                 }
                                 if m.kind == Kind::Bee {
                                     foes::forget(m);
@@ -6231,6 +6294,11 @@ impl Mobs {
         worst_turn.on_processor = crate::stats::thread_cpu().saturating_sub(processor_before);
         *self.slowest_turn.lock().unwrap_or_else(|e| e.into_inner()) = worst_turn;
         part("their turns");
+        for (id, ticks) in lit {
+            if let Some(m) = list.iter_mut().find(|m| m.id == id && m.dead == 0) {
+                set_alight(shared, m, ticks);
+            }
+        }
         hive::tick(shared, list, ticks, rng);
         parrot::tick(shared, list, rng);
         // A ravager's roar: the creatures within four blocks of it (not illagers, and not
@@ -6390,7 +6458,11 @@ impl Mobs {
             }
         }
         for (id, by) in calls {
-            foes::rally(shared, list, id, by);
+            foes::rally(shared, list, id, by, rng);
+        }
+        if ticks % raiding::LOOK_EVERY == 0 {
+            raiding::patrols(shared, list, rng);
+            raiding::follow_banners(shared, list, rng);
         }
         if shared.dim == 1 && ticks % 20 == 0 {
             foes::hunt(shared, list, rng);
@@ -6498,12 +6570,21 @@ impl Mobs {
             if *patrol == 0 {
                 *patrol = 12_000 + (rng.next() % 1200) as u32;
                 if bright_sky && rng.next() % 5 == 0 {
-                    send_patrol(shared, &players, list, rng);
+                    send_patrol(shared, &shared.players.lively(), list, away, rng);
                 }
             }
         }
-        if shared.dim == 0 && monsters && dark_sky && ticks % 1200 == 600 && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
-            spawn_phantoms(shared, list, rng, awake);
+        if shared.dim == 0 && monsters && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
+            *phantoms = phantoms.saturating_sub(1);
+            if *phantoms == 0 {
+                *phantoms = (60 + (rng.next() % 60) as u32) * 20;
+                if dark_sky {
+                    spawn_phantoms(shared, list, rng, awake);
+                }
+            }
+        }
+        if shared.dim == 0 {
+            callers::tick(shared, callers, monsters && !bright_sky, list, away, ticks, rng);
         }
         part("traders, patrols and phantoms");
         drop(state);
@@ -7057,6 +7138,9 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
         // A fox pays no heed to a player creeping up.
         let fox = m.kind == Kind::Fox;
         found.extend(targets.iter().filter(|(id, p)| near(*p, r) && !(fox && (sneaking.contains(id) || m.view.trusts.contains(id)))).map(|t| Dread { from: t.1, walk, sprint }));
+    }
+    if let Some((id, _)) = m.view.shun {
+        found.extend(bodies.iter().filter(|b| b.0 == id && d2(b.1) < 144.0).map(|b| Dread { from: b.1, walk: 1.0, sprint: 1.0 }));
     }
     found.into_iter().min_by(|a, b| d2(a.from).total_cmp(&d2(b.from)))
 }
@@ -8792,15 +8876,17 @@ fn trader_visit(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
         return;
     }
     let player = players[(rng.next() % players.len() as u64) as usize];
-    if rng.next() % 10 != 0 || list.iter().any(|m| m.kind == Kind::WanderingTrader && m.dead == 0) {
+    if rng.next() % 10 != 0 {
         return;
     }
-    let Some(at) = standing_near(shared, (cell(player.0), cell(player.2)), 48, rng) else { return };
+    let post = callers::meeting_place(list, raiding::at(player));
+    let Some(at) = standing_near(shared, (post.0, post.2), 48, rng) else { return };
     if shared.world.biome_at(at.0, at.1, at.2) == "the_void" {
         return;
     }
     let mut trader = make(shared, Kind::WanderingTrader, (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5), None, rng);
     trader.trader = Some(Box::new(crate::trades::Trader::wandering(&mut |n| (rng.next() % n as u64) as usize, &mut Homeland { shared, at: trader.pos, kind: 2 })));
+    (trader.view.leaves, trader.view.post) = (48_000, Some((post, false)));
     list.push(trader);
     for _ in 0..2 {
         if let Some(by) = standing_near(shared, (at.0, at.2), 4, rng) {
@@ -8817,12 +8903,13 @@ fn trader_visit(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
 /// The game's `PatrolSpawner`: a few pillagers, the first of them the captain
 /// with a banner on its head, set down a little way from one of the players
 /// (not by a village) to walk the land.
-fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) {
+fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, away: &std::collections::HashMap<(i32, i32), Vec<Kept>>, rng: &mut Rng) {
     if players.is_empty() {
         return;
     }
     let player = players[(rng.next() % players.len() as u64) as usize];
-    if list.iter().any(|m| m.kind == Kind::Villager && (m.pos.0 - player.0).powi(2) + (m.pos.2 - player.2).powi(2) < 48.0 * 48.0) {
+    let village = raiding::claims(list, away).into_iter().map(raiding::section).collect();
+    if raiding::near_village(&village, raiding::at(player), 2) {
         return;
     }
     let mut far = || (24 + (rng.next() % 24) as i32) * if rng.next() % 2 == 0 { -1 } else { 1 };
@@ -8845,8 +8932,9 @@ fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>
                     shared.players.broadcast(frame(&gear_packet(&m)));
                 }
                 m.view.band.patrol = true;
-                // They walk toward the player's part of the land rather than stand about.
-                m.target = Some((player.0 + rng.range(-16.0, 16.0), player.2 + rng.range(-16.0, 16.0)));
+                if i == 0 {
+                    m.view.band.way = Some(raiding::far_off(m.pos, rng));
+                }
                 list.push(m);
             }
             // Without a captain there is no patrol.
@@ -8907,6 +8995,10 @@ fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &s
         }
         let (x, y, z) = (cell(p.0), cell(p.1), cell(p.2));
         if y < 63 || !open_sky(shared, x, y, z) {
+            continue;
+        }
+        // (Likelier the harder the game is there.)
+        if crate::dwell::hard_at(shared, p.0, p.2) <= rng.range(0.0, 3.0) {
             continue;
         }
         let count = 1 + rng.next() % (u64::from(shared.rules.difficulty()) + 1);
@@ -9478,10 +9570,12 @@ fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, 
         m.dead == 0
             && match m.kind.category() {
                 // Animals that came with their chunks count; tamed and ridden ones, and villagers, do not.
-                Category::Creature => !m.kind.resident() && m.trader.is_none() && !m.saddled && !m.tamed,
+                Category::Creature => !m.kind.uncounted() && !m.saddled && !m.tamed,
                 // Creatures that belong to a structure are not the wild ones being counted.
                 _ => m.home.is_none() && !m.kind.boss(),
             }
+            // Nor is any that is to stay.
+            && !m.stays()
     };
     let mut total = [0usize; 7];
     let mut local = vec![[0usize; 7]; players.len()];
@@ -10283,13 +10377,20 @@ impl Mob {
         self.kind.health()
     }
 
+    /// It is to stay however far players go, whatever it is (`isPersistenceRequired`,
+    /// `requiresCustomPersistence`): named, led, in a raid, or told to.
+    fn stays(&self) -> bool {
+        self.marks.has(STAYS) || self.name.is_some() || self.view.lead.is_some() || self.view.band.member.is_some() || self.carried.is_some()
+    }
+
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
     /// structure, or a tamed or saddled one, where it belongs; an animal the game keeps
     /// (see `Kind::kept_when_far`; a chicken carrying a jockey is not) or a named one, where it is.
     fn kept_home(&self) -> Option<(i32, i32)> {
         self.home.or_else(|| {
             let jockey = self.kind == Kind::Chicken && !self.passengers.is_empty();
-            (self.kind.kept_when_far() && !jockey || self.name.is_some() || self.view.lead.is_some() || self.view.band.member.is_some() || self.marks.has(STAYS)).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
+            let cured = self.kind == Kind::ZombieVillager && (self.curing > 0 || self.trader.as_ref().is_some_and(|t| t.xp > 0));
+            (self.kind.kept_when_far() && !jockey || self.tamed || cured || self.stays()).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
         })
     }
 }
@@ -10351,6 +10452,9 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![baby_data(&m)] }));
     }
     m.look = variety_for(shared, kind, at, rng);
+    if kind == Kind::TraderLlama {
+        m.view.leaves = LLAMA_STAYS;
+    }
     // One goat in fifty screams (the game's `Goat` picks IsScreamingGoat at 2%).
     if kind == Kind::Goat && rng.next() % 50 == 0 {
         m.marks.set |= SCREAMING;
@@ -10470,7 +10574,12 @@ fn variety_for(shared: &Shared, kind: Kind, at: (f64, f64, f64), rng: &mut Rng) 
         // Any but the all-black one, which belongs to witch huts and full moons.
         Kind::Cat => {
             const CATS: [&str; 10] = ["black", "british_shorthair", "calico", "jellie", "persian", "ragdoll", "red", "siamese", "tabby", "white"];
-            listed("cat_variant", CATS[(rng.next() % 10) as usize])
+            // Black in and about a witch's hut, and one more to choose from under a full moon.
+            let (x, y, z) = (cell(at.0), cell(at.1), cell(at.2));
+            let hut = shared.dim == 0 && shared.world.haunts_known(x >> 4, z >> 4) && shared.world.haunt_at((x, y, z)) == Some("swamp_hut");
+            let full = shared.clock_total(crate::clock::OVERWORLD).div_euclid(24_000).rem_euclid(8) == 0;
+            let one = if hut { 10 } else { (rng.next() % if full { 11 } else { 10 }) as usize };
+            listed("cat_variant", CATS.get(one).copied().unwrap_or("all_black"))
         }
         // A coat (seven) and its markings (five), packed as the game packs them.
         Kind::Horse => (rng.next() % 7) as i32 | ((rng.next() % 5) as i32) << 8,
@@ -10864,7 +10973,7 @@ pub(crate) mod tests {
         for name in ["villager", "zombie_villager", "cat", "horse", "sheep", "cow", "pig", "iron_golem"] {
             assert!(Kind::of_structure(name).is_some(), "{name}");
         }
-        assert!(Kind::Villager.resident() && !Kind::Cow.resident() && !Kind::Villager.hostile());
+        assert!(Kind::Villager.uncounted() && !Kind::Cow.uncounted() && !Kind::Villager.hostile());
         // Each animal has its own food; monsters are not fed.
         assert!(Kind::Cow.eats("wheat") && Kind::Sheep.eats("wheat") && Kind::Pig.eats("carrot") && Kind::Chicken.eats("wheat_seeds"));
         assert!(!Kind::Cow.eats("carrot") && !Kind::Zombie.eats("wheat") && !Kind::Chicken.eats("wheat"));
@@ -10873,12 +10982,12 @@ pub(crate) mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut state = State { knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
@@ -10895,7 +11004,7 @@ pub(crate) mod tests {
         // With its iron axe a vindicator hits for 13, as in the game; a wither skeleton with its stone sword for 8.
         assert_eq!(5.0 + weapon_bonus(&[(0, "iron_axe").into()]), 13.0);
         assert_eq!(4.0 + weapon_bonus(&[(0, "stone_sword").into()]), 8.0);
-        assert!(!Kind::Allay.hostile() && Kind::Allay.resident());
+        assert!(!Kind::Allay.hostile() && Kind::Allay.kept_when_far());
     }
 
     #[test]
@@ -12393,7 +12502,7 @@ pub(crate) mod tests {
         // The patrol: a few pillagers a little way off, the first with a banner on its head.
         shared.set_clock_total(crate::clock::OVERWORLD, 6 * 24_000);
         let mut patrol = Vec::new();
-        send_patrol(&shared, &players, &mut patrol, &mut rng);
+        send_patrol(&shared, &players, &mut patrol, &Default::default(), &mut rng);
         assert!((2..=5).contains(&patrol.len()) && patrol.iter().all(|m| m.kind == Kind::Pillager), "{}", patrol.len());
         assert!(patrol[0].gear.contains(&Piece::captains()) && patrol[1..].iter().all(|m| !m.gear.iter().any(|g| g.0 == 5)));
         let off = (patrol[0].pos.0 - 12.0).abs().max((patrol[0].pos.2 - 12.0).abs());
@@ -13031,6 +13140,33 @@ pub(crate) mod tests {
 
 
     #[test]
+    fn people_and_golems_are_kept_wherever_they_came_from() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(3);
+        // (Out of an egg, or born, or built: none of a structure.)
+        let kinds = [Kind::Villager, Kind::SnowGolem, Kind::CopperGolem, Kind::IronGolem, Kind::WanderingTrader, Kind::Allay, Kind::Shulker, Kind::Warden];
+        let mut all: Vec<Mob> = kinds.iter().map(|k| make(&shared, *k, (300.5, -60.0, 300.5), None, &mut rng)).collect();
+        let mut curing = make(&shared, Kind::ZombieVillager, (300.5, -60.0, 300.5), None, &mut rng);
+        (curing.curing, curing.curer) = (3000, Some(Uuid::from_u128(7)));
+        all.push(curing);
+        // These may go: a hoglin nobody fed, a fish and a stray cat.
+        all.extend([Kind::Hoglin, Kind::Cod, Kind::Cat].map(|k| make(&shared, k, (300.5, -60.0, 300.5), None, &mut rng)));
+        shared.mobs.state().list.extend(all);
+        shared.mobs.tick(&shared, 1);
+        let mut state = shared.mobs.state();
+        assert!(state.list.is_empty());
+        let kept: Vec<Kind> = state.away.values().flatten().map(|k| k.kind).collect();
+        assert_eq!(kept[..8], kinds);
+        assert_eq!(kept[8..], [Kind::ZombieVillager]);
+        // The cure goes on when it is back, from the world's files as well.
+        let cured = state.away.values().flatten().find(|k| k.kind == Kind::ZombieVillager).unwrap().to_game();
+        let again = Kept::from_game(&cured, &mut rng).expect("kept in the file");
+        assert_eq!((again.mind.curing, again.mind.curer), (3000, Some(Uuid::from_u128(7))));
+        assert!(wake(&shared, &mut state, (18, 18)));
+        assert_eq!(state.list.len(), 9);
+    }
+
+    #[test]
     fn wild_animals_are_kept_where_they_are_left_and_monsters_are_not() {
         let shared = flat_with_a_player();
         let mut rng = Rng(3);
@@ -13116,7 +13252,7 @@ pub(crate) mod tests {
             assert_eq!(kept.name.as_deref(), Some("Old Bones"));
             state.to_text()
         };
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         let zombie = back.away.values().flatten().find(|k| k.kind == Kind::Zombie).unwrap().clone();
         assert_eq!(zombie.name.as_deref(), Some("Old Bones"), "the name, spaces and all, read back");

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use titan_protocol::packets::play::{DataEntry, EntitySound, SetEntityData, SetPassengers, sound_source};
 use uuid::Uuid;
 
-use super::{Kind, Mob, Mobs, Rng, SILENT, State, cell, gear, gear_packet, make, spot_by};
+use super::{Kept, Kind, Mob, Mobs, Rng, SILENT, State, cell, gear, gear_packet, make, spot_by};
 use crate::players::frame;
 use crate::state::Shared;
 
@@ -52,9 +52,13 @@ pub struct Wave {
 
 /// Where a raider is making for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Village,
     Bed(Pos),
+    /// Along with its patrol.
+    Patrol,
+    /// To its leader's banner, lying there.
+    Banner,
 }
 
 /// A raider's part in a raid.
@@ -64,10 +68,16 @@ pub(super) struct Band {
     pub member: Option<(i32, i32)>,
     /// It walks the land with a patrol.
     pub patrol: bool,
+    /// Where its patrol goes.
+    pub way: Option<Pos>,
+    /// Ticks before it looks for a way again, having found none.
+    cool: u32,
     step: Option<Step>,
     /// The beds it has been to last.
     visited: Vec<Pos>,
     cheering: bool,
+    /// Where it last set out from with its patrol.
+    from: (f64, f64),
     outside: u8,
 }
 
@@ -76,11 +86,11 @@ fn raids(kind: Kind) -> bool {
     matches!(kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Witch | Kind::Ravager | Kind::Illusioner)
 }
 
-fn section(p: Pos) -> Pos {
+pub(super) fn section(p: Pos) -> Pos {
     (p.0 >> 4, p.1 >> 4, p.2 >> 4)
 }
 
-fn at(p: (f64, f64, f64)) -> Pos {
+pub(super) fn at(p: (f64, f64, f64)) -> Pos {
     (cell(p.0), cell(p.1), cell(p.2))
 }
 
@@ -93,12 +103,17 @@ fn far(a: Pos, b: Pos) -> i64 {
 /// Whether `pos` is in a village (`ServerLevel.isVillage`): a section with a villager's place
 /// in it, or next to one.
 pub fn in_village(village: &HashSet<Pos>, pos: Pos) -> bool {
+    near_village(village, pos, 1)
+}
+
+/// Whether there is a villager's place within so many sections (`isCloseToVillage`).
+pub(super) fn near_village(village: &HashSet<Pos>, pos: Pos, sections: i32) -> bool {
     let s = section(pos);
-    (0..27).any(|i| village.contains(&(s.0 + i % 3 - 1, s.1 + i / 3 % 3 - 1, s.2 + i / 9 - 1)))
+    village.iter().any(|v| (v.0 - s.0).abs() <= sections && (v.1 - s.1).abs() <= sections && (v.2 - s.2).abs() <= sections)
 }
 
 /// The places villagers call theirs. One that has found none yet counts where it stands.
-fn claims(state: &State) -> Vec<Pos> {
+pub(super) fn claims(list: &[Mob], away: &std::collections::HashMap<(i32, i32), Vec<Kept>>) -> Vec<Pos> {
     let mut out = Vec::new();
     let mut add = |own: [Option<Pos>; 3], pos| {
         let before = out.len();
@@ -107,10 +122,10 @@ fn claims(state: &State) -> Vec<Pos> {
             out.push(at(pos));
         }
     };
-    for m in state.list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0) {
+    for m in list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0) {
         add([m.bed, m.work, m.meet], m.pos);
     }
-    for k in state.away.values().flatten().filter(|k| k.kind == Kind::Villager) {
+    for k in away.values().flatten().filter(|k| k.kind == Kind::Villager) {
         add([k.bed, k.work, None], k.pos);
     }
     out
@@ -129,12 +144,14 @@ fn more(kind: Kind, wave: u32, bonus: bool, difficulty: u8) -> u64 {
 impl Mobs {
     /// The sections with a villager's place in them.
     pub fn villages(&self) -> HashSet<Pos> {
-        claims(&self.state()).into_iter().map(section).collect()
+        let state = self.state();
+        claims(&state.list, &state.away).into_iter().map(section).collect()
     }
 
     /// The middle of the villagers' places within 64 blocks of `pos`, where a raid on them centres.
     pub fn village_middle(&self, pos: Pos) -> Option<Pos> {
-        let near: HashSet<Pos> = claims(&self.state()).into_iter().filter(|p| far(*p, pos) <= 64 * 64).collect();
+        let state = self.state();
+        let near: HashSet<Pos> = claims(&state.list, &state.away).into_iter().filter(|p| far(*p, pos) <= 64 * 64).collect();
         let n = near.len() as f64;
         let mean = |of: fn(&Pos) -> i32| cell(near.iter().map(|p| f64::from(of(p))).sum::<f64>() / n);
         (n > 0.0).then(|| (mean(|p| p.0), mean(|p| p.1), mean(|p| p.2)))
@@ -268,10 +285,10 @@ fn cheer(shared: &Shared, m: &mut Mob, on: bool) {
 }
 
 /// Walks to a spot, at so many times its own speed.
-fn walk(m: &mut Mob, to: (f64, f64, f64), step: Step) {
+pub(super) fn walk(m: &mut Mob, to: (f64, f64, f64), step: Option<Step>) {
     m.target = Some((to.0, to.2));
     m.view.goal = Some(to);
-    m.view.band.step = Some(step);
+    m.view.band.step = step;
     m.wait = 0;
     m.repath = 0;
     m.path.clear();
@@ -305,6 +322,10 @@ pub(super) fn march(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.view.band.step = None;
         return;
     }
+    if m.view.band.step == Some(Step::Banner) && m.target.is_some() {
+        m.view.speed_mod = Some(1.15);
+        return;
+    }
     let middle = |p: Pos| (f64::from(p.0) + 0.5, f64::from(p.1), f64::from(p.2) + 0.5);
     let here = at(m.pos);
     if let Some(Step::Bed(bed)) = m.view.band.step {
@@ -322,7 +343,7 @@ pub(super) fn march(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             let next = spot_by(shared, m, (16, 7), toward, std::f64::consts::PI / 10.0, rng).or_else(|| spot_by(shared, m, (8, 7), toward, std::f64::consts::FRAC_PI_2, rng));
             m.view.band.step = None;
             if let Some(next) = next {
-                walk(m, next, Step::Bed(bed));
+                walk(m, next, Some(Step::Bed(bed)));
                 m.view.speed_mod = Some(1.05);
                 return;
             }
@@ -336,7 +357,7 @@ pub(super) fn march(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if !inside {
         let to = middle(g.center);
         if let Some(next) = spot_by(shared, m, (15, 4), (to.0 - m.pos.0, to.2 - m.pos.2), std::f64::consts::FRAC_PI_2, rng) {
-            walk(m, next, Step::Village);
+            walk(m, next, Some(Step::Village));
             m.view.speed_mod = Some(1.0);
         }
         return;
@@ -347,8 +368,126 @@ pub(super) fn march(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let beds: Vec<Pos> = g.beds.iter().copied().filter(|b| far(*b, here) <= 48 * 48 && !m.view.band.visited.contains(b)).collect();
     if !beds.is_empty() {
         let bed = beds[(rng.next() % beds.len() as u64) as usize];
-        walk(m, middle(bed), Step::Bed(bed));
+        walk(m, middle(bed), Some(Step::Bed(bed)));
         m.view.speed_mod = Some(1.05);
+    }
+}
+
+/// Whether a kind may lead a patrol or a wave (`canBeLeader`).
+fn can_lead(kind: Kind) -> bool {
+    matches!(kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner)
+}
+
+fn leads(m: &Mob) -> bool {
+    m.gear.iter().any(gear::Piece::ominous_banner)
+}
+
+/// One on patrol, between looking for a way: at its patrol's pace, or standing by.
+pub(super) fn on_patrol(m: &mut Mob) {
+    if m.hunting || m.view.flee.is_some() || m.view.band.way.is_none() {
+        m.view.band.step = None;
+    } else if m.target.is_none() && m.view.band.cool == 0 {
+        m.wait = m.wait.max(2);
+    } else if m.view.band.step == Some(Step::Patrol) {
+        // (The captain a little slower, so the others keep up.)
+        m.view.speed_mod = Some(if leads(m) { 0.595 } else { 0.7 });
+    }
+}
+
+/// How often those on patrol and those without a leader are gone through, in ticks.
+pub(super) const LOOK_EVERY: i64 = 5;
+
+/// Patrols walk on (`LongDistancePatrolGoal`): the captain picks somewhere far off and goes
+/// there ten blocks at a time, and the rest go where it goes.
+pub(super) fn patrols(shared: &Shared, list: &mut [Mob], rng: &mut Rng) {
+    for i in 0..list.len() {
+        let m = &mut list[i];
+        m.view.band.cool = m.view.band.cool.saturating_sub(LOOK_EVERY as u32);
+        if !m.view.band.patrol || m.dead > 0 || m.hunting || m.view.flee.is_some() || m.target.is_some() || m.rider.is_some() || m.view.band.cool > 0 {
+            continue;
+        }
+        let Some(way) = m.view.band.way else { continue };
+        let (id, here, captain) = (m.id, m.pos, leads(m));
+        let fellows: Vec<usize> = (0..list.len())
+            .filter(|&j| {
+                let o = &list[j];
+                o.id != id && o.dead == 0 && raids(o.kind) && !fighting(shared, o) && (o.pos.0 - here.0).abs() <= 16.5 && (o.pos.1 - here.1).abs() <= 17.0 && (o.pos.2 - here.2).abs() <= 16.5
+            })
+            .collect();
+        let m = &mut list[i];
+        if fellows.is_empty() {
+            (m.view.band.patrol, m.view.band.step) = (false, None);
+            continue;
+        }
+        let to = (f64::from(way.0) + 0.5, f64::from(way.1), f64::from(way.2) + 0.5);
+        let off = (here.0 - to.0, here.1 - to.1, here.2 - to.2);
+        if captain && off.0 * off.0 + off.1 * off.1 + off.2 * off.2 < 100.0 {
+            m.view.band.way = Some(far_off(here, rng));
+            continue;
+        }
+        // It bears to one side of straight there (the game turns by 90, in radians).
+        let (sin, cos) = 90f64.sin_cos();
+        let aim = (to.0 + (off.0 * cos + off.2 * sin) * 0.4 - here.0, to.1 + off.1 * 0.4 - here.1, to.2 + (off.2 * cos - off.0 * sin) * 0.4 - here.2);
+        let long = (aim.0 * aim.0 + aim.1 * aim.1 + aim.2 * aim.2).sqrt().max(1e-4);
+        let (x, z) = (cell(here.0 + aim.0 / long * 10.0), cell(here.2 + aim.2 / long * 10.0));
+        let ground = shared.world.is_resident(x >> 4, z >> 4).then(|| shared.world.top_block(x, z)).flatten();
+        let Some((top, _)) = ground.filter(|_| m.view.band.step != Some(Step::Patrol) || (here.0 - m.view.band.from.0).hypot(here.2 - m.view.band.from.1) > 1.0) else {
+            // It got nowhere: off somewhere near instead, and on again in ten seconds.
+            (m.view.band.cool, m.view.band.step, m.wait) = (200, None, 0);
+            continue;
+        };
+        m.view.band.from = (here.0, here.2);
+        walk(m, (f64::from(x) + 0.5, f64::from(top + 1), f64::from(z) + 0.5), Some(Step::Patrol));
+        if captain {
+            for j in fellows {
+                (list[j].view.band.way, list[j].view.band.patrol) = (Some((x, top + 1, z)), true);
+            }
+        }
+    }
+}
+
+/// Somewhere up to 500 blocks off along each way, for a patrol to go (`findPatrolTarget`).
+pub(super) fn far_off(from: (f64, f64, f64), rng: &mut Rng) -> Pos {
+    let mut off = || (rng.next() % 1000) as i32 - 500;
+    (cell(from.0) + off(), cell(from.1), cell(from.2) + off())
+}
+
+/// A wave whose leader has fallen has another as soon as one of it gets to the banner
+/// (`ObtainRaidLeaderBannerGoal`).
+pub(super) fn follow_banners(shared: &Shared, list: &mut [Mob], rng: &mut Rng) {
+    if !list.iter().any(|m| m.view.band.member.is_some()) {
+        return;
+    }
+    let mut led: HashSet<(i32, i32)> = list.iter().filter(|m| m.dead == 0 && leads(m)).filter_map(|m| m.view.band.member).collect();
+    let banner = gear::Piece::captains().stack().to_raw();
+    for m in list.iter_mut() {
+        let Some(wave) = m.view.band.member else { continue };
+        if m.dead > 0 || m.hunting || m.mount.is_some() || m.view.band.cool > 0 || !can_lead(m.kind) || led.contains(&wave) || !fighting(shared, m) {
+            continue;
+        }
+        let range = m.kind.attr().follow;
+        let Some((id, spot, _)) = shared.drops.nearest_like(m.pos, (range, 8.0), true, |s| s == banner) else { continue };
+        let gap = (spot.0 - m.pos.0).powi(2) + (spot.1 - m.pos.1).powi(2) + (spot.2 - m.pos.2).powi(2);
+        if gap >= 2.0 {
+            if m.view.band.step != Some(Step::Banner) {
+                walk(m, spot, Some(Step::Banner));
+            } else if m.target.is_none() {
+                // No way there: not for half a minute.
+                (m.view.band.cool, m.view.band.step) = (600, None);
+            }
+            continue;
+        }
+        shared.drops.taken_by(&shared.players, id, m.id, false);
+        if let Some(i) = m.gear.iter().position(|p| p.0 == gear::HEAD) {
+            let old = m.gear.remove(i);
+            if ((rng.unit() - 0.1).max(0.0) as f32) < old.chance() {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, old.stack().to_raw());
+            }
+        }
+        m.gear.push(gear::Piece::captains());
+        shared.players.broadcast(frame(&gear_packet(m)));
+        (m.view.band.step, m.target) = (None, None);
+        led.insert(wave);
     }
 }
 
@@ -372,3 +511,52 @@ pub(super) fn felled(shared: &Shared, m: &Mob, by: Option<(Uuid, i32)>) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::flat_with_a_player;
+    use super::*;
+
+    #[test]
+    fn a_patrol_follows_its_captain_and_ends_when_one_is_left() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(5);
+        let mut list: Vec<Mob> = (0..3).map(|i| make(&shared, Kind::Pillager, (12.5 + f64::from(i), -60.0, 12.5), None, &mut rng)).collect();
+        for m in &mut list {
+            m.gear.retain(|p| p.0 != gear::HEAD);
+            m.view.band.patrol = true;
+        }
+        list[0].gear.push(gear::Piece::captains());
+        list[0].view.band.way = Some((300, -60, 12));
+        patrols(&shared, &mut list, &mut rng);
+        let to = list[0].target.expect("off it goes");
+        assert!(((to.0 - 12.5).hypot(to.1 - 12.5) - 10.0).abs() < 1.5, "{to:?}");
+        assert_eq!(list[1].view.band.way.map(|w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5)), Some(to), "and they after it");
+        assert!(list[1].target.is_some());
+        on_patrol(&mut list[0]);
+        on_patrol(&mut list[1]);
+        assert_eq!((list[0].view.speed_mod, list[1].view.speed_mod), (Some(0.595), Some(0.7)));
+        list.truncate(1);
+        list[0].target = None;
+        patrols(&shared, &mut list, &mut rng);
+        assert!(!list[0].view.band.patrol);
+    }
+
+    #[test]
+    fn a_wave_without_a_leader_takes_up_its_banner() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(5);
+        shared.mobs.brief(vec![Going { id: 1, center: (12, -60, 12), over: false, lost: false, beds: Arc::default(), village: Arc::default() }]);
+        let mut list: Vec<Mob> = [Kind::Ravager, Kind::Pillager].iter().map(|k| make(&shared, *k, (12.5, -60.0, 12.5), None, &mut rng)).collect();
+        for m in &mut list {
+            m.view.band.member = Some((1, 2));
+        }
+        let banner = gear::Piece::captains().stack().to_raw();
+        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (18.5, -60.0, 12.5), (0.0, 0.0, 0.0), banner, 0);
+        follow_banners(&shared, &mut list, &mut rng);
+        assert!(list[0].target.is_none() && list[1].target == Some((18.5, 12.5)), "a ravager cannot lead");
+        list[1].pos = (18.5, -60.0, 12.0);
+        follow_banners(&shared, &mut list, &mut rng);
+        assert!(leads(&list[1]) && shared.drops.positions().is_empty());
+    }
+}

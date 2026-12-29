@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Villagers and golems no longer vanish.** Villagers that were born, cured or hatched from an egg, golems you made, allays and wandering traders were gone for good once everybody was 128 blocks away, or when the server restarted. They're kept now, and a zombie villager you're curing keeps its time too.
+- **Zombie sieges.** One night in ten, up to twenty zombies come for a village somebody is in. They need a dark spot in it, so light still helps.
+- **Cats move in.** A village with five beds slept in draws cats, up to about five, and a witch's hut gets a black one.
+- **Patrols go somewhere.** A pillager patrol follows its captain across the land instead of wandering about, and only keeps away from places villagers have really claimed. In a raid, another raider picks up a fallen captain's banner.
+- **The wandering trader minds its business.** It comes to the village bell, stays about it for two days and doesn't leave in the middle of a trade. Its llamas stay as long as it does. One from a spawn egg stays for good.
+- **Who leaves and who stays.** Stray cats, ocelots, wild hoglins and axolotls wander off as in the game, fish go at 64 blocks, and a creature you were just next to doesn't disappear as you step away. Creatures that are kept no longer take up the room for new ones.
+- **Phantoms at the game's pace.** They come every one to two minutes rather than every minute, and seldom where the game is easy on you.
+- **Piglins know when to run.** Hoglins that outnumber them send them off for a while. A burning zombie can set the creature it hits alight.
 - **Raids as the game has them.** A village is now wherever villagers have their beds, workplaces and bell, so one you built yourself can be raided too, and the raid centres on it. Waves come from about a hundred blocks out and walk in, then go from bed to bed. More raiders may come than the usual number, later ravagers carry a pillager, an evoker or a vindicator, and patrols nearby join in. The bar shows the raiders' health rather than how many are left, only to players in the raid, and in their own language. Those who killed a raider become heroes of the village, not everybody standing near. A second omen makes a raid stronger, two villages can be raided at once, raiders are kept when you leave and through a restart, and they cheer if the village falls.
 - **Creatures fight each other.** A creature hurt by another goes for it, and its kind near by come to help. A skeleton's stray arrow can start a fight, golems and wolves go for the monsters the game says they do, pillagers and evokers use their bows and spells on villagers and golems, guardians hunt squid, and piglins hunt hoglins together.
 - **Archers step at the right pace.** Skeletons and other bow users circled about four times too fast, which made them very hard to catch.
