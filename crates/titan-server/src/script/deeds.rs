@@ -211,8 +211,15 @@ pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
             return Err("! An item's components are written [name=value,...]".to_owned());
         }
         r.space();
-        if !r.eat('=') {
-            r.expect('~').map_err(|_| "! An item's components are written [name=value,...]".to_owned())?;
+        // A bare name (in an item test: `*[damage]`) asks only that the component is there.
+        if !r.eat('=') && !r.eat('~') {
+            out.push((full(key), Tag::Compound(Vec::new())));
+            r.space();
+            if !r.eat(',') {
+                r.expect(']')?;
+                return Ok(out);
+            }
+            continue;
         }
         r.space();
         out.push((full(key), r.tag()?));
