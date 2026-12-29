@@ -756,6 +756,7 @@ pub fn award_xp(shared: &Shared, uuid: Uuid, amount: u32) {
             break;
         }
         let Some(key) = SLOTS[slot].1.or_else(|| shared.players.held_key(uuid)) else { break };
+        let Some(mended) = crate::happen::tell(crate::happen::Of::Mend, || about![uuid, key, crate::java::looks::item(&stack.to_raw()), mended]).number(mended).map(|n| n.min(crate::enchant::damage(stack))) else { break };
         shared.players.mend(uuid, key, crate::enchant::with_damage(stack, crate::enchant::damage(stack) - mended).to_raw());
         let spent = (u64::from(mended) * u64::from(left) / u64::from(mends)) as u32;
         // (Too little to count for anything: it is all gone into the mending.)

@@ -248,6 +248,8 @@ pub struct Vehicles {
     /// Creatures let out lately, and until when they are not taken in again.
     let_be: Mutex<Vec<(i32, i64)>>,
     expected: Mutex<Vec<Expected>>,
+    /// Where each was when plugins were last told, if any listen.
+    told: Mutex<HashMap<i32, (f64, f64, f64)>>,
 }
 
 /// A player on their way through a portal, what they are to ride again, and until when it
@@ -756,6 +758,15 @@ impl Vehicles {
             }
         }
         self.settle(shared, after);
+        if crate::happen::wanted(crate::happen::Of::VehicleMoved) {
+            let now: HashMap<i32, (f64, f64, f64)> = self.list().iter().map(|v| (v.id, v.pos)).collect();
+            let was = std::mem::replace(&mut *self.told.lock().unwrap_or_else(|e| e.into_inner()), now.clone());
+            for (id, to) in now {
+                if let Some(from) = was.get(&id).filter(|w| **w != to) {
+                    crate::happen::tell(crate::happen::Of::VehicleMoved, || about![id, from.0, from.1, from.2, to.0, to.1, to.2]);
+                }
+            }
+        }
     }
 
     /// The turn of one.

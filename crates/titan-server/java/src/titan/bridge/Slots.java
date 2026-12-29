@@ -213,6 +213,11 @@ public abstract class Slots {
             return switch (type) {
                 case FURNACE, BLAST_FURNACE, SMOKER -> org.bukkit.inventory.FurnaceInventory.class;
                 case BREWING -> org.bukkit.inventory.BrewerInventory.class;
+                case LECTERN -> org.bukkit.inventory.LecternInventory.class;
+                case CRAFTER -> org.bukkit.inventory.CrafterInventory.class;
+                case JUKEBOX -> org.bukkit.inventory.JukeboxInventory.class;
+                case DECORATED_POT -> org.bukkit.inventory.DecoratedPotInventory.class;
+                case CHISELED_BOOKSHELF -> org.bukkit.inventory.ChiseledBookshelfInventory.class;
                 default -> Inventory.class;
             };
         }
@@ -251,6 +256,13 @@ public abstract class Slots {
         public void setResult(ItemStack to) { setItem(2, to); }
         public ItemStack getIngredient() { return getItem(3); }
         public void setIngredient(ItemStack to) { setItem(3, to); }
+        // And the one thing in a jukebox, a pot or on a lectern.
+        public ItemStack getRecord() { return getItem(0); }
+        public void setRecord(ItemStack to) { setItem(0, to); }
+        public ItemStack getItem() { return getItem(0); }
+        public void setItem(ItemStack to) { setItem(0, to); }
+        public ItemStack getBook() { return getItem(0); }
+        public void setBook(ItemStack to) { setItem(0, to); }
 
         @Override public boolean equals(Object other) { return other instanceof Held h && h.who.equals(who) && h.first == first; }
         @Override public int hashCode() { return who.hashCode() + first; }

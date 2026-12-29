@@ -5092,7 +5092,9 @@ impl Mobs {
             }
             // A slime or magma cube bigger than the smallest splits into two to four smaller ones.
             if m.size > 1 {
-                splits.push((m.kind, m.pos, m.size / 2, if m.kind == Kind::SulfurCube { 2 } else { 2 + (rng.next() % 3) as u32 }));
+                let count = if m.kind == Kind::SulfurCube { 2 } else { 2 + (rng.next() % 3) as u32 };
+                crate::happen::later(crate::happen::Of::Split, || about![shared.dim, m.id, m.kind.name(), m.pos.0, m.pos.1, m.pos.2, count]);
+                splits.push((m.kind, m.pos, m.size / 2, count));
             }
         } else if m.kind == Kind::Piglin && m.baby > 0 {
             // A baby piglin only runs, for five seconds.
@@ -5498,6 +5500,7 @@ impl Mobs {
                     gear::puts_on(shared, m, rng);
                 } else if m.admire == 0 {
                     for stack in crate::script::loot::gift(shared, "gameplay/piglin_bartering", m.pos) {
+                        crate::happen::later(crate::happen::Of::Barter, || about![m.id, crate::java::looks::item(&stack)]);
                         shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 1.0, m.pos.2), stack);
                     }
                     shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(1, vec![0])] }), cell(m.pos.0), cell(m.pos.2));
@@ -5941,6 +5944,7 @@ impl Mobs {
                         }
                     }
                     m.sheared = false;
+                    crate::happen::later(crate::happen::Of::Regrow, || about![m.id]);
                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 10 }), cell(m.pos.0), cell(m.pos.2));
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
                 }
@@ -7681,6 +7685,7 @@ fn blink(shared: &Shared, m: &mut Mob, toward: Option<(f64, f64, f64)>, rng: &mu
     }
     let from = m.pos;
     m.pos = (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    crate::happen::later(crate::happen::Of::Blink, || about![m.id, from.0, from.1, from.2, m.pos.0, m.pos.1, m.pos.2]);
     m.vel = (0.0, 0.0, 0.0);
     m.fall = 0.0;
     m.path.clear();

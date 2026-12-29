@@ -17,10 +17,13 @@
   list of changes, the source or a new bug report, or to copy the version for one. It says when a
   newer release is out. The console, which has no links, prints the addresses.
 - **Plugins hear far more of the game.** There is now one list of what happens on the server, and
-  both kinds of plugin listen to it. It has over 70 new events: fishing, wear and breaking of
+  both kinds of plugin listen to it. It has over 100 new events: fishing, wear and breaking of
   items, experience, levels, portals, shearing, leads, books, armour, bows, healing, effects,
   potions, taming, breeding, riding, lightning, dispensers, furnaces, brewing, hoppers, note
-  blocks, trees, creatures going after a player and more. Most can be stopped, and some changed.
+  blocks, trees, cauldrons, campfires, crafters, beacons, boats and minecarts moving, game rules,
+  the world border, creatures going after a player and more. Most can be stopped, and some
+  changed. Lecterns, jukeboxes, pots and chiseled bookshelves now also give Java plugins their own
+  kind of inventory.
   WebAssembly plugins use `listen` and `on_event!`, and get what only Java plugins heard before
   as well. The new `ask` lets them run a command and read what came of it, find entities with a
   selector, read any entity's or block's data, change slots, and more.

@@ -268,6 +268,7 @@ public final class TitanPlayer extends Being {
         }
         hidden.computeIfAbsent(other.getUniqueId(), u -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(by);
         ask("hide", Being.who(other));
+        if (More.HEARD.contains("org.bukkit.event.player.PlayerHideEntityEvent")) Host.plugins.callEvent(new org.bukkit.event.player.PlayerHideEntityEvent(api, other));
     }
 
     private void show(Object by, org.bukkit.entity.Entity other) {
@@ -275,6 +276,7 @@ public final class TitanPlayer extends Being {
         if (all != null && all.remove(by) && all.isEmpty()) {
             hidden.remove(other.getUniqueId());
             ask("unhide", Being.who(other));
+            if (More.HEARD.contains("org.bukkit.event.player.PlayerShowEntityEvent")) Host.plugins.callEvent(new org.bukkit.event.player.PlayerShowEntityEvent(api, other));
         }
     }
 

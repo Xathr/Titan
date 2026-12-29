@@ -37,6 +37,12 @@ fn run(shared: &Shared, line: &str) -> String {
     if command.is_empty() {
         return String::new();
     }
+    let command = match crate::happen::tell(crate::happen::Of::Remote, || about![command]) {
+        crate::happen::Answer::Yes => std::borrow::Cow::Borrowed(command),
+        crate::happen::Answer::No => return String::new(),
+        crate::happen::Answer::Instead(other) => other.into(),
+    };
+    let command = command.as_ref();
     tracing::info!("§7[{RCON}: {command}]");
     let ctx = crate::commands::Context { players: &shared.players, name: RCON, world: &shared.world, position: shared.world.spawn(), stats: Some(&shared.stats), latency: None, server: Some(shared), op: true, source: None };
     let lines: Vec<String> = crate::commands::run(command, &ctx).iter().map(|l| titan_protocol::text::strip_codes(l.strip_prefix("# ").or(l.strip_prefix("! ")).unwrap_or(l))).collect();

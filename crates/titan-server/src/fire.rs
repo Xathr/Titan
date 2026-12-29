@@ -242,7 +242,7 @@ fn eat(shared: &Shared, from: Pos, pos: Pos, odds: u32, age: u32) {
     let fire = if chance(age + 10) < 5 && !rain_on(shared, pos) { aged(shared, pos, (age + chance(5) / 4).min(15)) } else { None };
     let _ = shared.edit_block(pos, fire.unwrap_or(0));
     if shared.world.blocks().name_of(state) == "tnt" && shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
-        crate::explosion::prime(shared, pos, 80);
+        crate::explosion::prime_by(shared, pos, 80, 0, Some("fire"));
     }
 }
 

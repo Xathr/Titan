@@ -139,6 +139,9 @@ fn lectern_used(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     if held.is_empty() || !in_tag("lectern_books", held.item) {
         return false;
     }
+    if crate::happen::tell(crate::happen::Of::LecternPut, || about![slot.uuid(), at.0, at.1, at.2, crate::java::looks::item(&held.to_raw())]).no() {
+        return true;
+    }
     let book = take_one(shared, slot);
     put_book(shared, at, &book);
     sound(shared, "item.book.put", at);
@@ -172,9 +175,17 @@ pub fn lectern_button(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, button: i
         return;
     }
     let page = page_of(shared, at);
+    let turn = |to: i32| {
+        let to = to.clamp(0, (pages_of(&book_on(shared, at)) - 1).max(0));
+        if to != page
+            && let Some(to) = crate::happen::tell(crate::happen::Of::LecternPage, || about![slot.uuid(), at.0, at.1, at.2, page, to]).number(to)
+        {
+            turn_to(shared, at, to);
+        }
+    };
     match button {
-        1 => turn_to(shared, at, page - 1),
-        2 => turn_to(shared, at, page + 1),
+        1 => turn(page - 1),
+        2 => turn(page + 1),
         // (In adventure mode it stays where it is.)
         3 if slot.game_mode() < 2 => {
             let book = book_on(shared, at);
@@ -183,7 +194,7 @@ pub fn lectern_button(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, button: i
                 hand_over(shared, slot, &book);
             }
         }
-        100.. => turn_to(shared, at, button - 100),
+        100.. => turn(button - 100),
         _ => {}
     }
 }

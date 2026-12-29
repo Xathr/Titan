@@ -539,6 +539,7 @@ impl Mobs {
             }
             Kind::Creeper if crate::script::packs::in_tag("item", "creeper_igniters", name) => {
                 m.marks.set |= LIT;
+                crate::happen::later(crate::happen::Of::CreeperLit, || about![m.id]);
                 show(shared, m, vec![DataEntry::Bool(IGNITED, true)]);
                 heard(shared, m, if name == "fire_charge" { "item.firecharge.use" } else { "item.flintandsteel.use" });
                 Some(if name == "fire_charge" { Took::One } else { Took::Wear(1) })

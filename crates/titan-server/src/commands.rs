@@ -1130,6 +1130,7 @@ fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
     match lower.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["on"] => {
             crate::access::set_whitelist(true);
+            crate::happen::tell(crate::happen::Of::Whitelist, || about![true]);
             // Those online who are not on it go, if the server is set to do that.
             if ctx.server.is_none_or(|s| s.config.enforce_whitelist) {
                 for name in ctx.players.names() {
@@ -1142,6 +1143,7 @@ fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
         }
         ["off"] => {
             crate::access::set_whitelist(false);
+            crate::happen::tell(crate::happen::Of::Whitelist, || about![false]);
             vec!["The whitelist is now §coff§r. §7(Until the server stops; titan.toml decides at the next start.)".to_owned()]
         }
         ["list"] => {
@@ -1398,7 +1400,12 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// Sets a game rule, and what goes with it. Gives its name and what it is now.
 pub fn set_rule<'a>(server: &crate::state::Shared, rule: &'a str, value: &str) -> Result<(&'a str, String), String> {
-    let now = server.rules.set(rule, value)?;
+    let value = match crate::happen::tell(crate::happen::Of::Rule, || about![rule.strip_prefix("minecraft:").unwrap_or(rule), value]) {
+        crate::happen::Answer::Yes => std::borrow::Cow::Borrowed(value),
+        crate::happen::Answer::No => return Err("A plugin keeps that rule as it is".to_owned()),
+        crate::happen::Answer::Instead(other) => other.into(),
+    };
+    let now = server.rules.set(rule, &value)?;
     let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
     // What the client shows itself follows at once.
     let on = if now == "true" { 1.0 } else { 0.0 };
@@ -1473,6 +1480,7 @@ fn difficulty(command: &str, ctx: &Context<'_>) -> Vec<String> {
             match server.rules.set_difficulty(level) {
                 Ok(now) if now == before => vec![format!("! The difficulty is already {now}")],
                 Ok(now) => {
+                    crate::happen::tell(crate::happen::Of::Difficulty, || about![now]);
                     server.players.broadcast_everywhere(crate::players::frame(&crate::gamerules::difficulty_packet(&server.rules)));
                     tracing::info!("§7[{}: set the difficulty to {now}]", ctx.name);
                     vec![format!("The difficulty has been set to §a{now}")]

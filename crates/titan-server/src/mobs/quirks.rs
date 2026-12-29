@@ -407,7 +407,9 @@ fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
         });
         let Some(side) = side else { continue };
         says(shared, m, "entity.shulker.teleport");
+        let from = m.pos;
         m.pos = (f64::from(to.0) + 0.5, f64::from(to.1), f64::from(to.2) + 0.5);
+        crate::happen::later(crate::happen::Of::Blink, || about![m.id, from.0, from.1, from.2, m.pos.0, m.pos.1, m.pos.2]);
         m.vel = (0.0, 0.0, 0.0);
         m.sent = m.pos;
         m.path.clear();

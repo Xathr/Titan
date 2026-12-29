@@ -745,7 +745,7 @@ fn update(v: &View<'_>, p: Pos) {
         }
         Role::Tnt => {
             if shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) && v.input(p) > 0 && shared.edit_block(p, 0).unwrap_or(false) {
-                crate::explosion::prime(shared, p, 80);
+                crate::explosion::prime_by(shared, p, 80, 0, Some("redstone"));
             }
         }
         Role::Piston => {
@@ -1969,6 +1969,11 @@ fn craft(v: &View<'_>, p: Pos) {
         return;
     };
     let mut out = vec![if crate::crafting::unfinished_map(&crafted.stack) { shared.maps.finished(&crafted.stack) } else { crafted.stack.clone() }];
+    match crate::happen::tell(crate::happen::Of::Crafter, || about![shared.dim, p.0, p.1, p.2, crate::java::looks::item(&out[0].to_raw())]) {
+        crate::happen::Answer::Yes => {}
+        crate::happen::Answer::No => return,
+        crate::happen::Answer::Instead(other) => out[0] = crate::menu::Stack::from_raw(&crate::java::looks::stack_of(&other)),
+    }
     // A bucket in a recipe comes out empty after what it made.
     out.extend(crafted.recipe.leaves(&grid).into_iter().filter(|s| !s.is_empty()));
     for slot in items.iter_mut().filter(|s| crate::container::item_of(s).is_some()) {

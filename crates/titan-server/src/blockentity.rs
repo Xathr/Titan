@@ -736,8 +736,8 @@ impl BlockEntities {
     }
 
     /// Cooks on every campfire for one tick: `lit` says whether the one at a place burns
-    /// (`None` where the land is not loaded). Returns what is done, and where.
-    pub fn tick_campfires(&self, lit: impl Fn(Pos) -> Option<bool>) -> Vec<(Pos, Vec<u8>)> {
+    /// (`None` where the land is not loaded). Returns where something is done, what it was and what it is.
+    pub fn tick_campfires(&self, lit: impl Fn(Pos) -> Option<bool>) -> Vec<(Pos, Vec<u8>, Vec<u8>)> {
         let (mut done, mut busy) = (Vec::new(), Vec::new());
         for (pos, fire) in self.campfires().iter_mut() {
             if !(0..4).any(|i| fire.cooked[i] > 0 || crate::container::item_of(&fire.items[i]).is_some()) {
@@ -752,7 +752,8 @@ impl BlockEntities {
                     if fire.cooked[i] >= fire.takes[i] {
                         let raw = std::mem::replace(&mut fire.items[i], EMPTY.to_vec());
                         fire.cooked[i] = 0;
-                        done.push((*pos, crate::crafting::table().cook(item, 3).map_or(raw, |r| r.made.stack().to_raw())));
+                        let made = crate::crafting::table().cook(item, 3).map_or_else(|| raw.clone(), |r| r.made.stack().to_raw());
+                        done.push((*pos, raw, made));
                     }
                 }
             }
