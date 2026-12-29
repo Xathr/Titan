@@ -71,6 +71,22 @@ thread_local! {
     static SETTLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Whether this thread takes a piston's head away to draw it in: the piston stays.
+    static DRAWING_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn drawing_in() -> bool {
+    DRAWING_IN.get()
+}
+
+/// Takes the head at `at` out of the way, for its piston to draw in.
+fn take_in(shared: &Shared, at: Pos) {
+    DRAWING_IN.set(true);
+    shared.edit_unseen(&[(at, 0)]);
+    DRAWING_IN.set(false);
+}
+
 /// Changes wires without the redstone round them looked at again for it.
 fn settling(work: impl FnOnce()) {
     SETTLING.set(true);
@@ -112,6 +128,8 @@ enum Role {
     /// Crafts what its grid holds when powered.
     Crafter,
     Rail,
+    /// A plain rail, which power switches where three meet.
+    Track,
     /// Gives power while a minecart is on it.
     Detector,
     Bell,
@@ -161,6 +179,7 @@ impl Role {
             "crafter" => Role::Crafter,
             "powered_rail" | "activator_rail" => Role::Rail,
             "detector_rail" => Role::Detector,
+            "rail" => Role::Track,
             "bell" => Role::Bell,
             n if (n.ends_with("_head") || n.ends_with("_skull")) && n != "piston_head" => Role::Head,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
@@ -183,9 +202,14 @@ impl Role {
         }
     }
 
+    /// Parts that can give power (`isSignalSource`).
+    fn gives(self) -> bool {
+        matches!(self, Role::Wire | Role::Torch | Role::WallTorch | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::RedstoneBlock | Role::Repeater | Role::Comparator | Role::Observer | Role::Daylight | Role::Detector | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest | Role::Hook)
+    }
+
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
+        !matches!(self, Role::None | Role::Conductor | Role::Track | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
     }
 }
 
@@ -217,6 +241,8 @@ pub struct Redstone {
     /// Strings cut since redstone was last looked at, and the hooks still pulled by that, until when.
     cut: Mutex<Vec<Pos>>,
     tugged: Mutex<HashMap<Pos, i64>>,
+    /// Where something that gives power went since redstone was last looked at.
+    ended: Mutex<Vec<Pos>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
     /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
@@ -324,6 +350,9 @@ impl Redstone {
             (0..blocks.states()).map(|s| plain_to_redstone(blocks.name_of(s as u16), roles.get(s as usize).copied().unwrap_or(Role::None))).collect()
         });
         let at = |s: u16| usize::from(s);
+        if roles.get(at(old)).is_some_and(|r| r.gives()) && !roles.get(at(new)).is_some_and(|r| r.gives()) {
+            self.ended.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+        }
         let string = |s: u16| roles.get(at(s)) == Some(&Role::Tripwire);
         if string(old) && !string(new) && shared.world.blocks().property(old, "disarmed") != Some("true") {
             self.cut.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
@@ -360,7 +389,7 @@ impl Redstone {
         }
         // (Not the redstone working itself, nor the land growing: only what is built or broken.)
         let view = View::new(shared);
-        if !matches!(view.role(pos), Role::None | Role::Conductor) || crate::world::growing() {
+        if !matches!(view.role(pos), Role::None | Role::Conductor | Role::Track) || crate::world::growing() {
             return;
         }
         vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), frequency);
@@ -645,6 +674,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
             break;
         }
         let mut seen = std::collections::HashSet::new();
+        let ended = std::mem::take(&mut *shared.redstone.ended.lock().unwrap_or_else(|e| e.into_inner()));
         for (i, &pos) in batch.iter().enumerate() {
             if done >= UPDATES_PER_TICK {
                 // Too much for one tick: the rest wait for the next.
@@ -666,6 +696,9 @@ pub fn tick(shared: &Shared, ticks: i64) {
                         }
                         if role == Role::Sensor {
                             shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+                        }
+                        if role == Role::Track && (view.role(pos).gives() || ended.contains(&pos)) {
+                            crate::fitting::switched(shared, p);
                         }
                         if role.reacts() && seen.insert(p) {
                             update(&view, p);
@@ -1772,7 +1805,7 @@ fn retract(v: &View<'_>, p: Pos) {
             if drawn_in(v, two, face) {
                 // (The head is out of the way first, as the game takes it away before it looks.)
                 if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
-                    shared.edit_unseen(&[(head, 0)]);
+                    take_in(shared, head);
                 }
                 if let Some(moves) = resolve(v, p, face, false) {
                     start_move(v, moves, neg(face), face, Some((p, at_rest, at_rest)), p);
@@ -1784,7 +1817,7 @@ fn retract(v: &View<'_>, p: Pos) {
     if !drawn {
         start_move(v, (Vec::new(), Vec::new()), neg(face), face, Some((p, at_rest, at_rest)), p);
         if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
-            shared.edit_unseen(&[(head, 0)]);
+            take_in(shared, head);
         }
     }
     sound(shared, "block.piston.contract", p, 0.5, 0.65);
@@ -2183,6 +2216,7 @@ fn craft(v: &View<'_>, p: Pos) {
         Some("west") => (-1, 0, 0),
         _ => (1, 0, 0),
     };
+    let held = shared.world.entities().hold(&[p]);
     let Some(mut items) = shared.world.entities().chest(p) else { return };
     items.resize(9, crate::blockentity::EMPTY.to_vec());
     let grid: Vec<crate::menu::Stack> = items.iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
@@ -2204,6 +2238,7 @@ fn craft(v: &View<'_>, p: Pos) {
         *slot = crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec());
     }
     shared.world.entities().set_chest(p, items);
+    drop(held);
     let front = add(p, face);
     let mut thrown = false;
     for made in out.iter().map(crate::menu::Stack::to_raw) {
@@ -2505,6 +2540,39 @@ mod tests {
         put(&shared, (0, Y, 1), "redstone_block");
         run(&shared, 8);
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+    }
+
+    /// Neither half of a piston that is out stays without the other (`PistonHeadBlock`), and one
+    /// drawing in keeps its base.
+    #[test]
+    fn a_piston_that_is_out_goes_as_a_whole() {
+        for (kind, gone) in [("piston", (0, Y, 0)), ("piston", (1, Y, 0)), ("sticky_piston", (0, Y, 0)), ("sticky_piston", (1, Y, 0))] {
+            let shared = flat();
+            put(&shared, (0, Y, 0), &format!("{kind}[extended=false,facing=east]"));
+            put(&shared, (0, Y, 1), "redstone_block");
+            run(&shared, 8);
+            assert!(name(&shared, (1, Y, 0)).starts_with("piston_head"));
+            shared.take_block(gone).unwrap();
+            crate::support::settle(&shared);
+            run(&shared, 8);
+            assert_eq!((name(&shared, (0, Y, 0)), name(&shared, (1, Y, 0))), ("air".to_owned(), "air".to_owned()), "{kind}, {gone:?} broken");
+        }
+        // Another block's going does nothing to it, and it draws in whole.
+        for kind in ["piston", "sticky_piston"] {
+            let shared = flat();
+            put(&shared, (0, Y, 0), &format!("{kind}[extended=false,facing=up]"));
+            put(&shared, (0, Y + 2, 0), "stone");
+            put(&shared, (0, Y, 1), "redstone_block");
+            run(&shared, 8);
+            shared.edit_block((0, Y + 2, 0), 0).unwrap();
+            crate::support::settle(&shared);
+            assert!(name(&shared, (0, Y + 1, 0)).starts_with("piston_head"), "{kind}");
+            shared.edit_block((0, Y, 1), 0).unwrap();
+            run(&shared, 8);
+            crate::support::settle(&shared);
+            assert!(name(&shared, (0, Y, 0)).starts_with(&format!("{kind}[extended=false")), "{kind} {}", name(&shared, (0, Y, 0)));
+            assert_eq!(name(&shared, (0, Y + 1, 0)), "air");
+        }
     }
 
     #[test]

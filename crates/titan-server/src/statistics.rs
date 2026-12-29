@@ -145,7 +145,8 @@ impl Statistics {
     /// Once a tick: the objectives that follow statistics hear what changed.
     pub fn tell(&self, board: &crate::scoreboard::Scoreboard, players: &crate::players::Players) {
         self.followed.store(board.follows(), std::sync::atomic::Ordering::Relaxed);
-        for (who, (kind, what), amount, set) in std::mem::take(&mut *self.changes.lock().unwrap_or_else(|e| e.into_inner())) {
+        let changes = std::mem::take(&mut *self.changes.lock().unwrap_or_else(|e| e.into_inner()));
+        for (who, (kind, what), amount, set) in changes {
             if let (Some(name), Some(criterion)) = (players.name_of_uuid(who), criterion(kind, what)) {
                 board.count(players, &name, &criterion, amount, set);
             }

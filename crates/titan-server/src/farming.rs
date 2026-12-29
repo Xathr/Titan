@@ -691,6 +691,34 @@ pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
     tell_sleepers(shared);
 }
 
+/// Every tick: beds whose sleeper was hurt, was moved, went elsewhere or left the game are free
+/// again, and nobody sleeps on in a bed that is no longer there.
+pub fn see_beds(shared: &Shared) {
+    let blocks = shared.world.blocks();
+    let now = shared.players.abed();
+    let mut before = shared.beds.lock().unwrap_or_else(|e| e.into_inner());
+    if now.is_empty() && before.is_empty() {
+        return;
+    }
+    let left: Vec<Pos> = before.iter().filter(|(_, bed)| !now.iter().any(|(_, b)| b == bed)).map(|(_, bed)| *bed).collect();
+    before.clone_from(&now);
+    drop(before);
+    for head in &left {
+        if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
+            leave_bed(shared, *head);
+        }
+    }
+    let mut woken = !left.is_empty();
+    for (who, head) in now {
+        if shared.world.block_at_resident(head.0, head.1, head.2).is_some_and(|s| !blocks.name_of(s).ends_with("_bed")) {
+            woken |= shared.players.wake(who);
+        }
+    }
+    if woken {
+        tell_sleepers(shared);
+    }
+}
+
 /// Once a second: when enough players here have slept a while (the
 /// players_sleeping_percentage rule), morning comes, the weather clears and everyone gets
 /// up; and nobody sleeps on where it is no longer the time for it.
@@ -748,6 +776,62 @@ mod tests {
         assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the head agrees");
         std::mem::forget(slot);
     }
+
+    /// A bed is free again however its sleeper leaves it, and they do not sleep on without it.
+    #[test]
+    fn a_bed_is_free_once_its_sleeper_is_out_of_it() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        let (foot, head) = ((0, -60, 0), (0, -60, -1));
+        let make = || {
+            for (pos, part) in [(foot, "foot"), (head, "head")] {
+                shared.edit_unseen(&[(pos, blocks.parse_state(&format!("red_bed[facing=north,part={part}]")).unwrap())]);
+            }
+        };
+        let taken = || shared.world.block_at(0, -60, -1).and_then(|s| blocks.property(s, "occupied")) == Some("true");
+        shared.set_day_time(14_000);
+        let join = || {
+            let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Sleeper", 99).unwrap();
+            let _ = slot.announce();
+            slot
+        };
+        for way in ["hurt", "moved", "elsewhere", "left"] {
+            make();
+            let slot = join();
+            slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 1.5)), rotation: None, on_ground: true });
+            sleep(&shared, &slot, foot);
+            see_beds(&shared);
+            assert!(slot.sleeping().is_some() && taken(), "{way}: in bed");
+            see_beds(&shared);
+            assert!(taken());
+            let slot = match way {
+                "hurt" => shared.players.wake(slot.uuid()).then_some(slot),
+                "moved" => shared.players.teleport("Sleeper", (9.0, -60.0, 9.0)).map(|_| slot),
+                "elsewhere" => {
+                    slot.change_dim(1, (0.0, 70.0, 0.0));
+                    Some(slot)
+                }
+                _ => {
+                    drop(slot);
+                    None
+                }
+            };
+            assert!(slot.as_ref().is_none_or(|s| s.sleeping().is_none()), "{way}: up");
+            see_beds(&shared);
+            assert!(!taken(), "{way}: free");
+            drop(slot);
+        }
+        // The bed is taken from under them.
+        make();
+        let slot = join();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 1.5)), rotation: None, on_ground: true });
+        sleep(&shared, &slot, foot);
+        see_beds(&shared);
+        shared.edit_unseen(&[(head, 0), (foot, 0)]);
+        see_beds(&shared);
+        assert!(slot.sleeping().is_none());
+    }
+
     #[test]
     fn trampled_farmland_lifts_whoever_stands_on_it() {
         let shared = crate::mobs::tests::flat_with_a_player();

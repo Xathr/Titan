@@ -385,6 +385,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     let _ = shared.take_block(head);
                 }
             }
+            // (And a piston with its head, or with what it is still putting out.)
+            if let Some(state) = old.filter(|_| allowed && mode == 1) {
+                if let Some((base, _)) = crate::support::piston_of(shared, pos, state) {
+                    let _ = shared.take_block(base);
+                }
+            }
             // Shears take a string away without a tug on its hooks.
             if let Some(string) = old.filter(|s| allowed && shared.world.blocks().name_of(*s) == "tripwire" && slot.held_item().and_then(crate::drops::item_name) == Some("shears")) {
                 let _ = shared.edit_block(pos, shared.world.blocks().changed(string, &[("disarmed", "true")]));
@@ -1905,6 +1911,28 @@ mod tests {
         write_on(&shared, &a, at, true);
         shared.players.teleport("First", (90.0, -59.0, 6.5));
         assert!(!being_written(&shared, &b, at), "whoever left is done with it");
+    }
+
+    /// In creative a piston's base goes with its head and leaves nothing.
+    #[test]
+    fn a_pistons_head_broken_in_creative_takes_the_base_and_drops_nothing() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Maker", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        for (mode, left) in [(1, 0), (0, 1)] {
+            shared.players.set_game_mode_for_tests(slot.uuid(), mode);
+            for (pos, spec) in [((2, -60, 0), "piston[extended=true,facing=up]"), ((2, -59, 0), "piston_head[facing=up,short=false,type=normal]")] {
+                shared.edit_unseen(&[(pos, shared.world.blocks().parse_state(spec).unwrap())]);
+            }
+            if mode == 1 {
+                handle_action(&shared, &slot, &PlayerAction { action: BlockAction::StartDestroy, pos: (2, -59, 0), face: 1, sequence: 1 });
+            } else {
+                shared.take_block((2, -59, 0)).unwrap();
+            }
+            assert_eq!((shared.world.block_at(2, -60, 0), shared.world.block_at(2, -59, 0)), (Some(0), Some(0)));
+            assert_eq!(shared.drops.swept().len(), left);
+        }
     }
 
     #[test]

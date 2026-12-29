@@ -1048,8 +1048,10 @@ impl World {
         if missing.is_empty() || self.gen_store.is_none() || self.fetching.load(std::sync::atomic::Ordering::Relaxed) {
             return Vec::new();
         }
+        // (One after the other: reading a region in takes these two locks the other way round.)
+        missing.retain(|k| self.region_in_memory(*k));
         let edited = self.read();
-        missing.retain(|k| !edited.contains_key(k) && self.region_in_memory(*k));
+        missing.retain(|k| !edited.contains_key(k));
         missing
     }
 

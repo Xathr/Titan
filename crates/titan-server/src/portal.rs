@@ -430,6 +430,46 @@ pub fn in_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
     [feet.1, feet.1 + 1.0].iter().any(|y| shared.world.block_at_resident(x, y.floor() as i32, z).is_some_and(|s| shared.world.blocks().name_of(s) == "end_gateway"))
 }
 
+/// Where the gateway a body is in goes, if it was told where (`TheEndGatewayBlockEntity.getPortalPosition`).
+/// May read land in, so it is for a blocking thread.
+pub fn gateway_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let (to, exact) = told_exit(shared, feet)?;
+    let blocks = shared.world.blocks();
+    let whole = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| crate::physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]] && blocks.name_of(s) != "bedrock");
+    let mut on = to;
+    if !exact {
+        // On the highest ground within five blocks.
+        let (low, high) = shared.limits();
+        let mut best: Option<Pos> = None;
+        for x in to.0 - 5..=to.0 + 5 {
+            for z in to.2 - 5..=to.2 + 5 {
+                if (x, z) != (to.0, to.2) {
+                    let floor = best.map_or(low, |b| b.1 + 1);
+                    best = (floor..=high).rev().map(|y| (x, y, z)).find(|p| whole(*p)).or(best);
+                }
+            }
+        }
+        on = best.unwrap_or((to.0, to.1 + 2, to.2));
+        on.1 += 1;
+    }
+    Some((f64::from(on.0) + 0.5, f64::from(on.1), f64::from(on.2) + 0.5))
+}
+
+fn told_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(Pos, bool)> {
+    let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    let at = [feet.1, feet.1 + 1.0].map(|y| (x, y.floor() as i32, z)).into_iter().find(|p| name_at(shared, *p) == "end_gateway")?;
+    let told = shared.world.entities().shown(at)?;
+    let field = |k: &str| told.data.iter().find(|(key, _)| key == k).map(|(_, t)| t);
+    let to: Vec<i32> = field("exit_portal").map(crate::script::snbt::entries)?.iter().filter_map(crate::nbt::Tag::as_int).collect();
+    let &[x, y, z] = to.as_slice() else { return None };
+    (x.abs() < 30_000_000 && z.abs() < 30_000_000 && y.abs() < 20_000_000).then(|| ((x, y, z), field("ExactTeleport").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0)))
+}
+
+/// Whether a body is in a gateway that goes somewhere: any in the end, one told where elsewhere.
+pub fn by_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
+    in_gateway(shared, feet) && (shared.dim == 2 || told_exit(shared, feet).is_some())
+}
+
 /// Whether the player's body is in an end portal.
 pub fn in_end_portal(shared: &Shared, feet: (f64, f64, f64)) -> bool {
     let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
@@ -638,6 +678,88 @@ mod ring_tests {
             crate::redstone::tick(&shared, now);
         }
         assert_eq!((name(30, -59, 30), name(29, -59, 31), name(31, -59, 29)), ("end_portal", "end_portal", "end_portal"));
+    }
+
+    fn run(shared: &std::sync::Arc<crate::state::Shared>, ticks: i64) {
+        for _ in 0..ticks {
+            let now = shared.advance_world();
+            shared.run_scheduled(now);
+            crate::support::settle(shared);
+            crate::redstone::tick(shared, now);
+            crate::hopper::tick(shared, now);
+        }
+    }
+
+    /// Fire a command puts in a frame lights it, as lightning's does; elsewhere it burns, and
+    /// in thin air it is gone.
+    #[test]
+    fn fire_from_a_command_lights_a_portal() {
+        let shared = flat(None);
+        let name = |x: i32, y: i32, z: i32| shared.world.blocks().name_of(shared.world.block_at(x, y, z).unwrap());
+        for x in [10, 30] {
+            say(&shared, &format!("fill {x} -60 10 {} -56 10 obsidian", x + 3)).unwrap();
+            say(&shared, &format!("fill {} -59 10 {} -57 10 air", x + 1, x + 2)).unwrap();
+        }
+        say(&shared, "setblock 11 -59 10 fire").unwrap();
+        assert_eq!((name(11, -59, 10), name(12, -57, 10)), ("nether_portal", "nether_portal"));
+        assert!(crate::fire::put(&shared, (32, -59, 10), "LIGHTNING"));
+        assert_eq!(name(31, -58, 10), "nether_portal");
+        say(&shared, "setblock 20 -60 20 fire").unwrap();
+        let _ = say(&shared, "setblock 20 -50 20 fire");
+        assert_eq!((name(20, -60, 20), name(20, -50, 20)), ("fire", "air"));
+    }
+
+    /// Rails a command puts down meet, and power switches the points where three do.
+    #[test]
+    fn rails_from_a_command_join_and_a_lever_switches_the_points() {
+        let shared = flat(None);
+        let shape = |x: i32, z: i32| shared.world.blocks().property(shared.world.block_at(x, -60, z).unwrap(), "shape").unwrap_or("none").to_owned();
+        say(&shared, "setblock 10 -60 10 rail").unwrap();
+        say(&shared, "setblock 11 -60 10 rail").unwrap();
+        assert_eq!((shape(10, 10), shape(11, 10)), ("east_west".to_owned(), "east_west".to_owned()));
+        // A third one, to the south: a corner, and which turns on the lever.
+        say(&shared, "setblock 9 -60 10 rail").unwrap();
+        say(&shared, "setblock 10 -60 11 rail").unwrap();
+        run(&shared, 4);
+        assert_eq!(shape(10, 10), "east_west", "it had both its ends");
+        say(&shared, "setblock 10 -60 9 stone").unwrap();
+        run(&shared, 4);
+        assert_eq!(shape(10, 10), "east_west", "a plain block changes nothing");
+        say(&shared, "setblock 10 -60 9 redstone_block").unwrap();
+        run(&shared, 4);
+        let on = shape(10, 10);
+        say(&shared, "setblock 10 -60 9 air").unwrap();
+        run(&shared, 4);
+        assert_eq!((on.as_str(), shape(10, 10).as_str()), ("south_west", "south_east"));
+    }
+
+    #[test]
+    fn a_hopper_fills_a_bookshelf_nobody_has_touched() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -60 10 chiseled_bookshelf[facing=north]").unwrap();
+        say(&shared, "setblock 10 -59 10 hopper[facing=down]{Items:[{Slot:0b,id:\"minecraft:book\",count:3}]}").unwrap();
+        run(&shared, 40);
+        let state = shared.world.block_at(10, -60, 10).unwrap();
+        for i in 0..3 {
+            assert_eq!(shared.world.blocks().property(state, &format!("slot_{i}_occupied")), Some("true"), "place {i}");
+        }
+    }
+
+    #[test]
+    fn a_gateway_goes_where_a_command_told_it() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -58 10 end_gateway").unwrap();
+        let feet = (10.5, -58.0, 10.5);
+        assert!(!super::by_gateway(&shared, feet), "it goes nowhere outside the end");
+        say(&shared, "setblock 10 -58 10 air").unwrap();
+        say(&shared, "setblock 10 -58 10 end_gateway{exit_portal:[I;200,-40,300],ExactTeleport:1b}").unwrap();
+        assert!(super::by_gateway(&shared, feet));
+        assert_eq!(super::gateway_exit(&shared, feet), Some((200.5, -40.0, 300.5)));
+        // Not to the very block: on the highest ground near it.
+        say(&shared, "data merge block 10 -58 10 {ExactTeleport:0b}").unwrap();
+        say(&shared, "forceload add 200 300").unwrap();
+        say(&shared, "setblock 203 -50 301 stone").unwrap();
+        assert_eq!(super::gateway_exit(&shared, feet), Some((203.5, -49.0, 301.5)));
     }
 
     /// In a stronghold the game made: the frames that came without an eye get one, and the portal opens.

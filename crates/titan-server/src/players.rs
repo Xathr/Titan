@@ -894,13 +894,25 @@ impl Players {
         // (Which beds is asked with nobody's list held on to.)
         let beds: Vec<(i32, i32, i32)> = self.members().values().filter(|m| self.sees(m)).filter_map(|m| m.look.sleeping).collect();
         let beds: Vec<(i32, i32, i32)> = beds.into_iter().filter(|b| of(b)).collect();
+        if beds.is_empty() { Vec::new() } else { self.rouse(|_, m| self.sees(m) && m.look.sleeping.is_some_and(|b| beds.contains(&b))) }
+    }
+
+    /// Gets one player out of bed, if they are in one: hurt, or moved out of it. (Their bed is
+    /// made free by [`crate::farming::see_beds`].)
+    pub fn wake(&self, uuid: Uuid) -> bool {
+        !self.rouse(|id, _| *id == uuid).is_empty()
+    }
+
+    /// Those in bed in this dimension: who, and the head of their bed.
+    pub fn abed(&self) -> Vec<(Uuid, (i32, i32, i32))> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).filter_map(|(id, m)| Some((*id, m.look.sleeping?))).collect()
+    }
+
+    fn rouse(&self, whom: impl Fn(&Uuid, &Member) -> bool) -> Vec<(i32, (i32, i32, i32))> {
         let mut woken = Vec::new();
-        if !beds.is_empty() {
-            let mut members = self.members();
-            for m in members.values_mut().filter(|m| m.look.sleeping.is_some_and(|b| beds.contains(&b)) && self.sees(m)) {
-                woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
-                m.asleep_since = None;
-            }
+        for (_, m) in self.members().iter_mut().filter(|(id, m)| m.look.sleeping.is_some() && whom(id, m)) {
+            woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
+            m.asleep_since = None;
         }
         for &(entity_id, _) in &woken {
             self.broadcast(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Pose(entity_data::POSE_STANDING), DataEntry::SleepingAt(None)] }));
@@ -1721,6 +1733,8 @@ impl Players {
     pub fn teleport(&self, name: &str, (x, y, z): (f64, f64, f64)) -> Option<String> {
         use titan_protocol::packets::play::SyncPlayerPosition;
         static NEXT_TELEPORT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1000);
+        // (Whoever is in bed is out of it first: their game puts them beside it.)
+        self.rouse(|_, m| m.announced && m.name.eq_ignore_ascii_case(name));
         let (entity_id, real) = {
             let mut members = self.members();
             let member = members.values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
@@ -2757,6 +2771,7 @@ impl PlayerSlot<'_> {
     /// The player is moving to another dimension, to `pos`: the players there
     /// are to see them, and those they leave no longer.
     pub fn change_dim(&self, dim: u8, pos: (f64, f64, f64)) -> Vec<Peer> {
+        self.players.wake(self.uuid);
         let mut members = self.players.members();
         let Some(me) = members.get_mut(&self.uuid) else { return Vec::new() };
         let old = me.dim;

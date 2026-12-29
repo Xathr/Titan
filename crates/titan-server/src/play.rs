@@ -1499,6 +1499,10 @@ where
                             crate::attributes::refresh(&shared, slot.uuid());
                             vitals.set_most(slot.attribute("max_health") as f32);
                             vitals.fill();
+                            // (Monsters leave the dead alone: they are told of it now, not when
+                            // something next hurts or heals the player.)
+                            slot.set_health(vitals.health());
+                            slot.set_food(vitals.food());
                             vitals.begin_loading();
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed or respawn anchor if it is still there, or to the world's spawn.
@@ -2621,7 +2625,7 @@ where
                 }
                 // Standing in a portal: at once in creative and spectator, after four seconds otherwise.
                 // (Whoever rides goes when what they ride does.)
-                let in_any = !vitals.is_dead() && !rides(&shared, slot.uuid()) && (crate::portal::inside(&shared, slot.position()) || crate::portal::in_end_portal(&shared, slot.position()) || (shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position())));
+                let in_any = !vitals.is_dead() && !rides(&shared, slot.uuid()) && (crate::portal::inside(&shared, slot.position()) || crate::portal::in_end_portal(&shared, slot.position()) || crate::portal::by_gateway(&shared, slot.position()));
                 if in_any {
                     clear_since = None;
                 }
@@ -2646,13 +2650,13 @@ where
                     if out_of_portal && allowed && shared.other().is_some() && now.duration_since(since) >= wait && !through(1 - shared.dim.min(1), "nether_portal", &mut out_of_portal) {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
-                } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) {
+                } else if crate::portal::by_gateway(&shared, slot.position()) {
                     if let Some(gateway) = shared.world.blocks().state_of("end_gateway") {
                         crate::advancements::award(&shared, slot.uuid(), "enter_block", &crate::advancements::Event { block: Some((shared.world.blocks(), gateway)), ..Default::default() });
                     }
                     // An end gateway: out to the far islands, or back.
-                    if out_of_portal && !through(2, "end_gateway", &mut out_of_portal) {
-                        travel = Some((2, None, 3));
+                    if out_of_portal && !through(shared.dim, "end_gateway", &mut out_of_portal) {
+                        travel = Some((shared.dim, None, 3));
                     }
                 } else if out_of_portal && shared.dim == 2 && !slot.seen_credits() {
                     // The first time out of the end the credits roll (`ServerPlayer.showEndCredits`):
@@ -2706,8 +2710,8 @@ where
             let there = home.dimension(dim);
             let to = match place {
                 Some(place) => place,
-                // Through a gateway in the end.
-                None if there.dim == 2 && shared.dim == 2 => {
+                // Through a gateway.
+                None if there.dim == shared.dim => {
                     let (end, from) = (there.clone(), slot.position());
                     match tokio::task::spawn_blocking(move || crate::dragon::gateway_destination(&end, from)).await {
                         Ok(to) => to,
@@ -3492,6 +3496,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
     // A plugin may spare them.
     if amount > 0.0 && shared.plugins.wants("on_damage") && shared.plugins.on_damage(shared, slot.name(), cause, amount) {
         return Ok(());
+    }
+    // Nobody sleeps through being hurt.
+    if amount > 0.0 {
+        shared.players.wake(slot.uuid());
     }
     // Resistance softens most harm (not starving or falling out of the world).
     let unsoftened = amount;

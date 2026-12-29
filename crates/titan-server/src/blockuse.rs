@@ -254,12 +254,14 @@ fn pot_used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos) {
     let inside = kept.chest(at).and_then(|s| s.first().map(|s| Stack::from_raw(s))).unwrap_or(Stack::EMPTY);
     let held = slot.held_stack();
     let most = if inside.is_empty() { held.max() } else { inside.max() };
-    let fits = !held.is_empty() && (inside.is_empty() || inside.same(&held) && inside.count < most);
+    // (In one go: two players may be at one pot.)
+    let fits = !held.is_empty() && (inside.is_empty() || inside.same(&held) && inside.count < most) && {
+        let was = inside.to_raw();
+        kept.change_place(at, 0, |there| (Stack::from_raw(there) == inside || *there == was).then(|| Stack { count: inside.count.max(0) + 1, ..held.clone() }.to_raw()))
+    };
     if fits {
-        let one = spend_one(shared, slot);
-        let now = Stack { count: inside.count.max(0) + 1, ..one };
-        sound(shared, "block.decorated_pot.insert", at, 1.0, 0.7 + 0.5 * now.count as f32 / most as f32);
-        kept.set_chest(at, vec![now.to_raw()]);
+        spend_one(shared, slot);
+        sound(shared, "block.decorated_pot.insert", at, 1.0, 0.7 + 0.5 * (inside.count.max(0) + 1) as f32 / most as f32);
         crate::particles::show(shared, "dust_plume", (f64::from(at.0) + 0.5, f64::from(at.1) + 1.2, f64::from(at.2) + 0.5), (0.0, 0.0, 0.0), 0.0, 7);
         shared.redstone.changed(at);
     } else {

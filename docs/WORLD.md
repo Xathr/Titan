@@ -116,6 +116,7 @@ world/
   players/stats/, players/advancements/   one <uuid>.json per player
   blockentities.json   sign text
   props.dat            item frames, paintings, armor stands and displays
+  crystals.dat         end crystals, and the dragon in the end's own folder
   datapacks/           data packs, as folders or zips
   dimensions/<namespace>/<name>/   the worlds data packs add, a folder each
   titan.dimensions     the number each of those worlds has (keep it with the world)
@@ -205,6 +206,9 @@ and offers. A world with no
 Item frames, paintings, armor stands, displays and interactions are kept in
 `props.dat`, and written to the `entities` files as well. A world with no
 `props.dat` has them read from the `entities` files.
+
+The dragon and end crystals are kept the same way, in `crystals.dat` of the
+dimension they are in, and written to the `entities` files too.
 
 The nether and the end are kept in `dimensions/minecraft/` inside the world folder,
 as the game keeps them. A world from an older Paper, which keeps them beside it

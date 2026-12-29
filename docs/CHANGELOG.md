@@ -1,5 +1,22 @@
 # Changelog
 
+## Since 0.0.9: known bugs fixed
+
+- **Big fills no longer freeze the server.** A `/fill`, a chunk being sent and a player moving could each wait for the other for ever. Every place where the server holds one thing and waits for another was looked over, and five more that could have done the same are fixed.
+- **Two players at one chest.** Clicking the same things at the same moment no longer doubles or loses them. The same goes for furnaces, bookshelves, shelves, pots, donkeys, and hoppers working on a chest somebody has open.
+- **Monsters notice you after you respawn**, at once.
+- **The wither drops its nether star**, and the blast of its own birth, the undead and water do it no harm.
+- **Pistons go as a whole.** Break either half of one that is out and the other goes with it.
+- **Beds are free again** when the sleeper is hurt, is moved, goes to another dimension or leaves the game. Nobody sleeps through being hurt.
+- **Creatures are back after a restart** as far off as they would have stayed, not only within three chunks.
+- **The dragon fight goes on after a restart.** The dragon keeps its health and place, broken crystals stay broken, and end crystals you placed stay where they are. Only the first dragon leaves an egg. Break one of the four crystals calling it back and it does not come.
+- **Names stay.** A mooshroom keeps its name when shorn and a zombie villager when cured, with their age, lead and effects. What a zombie villager had picked up falls when it is cured.
+- **Allays leave no chest** when they die.
+- **Rails join up however they come**, by a command or a piston too, and redstone switches the points where three meet.
+- **Fire lights a portal however it comes**: a command, lightning or a spreading fire. Fire put in thin air is gone at once.
+- **Hoppers fill chiselled bookshelves** nobody has touched yet.
+- **End gateways go where a command tells them**, in any dimension, with `exit_portal` and `ExactTeleport`.
+
 ## December 2026: older clients fixed, more settings, new logo
 
 - **Creatures drown and suffocate.** With its head under water a creature has fifteen seconds of air, and inside a solid block it is hurt every half second. Those that breathe water, and the undead, are let be.

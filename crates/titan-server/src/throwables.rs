@@ -159,12 +159,13 @@ impl Throwables {
 
     /// One tick: throws fly and fall, and land on what is in their way.
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
-        if list.is_empty() {
+        if self.list.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;
         }
-        let blocks = shared.world.blocks();
+        // (Asked before the throws are held: the dragon looks at them while it is held itself.)
         let bodies = crate::arrows::everything(shared);
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let blocks = shared.world.blocks();
         let mut landed = Vec::new();
         // Pearls go with whoever threw them.
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {

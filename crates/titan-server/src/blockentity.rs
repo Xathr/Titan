@@ -434,11 +434,30 @@ impl Cage {
 }
 
 /// Every block entity of the world.
+/// Stores something is at work on, until this is let go of ([`BlockEntities::hold`]).
+pub struct Held<'a> {
+    of: &'a BlockEntities,
+    stores: Vec<Pos>,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut held = self.of.held.lock().unwrap_or_else(|e| e.into_inner());
+        for store in &self.stores {
+            if let Some(i) = held.iter().position(|h| h == store) {
+                held.swap_remove(i);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BlockEntities {
     commands: Mutex<BTreeMap<Pos, Command>>,
     signs: Mutex<BTreeMap<Pos, Sign>>,
     chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
+    /// The stores a hopper, dispenser or the like is at work on: see [`hold`](Self::hold).
+    held: Mutex<Vec<Pos>>,
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
     /// Banners, heads and decorated pots.
     shown: Mutex<BTreeMap<Pos, Shown>>,
@@ -677,7 +696,10 @@ impl BlockEntities {
 
     /// Whether anything is kept for the block at `pos`.
     pub fn knows(&self, pos: Pos) -> bool {
-        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos) || self.hives().contains_key(&pos)
+        fn has<T>(all: std::sync::MutexGuard<'_, BTreeMap<Pos, T>>, pos: Pos) -> bool {
+            all.contains_key(&pos)
+        }
+        has(self.signs(), pos) || has(self.chests(), pos) || has(self.furnaces(), pos) || has(self.commands(), pos) || has(self.shown_all(), pos) || has(self.campfires(), pos) || has(self.jukeboxes(), pos) || has(self.cages(), pos) || has(self.hives(), pos)
     }
 
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
@@ -880,7 +902,14 @@ impl BlockEntities {
 
     /// Replaces what lies in a furnace's three slots; progress carries on.
     pub fn set_furnace_items(&self, pos: Pos, items: [Vec<u8>; 3]) {
-        if let Some(f) = self.furnaces().get_mut(&pos) {
+        self.set_furnace(pos, None, items);
+    }
+
+    /// The same, only if there still lies in it what `was` says (if it says anything).
+    fn set_furnace(&self, pos: Pos, was: Option<&[Vec<u8>]>, items: [Vec<u8>; 3]) -> bool {
+        let mut furnaces = self.furnaces();
+        let found = furnaces.get_mut(&pos).filter(|f| was.is_none_or(|was| f.items == *was));
+        if let Some(f) = found {
             // Something else to cook starts from nothing.
             let kind = |stack: &[u8]| crate::menu::Stack { count: 1, ..crate::menu::Stack::from_raw(stack) };
             if crate::container::item_of(&items[0]).is_none() || kind(&f.items[0]) != kind(&items[0]) {
@@ -888,7 +917,9 @@ impl BlockEntities {
             }
             f.items = items;
             self.changed(pos);
+            return true;
         }
+        false
     }
 
     /// The recipes a furnace cooked since this was last asked, and how often each.
@@ -947,6 +978,64 @@ impl BlockEntities {
         self.chests().get(&pos).cloned()
     }
 
+    /// Marks stores as being worked on until what this gives back is let go of: what is read from
+    /// them stays true, as no player's click changes them meanwhile (see
+    /// [`exchange`](Self::exchange)). No lock is held for it, so plugins may be asked things.
+    pub fn hold(&self, stores: &[Pos]) -> Held<'_> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).extend(stores);
+        Held { of: self, stores: stores.to_vec() }
+    }
+
+    /// Puts what a click made of a store (of one block or more, one after the other) in place of
+    /// what it was worked out from. False, and nothing changed, if something else was quicker:
+    /// the click must then be worked out again, or things would be doubled or lost.
+    pub fn exchange(&self, stores: &[Pos], was: &[Vec<u8>], now: &[Vec<u8>]) -> bool {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if stores.iter().any(|s| held.contains(s)) || was.len() != now.len() {
+            return false;
+        }
+        if was == now {
+            return true;
+        }
+        let mut chests = self.chests();
+        let same = stores.iter().try_fold(0, |from, s| {
+            let here = chests.get(s)?;
+            (was.get(from..from + here.len())? == here.as_slice()).then_some(from + here.len())
+        });
+        if same != Some(was.len()) {
+            return false;
+        }
+        let mut from = 0;
+        for s in stores {
+            if let Some(here) = chests.get_mut(s) {
+                let to = from + here.len();
+                if *here != now[from..to] {
+                    here.clone_from_slice(&now[from..to]);
+                    self.changed(*s);
+                }
+                from = to;
+            }
+        }
+        true
+    }
+
+    /// [`exchange`](Self::exchange) for a furnace.
+    pub fn exchange_furnace(&self, pos: Pos, was: &[Vec<u8>], now: [Vec<u8>; 3]) -> bool {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        !held.contains(&pos) && self.set_furnace(pos, Some(was), now)
+    }
+
+    /// Changes one place of a store in one go: `f` is given what lies there and gives what is to.
+    /// Nothing changes where it gives nothing.
+    pub fn change_place(&self, pos: Pos, place: usize, f: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> bool {
+        let mut chests = self.chests();
+        let Some(here) = chests.get_mut(&pos).and_then(|s| s.get_mut(place)) else { return false };
+        let Some(now) = f(here) else { return false };
+        *here = now;
+        self.changed(pos);
+        true
+    }
+
     pub fn set_chest(&self, pos: Pos, items: Vec<Vec<u8>>) {
         if let Some(slot) = self.chests().get_mut(&pos) {
             if slot.len() == items.len() {
@@ -967,7 +1056,25 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some() | self.labels().remove(&pos).is_some() | self.hives().remove(&pos).is_some();
+        // One list at a time: holding one while waiting for another can stop the whole server,
+        // with a chunk being sent holding them the other way round.
+        fn out_of<T>(mut all: std::sync::MutexGuard<'_, BTreeMap<Pos, T>>, pos: Pos) -> bool {
+            all.remove(&pos).is_some()
+        }
+        let gone = [
+            out_of(self.commands(), pos),
+            out_of(self.signs(), pos),
+            out_of(self.chests(), pos),
+            out_of(self.furnaces(), pos),
+            out_of(self.shown_all(), pos),
+            out_of(self.campfires(), pos),
+            out_of(self.jukeboxes(), pos),
+            out_of(self.cages(), pos),
+            out_of(self.marks(), pos),
+            out_of(self.labels(), pos),
+            out_of(self.hives(), pos),
+        ]
+        .contains(&true);
         if gone {
             self.changed(pos);
         }
@@ -1224,6 +1331,11 @@ impl BlockEntities {
                     let data = keeps.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind, data });
                 }
+                "end_gateway" => {
+                    let Some(kind) = kind_number(id) else { continue };
+                    let data = ["Age", "exit_portal", "ExactTeleport"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data });
+                }
                 n if crate::mapmaker::is_ours(n) => {
                     let Some(kind) = kind_number(n) else { continue };
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
@@ -1257,11 +1369,10 @@ impl BlockEntities {
 
     /// What goes with the chunk's packet: each entity's position and tag.
     pub fn in_chunk(&self, chunk: (i32, i32)) -> Vec<Entry> {
-        let signs = self.signs();
         let low = (chunk.0 * 16, i32::MIN, chunk.1 * 16);
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
         let inside = |(x, _, z): &Pos| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z);
-        let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
+        let mut out: Vec<Entry> = self.signs().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| {
@@ -1422,6 +1533,69 @@ mod tests {
         assert_eq!(be.in_chunk((2, 0)).len(), 1);
         assert!(be.remove((5, 70, -3)));
         assert!(!be.remove((5, 70, -3)));
+    }
+
+    #[test]
+    fn a_big_fill_and_chunks_being_sent_do_not_wait_for_each_other_for_ever() {
+        let be = std::sync::Arc::new(BlockEntities::default());
+        let (told, done) = std::sync::mpsc::channel();
+        for of in 0..4 {
+            let (be, told) = (be.clone(), told.clone());
+            std::thread::spawn(move || {
+                for i in 0..20_000 {
+                    match of {
+                        0 => drop(be.remove((i & 15, 70, 3))),
+                        1 => drop(be.in_chunk((0, 0))),
+                        2 => drop(be.knows((i & 15, 70, 3))),
+                        _ => drop(be.to_game((0, 0), &|_| None)),
+                    }
+                }
+                let _ = told.send(());
+            });
+        }
+        for _ in 0..4 {
+            done.recv_timeout(std::time::Duration::from_secs(60)).expect("two of them wait for each other");
+        }
+    }
+
+    #[test]
+    fn clicks_on_one_chest_at_the_same_moment_neither_double_nor_lose_things() {
+        let be = std::sync::Arc::new(BlockEntities::default());
+        let (at, stone) = ((1, 60, 1), crate::drops::item_named("stone").unwrap());
+        be.create_chest(at);
+        let full = |n: usize| (0..CHEST_SLOTS).map(|i| if i < n { crate::drops::stack_of(stone, 1) } else { EMPTY.to_vec() }).collect::<Vec<_>>();
+        let mut taken = 0;
+        for round in 0..200 {
+            be.set_chest(at, full(CHEST_SLOTS));
+            let took: usize = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4)
+                    .map(|_| {
+                        s.spawn(|| {
+                            // Each takes whatever is first, over and over, as clicks do.
+                            let mut took = 0;
+                            loop {
+                                let was = be.chest(at).unwrap();
+                                let Some(i) = was.iter().position(|s| *s != EMPTY) else { return took };
+                                let mut now = was.clone();
+                                now[i] = EMPTY.to_vec();
+                                took += usize::from(be.exchange(&[at], &was, &now));
+                            }
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(took, CHEST_SLOTS, "round {round}");
+            taken += took;
+        }
+        assert_eq!(taken, 200 * CHEST_SLOTS);
+        // While a hopper is at work on it no click changes it.
+        let (was, now) = (full(0), full(1));
+        let working = be.hold(&[at]);
+        assert!(!be.exchange(&[at], &was, &now));
+        drop(working);
+        assert!(be.exchange(&[at], &was, &now));
+        assert!(!be.exchange(&[at], &was, &now), "it is not as it was any more");
     }
 
     #[test]

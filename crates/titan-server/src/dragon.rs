@@ -7,7 +7,7 @@
 //! (the head most), and a crystal that is hit blows up. Once it dies the exit
 //! portal opens, the dragon egg is left on top of it, an end gateway forms,
 //! and everyone in the end is given its experience. Whether it has been beaten
-//! is kept in `dragon.txt` of the end's folder.
+//! is kept in the end's folder as the game keeps it, and the dragon and the crystals beside it.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use titan_protocol::packets::play::{BossChange, BossEvent, DataEntry, DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SetEntityData, SpawnMob, SpawnObject, Title};
 use uuid::Uuid;
 
+use crate::nbt::Tag;
 use crate::players::frame;
 use crate::state::Shared;
 
@@ -103,6 +104,22 @@ struct Dragon {
 }
 
 impl Dragon {
+    fn new(shared: &Shared, pos: V3) -> Dragon {
+        let id = shared.reserve_entity_ids(1 + PARTS);
+        Dragon { id, uuid: Uuid::new_v4(), pos, vel: (0.0, 0.0, 0.0), yaw: 0.0, turn: 0.0, health: MAX_HEALTH, phase: Phase::Holding, clock: 0, fading: 0, goal: None, clockwise: false, ready: 0, flames: 0, sat_through: 0.0, breath: None, crystal: None, sore: 0 }
+    }
+
+    /// As the game keeps it.
+    fn tag(&self) -> Tag {
+        body_tag("minecraft:ender_dragon", self.uuid, self.pos, vec![
+            ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(0.0)])),
+            ("Health", Tag::Float(self.health)),
+            ("DragonPhase", Tag::Int(self.phase.number())),
+            ("DragonDeathTime", Tag::Int(self.fading as i32)),
+            ("SittingDamageReceived", Tag::Float(self.sat_through)),
+        ])
+    }
+
     /// Which way it faces. (Its model faces the other way to other creatures'.)
     fn ahead(&self) -> (f64, f64) {
         let (sin, cos) = f64::from(self.yaw).to_radians().sin_cos();
@@ -219,10 +236,39 @@ struct Crystal {
     pos: (f64, f64, f64),
 }
 
+fn id_tag(uuid: Uuid) -> Tag {
+    let n = uuid.as_u128();
+    Tag::IntArray(vec![(n >> 96) as i32, (n >> 64) as i32, (n >> 32) as i32, n as i32])
+}
+
+fn body_tag(id: &str, uuid: Uuid, pos: V3, own: Vec<(&str, Tag)>) -> Tag {
+    let place = Tag::List([pos.0, pos.1, pos.2].map(Tag::Double).to_vec());
+    let all = [("id", Tag::String(id.to_owned())), ("UUID", id_tag(uuid)), ("Pos", place)].into_iter().chain(own);
+    Tag::Compound(all.map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+impl Crystal {
+    /// As the game keeps it.
+    fn tag(&self) -> Tag {
+        body_tag("minecraft:end_crystal", self.uuid, self.pos, vec![("ShowBottom", Tag::Byte(1))])
+    }
+}
+
+/// The four crystals on the rim of the exit portal, one each side, that call the dragon back.
+fn callers(crystals: &[Crystal], top: i32) -> Option<[i32; 4]> {
+    let rim = f64::from(top - 3 + 1);
+    let on_side = |dx: f64, dz: f64| crystals.iter().find(|c| (c.pos.1 - rim).abs() < 0.5 && (c.pos.0 - 0.5 - dx * 3.0).abs() < 1.6 && (c.pos.2 - 0.5 - dz * 3.0).abs() < 1.6).map(|c| c.id);
+    Some([on_side(1.0, 0.0)?, on_side(-1.0, 0.0)?, on_side(0.0, 1.0)?, on_side(0.0, -1.0)?])
+}
+
 #[derive(Default)]
 struct State {
     loaded: bool,
+    /// Whether the dragon and the crystals last left here are back.
+    woken: bool,
+    /// Whether the dragon is beaten now, and whether one ever was (only the first leaves its egg).
     killed: bool,
+    before: bool,
     /// How many gateways the dragon's deaths have opened.
     gateways: u32,
     dragon: Option<Dragon>,
@@ -238,7 +284,12 @@ pub struct Fight {
     file: Mutex<Option<PathBuf>>,
     /// The world's seed, which the order of the gateways goes by.
     seed: Mutex<i64>,
+    /// What the file of the dragon and the crystals last held.
+    written: Mutex<Vec<u8>>,
 }
+
+/// Where a dimension's dragon and end crystals are kept, in its folder.
+const BODIES: &str = "crystals.dat";
 
 /// Where the fight is kept in the end's folder, as the game keeps it.
 const FILE: &str = "data/minecraft/ender_dragon_fight.dat";
@@ -273,7 +324,8 @@ impl Fight {
         // the gateways still to open, in the order they will.
         if let Some(data) = crate::nbt::read_data(&file) {
             let yes = |key: &str| data.get(key).and_then(crate::nbt::Tag::as_number).is_some_and(|n| n != 0.0);
-            state.killed = yes("previously_killed") || yes("dragon_killed");
+            state.killed = yes("dragon_killed");
+            state.before = state.killed || yes("previously_killed");
             let left = data.get("gateways").map(|list| match list {
                 crate::nbt::Tag::List(l) => l.len(),
                 crate::nbt::Tag::IntArray(l) => l.len(),
@@ -293,6 +345,7 @@ impl Fight {
                 _ => {}
             }
         }
+        state.before = state.killed;
         self.save(state);
         if file.exists() {
             let _ = std::fs::remove_file(old);
@@ -300,7 +353,6 @@ impl Fight {
     }
 
     fn save(&self, state: &State) {
-        use crate::nbt::Tag;
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         // The gateways still to open: the game's shuffled twenty, less those opened from the end of the list.
         let seed = *self.seed.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,17 +360,102 @@ impl Fight {
         let mut data = vec![
             ("needs_state_scanning", Tag::Byte(0)),
             ("dragon_killed", Tag::Byte(i8::from(state.killed && state.dragon.is_none()))),
-            ("previously_killed", Tag::Byte(i8::from(state.killed))),
+            ("previously_killed", Tag::Byte(i8::from(state.before))),
             ("respawn_time", Tag::Int(0)),
             ("gateways", Tag::List(left)),
         ];
         if let Some(dragon) = &state.dragon {
-            let n = dragon.uuid.as_u128();
-            data.push(("dragon_uuid", Tag::IntArray(vec![(n >> 96) as i32, (n >> 64) as i32, (n >> 32) as i32, n as i32])));
+            data.push(("dragon_uuid", id_tag(dragon.uuid)));
         }
         let data = Tag::Compound(data.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
         if let Err(err) = crate::nbt::save_data(&file, data) {
             tracing::warn!(%err, "could not save the dragon fight");
+        }
+    }
+
+    /// The dragon and the crystals, as the game keeps them among its creatures: the chunk, and what they are.
+    pub fn for_the_game(&self) -> Vec<((i32, i32), Tag)> {
+        let state = self.state();
+        let chunk = |p: V3| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4);
+        state.dragon.iter().map(|d| (chunk(d.pos), d.tag())).chain(state.crystals.iter().map(|c| (chunk(c.pos), c.tag()))).collect()
+    }
+
+    /// Writes where the dragon and the crystals are, if that is not what was last written.
+    pub fn save_bodies(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        let data = {
+            let state = self.state();
+            let file = dir.join(BODIES);
+            if !state.woken || state.dragon.is_none() && state.crystals.is_empty() && !file.exists() {
+                return Ok(());
+            }
+            let crystals = state.crystals.iter().map(Crystal::tag).collect();
+            let mut data = vec![("respawn".to_owned(), Tag::Int(state.respawn as i32)), ("crystals".to_owned(), Tag::List(crystals))];
+            data.extend(state.dragon.as_ref().map(|d| ("dragon".to_owned(), d.tag())));
+            Tag::Compound(data)
+        };
+        let bytes = crate::nbt::write_root(&data);
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written != bytes {
+            crate::nbt::save_data(&dir.join(BODIES), data)?;
+            *written = bytes;
+        }
+        Ok(())
+    }
+
+    /// Brings back the dragon and the crystals that were here when the server stopped (or, in a
+    /// world from the game or Paper, that are among its creatures).
+    fn wake(&self, shared: &Shared, state: &mut State) {
+        if state.woken {
+            return;
+        }
+        state.woken = true;
+        let Some(dir) = shared.folder() else { return };
+        let mut found = Vec::new();
+        if let Some(data) = crate::nbt::read_data(&dir.join(BODIES)) {
+            state.respawn = data.get("respawn").and_then(Tag::as_int).map_or(0, |n| n.clamp(0, 200) as u32);
+            found.extend(data.get("dragon").cloned());
+            found.extend(data.get("crystals").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
+        } else if !dir.join("creatures.txt").exists() {
+            for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
+                if !entry.file_name().to_string_lossy().ends_with(".mca") {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+                for chunk in crate::anvil::decode_tag_region(&bytes) {
+                    found.extend(chunk.get("Entities").and_then(Tag::as_list).unwrap_or(&[]).iter().filter(|t| t.get("id").and_then(Tag::as_str).is_some_and(|id| matches!(id, "minecraft:ender_dragon" | "minecraft:end_crystal"))).cloned());
+                }
+            }
+        }
+        for t in &found {
+            let numbers = |key: &str| t.get(key).and_then(Tag::as_list).map(|l| l.iter().filter_map(Tag::as_number).collect::<Vec<f64>>()).filter(|l| l.iter().all(|n| n.is_finite()));
+            let Some(&[x, y, z]) = numbers("Pos").as_deref() else { continue };
+            let uuid = match t.get("UUID") {
+                Some(Tag::IntArray(n)) if n.len() == 4 => Uuid::from_u128(n.iter().fold(0, |all, n| all << 32 | u128::from(*n as u32))),
+                _ => Uuid::new_v4(),
+            };
+            if t.get("id").and_then(Tag::as_str) == Some("minecraft:end_crystal") {
+                let c = Crystal { id: shared.next_entity_id(), uuid, pos: (x, y, z) };
+                shared.players.broadcast(frame(&crystal_spawn(&c)));
+                state.crystals.push(c);
+            } else if shared.dim == 2 && !state.killed && state.dragon.is_none() {
+                let number = |key: &str| t.get(key).and_then(Tag::as_number);
+                let mut d = Dragon::new(shared, (x, y, z));
+                d.uuid = uuid;
+                d.health = number("Health").map_or(MAX_HEALTH, |h| h as f32).clamp(1.0, MAX_HEALTH);
+                d.yaw = numbers("Rotation").and_then(|r| r.first().copied()).map_or(0.0, |y| wrap(y as f32));
+                d.fading = number("DragonDeathTime").map_or(0, |n| n as u32).min(DEATH_TICKS);
+                d.sat_through = number("SittingDamageReceived").map_or(0.0, |n| n as f32);
+                d.phase = match number("DragonPhase").map_or(0, |n| n as i32) {
+                    9 => Phase::Dying,
+                    2 => Phase::Approach,
+                    3 => Phase::Landing,
+                    4 => Phase::Takeoff,
+                    5..=7 => Phase::Scanning,
+                    _ => Phase::Holding,
+                };
+                rises(shared, &d);
+                state.dragon = Some(d);
+            }
         }
     }
 
@@ -361,9 +498,7 @@ impl Fight {
         state.crystals.push(c);
         if shared.dim == 2 && state.killed && state.dragon.is_none() && state.respawn == 0 {
             if let Some(top) = podium_top(shared) {
-                let rim = f64::from(top - 3 + 1);
-                let on_side = |dx: f64, dz: f64| state.crystals.iter().any(|c| (c.pos.1 - rim).abs() < 0.5 && (c.pos.0 - 0.5 - dx * 3.0).abs() < 1.6 && (c.pos.2 - 0.5 - dz * 3.0).abs() < 1.6);
-                if on_side(1.0, 0.0) && on_side(-1.0, 0.0) && on_side(0.0, 1.0) && on_side(0.0, -1.0) {
+                if callers(&state.crystals, top).is_some() {
                     // Called back: in ten seconds the crystals go, the way home shuts and the dragon rises.
                     state.respawn = 200;
                 }
@@ -406,18 +541,31 @@ impl Fight {
     /// One tick of the fight (in the end only).
     pub fn tick(&self, shared: &Shared, ticks: i64) {
         if shared.dim != 2 {
-            return;
+            // (Crystals stand in the other dimensions too.)
+            return self.wake(shared, &mut self.state());
         }
         let players = shared.players.positions();
         let mut state = self.state();
         self.load(&mut state);
+        self.wake(shared, &mut state);
         if players.is_empty() {
             return;
+        }
+        // One of the four crystals that call it back is broken: it does not come.
+        let four = if state.respawn > 0 { podium_top(shared).map(|top| callers(&state.crystals, top)) } else { None };
+        if four.as_ref().is_some_and(Option::is_none) {
+            state.respawn = 0;
         }
         if state.respawn > 0 {
             state.respawn -= 1;
             if state.respawn == 0 {
-                let gone: Vec<i32> = state.crystals.drain(..).map(|c| c.id).collect();
+                // The four go, and those of the spikes, which are lit anew.
+                let four = four.flatten().unwrap_or_default();
+                let spikes = titan_worldgen::feature::end_spikes(shared.world.seed() as i64);
+                let on_spike = |c: &Crystal| spikes.iter().any(|s| (c.pos.0 - f64::from(s.x)).abs() < 11.0 && (c.pos.2 - f64::from(s.z)).abs() < 11.0 && (c.pos.1 - f64::from(s.height)).abs() < 11.0);
+                let (gone, left): (Vec<Crystal>, Vec<Crystal>) = std::mem::take(&mut state.crystals).into_iter().partition(|c| four.contains(&c.id) || on_spike(c));
+                state.crystals = left;
+                let gone: Vec<i32> = gone.into_iter().map(|c| c.id).collect();
                 shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
                 if let Some(top) = podium_top(shared) {
                     let floor = top - 3;
@@ -803,17 +951,22 @@ fn podium_top(shared: &Shared) -> Option<i32> {
     (1..128).rev().find(|&y| shared.world.block_at_resident(0, y, 0).is_some_and(|s| shared.world.blocks().name_of(s) == "bedrock"))
 }
 
+/// Shows a dragon to everybody in the end.
+fn rises(shared: &Shared, d: &Dragon) {
+    shared.players.broadcast(frame(&SpawnMob { entity_id: d.id, uuid: d.uuid, kind: DRAGON_TYPE, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw }));
+    shared.players.broadcast(frame(&SetEntityData { entity_id: d.id, entries: vec![DataEntry::Float(HEALTH, d.health), DataEntry::Int(PHASE, d.phase.number())] }));
+    shared.players.broadcast(frame(&bar_add(d.health)));
+}
+
 /// The dragon rises over the island; the crystals light on the spikes.
 fn begin(shared: &Shared, state: &mut State) {
-    let first = shared.reserve_entity_ids(1 + PARTS);
-    let d = Dragon { id: first, uuid: Uuid::new_v4(), pos: (0.0, 128.0, 0.0), vel: (0.0, 0.0, 0.0), yaw: 0.0, turn: 0.0, health: MAX_HEALTH, phase: Phase::Holding, clock: 0, fading: 0, goal: None, clockwise: false, ready: 0, flames: 0, sat_through: 0.0, breath: None, crystal: None, sore: 0 };
-    shared.players.broadcast(frame(&SpawnMob { entity_id: d.id, uuid: d.uuid, kind: DRAGON_TYPE, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: 0.0 }));
-    shared.players.broadcast(frame(&SetEntityData { entity_id: d.id, entries: vec![DataEntry::Float(HEALTH, d.health), DataEntry::Int(PHASE, 0)] }));
-    shared.players.broadcast(frame(&bar_add(d.health)));
+    let d = Dragon::new(shared, (0.0, 128.0, 0.0));
+    rises(shared, &d);
     state.dragon = Some(d);
-    if state.crystals.is_empty() {
-        for spike in titan_worldgen::feature::end_spikes(shared.world.seed() as i64) {
-            let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos: (f64::from(spike.x) + 0.5, f64::from(spike.height + 1), f64::from(spike.z) + 0.5) };
+    for spike in titan_worldgen::feature::end_spikes(shared.world.seed() as i64) {
+        let pos = (f64::from(spike.x) + 0.5, f64::from(spike.height + 1), f64::from(spike.z) + 0.5);
+        if !state.crystals.iter().any(|c| away2(c.pos, pos) < 4.0) {
+            let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
             shared.players.broadcast(frame(&crystal_spawn(&c)));
             state.crystals.push(c);
         }
@@ -827,10 +980,10 @@ fn finish(shared: &Shared, state: &mut State) {
     shared.players.broadcast(frame(&EntityEvent { entity_id: d.id, event: 3 }));
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![d.id] }));
     shared.players.broadcast(frame(&BossEvent { id: BAR, change: BossChange::Remove }));
-    let first = !state.killed;
+    let first = !state.before;
     // Its experience falls as orbs where it died.
     shared.orbs.drop_xp(shared, d.pos, if first { 12_000 } else { 500 });
-    state.killed = true;
+    (state.killed, state.before) = (true, true);
     let blocks = shared.world.blocks();
     if let Some(top) = podium_top(shared) {
         // The portal round the pillar's foot, and the egg on top.
@@ -897,6 +1050,9 @@ pub fn gateway_spot(seed: i64, n: u32) -> Option<(i32, i32, i32)> {
 /// about a thousand blocks further the same way; from the outer islands, back
 /// to the platform. Generates what it must, so it is for a blocking thread.
 pub fn gateway_destination(end: &Shared, from: (f64, f64, f64)) -> (f64, f64, f64) {
+    if let Some(told) = crate::portal::gateway_exit(end, from) {
+        return told;
+    }
     let flat = from.0.hypot(from.2);
     if flat > 500.0 {
         return crate::portal::end_arrival(end);
@@ -1017,6 +1173,65 @@ mod tests {
         }
         assert_eq!(end.fight.state().respawn, 200);
         assert!(!end.fight.place_crystal(&end, (0, rim + 50, 0)), "only on obsidian or bedrock");
+        // The second one beaten leaves no egg, and what gave 12000 gives 500.
+        end.edit_block((0, top + 1, 0), 0).unwrap();
+        {
+            let mut state = end.fight.state();
+            state.killed = false;
+            begin(&end, &mut state);
+            finish(&end, &mut state);
+        }
+        assert_eq!(name((0, top + 1, 0)), "air");
+    }
+
+    /// The dragon and the crystals are where they were after a restart, and in a world that is
+    /// only the game's.
+    #[test]
+    fn a_fight_goes_on_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("titan-dragon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = || crate::config::Config { world_dir: dir.clone(), world_type: "flat".to_owned(), online_mode: false, plugins: false, seed: 7, ..Default::default() };
+        let start = || {
+            let overworld = Shared::new(config(), Default::default()).unwrap().with_nether().unwrap();
+            let end = overworld.dimension(2);
+            for dim in [&overworld, &end] {
+                dim.fight.tick(dim, 1);
+            }
+            (overworld, end)
+        };
+        let (overworld, end) = start();
+        assert!(overworld.fight.summon_crystal(&overworld, (4.5, 70.0, 4.5)));
+        let uuid = {
+            let mut state = end.fight.state();
+            begin(&end, &mut state);
+            state.crystals.truncate(3);
+            let d = state.dragon.as_mut().unwrap();
+            (d.health, d.pos, d.yaw) = (77.0, (20.0, 90.0, -30.0), 45.0);
+            d.uuid
+        };
+        let save = |dim: &Shared| {
+            let folder = dim.folder().unwrap();
+            dim.fight.save_bodies(&folder).unwrap();
+            dim.mobs.save_for_the_game(&folder, dim.fight.for_the_game()).unwrap();
+        };
+        save(&overworld);
+        save(&end);
+        let ends = dir.join(crate::layout::END);
+        drop((overworld, end));
+        for only_the_games in [false, true] {
+            if only_the_games {
+                for folder in [&dir, &ends] {
+                    std::fs::remove_file(folder.join(BODIES)).unwrap();
+                }
+            }
+            let (overworld, end) = start();
+            assert_eq!(overworld.fight.state().crystals.iter().map(|c| c.pos).collect::<Vec<_>>(), [(4.5, 70.0, 4.5)]);
+            let state = end.fight.state();
+            assert_eq!(state.crystals.len(), 3, "those broken stay broken");
+            let d = state.dragon.as_ref().unwrap();
+            assert_eq!((d.uuid, d.health, d.pos, d.yaw), (uuid, 77.0, (20.0, 90.0, -30.0), 45.0));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Left to itself it flies round, lands on the portal, breathes and takes off again, and

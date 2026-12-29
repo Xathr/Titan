@@ -61,6 +61,9 @@ fn random_seed() -> u64 {
     (nanos ^ (u64::from(std::process::id()) << 40)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
 }
 
+/// Somebody in a bed, and where its head is.
+pub type InBed = (uuid::Uuid, (i32, i32, i32));
+
 /// Everything about one dimension (the overworld or the nether), and what all
 /// dimensions share (the settings, the clock, the players, the plugins).
 pub struct Shared {
@@ -85,6 +88,8 @@ pub struct Shared {
     /// The nether portals of this dimension.
     pub portals: crate::portal::Portals,
     pub crossings: crate::crossing::Crossings,
+    /// Who was in which bed (its head) when last looked at.
+    pub beds: std::sync::Mutex<Vec<InBed>>,
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
@@ -331,6 +336,7 @@ impl Shared {
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             crossings: Default::default(),
+            beds: Default::default(),
             players,
             drops: crate::drops::Drops::default(),
             lids: std::sync::Mutex::default(),
@@ -470,6 +476,7 @@ impl Shared {
             kept: OnceLock::new(),
             portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
             crossings: Default::default(),
+            beds: Default::default(),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
             lids: std::sync::Mutex::default(),

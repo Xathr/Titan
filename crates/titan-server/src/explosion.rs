@@ -416,9 +416,12 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&'sta
             shared.players.push(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
         }
     }
-    for m in shared.mobs.seen() {
+    let all = shared.mobs.seen();
+    // (Nothing a wither sets off, its first blast or a skull, harms it or another wither.)
+    let withers = all.iter().any(|m| m.id == striker && m.kind == "wither");
+    for m in all {
         let Some((damage, thrown)) = caught(m.pos, m.eye, m.size.0, m.size.1) else { continue };
-        if let Some(harm) = harm {
+        if let Some(harm) = harm.filter(|_| !(withers && m.kind == "wither")) {
             shared.mobs.harm(shared, m.id, damage, harm, by, Some(center));
         }
         shared.mobs.fling(m.id, thrown);

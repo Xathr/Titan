@@ -336,21 +336,27 @@ impl Shots {
     }
 
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list();
-        if list.is_empty() {
-            return;
-        }
+        // (Who is about is asked before the shots are held: creatures shoot while they are held,
+        // so waiting for them here could stop the server for good.)
+        let after: Vec<Uuid> = {
+            let list = self.list();
+            if list.is_empty() {
+                return;
+            }
+            list.iter().filter_map(|s| s.target).collect()
+        };
         let targets = shared.players.targets();
         let creatures = shared.mobs.bodies();
         // What landed: (shot, where, the player it hit, the creature it hit).
         let mut landed: Vec<Landing> = Vec::new();
         let mut gone = Vec::new();
         let ticks = shared.world_ticks();
-        let boxes: Vec<(Uuid, Vec3, f64)> = if list.iter().any(|s| s.target.is_some_and(|t| !targets.iter().any(|p| p.0 == t))) {
+        let boxes: Vec<(Uuid, Vec3, f64)> = if after.iter().any(|t| !targets.iter().any(|p| p.0 == *t)) {
             shared.mobs.names_now().into_iter().filter_map(|(id, uuid)| creatures.iter().find(|c| c.0 == id).map(|c| (uuid, c.1, c.2))).collect()
         } else {
             Vec::new()
         };
+        let mut list = self.list();
         list.retain_mut(|s| {
             if !s.awake(shared) && !s.begun {
                 return true;

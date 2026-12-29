@@ -1092,11 +1092,30 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         show_again(shared, slot, hotbar);
         return;
     }
+    // Two may click in one chest at the same moment, or a hopper be at work on it: a click that
+    // was worked out from what is no longer there is worked out again.
+    for n in 0..200 {
+        if click_through(shared, slot, hotbar, click) {
+            return;
+        }
+        if n > 20 {
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+    }
+    show_again(shared, slot, hotbar);
+}
+
+/// Works a click out and does it; false, with nothing done, if what it was worked out from had
+/// changed by then.
+fn click_through(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, click: &ContainerClick) -> bool {
     let mut guard = hotbar.window.borrow_mut();
     let close = |guard: &mut Option<Window>| {
         *guard = None;
         shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window: click.window }));
+        true
     };
+    // What lies in the store it shows (if it shows one), as it is kept.
+    let mut kept: Vec<Vec<u8>> = Vec::new();
     let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
     let own = |range: std::ops::RangeInclusive<usize>| range.map(|i| Stack::from_raw(&inventory[i])).collect::<Vec<_>>();
     let mut mounted = None;
@@ -1114,39 +1133,49 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             (MenuKind::Crafting, slots)
         }
         Some(Kind::Furnace(pos)) => match shared.world.entities().furnace(*pos) {
-            Some(found) if slot.reaches(*pos) => (MenuKind::Furnace(found.kind), found.items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(found) if slot.reaches(*pos) => {
+                kept = found.items.to_vec();
+                (MenuKind::Furnace(found.kind), Vec::new())
+            }
             _ => return close(&mut guard),
         },
         Some(Kind::Box(pos)) => match shared.world.entities().chest(*pos) {
-            Some(items) if slot.reaches(*pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(items) if slot.reaches(*pos) => {
+                kept = items;
+                (MenuKind::Chest(kept.len()), Vec::new())
+            }
             _ => return close(&mut guard),
         },
-        Some(Kind::Lectern(_)) => return,
+        Some(Kind::Lectern(_)) => return true,
         Some(Kind::Mount(entity)) => match shared.mobs.mount_store(*entity) {
             Some(mount) if by_mount(slot, mount.pos) => {
                 mounted = Some(crate::menu::Rules::Mount { saddle: mount.saddle, body: mount.body });
-                (MenuKind::Chest(mount.stacks.len()), mount.stacks.iter().map(|s| Stack::from_raw(s)).collect())
+                kept = mount.stacks;
+                (MenuKind::Chest(kept.len()), Vec::new())
             }
             _ => return close(&mut guard),
         },
         Some(Kind::Plugin(menu)) => match crate::java::menu_stacks(*menu) {
-            Some(items) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(items) => {
+                kept = items;
+                (MenuKind::Chest(kept.len()), Vec::new())
+            }
             None => return close(&mut guard),
         },
         Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Merchant { pick, .. }) => (MenuKind::Station(crate::station::Station::Merchant, 3, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Chest(parts)) => {
-            let mut slots = Vec::new();
             for part in parts {
                 match shared.world.entities().chest(*part) {
-                    Some(items) if slot.reaches(*part) => slots.extend(items.iter().map(|s| Stack::from_raw(s))),
+                    Some(items) if slot.reaches(*part) => kept.extend(items),
                     _ => return close(&mut guard),
                 }
             }
-            (MenuKind::Chest(slots.len()), slots)
+            (MenuKind::Chest(kept.len()), Vec::new())
         }
     };
+    slots.extend(kept.iter().map(|s| Stack::from_raw(s)));
     if kind != MenuKind::Inventory {
         slots.extend(own(9..=35));
         slots.extend(own(36..=44));
@@ -1155,7 +1184,8 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let offhand = Stack::from_raw(&inventory[45]);
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
     crafting_rules(shared, slot, &mut menu);
-    menu.chosen = hotbar.bundle.take();
+    let chosen = hotbar.bundle.take();
+    menu.chosen = chosen;
     // (What a plugin has the grid make instead.)
     menu.instead.clone_from(&hotbar.made.borrow());
     if menu.instead.is_some() {
@@ -1205,6 +1235,24 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let cost_before = menu.cost;
     let before = menu.slots.clone();
     menu.click(click.slot, click.button, click.mode);
+    // The store gets what is to be in it, if nothing else came first. (What the click left alone
+    // stays as it was to the letter.)
+    if !kept.is_empty() {
+        let now: Vec<Vec<u8>> = kept.iter().enumerate().map(|(i, was)| if menu.slots[i] == before[i] { was.clone() } else { menu.slots[i].to_raw() }).collect();
+        let entities = shared.world.entities();
+        let done = match guard.as_ref().map(|w| &w.kind) {
+            Some(Kind::Chest(parts)) => entities.exchange(parts, &kept, &now),
+            Some(Kind::Box(pos)) => entities.exchange(&[*pos], &kept, &now),
+            Some(Kind::Furnace(pos)) => <[Vec<u8>; 3]>::try_from(now).is_ok_and(|now| entities.exchange_furnace(*pos, &kept, now)),
+            Some(Kind::Mount(entity)) => shared.mobs.store_mount(shared, *entity, &kept, &now),
+            Some(Kind::Plugin(id)) => crate::java::menu_put(*id, &kept, now),
+            _ => true,
+        };
+        if !done {
+            hotbar.bundle.set(chosen);
+            return false;
+        }
+    }
     if menu.took_result && !menu.creative && cost_before > 0 {
         slot.take_levels(cost_before as u32);
     }
@@ -1304,29 +1352,14 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                     }
                     w.grid = grid;
                 }
-                Kind::Mount(entity) => {
-                    let MenuKind::Chest(n) = menu.kind else { return };
-                    shared.mobs.store_mount(shared, *entity, &raw(0..n));
-                }
+                // (Kept already.)
+                Kind::Mount(_) | Kind::Plugin(_) | Kind::Box(_) | Kind::Chest(_) => {}
                 Kind::Ender(_) => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
-                Kind::Plugin(id) => {
-                    let MenuKind::Chest(n) = menu.kind else { return };
-                    crate::java::menu_put(*id, raw(0..n));
-                }
-                Kind::Box(pos) => {
-                    let n = shared.world.entities().chest(*pos).map_or(0, |items| items.len());
-                    shared.world.entities().set_chest(*pos, raw(0..n));
-                }
-                Kind::Furnace(pos) => {
-                    let items: [Vec<u8>; 3] = std::array::from_fn(|i| menu.slots[i].to_raw());
+                Kind::Furnace(_) => {
                     if let Some((shown, _)) = w.shown.as_mut() {
-                        *shown = items.clone();
-                    }
-                    shared.world.entities().set_furnace_items(*pos, items);
-                }
-                Kind::Chest(parts) => {
-                    for (i, part) in parts.iter().enumerate() {
-                        shared.world.entities().set_chest(*part, raw(i * CHEST_SLOTS..(i + 1) * CHEST_SLOTS));
+                        for i in (0..3).filter(|i| menu.slots[*i] != before[*i]) {
+                            shown[i] = menu.slots[i].to_raw();
+                        }
                     }
                 }
             }
@@ -1393,9 +1426,13 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
 
     // The client guessed what the click would do. If it guessed differently, show it the truth.
     if let Some(w) = hotbar.window.borrow_mut().as_mut()
-        && let (Some(items), Some((shown, _))) = (stored(shared, &w.kind, slot.uuid()), w.stand.as_mut())
+        && let Some((shown, _)) = w.stand.as_mut()
     {
-        *shown = items;
+        // (Only of what it changed: what someone else changed since the player was last shown the
+        // chest is still to be told.)
+        for (i, s) in shown.iter_mut().enumerate().filter(|(i, _)| menu.slots.get(*i).is_some_and(|now| *now != before[*i])) {
+            *s = menu.slots[i].to_raw();
+        }
     }
     let result = menu.result_slot();
     let reported = |i: usize| click.changed.iter().find(|(s, _)| usize::try_from(*s) == Ok(i)).map(|(_, h)| *h);
@@ -1428,6 +1465,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         crate::windows::remade(shared, slot, hotbar);
     }
     crate::windows::note(shared, slot.uuid(), hotbar);
+    true
 }
 
 /// Shows the open window again as it is, with nothing on the cursor changed.

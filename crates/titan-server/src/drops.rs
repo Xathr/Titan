@@ -286,6 +286,15 @@ impl Drops {
         }
     }
 
+    /// [`spawn`](Self::spawn) for what lies twice as long as other things before it is gone (a
+    /// wither's star: the game's `setExtendedLifetime`).
+    pub fn spawn_lasting(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
+        self.spawn(players, id, pos, stack);
+        if let Some(d) = self.list().iter_mut().find(|d| d.core.id == id) {
+            d.age = -6000;
+        }
+    }
+
     pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
         crate::happen::later(crate::happen::Of::ItemSpawn, || about![id, crate::java::looks::item(&stack)]);
         let core = Core::with_id(id, pos, vel);

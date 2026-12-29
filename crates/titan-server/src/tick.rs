@@ -361,6 +361,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
         lap.mark("raids");
         crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
+        crate::farming::see_beds(shared);
         if ticks % 20 == 0 {
             crate::farming::pass_night(shared);
         }

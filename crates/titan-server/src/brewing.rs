@@ -77,6 +77,7 @@ pub fn tick(shared: &Shared) {
     let mut stands = shared.brewing.stands.lock().unwrap_or_else(|e| e.into_inner());
     stands.retain(|p, _| positions.contains(p));
     for pos in positions {
+        let _held = entities.hold(&[pos]);
         let Some(mut items) = entities.chest(pos) else { continue };
         let Working { stand, ingredient: started } = stands.entry(pos).or_insert_with(|| Working { stand: Stand::from_mark(entities.mark(pos).unwrap_or(0)), ingredient: 0 });
         let before = *stand;

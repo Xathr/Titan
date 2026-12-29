@@ -1399,14 +1399,16 @@ pub fn menu_stacks(menu: i64) -> Option<Vec<Vec<u8>>> {
     menus(|all| all.get(&menu).cloned())
 }
 
-/// What a player's clicks left in a plugin's menu: kept, and the plugin told of each slot that changed.
-pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
-    let changed: Vec<(usize, Vec<u8>)> = menus(|all| {
-        let Some(old) = all.get_mut(&menu) else { return Vec::new() };
+/// What a player's clicks left in a plugin's menu: kept, and the plugin told of each slot that
+/// changed. False, with nothing kept, if it is not as it `was` when the click was worked out.
+pub fn menu_put(menu: i64, was: &[Vec<u8>], stacks: Vec<Vec<u8>>) -> bool {
+    let changed: Option<Vec<(usize, Vec<u8>)>> = menus(|all| {
+        let old = all.get_mut(&menu).filter(|old| old.as_slice() == was)?;
         let changed = stacks.iter().enumerate().filter(|(i, s)| old.get(*i) != Some(*s)).map(|(i, s)| (i, s.clone())).collect();
         *old = stacks;
-        changed
+        Some(changed)
     });
+    let Some(changed) = changed else { return false };
     for (slot, raw) in changed {
         let item = looks::stack_text(&raw).unwrap_or_default();
         let count = crate::drops::count_of(&raw) as i32;
@@ -1415,6 +1417,7 @@ pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
             env.call_static_method(host, "menuChanged", "(JIILjava/lang/String;)V", &[JValue::Long(menu), JValue::Int(slot as i32), JValue::Int(count), JValue::Object(&item)]).map(|_| ())
         });
     }
+    true
 }
 
 /// A player clicked in a plugin's menu; true if the plugin would have nothing come of it.

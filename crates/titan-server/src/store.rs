@@ -41,6 +41,8 @@ pub struct Store<'s> {
     pub slots: Vec<Vec<u8>>,
     kind: Kind,
     changed: bool,
+    /// No click changes it while it is open here.
+    _held: crate::blockentity::Held<'s>,
 }
 
 fn name_of(stack: &[u8]) -> &'static str {
@@ -51,7 +53,8 @@ impl<'s> Store<'s> {
     /// The container at a place: a block's, or that of a minecart or boat there.
     pub fn at(shared: &'s Shared, pos: Pos) -> Option<Self> {
         let kept = shared.world.entities();
-        let whole = |kind: Kind, slots: Vec<Vec<u8>>| Self { shared, parts: vec![(pos, slots.len())], slots, kind, changed: false };
+        let held = kept.hold(&[pos]);
+        let whole = |kind: Kind, slots: Vec<Vec<u8>>| Self { shared, parts: vec![(pos, slots.len())], slots, kind, changed: false, _held: held };
         let blocks = shared.world.blocks();
         let state = shared.world.block_at_resident(pos.0, pos.1, pos.2);
         let name = state.map_or("", |s| blocks.name_of(s));
@@ -66,7 +69,9 @@ impl<'s> Store<'s> {
         if crate::container::is_chest(name) {
             let mut store = whole(Kind::Plain, Vec::new());
             store.parts.clear();
-            for part in crate::container::chest_parts(shared, pos).unwrap_or_else(|| vec![pos]) {
+            let parts = crate::container::chest_parts(shared, pos).unwrap_or_else(|| vec![pos]);
+            store._held = kept.hold(&parts);
+            for part in parts {
                 shared.world.fill_loot(shared, part, crate::blockentity::CHEST_SLOTS);
                 kept.create_chest(part);
                 let slots = kept.chest(part)?;
@@ -81,6 +86,10 @@ impl<'s> Store<'s> {
         if let Some((slots, _, _)) = crate::container::box_of(name).filter(|_| name != "lectern") {
             shared.world.fill_store(shared, pos, slots);
         }
+        // (One nobody has touched yet has nothing kept for it.)
+        if name == "chiseled_bookshelf" {
+            kept.create_box(pos, 6);
+        }
         if let Some(slots) = kept.chest(pos) {
             let kind = match name {
                 "crafter" => Kind::Crafter(kept.switched_off(pos) as u32),
@@ -93,8 +102,9 @@ impl<'s> Store<'s> {
             return Some(whole(kind, slots));
         }
         let cart = shared.vehicles.store_at(pos)?;
+        let held = kept.hold(&[cart]);
         let slots = kept.chest(cart)?;
-        Some(Self { parts: vec![(cart, slots.len())], ..whole(Kind::Plain, slots) })
+        Some(Self { shared, parts: vec![(cart, slots.len())], slots, kind: Kind::Plain, changed: false, _held: held })
     }
 
     pub fn is_empty(&self) -> bool {

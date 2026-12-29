@@ -35,6 +35,16 @@ fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
     Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name: m.name.clone(), pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
 }
 
+/// Drops what a creature that died leaves: what its table says, and a wither its star.
+pub(super) fn leave(shared: &Shared, f: &crate::script::loot::Fallen, at: (f64, f64, f64)) {
+    for stack in crate::script::loot::creature(shared, f) {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+    }
+    if let Some(star) = crate::drops::item_named("nether_star").filter(|_| f.seen.kind == "wither") {
+        shared.drops.spawn_lasting(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(star, 1));
+    }
+}
+
 /// A creature that has just died, for its loot.
 pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>) -> crate::script::loot::Fallen {
     crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by }

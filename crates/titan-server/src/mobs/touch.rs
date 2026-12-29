@@ -151,7 +151,7 @@ fn nautilus(kind: Kind) -> bool {
 }
 
 /// Whether a kind can have a chest put on it.
-fn carries_chest(kind: Kind) -> bool {
+pub(super) fn carries_chest(kind: Kind) -> bool {
     matches!(kind, Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama)
 }
 
@@ -717,16 +717,16 @@ impl Mobs {
         if !(horse(m.kind) || nautilus(m.kind) || matches!(m.kind, Kind::Camel | Kind::CamelHusk)) || !(m.tamed || matches!(m.kind, Kind::Camel | Kind::CamelHusk)) {
             return None;
         }
-        let columns = columns(m);
-        let mut stacks = vec![if m.saddled { some_of("saddle", 1).to_raw() } else { vec![0] }];
-        stacks.push(m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or_else(|| vec![0], |g| g.stack().to_raw()));
-        stacks.extend(m.pack.iter().flat_map(|p| p.iter().cloned()).chain(std::iter::repeat(vec![0])).take(columns * 3));
-        Some(MountStore { columns, stacks, saddle: takes_saddle(m.kind), body: body_wear(m.kind), pos: m.pos, rider: m.rider.map(|r| r.0) })
+        Some(MountStore { columns: columns(m), stacks: mount_stacks(m), saddle: takes_saddle(m.kind), body: body_wear(m.kind), pos: m.pos, rider: m.rider.map(|r| r.0) })
     }
 
-    /// Puts back what a mount's window holds after a click.
-    pub fn store_mount(&self, shared: &Shared, entity: i32, stacks: &[Vec<u8>]) {
+    /// Puts back what a mount's window holds after a click. False, with nothing changed, if it
+    /// is not as it `was` when the click was worked out.
+    pub fn store_mount(&self, shared: &Shared, entity: i32, was: &[Vec<u8>], stacks: &[Vec<u8>]) -> bool {
         self.with(entity, |m| {
+            if mount_stacks(m) != was {
+                return false;
+            }
             let saddled = stacks.first().is_some_and(|s| crate::container::item_of(s).is_some());
             if saddled != m.saddled {
                 m.saddled = saddled;
@@ -749,8 +749,18 @@ impl Mobs {
                 m.pack = Some(stacks.iter().skip(2).cloned().collect());
             }
             keep(m);
-        });
+            true
+        })
+        .unwrap_or(false)
     }
+}
+
+/// What a mount's window shows: its saddle, what it wears and what it carries.
+fn mount_stacks(m: &Mob) -> Vec<Vec<u8>> {
+    let mut stacks = vec![if m.saddled { some_of("saddle", 1).to_raw() } else { vec![0] }];
+    stacks.push(m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or_else(|| vec![0], |g| g.stack().to_raw()));
+    stacks.extend(m.pack.iter().flat_map(|p| p.iter().cloned()).chain(std::iter::repeat(vec![0])).take(columns(m) * 3));
+    stacks
 }
 
 /// A mount's window: see [`Mobs::mount_store`].
@@ -1014,9 +1024,10 @@ mod tests {
         assert_eq!(touch(&shared, id, "", true), Some(Took::Opened));
         let mut stacks = shared.mobs.mount_store(id).unwrap().stacks;
         assert_eq!(stacks.len(), 17);
+        let was = stacks.clone();
         stacks[0] = some("saddle").to_raw();
         stacks[9] = Stack { count: 5, ..some("diamond") }.to_raw();
-        shared.mobs.store_mount(&shared, id, &stacks);
+        shared.mobs.store_mount(&shared, id, &was, &stacks);
         assert_eq!(shared.mobs.mount_store(id).unwrap().stacks, stacks);
         // Saved both ways it is kept.
         let kept = with(&shared, id, |m| Kept::of(m));

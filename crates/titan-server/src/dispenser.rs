@@ -432,6 +432,7 @@ fn list_for(stack: &Stack) -> &'static Value {
 /// A dispenser or dropper at `at`, facing `face`, goes off.
 pub fn fire(shared: &Shared, at: Pos, face: Pos, dispenser: bool) {
     let from = Going { shared, at, face, front: (at.0 + face.0, at.1 + face.1, at.2 + face.2) };
+    let _held = shared.world.entities().hold(&[at]);
     let items = shared.world.entities().chest(at).unwrap_or_default();
     let filled: Vec<usize> = (0..items.len()).filter(|&i| crate::container::item_of(&items[i]).is_some()).collect();
     if filled.is_empty() {
