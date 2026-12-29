@@ -485,7 +485,8 @@ impl Mob {
             _ => 0.0,
         };
         let (points, toughness) = armor_of(&self.gear);
-        ((own + points).min(30.0), toughness.min(20.0))
+        let (own, tough) = if let Some(extra) = self.marks.armor { (own + extra as f32, toughness) } else { (own, toughness) };
+        ((own + points).min(30.0), tough.min(20.0))
     }
 
     pub(super) fn held(&self) -> Option<&Piece> {
