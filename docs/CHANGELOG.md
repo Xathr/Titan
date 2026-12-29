@@ -2,6 +2,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; 1.21.11's creative-slot and spectator packet IDs and 26.1's serverbound ID breaks match the game's; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync and name-to-ID tables keep their trailing fields and first matching name.
 - **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
 - **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.
 - **Cake gives the right saturation.** A slice of cake, with or without a candle, gives 0.8 saturation points (the game's 0.4 saturation modifier on two food), not 0.4.

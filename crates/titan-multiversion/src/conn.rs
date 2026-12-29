@@ -211,7 +211,7 @@ impl Connection {
         let pkt = Packet::new(ids::LOGIN_C_DISCONNECT, w.into_inner());
         if matches!(self.phase, Phase::LoginStart | Phase::LoginAwaitKey | Phase::LoginAwaitOptions | Phase::LoginAwaitForward | Phase::LoginAuth | Phase::BackendConnecting | Phase::BackendLogin) {
             self.client_pkt(&pkt, out);
-        } else if matches!(self.phase, Phase::Configuration | Phase::Play) {
+        } else if matches!(self.phase, Phase::AwaitClientLoginAck | Phase::Configuration | Phase::Play) {
             // Past login the reason goes out as the server's own disconnect packet,
             // translated like any other, so the player sees why and not a bare "Disconnected".
             let id = if self.state == State::Play { ids::PLAY_C_DISCONNECT } else { ids::CONFIG_C_DISCONNECT };
@@ -1034,5 +1034,22 @@ mod forwarding_tests {
         let mut forged = data.to_vec();
         *forged.last_mut().unwrap() ^= 1;
         assert!(read_forwarded("secret", &forged).is_none());
+    }
+
+    #[test]
+    fn a_kick_while_waiting_for_login_ack_sends_a_disconnect() {
+        use crate::proto::frame::Inbound;
+        let mut conn = Connection::new(0, SocketAddr::from(([127, 0, 0, 1], 25565)));
+        conn.phase = Phase::AwaitClientLoginAck;
+        let mut out = Vec::new();
+        conn.kick_json("bad packet", &mut out);
+        assert_eq!(conn.phase, Phase::Closed);
+        let Some(Action::SendClient(bytes)) = out.first() else { panic!("no disconnect sent to the client") };
+        let mut ib = Inbound::default();
+        ib.feed(bytes);
+        let pkt = ib.next_packet().unwrap().expect("a framed disconnect packet");
+        assert_eq!(pkt[0], ids::CONFIG_C_DISCONNECT as u8);
+        assert_eq!(&pkt[1..], [0x08, 0, 10, b'b', b'a', b'd', b' ', b'p', b'a', b'c', b'k', b'e', b't']);
+        assert!(matches!(out.last(), Some(Action::Close(_))));
     }
 }
