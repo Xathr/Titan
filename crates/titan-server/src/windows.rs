@@ -20,6 +20,7 @@ use crate::menu::{Menu, MenuKind, Stack};
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::station::Station;
+use crate::trades::Trader;
 
 type Pos = (i32, i32, i32);
 
@@ -44,8 +45,89 @@ struct Seen {
     pick: i32,
     /// What a plugin has it make instead.
     made: Option<Vec<u8>>,
-    /// What plugins put in its slots, -1 for the cursor.
+    /// What plugins put in its slots, -1 for the cursor and [`RESULT`] for what it makes.
     put: Vec<(i32, Vec<u8>)>,
+    /// The numbers beside its slots plugins set (how far a furnace is): which, and to what.
+    data: Vec<(i16, i16)>,
+    /// The number a plugin that opened it knows it by; 0 for one it did not open.
+    token: i64,
+    /// What an enchanting table offers: what each costs, the enchantment shown and its level.
+    offers: String,
+}
+
+/// The slot a plugin puts what a grid or workstation is to make in.
+const RESULT: i32 = 99;
+
+/// The number of a window a server's own plugin opens: it has none to know it by.
+pub const ANYWHERE: i64 = i64::MAX;
+
+/// What a plugin lays in a window before it is open.
+#[derive(Default)]
+struct Laid {
+    token: i64,
+    put: Vec<(i32, Vec<u8>)>,
+    data: Vec<(i16, i16)>,
+}
+
+static LAID: Mutex<Option<HashMap<Uuid, Laid>>> = Mutex::new(None);
+
+fn laid<R>(with: impl FnOnce(&mut HashMap<Uuid, Laid>) -> R) -> R {
+    with(LAID.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// A trader a plugin made: what it offers, and which of its offers give experience.
+struct Shop {
+    trader: Trader,
+    rewards: Vec<bool>,
+}
+
+/// These, by numbers no entity has.
+static SHOPS: Mutex<Option<HashMap<i32, Shop>>> = Mutex::new(None);
+
+fn shops<R>(with: impl FnOnce(&mut HashMap<i32, Shop>) -> R) -> R {
+    with(SHOPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// The trader of that number a plugin made.
+pub fn shop(id: i32) -> Option<Trader> {
+    if id >= -1 { None } else { shops(|all| all.get(&id).map(|s| s.trader.clone())) }
+}
+
+/// Offers of a plugin's trader were taken: how many of them give experience.
+pub fn sold(id: i32, made: &[usize]) -> usize {
+    shops(|all| {
+        let Some(shop) = all.get_mut(&id) else { return 0 };
+        for i in made {
+            if let Some(offer) = shop.trader.offers.get_mut(*i) {
+                offer.uses += 1;
+            }
+        }
+        made.iter().filter(|i| shop.rewards.get(**i) == Some(&true)).count()
+    })
+}
+
+/// Sets what a plugin's trader offers (`Offers`, as the game saves a villager's), or lets go of it.
+pub fn set_shop(id: i32, offers: Option<&crate::nbt::Tag>) {
+    let made = offers.and_then(|offers| {
+        let list = offers.get("Recipes")?.as_list()?;
+        let mut trader = Trader::from_game_offers(0, 1, 0, offers)?;
+        // (It has no levels to show, as the wandering trader has none.)
+        trader.profession = crate::trades::WANDERING;
+        for (offer, told) in trader.offers.iter_mut().zip(list) {
+            offer.special = told.get("specialPrice").and_then(crate::nbt::Tag::as_int).unwrap_or(0);
+        }
+        let rewards = list.iter().map(|r| r.get("rewardExp").and_then(crate::nbt::Tag::as_int) != Some(0)).collect();
+        Some(Shop { trader, rewards })
+    });
+    shops(|all| match made {
+        Some(shop) => all.insert(id, shop),
+        None => all.remove(&id),
+    });
+}
+
+/// How often each offer of a plugin's trader has been taken.
+pub fn shop_uses(id: i32) -> Vec<i32> {
+    shops(|all| all.get(&id).map(|s| s.trader.offers.iter().map(|o| o.uses).collect()).unwrap_or_default())
 }
 
 static OPEN: Mutex<Option<HashMap<Uuid, Seen>>> = Mutex::new(None);
@@ -97,6 +179,7 @@ pub fn note(shared: &Shared, who: Uuid, hotbar: &Hotbar) {
     let guard = hotbar.window.borrow();
     let (name, at, entity) = about(shared, guard.as_ref().map(|w| &w.kind));
     let made = hotbar.made.borrow().as_ref().map(|m| m.made.to_raw());
+    let asks = hotbar.made.borrow().as_ref().and_then(|m| m.cost);
     let mut seen = Seen { name, at, entity, made, ..Seen::default() };
     match guard.as_ref() {
         Some(w) => {
@@ -104,11 +187,16 @@ pub fn note(shared: &Shared, who: Uuid, hotbar: &Hotbar) {
             match &w.kind {
                 Kind::Bench { station, slots, pick, rename, .. } => {
                     (seen.pick, seen.text) = (*pick, rename.clone().unwrap_or_default());
+                    if *station == Station::Enchanting && w.grid.first().is_some_and(|s| crate::container::item_of(s).is_some()) {
+                        let at = at.unwrap_or_default();
+                        let o = crate::enchant::table_offers(hotbar.enchant_seed.get(), &Stack::from_raw(&w.grid[0]), crate::container::bookshelves(shared, at));
+                        seen.offers = (0..3).filter_map(|i| Some(format!("{} {} {}", o.costs[i], crate::enchant::get(o.hints[i])?.name, o.levels[i]))).collect::<Vec<_>>().join(",");
+                    }
                     if matches!(station, Station::Anvil | Station::Grindstone | Station::Smithing | Station::Stonecutter) {
                         // (What it makes, for whoever asks what is in its last slot.)
                         let laid: Vec<Stack> = w.grid[..slots - 1].iter().map(|s| Stack::from_raw(s)).collect();
                         let (made, cost) = crate::station::result(*station, &laid, *pick, rename.as_deref(), false);
-                        seen.cost = cost;
+                        seen.cost = asks.unwrap_or(cost);
                         seen.grid[slots - 1] = made.to_raw();
                     }
                 }
@@ -126,8 +214,8 @@ pub fn note(shared: &Shared, who: Uuid, hotbar: &Hotbar) {
         }
     }
     open(|all| {
-        let put = all.get_mut(&who).map(|s| std::mem::take(&mut s.put)).unwrap_or_default();
-        all.insert(who, Seen { put, ..seen });
+        let (put, data, token) = all.get_mut(&who).map(|s| (std::mem::take(&mut s.put), std::mem::take(&mut s.data), s.token)).unwrap_or_default();
+        all.insert(who, Seen { put, data, token, ..seen });
     });
 }
 
@@ -147,7 +235,21 @@ pub fn show(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: Win
     let id = window.id;
     *hotbar.window.borrow_mut() = Some(window);
     *hotbar.made.borrow_mut() = None;
+    open(|all| all.remove(&slot.uuid()));
     note(shared, slot.uuid(), hotbar);
+    // One a plugin has opened: whoever listens has heard, and what it was to hold goes in.
+    let token = hotbar.token.take();
+    hotbar.anywhere.set(token != 0);
+    if token != 0 && token != ANYWHERE {
+        let early = laid(|all| all.remove(&slot.uuid())).filter(|l| l.token == token).unwrap_or_default();
+        open(|all| {
+            if let Some(seen) = all.get_mut(&slot.uuid()) {
+                (seen.token, seen.put, seen.data) = (token, early.put, early.data);
+            }
+        });
+        ANY_PUT.store(true, Ordering::Relaxed);
+        return;
+    }
     if !is_plugins(hotbar) && crate::happen::wanted(Of::WindowOpen) {
         let (name, x, y, z) = place(shared, hotbar);
         if crate::happen::tell(Of::WindowOpen, || about![slot.uuid(), name, x, y, z]).no() {
@@ -188,6 +290,7 @@ pub fn shut_own(who: Uuid) {
 /// Someone has left.
 pub fn forget(who: Uuid) {
     open(|all| all.remove(&who));
+    laid(|all| all.remove(&who));
 }
 
 /// A click by the name plugins have for it.
@@ -258,17 +361,31 @@ pub fn take_put(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     if !ANY_PUT.load(Ordering::Relaxed) {
         return;
     }
-    let put = open(|all| {
-        let mine = all.get_mut(&slot.uuid()).map(|s| std::mem::take(&mut s.put)).unwrap_or_default();
+    let (put, data) = open(|all| {
+        let mine = all.get_mut(&slot.uuid()).map(|s| (std::mem::take(&mut s.put), std::mem::take(&mut s.data))).unwrap_or_default();
         // (Another's may still wait.)
-        ANY_PUT.store(all.values().any(|s| !s.put.is_empty()), Ordering::Relaxed);
+        ANY_PUT.store(all.values().any(|s| !s.put.is_empty() || !s.data.is_empty()), Ordering::Relaxed);
         mine
     });
-    if put.is_empty() {
-        return;
+    if !put.is_empty() {
+        lay(shared, slot, hotbar, put);
     }
-    let mut grid = false;
+    // (After what the rules would have shown.)
+    if let Some(window) = hotbar.window.borrow().as_ref().map(|w| w.id) {
+        for (property, value) in data {
+            shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property, value }));
+        }
+    }
+}
+
+/// Lays what a plugin put in the slots of a window there.
+fn lay(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, put: Vec<(i32, Vec<u8>)>) {
+    let (mut grid, mut result) = (false, None);
     for (i, stack) in put {
+        if i == RESULT {
+            result = Some(stack);
+            continue;
+        }
         let mut guard = hotbar.window.borrow_mut();
         let Ok(i) = usize::try_from(i) else {
             match guard.as_mut() {
@@ -300,6 +417,7 @@ pub fn take_put(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     }
     if grid {
         remade(shared, slot, hotbar);
+        crate::container::show_numbers(shared, slot, hotbar);
         // (Where no plugin says otherwise, what it makes by the rules.)
         if hotbar.made.borrow().is_none()
             && let Some(menu) = making(shared, slot, hotbar)
@@ -311,6 +429,15 @@ pub fn take_put(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
                 shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: 0, value: menu.cost as i16 }));
             }
         }
+    }
+    // What it is to make, said outright: so until something else lies in it.
+    if let Some(stack) = result
+        && let Some(menu) = making(shared, slot, hotbar)
+        && let Some(r) = menu.result_slot()
+    {
+        *hotbar.made.borrow_mut() = Some(Instead { of: menu.makes_of(), made: Stack::from_raw(&stack), cost: None });
+        let window = hotbar.window.borrow().as_ref().map_or(0, |w| w.id);
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: 0, slot: r as i16, stack }));
     }
     note(shared, slot.uuid(), hotbar);
 }
@@ -372,20 +499,19 @@ pub fn remade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     let result = menu.result_slot().unwrap_or(0) as i16;
     *hotbar.made.borrow_mut() = Some(Instead { of, made: made.clone(), cost });
     note(shared, slot.uuid(), hotbar);
-    let dear = slot.game_mode() != 1 && cost.unwrap_or(menu.cost) > crate::xp::level_of(slot.xp()) as i32;
-    shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: 0, slot: result, stack: if dear { EMPTY.to_vec() } else { made.to_raw() } }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: 0, slot: result, stack: made.to_raw() }));
     if let Some(cost) = cost {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: 0, value: cost as i16 }));
     }
 }
 
 /// For Java's plugins: a player's open window, as "name x y z entity cost pick text
-/// made" (in tabs; made is "=" and the item, if a plugin has said what that is), and nothing if it is only their own things they could be looking at.
+/// made token offers" (in tabs; offers are an enchanting table's costs, enchantments and levels; token is the number a plugin that opened it gave it, else 0; made is "=" and the item, if a plugin has said what that is), and nothing if it is only their own things they could be looking at.
 pub fn asked(who: Uuid) -> Option<String> {
     open(|all| {
         let s = all.get(&who)?;
         let at = s.at.unwrap_or_default();
-        Some(about![s.name, at.0, at.1, at.2, s.entity, s.cost, s.pick, s.text, s.made.as_ref().map(|m| format!("={}", crate::java::looks::item(m))).unwrap_or_default()])
+        Some(about![s.name, at.0, at.1, at.2, s.entity, s.cost, s.pick, s.text, s.made.as_ref().map(|m| format!("={}", crate::java::looks::item(m))).unwrap_or_default(), s.token, s.offers])
     })
 }
 
@@ -414,6 +540,44 @@ pub fn put(who: Uuid, slot: i32, stack: Vec<u8>) {
     ANY_PUT.store(true, Ordering::Relaxed);
 }
 
+/// The same for the window it opened under a number, which may not be open yet.
+pub fn put_early(who: Uuid, token: i64, slot: i32, stack: Vec<u8>) {
+    if open(|all| all.get(&who).is_some_and(|s| s.token == token)) {
+        put(who, slot, stack);
+    } else {
+        early(who, token, |l| {
+            l.put.retain(|p| p.0 != slot);
+            l.put.push((slot, stack));
+        });
+    }
+}
+
+fn early(who: Uuid, token: i64, with: impl FnOnce(&mut Laid)) {
+    laid(|all| {
+        let mine = all.entry(who).or_default();
+        if mine.token != token {
+            *mine = Laid { token, ..Laid::default() };
+        }
+        with(mine);
+    });
+}
+
+/// A plugin sets one of the numbers beside a window's slots (token 0: of whichever is open).
+pub fn set_data(who: Uuid, token: i64, property: i16, value: i16) {
+    let there = open(|all| match all.get_mut(&who).filter(|s| token == 0 || s.token == token) {
+        Some(seen) => {
+            seen.data.push((property, value));
+            true
+        }
+        None => false,
+    });
+    if there {
+        ANY_PUT.store(true, Ordering::Relaxed);
+    } else if token != 0 {
+        early(who, token, |l| l.data.push((property, value)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +598,36 @@ mod tests {
         assert_eq!((menu.carried.count, menu.slots[1].count, menu.slots[2].count), (3, 1, 1));
         menu.click(0, 0, 0);
         assert_eq!((menu.carried.count, menu.slots[1].is_empty(), menu.slots[0].is_empty()), (6, true, true), "with nothing left it makes nothing");
+    }
+
+    /// A trader a plugin made keeps its offers, counts what is taken and gives experience where told.
+    #[test]
+    fn a_plugins_trader_offers_what_it_was_told() {
+        let told = crate::script::snbt::parse(r#"{Recipes:[{buy:{id:"minecraft:paper",count:1},sell:{id:"minecraft:emerald",count:2},maxUses:3,rewardExp:1b,specialPrice:2},{buy:{id:"minecraft:dirt",count:2},sell:{id:"minecraft:apple",count:1},maxUses:9,rewardExp:0b}]}"#).unwrap();
+        let id = -7171;
+        set_shop(id, Some(&told));
+        let trader = shop(id).unwrap();
+        assert_eq!((trader.offers.len(), trader.offers[0].special, trader.shows_progress()), (2, 2, false));
+        assert_eq!(sold(id, &[0, 1, 0]), 2, "only the first gives experience");
+        assert_eq!(shop_uses(id), [2, 1]);
+        set_shop(id, None);
+        assert!(shop(id).is_none());
+        assert!(shop(-1).is_none(), "no number at all is no trader");
+    }
+
+    /// What a plugin lays in a window it is only about to open waits for that window, and no other.
+    #[test]
+    fn what_is_laid_early_waits_for_its_window() {
+        let who = Uuid::from_u128(0x7172);
+        put_early(who, 5, 0, vec![1]);
+        put_early(who, 5, 0, vec![2]);
+        set_data(who, 5, 2, 50);
+        assert_eq!(asked(who), None, "nothing is open yet");
+        assert_eq!(laid(|all| all.get(&who).map(|l| (l.token, l.put.clone(), l.data.clone()))), Some((5, vec![(0, vec![2])], vec![(2, 50)])));
+        put_early(who, 6, 1, vec![3]);
+        assert_eq!(laid(|all| all.get(&who).map(|l| (l.token, l.put.len(), l.data.len()))), Some((6, 1, 0)));
+        forget(who);
+        assert!(laid(|all| !all.contains_key(&who)));
     }
 
     #[test]

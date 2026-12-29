@@ -210,7 +210,10 @@ public abstract class Breed extends Being {
         return out;
     }
 
-    public void setRecipes(List<MerchantRecipe> to) {
+    public void setRecipes(List<MerchantRecipe> to) { put("Offers", offers(to)); }
+
+    /** Offers, as the game writes them. */
+    static Map<String, Object> offers(List<MerchantRecipe> to) {
         List<Object> all = new ArrayList<>();
         for (MerchantRecipe r : to) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -230,7 +233,7 @@ public abstract class Breed extends Being {
             m.put("specialPrice", r.getSpecialPrice());
             all.add(m);
         }
-        put("Offers", new LinkedHashMap<>(Map.of("Recipes", all)));
+        return new LinkedHashMap<>(Map.of("Recipes", all));
     }
 
     public MerchantRecipe getRecipe(int n) { return getRecipes().get(n); }

@@ -293,13 +293,20 @@ final class More {
             case "input": return out(new org.bukkit.event.player.PlayerInputEvent(api, Stub.of(org.bukkit.Input.class, new Keys(n(w[1])))));
             case "pick_block": return out(new io.papermc.paper.event.player.PlayerPickBlockEvent(api, block(who.world(), w, 1), new ItemStack(block(who.world(), w, 1).getType().isItem() ? block(who.world(), w, 1).getType() : org.bukkit.Material.AIR), w[4].equals("true"), api.getInventory().getHeldItemSlot(), -1));
             case "pick_entity": return Being.of(w[1]) instanceof Entity it ? out(new io.papermc.paper.event.player.PlayerPickEntityEvent(api, it, new ItemStack(org.bukkit.Material.AIR), w[2].equals("true"), api.getInventory().getHeldItemSlot(), -1)) : null;
-            case "trade_select": return new Windows.Look(who).api instanceof org.bukkit.inventory.view.MerchantView view ? out(new org.bukkit.event.inventory.TradeSelectEvent(view, n(w[2]))) : null;
+            case "trade_select": return Windows.real(who).api instanceof org.bukkit.inventory.view.MerchantView view ? out(new org.bukkit.event.inventory.TradeSelectEvent(view, n(w[2]))) : null;
             case "recipe_click": return out(new com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent(api, NamespacedKey.fromString(w[1]), w[2].equals("true")));
             case "spectate": return Being.of(w[1]) instanceof Entity it ? out(new com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent(api, api, it)) : null;
             case "spectate_end": return Being.of(w[1]) instanceof Entity it ? out(new com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent(api, it)) : null;
             case "wool_dye": return Being.of(w[1]) instanceof org.bukkit.entity.Sheep sheep ? out(new org.bukkit.event.entity.SheepDyeWoolEvent(sheep, org.bukkit.DyeColor.valueOf(w[2].toUpperCase(java.util.Locale.ROOT)), api)) : null;
-            case "window_open": return out(new org.bukkit.event.inventory.InventoryOpenEvent(new Windows.Look(who).api));
-            case "window_close": return out(new org.bukkit.event.inventory.InventoryCloseEvent(new Windows.Look(who).api, org.bukkit.event.inventory.InventoryCloseEvent.Reason.PLAYER));
+            case "window_open": return out(new org.bukkit.event.inventory.InventoryOpenEvent(Windows.real(who).api));
+            case "window_close": {
+                Windows.Look shut = Windows.real(who);
+                String said = out(new org.bukkit.event.inventory.InventoryCloseEvent(shut.api, org.bukkit.event.inventory.InventoryCloseEvent.Reason.PLAYER));
+                if (shut.token() != 0) {
+                    who.left(shut);
+                }
+                return said;
+            }
             case "window_click": {
                 int mode = switch (w[6]) {
                     case "shift_left", "shift_right" -> 1;
@@ -309,9 +316,9 @@ final class More {
                     case "double" -> 6;
                     default -> 0;
                 };
-                return out(Windows.click(new Windows.Look(who), n(w[5]), n(w[7]), mode));
+                return out(Windows.click(Windows.real(who), n(w[5]), n(w[7]), mode));
             }
-            case "window_drag": return out(Windows.drag(new Windows.Look(who), w[5].equals("right"), w[6]));
+            case "window_drag": return out(Windows.drag(Windows.real(who), w[5].equals("right"), w[6]));
             case "result_prepare": return Windows.prepared(who, w[2], n(w[3]));
             case "fish": {
                 Entity it = Being.of(w[2]);
@@ -424,7 +431,8 @@ final class More {
                 var first = on.entrySet().iterator().next();
                 return out(new org.bukkit.event.enchantment.EnchantItemEvent(api, api.getOpenInventory(), block(who.world(), w, 1), plain, n(w[4]), on, first.getKey(), first.getValue(), n(w[5]) - 1));
             }
-            case "trade": return Being.of(w[1]) instanceof org.bukkit.entity.AbstractVillager villager ? out(new io.papermc.paper.event.player.PlayerTradeEvent(api, villager, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
+            case "trade": if (n(w[1]) < -1) return who.work != null && who.work.shop != null ? out(new io.papermc.paper.event.player.PlayerPurchaseEvent(api, who.work.shop.api, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
+                return Being.of(w[1]) instanceof org.bukkit.entity.AbstractVillager villager ? out(new io.papermc.paper.event.player.PlayerTradeEvent(api, villager, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
             case "swing": return out(new io.papermc.paper.event.player.PlayerArmSwingEvent(api, EquipmentSlot.HAND));
             case "jump": return out(new com.destroystokyo.paper.event.player.PlayerJumpEvent(api, api.getLocation(), api.getLocation()));
             case "respawned": return out(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(api, api.getLocation(), false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));

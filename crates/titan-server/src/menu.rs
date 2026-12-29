@@ -155,7 +155,7 @@ pub struct Menu {
     pub rename: Option<String>,
     /// What an anvil's result costs in levels.
     pub cost: i32,
-    /// Set when the player cannot afford an anvil's result.
+    /// Set when the player cannot afford an anvil's result: it is shown, and stays where it is.
     pub locked: bool,
     /// Whether this click took a workstation's result.
     pub took_result: bool,
@@ -310,7 +310,7 @@ impl Menu {
             && instead.of == self.makes_of()
         {
             self.cost = instead.cost.unwrap_or(self.cost);
-            self.slots[r] = if self.locked { Stack::EMPTY } else { instead.made.clone() };
+            self.slots[r] = instead.made.clone();
         }
     }
 
@@ -344,7 +344,7 @@ impl Menu {
             if let Some(r) = self.result_slot() {
                 let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref(), self.creative);
                 self.cost = cost;
-                self.slots[r] = if self.locked { Stack::EMPTY } else { made };
+                self.slots[r] = made;
             }
             return;
         }
@@ -651,6 +651,9 @@ impl Menu {
         }
         if self.drag.status != 0 {
             self.drag = Drag::default();
+            return;
+        }
+        if self.locked && mode != 3 && index.is_some() && index == self.result_slot() {
             return;
         }
         // What is worn under a curse of binding stays on (outside creative).

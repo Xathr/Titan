@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Plugins can open anvils, workbenches and shops.** A Java plugin can open any workstation anywhere with its own title and items already in it, set what an anvil makes, and make traders that sell what it likes. Its own inventories now show as the right window (a furnace, a brewing stand, a dropper) and not as a chest. Server plugins can open a workstation anywhere too.
+- **Windows close when they should.** Break an open chest, furnace or anvil, or walk away from it, and its window shuts, as in the game.
+- **Anvils show results you can't afford.** The item shows with its price in red, as in the game, and stays put until you have the levels.
 - **Cushions.** All sixteen can be laid on top of a block, sat on, and broken to get them back in their colour. Take away what one lies on and it falls. `/summon` knows cushions, eyes of ender and leash knots.
 - **Repeater locking takes only diodes.** A redstone wire or block beside a repeater no longer locks it; as in the game, only a repeater or comparator pointing into its side does.
 - **Axolotls play dead only when something hits them.** Lava, cacti, fire and drowning no longer made an axolotl go limp in water; as in the game, only damage from a player or another creature does.

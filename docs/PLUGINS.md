@@ -396,7 +396,7 @@ once** (not when the event returns). It gives the length of the answer, or -1 if
 | `vital` | player | what number | Sets `health`, `food`, `saturation`, `exhaustion`, `absorption` or `air`. |
 | `hold` | player | 0 to 8 | Has them hold a slot of the hotbar. |
 | `pace` | player | `walk` or `fly`, number | How fast they go (1 is usual). |
-| `open` | player | x y z kind | Shows the window of a kind of block. |
+| `open` | player | x y z kind title | Shows the window of a kind of block. An anvil, crafting table or other workstation needs no block there, and can have a title of your own. |
 | `gone` | who | | Takes an entity away. |
 | `explode` | dimension x y z power | fire breaks | An explosion (1 or 0 for fire and for breaking blocks). |
 | `ray` | dimension x y z dx dy dz reach | | The first block on the way, the side met and the spot: `x y z side px py pz`. |

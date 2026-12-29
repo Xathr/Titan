@@ -34,6 +34,12 @@ pub struct Hotbar {
     pub inv_carried: std::cell::RefCell<Vec<u8>>,
     /// What a plugin has the grid that is open make instead of what it would.
     pub made: std::cell::RefCell<Option<crate::windows::Instead>>,
+    /// The number of the window a plugin is having opened, for the one opened next.
+    pub token: std::cell::Cell<i64>,
+    /// Whether the open window is one a plugin opened, wherever the player was.
+    pub anywhere: std::cell::Cell<bool>,
+    /// Which of the game's windows was opened last.
+    pub screen: std::cell::Cell<i32>,
     /// A drag across slots in progress.
     pub drag: std::cell::RefCell<crate::menu::DragState>,
     /// The seed of the player's next enchanting-table offers (the game's `enchantmentSeed`).
@@ -59,7 +65,7 @@ impl Drop for Hotbar {
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, made: Default::default(), window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32), bundle: Default::default(), whose: None }
+        Self { selected: 0, made: Default::default(), token: Default::default(), anywhere: Default::default(), screen: Default::default(), window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32), bundle: Default::default(), whose: None }
     }
 }
 

@@ -366,15 +366,38 @@ public final class TitanPlayer extends Being {
 
     // ---- Windows ----
 
-    private org.bukkit.inventory.InventoryView window(String kind, Location at) { ask("open", where(at == null ? getLocation() : at) + " " + kind); return null; }
-    public org.bukkit.inventory.InventoryView openWorkbench(Location at, boolean force) { return window("crafting_table", at); }
-    public org.bukkit.inventory.InventoryView openAnvil(Location at, boolean force) { return window("anvil", at); }
-    public org.bukkit.inventory.InventoryView openEnchanting(Location at, boolean force) { return window("enchanting_table", at); }
-    public org.bukkit.inventory.InventoryView openCartographyTable(Location at, boolean force) { return window("cartography_table", at); }
-    public org.bukkit.inventory.InventoryView openGrindstone(Location at, boolean force) { return window("grindstone", at); }
-    public org.bukkit.inventory.InventoryView openLoom(Location at, boolean force) { return window("loom", at); }
-    public org.bukkit.inventory.InventoryView openSmithingTable(Location at, boolean force) { return window("smithing_table", at); }
-    public org.bukkit.inventory.InventoryView openStonecutter(Location at, boolean force) { return window("stonecutter", at); }
+    /** The window of a workstation, which works wherever they are; unless forced, only at such a block. */
+    private org.bukkit.inventory.InventoryView window(String kind, Location at, boolean force) {
+        if (!force) {
+            String there = (at == null ? getLocation() : at).getBlock().getType().getKey().getKey();
+            if (!there.equals(kind) && !(kind.equals("anvil") && there.endsWith("_anvil"))) {
+                return null;
+            }
+        }
+        return openWork(new Windows.Look(this, kind, at, null, null));
+    }
+
+    public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.entity.Villager who, boolean force) { return openMerchant((org.bukkit.inventory.Merchant) who, force); }
+
+    public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.inventory.Merchant who, boolean force) {
+        if (who.isTrading()) {
+            if (!force) {
+                return null;
+            }
+            who.getTrader().closeInventory();
+        }
+        return openWork(new Windows.Look(this, "merchant", null, null, who));
+    }
+
+    public boolean setWindowProperty(org.bukkit.inventory.InventoryView.Property what, int to) { return getOpenInventory().setProperty(what, to); }
+    public org.bukkit.inventory.InventoryView openWorkbench(Location at, boolean force) { return window("crafting_table", at, force); }
+    public org.bukkit.inventory.InventoryView openAnvil(Location at, boolean force) { return window("anvil", at, force); }
+    public org.bukkit.inventory.InventoryView openEnchanting(Location at, boolean force) { return window("enchanting_table", at, force); }
+    public org.bukkit.inventory.InventoryView openCartographyTable(Location at, boolean force) { return window("cartography_table", at, force); }
+    public org.bukkit.inventory.InventoryView openGrindstone(Location at, boolean force) { return window("grindstone", at, force); }
+    public org.bukkit.inventory.InventoryView openLoom(Location at, boolean force) { return window("loom", at, force); }
+    public org.bukkit.inventory.InventoryView openSmithingTable(Location at, boolean force) { return window("smithing_table", at, force); }
+    public org.bukkit.inventory.InventoryView openStonecutter(Location at, boolean force) { return window("stonecutter", at, force); }
     public org.bukkit.inventory.Inventory getEnderChest() { return new Slots.Held(uuid.toString(), 200, 27, org.bukkit.event.inventory.InventoryType.ENDER_CHEST, api, null).api; }
 
     public org.bukkit.inventory.ItemStack getItemInHand() { return inventory.getItemInMainHand(); }
@@ -532,17 +555,61 @@ public final class TitanPlayer extends Being {
     Menu.View view;
     final java.util.ArrayDeque<Menu.View> closing = new java.util.ArrayDeque<>();
 
+    /** The window of the game's own a plugin opened for them last. */
+    Windows.Look work;
+    /** Those the server has yet to shut, by number. */
+    final java.util.Map<Long, Windows.Look> works = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** One of the game's own windows is opened by a plugin: those who listen hear of it here, and not from the server. */
+    private org.bukkit.inventory.InventoryView openWork(Windows.Look next) {
+        var event = new org.bukkit.event.inventory.InventoryOpenEvent(next.api);
+        Host.plugins.callEvent(event);
+        if (event.isCancelled()) {
+            return null;
+        }
+        if (work != null && work.waits()) {
+            left(work);
+        }
+        if (view != null) {
+            closing.add(view);
+            view = null;
+        }
+        if (next.shop != null) {
+            next.shop.trader = this;
+            next.shop.offer();
+        }
+        work = next;
+        next.ask(event.titleOverride() != null ? event.titleOverride() : next.called != null || next.shop == null ? next.called : next.title());
+        return next.api;
+    }
+
+    /** That window is shut. */
+    void left(Windows.Look shut) {
+        works.remove(shut.token());
+        shut.gone();
+        if (work == shut) {
+            work = null;
+        }
+    }
+
     public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory what) {
         Object behind = Stub.behind(what);
         Menu menu = behind instanceof Menu one ? one : behind instanceof Slots other ? Menu.onto(other, what) : null;
         if (menu == null) {
             return null;
         }
-        Menu.View next = new Menu.View(menu, this);
+        return open(new Menu.View(menu, this));
+    }
+
+    private org.bukkit.inventory.InventoryView open(Menu.View next) {
+        Menu menu = next.menu;
         org.bukkit.event.inventory.InventoryOpenEvent event = new org.bukkit.event.inventory.InventoryOpenEvent(next.api);
         Host.plugins.callEvent(event);
         if (event.isCancelled()) {
             return null;
+        }
+        if (work != null && work.waits()) {
+            left(work);
         }
         if (view != null) {
             closing.add(view);
@@ -552,14 +619,25 @@ public final class TitanPlayer extends Being {
             menu.viewers.add(this);
         }
         menu.show();
-        Host.backend.menuOpen(name, menu.id, menu.size, plain(menu.title));
+        Host.backend.menuOpen(name, menu.id, menu.screen, Windows.json(event.titleOverride() != null ? event.titleOverride() : next.title()));
         return next.api;
     }
 
-    public void openInventory(org.bukkit.inventory.InventoryView what) { if (Stub.behind(what) instanceof Menu.View v) openInventory(v.menu.api); }
+    public void openInventory(org.bukkit.inventory.InventoryView what) {
+        Object behind = Stub.behind(what);
+        if (behind instanceof Windows.Sight one && one.player != this) {
+            throw new IllegalArgumentException("The given InventoryView is not of this player");
+        }
+        if (behind instanceof Menu.View v) {
+            open(v);
+        } else if (behind instanceof Windows.Look look && look.token() != 0) {
+            openWork(look);
+        }
+    }
+
     /** (With nothing open it is their own things they look at.) */
     public org.bukkit.inventory.InventoryView getOpenInventory() { return Windows.of(this).api; }
-    public void closeInventory() { if (view != null || !Game.ask("window", uuid.toString(), "").isEmpty()) Host.backend.menuClose(name); }
+    public void closeInventory() { boolean waits = work != null && work.waits(); if (waits) left(work); if (view != null || waits || !Game.ask("window", uuid.toString(), "").isEmpty()) Host.backend.menuClose(name); }
     public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason why) { closeInventory(); }
 
     @Override public Location getEyeLocation() { return getLocation().add(0, getEyeHeight(), 0); }

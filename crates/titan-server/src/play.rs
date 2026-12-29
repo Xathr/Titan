@@ -2072,6 +2072,7 @@ where
                 slot.show_dig();
                 crate::building::finish_dig(&shared, slot);
                 container::keep_trading(&shared, slot, &hotbar);
+                container::keep_open(&shared, slot, &hotbar);
                 if overlays.mask != 0 {
                     let packets = overlays.update(&shared, center, radius).concat();
                     if !packets.is_empty() {
@@ -2319,7 +2320,7 @@ where
                 // Food from a block (a slice of cake), and how full the player is, for blocks to see.
                 // A Java plugin's menu to open, or a window to close for it.
                 match slot.take_menu() {
-                    Some(Some((menu, slots, title))) => container::open_plugin(&shared, slot, &hotbar, menu, slots, &title),
+                    Some(Some((menu, screen, title))) => container::open_plugin(&shared, slot, &hotbar, menu, screen, title),
                     Some(None) => container::close_for_plugin(&shared, slot, &hotbar),
                     None => {}
                 }
@@ -2340,6 +2341,9 @@ where
                             container::close_for_plugin(&shared, slot, &hotbar);
                             crate::building::open_window(&shared, slot, &hotbar, at, &kind);
                         }
+                        crate::players::Order::Work { token, kind, at, title } => container::open_work(&shared, slot, &hotbar, token, &kind, at, title),
+                        crate::players::Order::Title(title) => container::retitle(&shared, slot, &hotbar, title),
+                        crate::players::Order::Offers => container::show_offers(&shared, slot, &hotbar),
                     }
                 }
                 let (nutrition, saturation) = slot.take_fed();

@@ -616,19 +616,24 @@ public final class Host {
     /** A player's window on a plugin's menu was shut (by them, or to make way for another). */
     public static void menuClosed(String uuid, long id) {
         tell(uuid, player -> {
-            Menu.View shut = player.closing.poll();
-            if (shut == null) {
-                shut = player.view;
-                player.view = null;
-            }
-            if (shut == null) {
-                return false;
-            }
-            plugins.callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(shut.api));
-            // (Still looking at the same menu in a new window: it is not let go of.)
-            if (player.view == null || player.view.menu != shut.menu) {
-                shut.menu.viewers.remove(player);
-                shut.menu.hide();
+            // (One made way for before it was even shown is shut with the one after it.)
+            for (boolean last = false; !last;) {
+                Menu.View shut = player.closing.poll();
+                if (shut == null) {
+                    shut = player.view;
+                    player.view = null;
+                    last = true;
+                }
+                if (shut == null) {
+                    return false;
+                }
+                last |= shut.menu.id == id;
+                plugins.callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(shut.api));
+                // (Still looking at the same menu in a new window: it is not let go of.)
+                if (player.view == null || player.view.menu != shut.menu) {
+                    shut.menu.viewers.remove(player);
+                    shut.menu.hide();
+                }
             }
             return false;
         });

@@ -190,6 +190,24 @@ public abstract class Slots {
     public ListIterator<ItemStack> iterator() { return Arrays.asList(getContents()).listIterator(); }
     public ListIterator<ItemStack> iterator(int from) { return Arrays.asList(getContents()).listIterator(Math.max(0, from)); }
 
+    // A furnace's three slots, and a brewing stand's five, by name.
+    private boolean brews() { return getType() == InventoryType.BREWING; }
+    public ItemStack getSmelting() { return getItem(0); }
+    public void setSmelting(ItemStack to) { setItem(0, to); }
+    public ItemStack getFuel() { return getItem(brews() ? 4 : 1); }
+    public void setFuel(ItemStack to) { setItem(brews() ? 4 : 1, to); }
+    public ItemStack getResult() { return getItem(2); }
+    public void setResult(ItemStack to) { setItem(2, to); }
+    public ItemStack getIngredient() { return getItem(3); }
+    public void setIngredient(ItemStack to) { setItem(3, to); }
+    // And the one thing in a jukebox, a pot or on a lectern.
+    public ItemStack getRecord() { return getItem(0); }
+    public void setRecord(ItemStack to) { setItem(0, to); }
+    public ItemStack getItem() { return getItem(0); }
+    public void setItem(ItemStack to) { setItem(0, to); }
+    public ItemStack getBook() { return getItem(0); }
+    public void setBook(ItemStack to) { setItem(0, to); }
+
     /** What a block or an entity holds, in the slots {@code /item} knows them by. */
     public static final class Held extends Slots {
         private final String who;
@@ -209,7 +227,7 @@ public abstract class Slots {
             this.api = Stub.of(kind(type), this);
         }
 
-        private static Class<? extends Inventory> kind(InventoryType type) {
+        static Class<? extends Inventory> kind(InventoryType type) {
             return switch (type) {
                 case FURNACE, BLAST_FURNACE, SMOKER -> org.bukkit.inventory.FurnaceInventory.class;
                 case BREWING -> org.bukkit.inventory.BrewerInventory.class;
@@ -245,24 +263,6 @@ public abstract class Slots {
         @Override public InventoryType getType() { return type; }
         @Override public InventoryHolder getHolder() { return holder; }
         @Override public Location getLocation() { return at == null ? null : at.clone(); }
-
-        // A furnace's three slots, and a brewing stand's five, by name.
-        private boolean brews() { return type == InventoryType.BREWING; }
-        public ItemStack getSmelting() { return getItem(0); }
-        public void setSmelting(ItemStack to) { setItem(0, to); }
-        public ItemStack getFuel() { return getItem(brews() ? 4 : 1); }
-        public void setFuel(ItemStack to) { setItem(brews() ? 4 : 1, to); }
-        public ItemStack getResult() { return getItem(2); }
-        public void setResult(ItemStack to) { setItem(2, to); }
-        public ItemStack getIngredient() { return getItem(3); }
-        public void setIngredient(ItemStack to) { setItem(3, to); }
-        // And the one thing in a jukebox, a pot or on a lectern.
-        public ItemStack getRecord() { return getItem(0); }
-        public void setRecord(ItemStack to) { setItem(0, to); }
-        public ItemStack getItem() { return getItem(0); }
-        public void setItem(ItemStack to) { setItem(0, to); }
-        public ItemStack getBook() { return getItem(0); }
-        public void setBook(ItemStack to) { setItem(0, to); }
 
         @Override public boolean equals(Object other) { return other instanceof Held h && h.who.equals(who) && h.first == first; }
         @Override public int hashCode() { return who.hashCode() + first; }
