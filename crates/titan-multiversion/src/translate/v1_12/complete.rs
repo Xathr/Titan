@@ -49,7 +49,7 @@ impl Completer {
                 let parser = r.string()?;
                 match parser {
                     "brigadier:float" | "brigadier:integer" => number_range(&mut r, 4)?,
-                    "brigadier:double" => number_range(&mut r, 8)?,
+                    "brigadier:double" | "brigadier:long" => number_range(&mut r, 8)?,
                     "brigadier:string" => {
                         r.varint()?;
                     }
@@ -180,5 +180,20 @@ mod tests {
         assert_eq!(c.complete("/"), vec!["/give", "/help"]);
         assert_eq!(c.complete("/give St"), vec!["Steve"]);
         assert_eq!(c.complete("hi st"), vec!["Steve"]);
+    }
+
+    #[test]
+    fn a_long_argument_does_not_desynchronise_the_command_tree() {
+        let mut w = Writer::new();
+        w.varint(4);
+        w.u8(0).varint(2).varint(1).varint(2);
+        w.u8(1 | 0x04).varint(1).varint(3).string("ban");
+        w.u8(1).varint(0).string("help");
+        w.u8(2).varint(0).string("time").string("brigadier:long").u8(3).i64(1).i64(10);
+        w.varint(0);
+        let mut c = Completer::default();
+        c.commands(&w.buf).unwrap();
+        assert_eq!(c.complete("/he"), vec!["/help"]);
+        assert_eq!(c.complete("/ban 5"), Vec::<String>::new());
     }
 }

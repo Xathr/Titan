@@ -290,6 +290,7 @@ impl Entities {
         w.raw(r.bytes(8)?); // yaw, pitch
         let head = r.f32()?;
         w.bool(r.bool()?); // on ground
+        w.raw(r.remaining());
         let mut rotate = Writer::new();
         rotate.varint(id).u8((head * 256.0 / 360.0).floor() as i32 as u8);
         Ok((w.into_inner(), rotate.into_inner()))
@@ -458,6 +459,15 @@ mod tests {
         let (sync, head) = Entities::entity_position_sync(&w.buf).unwrap();
         assert_eq!(sync.len(), 1 + 1 + 24 + 8 + 1);
         assert_eq!(head, [7, 64]);
+    }
+
+    #[test]
+    fn a_position_sync_keeps_trailing_fields() {
+        let mut w = Writer::new();
+        w.varint(7).varint(0).f64(1.0).f64(2.0).f64(3.0).f32(0.0).f32(0.0).f32(90.0).bool(false);
+        w.raw(&[0xaa, 0xbb]);
+        let (sync, _) = Entities::entity_position_sync(&w.buf).unwrap();
+        assert!(sync.ends_with(&[false as u8, 0xaa, 0xbb]));
     }
 
     #[test]
