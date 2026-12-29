@@ -20,7 +20,6 @@ pub struct Config {
     pub status: Status,
     pub versions: Versions,
     pub limits: Limits,
-    pub updates: Updates,
     pub logging: Logging,
 }
 
@@ -104,27 +103,10 @@ impl Default for Config {
             status: Status::default(),
             versions: Versions::default(),
             limits: Limits::default(),
-            updates: Updates::default(),
             console_colors: true,
             language: "auto".into(),
             logging: Logging::default(),
         }
-    }
-}
-/// The update check against the Pumpkin Market.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Updates {
-    /// Ask the Pumpkin Market for the latest version when the server starts.
-    pub check: bool,
-    /// Tell operators in game, when they join, that a newer version is out.
-    pub notify_ops: bool,
-    /// Download a newer, Market-signed Multiversion.wasm into the data folder at startup.
-    pub download: bool,
-}
-impl Default for Updates {
-    fn default() -> Self {
-        Self { check: true, notify_ops: true, download: false }
     }
 }
 impl Default for Listen {
@@ -756,7 +738,6 @@ mod snippet_tests {
         // Keys added to a section that was already there sit in that section.
         assert!(filled.contains("[limits]\nmax_connections = 50\n"));
         assert_eq!(back.limits.max_connections_per_ip_per_10s, 40);
-        assert!(back.updates.check);
         // A complete file is left alone.
         assert!(fill_missing(&filled, &back).is_none());
         assert!(fill_missing("not [toml", &cfg).is_none());

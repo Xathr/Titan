@@ -321,15 +321,15 @@ mod tests {
     #[test]
     fn console_lines_become_coloured_chat() {
         let _guard = lock();
-        let line = with_colours(|| format!("{} {} {}", warn("v1.2 is out"), dim("Pumpkin Market:"), version("https://market.pumpkinmc.org/plugin/x")));
+        let line = with_colours(|| format!("{} {} {}", warn("a link"), dim("website:"), version("https://thetitanproject.dev/titan/progress/")));
         let v: serde_json::Value = serde_json::from_str(&chat_json(&line)).unwrap();
         let extra = v["extra"].as_array().unwrap();
-        assert_eq!(extra[0], serde_json::json!({ "text": "v1.2 is out", "color": "yellow" }));
+        assert_eq!(extra[0], serde_json::json!({ "text": "a link", "color": "yellow" }));
         assert_eq!(extra[1], serde_json::json!({ "text": " ", "color": "white" }));
         assert_eq!(extra[2]["color"], "gray");
         let link = extra.last().unwrap();
         assert_eq!(link["color"], "aqua");
-        assert_eq!(link["click_event"]["url"], "https://market.pumpkinmc.org/plugin/x");
+        assert_eq!(link["click_event"]["url"], "https://thetitanproject.dev/titan/progress/");
         // bold names, and text with no codes at all
         let v: serde_json::Value = serde_json::from_str(&chat_json(&with_colours(|| name("Steve")))).unwrap();
         assert_eq!(v["extra"][0], serde_json::json!({ "text": "Steve", "color": "white", "bold": true }));

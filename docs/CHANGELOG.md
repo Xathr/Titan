@@ -17,6 +17,7 @@
 - **Monsters see you less well** when you are invisible, or wearing their own kind's head.
 - **Shulkers move when their block goes, piglins open doors, and bees help cave vines and torchflowers grow.**
 - **Nothing spawns by itself in trial chambers or ancient cities**, as in the game.
+- **The multiversion update checker is gone.** The Pumpkin Market `[updates]` setting and its language strings and commands are no longer part of Multiversion.
 - **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync keeps its trailing fields.
 - **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
 - **Full campfires pass the click on.** Putting food on a campfire whose four slots are occupied no longer spent the item or counted the interaction.
