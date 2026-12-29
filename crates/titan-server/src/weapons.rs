@@ -250,6 +250,9 @@ impl Weapons {
         if nearly_broken(trident) || strength > 0.0 && (!soaked(shared, me.pos) || shared.mount_of(me.uuid).is_some()) {
             return false;
         }
+        if strength > 0.0 && crate::happen::tell(crate::happen::Of::Riptide, || about![me.uuid, crate::java::looks::item(&trident.to_raw())]).no() {
+            return false;
+        }
         let sound = highest_of_list(trident, "trident_sound").and_then(|s| s.as_str().or_else(|| s["sound_id"].as_str())).unwrap_or("item.trident.throw").trim_start_matches("minecraft:").to_owned();
         if me.mode != 1 {
             crate::wear::change(shared, me.uuid, key, 1);

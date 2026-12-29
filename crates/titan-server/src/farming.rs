@@ -73,6 +73,7 @@ pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
     let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return };
     // The first always takes.
     let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
+    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&crate::drops::item_named(held).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1))), u8::from(rose)]).number(u8::from(rose)).unwrap_or(0) > 0 && level < 7;
     if rose {
         let _ = shared.edit_block(at, blocks.changed(state, &[("level", &(level + 1).to_string())]));
         // A seventh level is ready a second later.
@@ -166,43 +167,53 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
             let level = if name == "water_cauldron" { int("level") } else { 0 };
+            // What is in it changes, unless a plugin would not have it.
+            macro_rules! to {
+                ($state:expr, $why:expr) => {{
+                    let to = $state;
+                    if crate::happen::tell(crate::happen::Of::Cauldron, || about![shared.dim, click.pos.0, click.pos.1, click.pos.2, blocks.describe(to), $why, slot.uuid()]).no() {
+                        return Some(true);
+                    }
+                    set(to);
+                }};
+            }
             match (name, held) {
                 ("cauldron", "water_bucket") => {
-                    set(blocks.parse_state("water_cauldron[level=3]").ok()?);
+                    to!(blocks.parse_state("water_cauldron[level=3]").ok()?, "bucket_empty");
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty", click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "lava_bucket") => {
-                    set(blocks.state_of("lava_cauldron")?);
+                    to!(blocks.state_of("lava_cauldron")?, "bucket_empty");
                     swap(stack("bucket")?);
                     play(shared, "item.bucket.empty_lava", click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
                 }
                 ("cauldron", "powder_snow_bucket") => {
-                    set(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?);
+                    to!(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?, "bucket_empty");
                     swap(stack("bucket")?);
                 }
                 ("water_cauldron", "bucket") if level == 3 => {
-                    set(blocks.state_of("cauldron")?);
+                    to!(blocks.state_of("cauldron")?, "bucket_fill");
                     swap(stack("water_bucket")?);
                     play(shared, "item.bucket.fill", click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("lava_cauldron", "bucket") => {
-                    set(blocks.state_of("cauldron")?);
+                    to!(blocks.state_of("cauldron")?, "bucket_fill");
                     swap(stack("lava_bucket")?);
                     play(shared, "item.bucket.fill_lava", click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("water_cauldron", "glass_bottle") => {
-                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    to!(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) }, "bottle_fill");
                     swap(crate::effects::potion_stack("potion", "water", 1)?);
                     play(shared, "item.bottle.fill", click.pos);
                     shared.statistics.one(slot.uuid(), "use_cauldron");
                 }
                 ("cauldron" | "water_cauldron", "potion") if level < 3 && crate::effects::potion_of(&slot.held_stack().to_raw()).is_some_and(|(_, p)| crate::effects::POTIONS.get(p as usize).is_some_and(|p| p.0 == "water")) => {
-                    set(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?);
+                    to!(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?, "bottle_empty");
                     swap(stack("glass_bottle")?);
                     play(shared, "item.bottle.empty", click.pos);
                     shared.statistics.one(slot.uuid(), "fill_cauldron");
@@ -211,21 +222,27 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 // last pattern off a banner: a third of a cauldron each.
                 ("water_cauldron", _) => {
                     let mut washed = slot.held_stack();
+                    let why;
                     let dye = crate::components::names().iter().position(|n| *n == "dyed_color").map(|i| i as u32);
                     let mut patch = crate::components::Patch::of(&washed.data)?;
                     if let Some(dye) = dye.filter(|d| patch.has(*d)) {
                         patch.take(dye);
                         washed.data = if patch.is_empty() { Vec::new() } else { patch.to_bytes() };
-                        shared.statistics.one(slot.uuid(), "clean_armor");
+                        why = "armor_wash";
                     } else if held.ends_with("_shulker_box") {
                         washed.item = crate::drops::item_named("shulker_box")?;
-                        shared.statistics.one(slot.uuid(), "clean_shulker_box");
+                        why = "shulker_wash";
                     } else if held.ends_with("_banner") && washed_pattern(&mut washed) {
-                        shared.statistics.one(slot.uuid(), "clean_banner");
+                        why = "banner_wash";
                     } else {
                         return None;
                     }
-                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    to!(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) }, why);
+                    shared.statistics.one(slot.uuid(), match why {
+                        "armor_wash" => "clean_armor",
+                        "shulker_wash" => "clean_shulker_box",
+                        _ => "clean_banner",
+                    });
                     swap(washed.to_raw());
                 }
                 _ => return None,
@@ -264,7 +281,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             if charges > 0 {
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1), f64::from(click.pos.2) + 0.5);
                 let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed().is_some_and(|b| (b.0.floor(), b.1.floor(), b.2.floor()) == (at.0.floor(), at.1, at.2.floor()));
-                if !already {
+                if !already && !crate::happen::tell(crate::happen::Of::Home, || about![slot.uuid(), shared.dim, at.0, at.1, at.2, "respawn_anchor"]).no() {
                     slot.set_bed(Some(at), shared.dim);
                     play(shared, "block.respawn_anchor.set_spawn", click.pos);
                     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
@@ -551,8 +568,10 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     if rule.set_spawn {
         let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.6, f64::from(head.2) + 0.5);
         let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed() == Some(at);
-        slot.set_bed(Some(at), shared.dim);
-        if !already {
+        if already {
+            slot.set_bed(Some(at), shared.dim);
+        } else if !crate::happen::tell(crate::happen::Of::Home, || about![slot.uuid(), shared.dim, at.0, at.1, at.2, "bed"]).no() {
+            slot.set_bed(Some(at), shared.dim);
             shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
         }
     }
@@ -681,7 +700,9 @@ pub fn pass_night(shared: &Shared) {
         return;
     }
     if shared.rules.on(crate::gamerules::rule::ADVANCE_TIME) && crate::clock::of_dimension(shared.dim) == Some(crate::clock::OVERWORLD) {
-        shared.set_day_time(0);
+        if !crate::happen::tell(crate::happen::Of::TimeSkip, || about![24_000 - shared.day_time().rem_euclid(24_000)]).no() {
+            shared.set_day_time(0);
+        }
     }
     if crate::environment::weathers(shared) && shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
         shared.skies.reset();

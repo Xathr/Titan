@@ -1195,7 +1195,7 @@ where
                                 }
                                 // A firework rocket while gliding pulls the player along.
                                 Some("firework_rocket") if slot.is_gliding() => {
-                                    if let Some(rocket) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
+                                    if let Some(rocket) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)).filter(|r| !crate::happen::tell(crate::happen::Of::Boost, || about![slot.uuid(), crate::java::looks::item(r)]).no()) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         shared.rockets.boost(&shared, slot.entity_id(), slot.position(), &rocket);
                                         if slot.spends() {
@@ -1573,7 +1573,7 @@ where
                                 crate::mobs::copper::Took::Wear if slot.spends() => building::wear_held_tool(&shared, slot, |_| 1),
                                 _ => {}
                             }
-                        } else if has && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("name_tag") && crate::enchant::name(&crate::menu::Stack::from_raw(&held)).is_some_and(|name| shared.mobs.name(&shared, entity, name)) {
+                        } else if has && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("name_tag") && crate::enchant::name(&crate::menu::Stack::from_raw(&held)).is_some_and(|name| named(&shared, slot, entity, name)) {
                             // Named: the tag is used up.
                             if slot.spends() {
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -3083,6 +3083,16 @@ impl Harm {
     }
 }
 
+/// A name tag is used on a creature. Whether it goes by that name now.
+fn named(shared: &Shared, slot: &PlayerSlot<'_>, entity: i32, name: String) -> bool {
+    let name = match crate::happen::tell(crate::happen::Of::NameTag, || about![slot.uuid(), entity, name]) {
+        crate::happen::Answer::Yes => name,
+        crate::happen::Answer::No => return false,
+        crate::happen::Answer::Instead(other) => other,
+    };
+    shared.mobs.name(shared, entity, name)
+}
+
 /// Whether a player swims, and the pose they are in where the one they want does not fit
 /// (`Player.updateSwimming` and `updatePlayerPose`): a player sprinting with their eyes and
 /// feet in water swims, and keeps swimming while sprinting in water; one standing where only
@@ -3093,7 +3103,7 @@ fn update_pose(shared: &Shared, slot: &PlayerSlot<'_>, at: (f64, f64, f64)) {
     let water = |y: f64| shared.world.block_at_resident(at.0.floor() as i32, y.floor() as i32, at.2.floor() as i32).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
     let sprinting = slot.is_sprinting() && slot.game_mode() != 3;
     let swimming = if slot.is_swimming() { sprinting && (water(at.1) || water(at.1 + 0.5)) } else { sprinting && water(at.1) && water(at.1 + 1.62) };
-    if swimming != slot.is_swimming() {
+    if swimming != slot.is_swimming() && !crate::happen::tell(crate::happen::Of::Swim, || about![slot.uuid(), swimming]).no() {
         slot.set_swimming(swimming);
     }
     // Spectators go through everything, and a sleeper lies where the bed is.

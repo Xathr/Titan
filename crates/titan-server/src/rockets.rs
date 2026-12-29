@@ -111,6 +111,7 @@ impl Rockets {
             if over {
                 shared.players.broadcast(frame(&EntityEvent { entity_id: r.id, event: 17 }));
                 gone.push(r.id);
+                crate::happen::later(crate::happen::Of::Firework, || about![shared.dim, r.id, r.pos.0, r.pos.1, r.pos.2, crate::java::looks::item(&r.stack)]);
                 r.bursts(shared);
             }
             !over

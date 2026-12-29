@@ -291,7 +291,7 @@ pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: b
         }
         if name == "tnt" {
             let _ = shared.edit_block(*pos, 0);
-            prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, who.map_or(0, |w| w.1));
+            prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, who.map_or(0, |w| w.1), Some("explosion"));
             continue;
         }
         let kept = crate::building::kept_by(shared, *pos, Some(state));
@@ -494,7 +494,7 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
         } else if crate::mining::breakable(name) {
             if name == "tnt" {
                 let _ = shared.edit_block(*pos, 0);
-                prime(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64);
+                prime_by(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64, 0, Some("explosion"));
                 continue;
             }
             let fallen = crate::script::loot::block(shared, *pos, state, None, None, Some(power));
@@ -516,13 +516,13 @@ pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) 
 
 /// Lights TNT at `pos` (the block is already gone): it flashes, then goes off after `fuse` ticks.
 pub fn prime(shared: &Shared, pos: Pos, fuse: i64) {
-    prime_by(shared, pos, fuse, 0);
+    prime_by(shared, pos, fuse, 0, None);
 }
 
-/// The same, lit by somebody (by their entity id).
-pub fn prime_by(shared: &Shared, pos: Pos, fuse: i64, owner: i32) {
+/// The same, lit by somebody (by their entity id), and by what, for plugins to have a say.
+pub fn prime_by(shared: &Shared, pos: Pos, fuse: i64, owner: i32, why: Option<&str>) {
     // With the rule off TNT does nothing; it is put back.
-    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
+    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) || why.is_some_and(|why| crate::happen::tell(crate::happen::Of::TntLit, || about![shared.dim, pos.0, pos.1, pos.2, why]).no()) {
         if let Some(tnt) = shared.world.blocks().state_of("tnt") {
             let _ = shared.edit_block(pos, tnt);
         }
@@ -549,7 +549,7 @@ pub fn ignite(shared: &Shared, held: &str, pos: Pos) -> bool {
         return true;
     }
     if shared.edit_block(pos, 0).is_ok() {
-        prime(shared, pos, FUSE);
+        prime_by(shared, pos, FUSE, 0, Some("player"));
     }
     true
 }

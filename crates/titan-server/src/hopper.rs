@@ -73,9 +73,21 @@ fn suck_in(shared: &Shared, own: &mut [Vec<u8>], above: Pos, lying: &HashSet<Pos
     let (mut took, mut changed) = (false, false);
     let inside = (above.0, above.1 - 1, above.2);
     if (lying.contains(&above) || lying.contains(&inside)) && open_above(shared, above) {
+        // What a plugin would have it leave. (Asked before what lies about is held.)
+        let mut left_be = Vec::new();
+        if crate::happen::wanted(crate::happen::Of::HopperPick) {
+            let mut there = Vec::new();
+            for cell in [inside, above] {
+                shared.drops.take_part(&shared.players, cell, |id, stack| {
+                    there.push((id, stack.to_vec()));
+                    count_of(stack)
+                });
+            }
+            left_be.extend(there.into_iter().filter(|(id, stack)| crate::happen::tell(crate::happen::Of::HopperPick, || about![shared.dim, above.0, above.1 - 1, above.2, id, crate::java::looks::item(stack)]).no()).map(|t| t.0));
+        }
         for cell in [inside, above] {
-            shared.drops.take_part(&shared.players, cell, |stack| {
-                if took {
+            shared.drops.take_part(&shared.players, cell, |id, stack| {
+                if took || left_be.contains(&id) {
                     return count_of(stack);
                 }
                 let left = insert(own, stack);

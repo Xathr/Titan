@@ -438,6 +438,16 @@ public final class TitanServer {
     }
 
     public int broadcastMessage(String text) {
+        if (More.HEARD.contains("org.bukkit.event.server.BroadcastMessageEvent")) {
+            java.util.Set<org.bukkit.command.CommandSender> to = new java.util.HashSet<>(getOnlinePlayers());
+            to.add(Host.console.api);
+            var event = new org.bukkit.event.server.BroadcastMessageEvent(!isPrimaryThread(), text == null ? "" : text, to);
+            Host.plugins.callEvent(event);
+            if (event.isCancelled()) {
+                return 0;
+            }
+            text = event.getMessage();
+        }
         Host.backend.broadcast(text == null ? "" : text);
         return Host.players.size();
     }

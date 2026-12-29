@@ -385,9 +385,15 @@ fn show_beacon(shared: &Shared, slot: &PlayerSlot<'_>, window: i32, at: Pos) {
 /// The Done button of a beacon's window: it gives these powers from now on, for the ingot or
 /// gem laid in it (`BeaconMenu.updateEffects`).
 pub fn set_beacon(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, chosen: &titan_protocol::packets::play::SetBeacon) {
+    // (Asked before the window is held: a plugin may shut it.)
+    let looks_at = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Bench { station: crate::station::Station::Beacon, at, .. } = w.kind { Some(at) } else { None });
+    let Some(at) = looks_at else { return };
+    let named = |p: Option<i32>| p.and_then(|p| crate::effects::effect_name(p as u8)).unwrap_or("-");
+    if crate::happen::tell(crate::happen::Of::BeaconSet, || about![slot.uuid(), at.0, at.1, at.2, named(chosen.primary), named(chosen.secondary)]).no() {
+        return;
+    }
     let mut guard = hotbar.window.borrow_mut();
-    let Some(window) = guard.as_mut() else { return };
-    let Kind::Bench { station: crate::station::Station::Beacon, at, .. } = window.kind else { return };
+    let Some(window) = guard.as_mut().filter(|w| matches!(w.kind, Kind::Bench { station: crate::station::Station::Beacon, .. })) else { return };
     let power = |p: Option<i32>| p.and_then(|p| u8::try_from(p).ok());
     let (primary, secondary) = (power(chosen.primary), power(chosen.secondary));
     let paid = crate::container::item_of(&window.grid[0]).is_some();
@@ -1203,7 +1209,8 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     {
         let (was, left) = (&before[2], &menu.slots[2]);
         shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, Some(was.item), was.count - if left.item == was.item { left.count } else { 0 });
-        let cooked = furnace_experience(shared, pos, slot.position());
+        let taken = was.count - if left.item == was.item { left.count } else { 0 };
+        let cooked = furnace_experience(shared, pos, slot.position(), Some((slot.uuid(), was, taken)));
         made_by(shared, slot, &cooked);
     }
     // Trades made: the villager learns from them and the player gains a little experience each.
@@ -1327,8 +1334,8 @@ fn made_by(shared: &Shared, slot: &PlayerSlot<'_>, used: &[(std::sync::Arc<crate
 }
 
 /// Lets out the experience of what a furnace cooked since this was last asked,
-/// at a place. Returns the recipes it cooked.
-pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64)) -> Vec<(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)> {
+/// at a place. `by` is who takes what is in it, and how many. Returns the recipes it cooked.
+pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64), by: Option<(uuid::Uuid, &Stack, i32)>) -> Vec<(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)> {
     let table = crate::crafting::table();
     let mut out = Vec::new();
     for (id, times) in shared.world.entities().take_furnace_used(pos) {
@@ -1337,7 +1344,9 @@ pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64)) -> Vec
             // A part of a point is a chance of one.
             let points = times as f32 * xp;
             let more = u32::from(shared.drops.roll() < f64::from(points.fract()));
-            shared.orbs.drop_xp(shared, at, points as u32 + more);
+            let points = points as u32 + more;
+            let points = by.map_or(points, |(who, was, taken)| crate::happen::tell(crate::happen::Of::Extract, || about![who, pos.0, pos.1, pos.2, crate::java::looks::item(&was.to_raw()), taken, points]).number(points).unwrap_or(0));
+            shared.orbs.drop_xp(shared, at, points);
         }
         out.push((r, Vec::new()));
     }

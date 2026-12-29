@@ -611,7 +611,7 @@ pub fn hit_by_fire(shared: &Shared, pos: (i32, i32, i32), shot: (i32, &str, (f64
     let name = blocks.name_of(state);
     if name == "tnt" && !crate::java::block_changed(shared, shot, by, pos, 0) {
         let _ = shared.edit_block(pos, 0);
-        crate::explosion::prime_by(shared, pos, 80, owner);
+        crate::explosion::prime_by(shared, pos, 80, owner, Some("projectile"));
     } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
         let _ = shared.edit_block(pos, blocks.changed(state, &[("lit", "true")]));
     }

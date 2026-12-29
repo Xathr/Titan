@@ -441,13 +441,13 @@ impl Drops {
     }
 
     /// Offers what lies in a block to `take`, which says how much of each it leaves.
-    pub fn take_part(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(&[u8]) -> u32) {
+    pub fn take_part(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(i32, &[u8]) -> u32) {
         let mut gone = Vec::new();
         self.list().retain_mut(|d| {
             if (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32) != cell {
                 return true;
             }
-            let left = take(&d.stack);
+            let left = take(d.id, &d.stack);
             if left == count_of(&d.stack) {
                 return true;
             }

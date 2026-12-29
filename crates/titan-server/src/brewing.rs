@@ -82,8 +82,10 @@ pub fn tick(shared: &Shared) {
         let before = *stand;
         let mut changed = false;
         // Out of fuel: a blaze powder is used.
-        if stand.fuel <= 0 && crate::container::item_of(&items[4]).and_then(crate::drops::item_name) == Some("blaze_powder") {
-            stand.fuel = FUEL_PER_POWDER;
+        if stand.fuel <= 0 && crate::container::item_of(&items[4]).and_then(crate::drops::item_name) == Some("blaze_powder")
+            && let Some(power) = crate::happen::tell(crate::happen::Of::BrewFuel, || about![shared.dim, pos.0, pos.1, pos.2, crate::java::looks::item(&items[4]), FUEL_PER_POWDER]).number(FUEL_PER_POWDER)
+        {
+            stand.fuel = power;
             items[4] = crate::drops::one_less(&items[4]).flatten().unwrap_or_else(|| vec![0]);
             changed = true;
         }

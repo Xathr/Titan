@@ -34,7 +34,7 @@ import org.bukkit.potion.PotionEffect;
 final class More {
     private More() { }
 
-    private static final String P = "org.bukkit.event.player.", N = "org.bukkit.event.entity.", B = "org.bukkit.event.block.", I = "org.bukkit.event.inventory.", V = "org.bukkit.event.vehicle.", W = "org.bukkit.event.world.", R = "org.bukkit.event.raid.", D = "com.destroystokyo.paper.event.";
+    private static final String P = "org.bukkit.event.player.", N = "org.bukkit.event.entity.", B = "org.bukkit.event.block.", I = "org.bukkit.event.inventory.", V = "org.bukkit.event.vehicle.", W = "org.bukkit.event.world.", R = "org.bukkit.event.raid.", D = "com.destroystokyo.paper.event.", X = "io.papermc.paper.event.";
     private static final Map<String, String[]> FOR = new LinkedHashMap<>();
     /** The events plugins have come to listen for, by the names of their classes. */
     static final Set<String> HEARD = ConcurrentHashMap.newKeySet();
@@ -105,6 +105,41 @@ final class More {
         on("spawn_change", W + "SpawnChangeEvent");
         on("world_save", W + "WorldSaveEvent");
         on("tab_complete", "org.bukkit.event.server.TabCompleteEvent", D + "server.AsyncTabCompleteEvent");
+        on("harvest", P + "PlayerHarvestBlockEvent");
+        on("name_creature", X + "player.PlayerNameEntityEvent");
+        on("riptide", P + "PlayerRiptideEvent");
+        on("elytra_boost", D + "player.PlayerElytraBoostEvent");
+        on("mend", P + "PlayerItemMendEvent");
+        on("swim", N + "EntityToggleSwimEvent");
+        on("beacon_set", X + "player.PlayerChangeBeaconEffectEvent");
+        on("furnace_extract", I + "FurnaceExtractEvent");
+        on("set_spawn", D + "player.PlayerSetSpawnEvent", P + "PlayerSpawnChangeEvent");
+        on("lectern_put", X + "player.PlayerInsertLecternBookEvent");
+        on("lectern_page", X + "player.PlayerLecternPageChangeEvent");
+        on("creative_slot", I + "InventoryCreativeEvent", I + "InventoryClickEvent");
+        on("enchant", "org.bukkit.event.enchantment.EnchantItemEvent");
+        on("trade", X + "player.PlayerTradeEvent", X + "player.PlayerPurchaseEvent");
+        on("slime_split", N + "SlimeSplitEvent");
+        on("barter", N + "PiglinBarterEvent");
+        on("wool_regrow", N + "SheepRegrowWoolEvent");
+        on("creeper_lit", D + "entity.CreeperIgniteEvent", X + "entity.EntityIgniteEvent");
+        on("entity_teleport", N + "EntityTeleportEvent");
+        on("firework_burst", N + "FireworkExplodeEvent");
+        on("vehicle_move", V + "VehicleMoveEvent", V + "VehicleUpdateEvent");
+        on("hopper_pickup", I + "InventoryPickupItemEvent");
+        on("compost", X + "block.CompostItemEvent");
+        on("cauldron", B + "CauldronLevelChangeEvent");
+        on("campfire_cook", B + "BlockCookEvent");
+        on("tnt_prime", B + "TNTPrimeEvent");
+        on("crafter", B + "CrafterCraftEvent");
+        on("brew_fuel", I + "BrewingStandFuelEvent");
+        on("time_skip", W + "TimeSkipEvent", W + "ClockTimeSkipEvent");
+        on("game_rule", X + "world.WorldGameRuleChangeEvent");
+        on("difficulty", X + "world.WorldDifficultyChangeEvent");
+        on("border_size", X + "world.border.WorldBorderBoundsChangeEvent");
+        on("border_center", X + "world.border.WorldBorderCenterChangeEvent");
+        on("whitelist", D + "server.WhitelistToggleEvent");
+        on("remote_command", "org.bukkit.event.server.RemoteServerCommandEvent");
         on("tick", D + "server.ServerTickStartEvent", D + "server.ServerTickEndEvent");
     }
 
@@ -150,18 +185,40 @@ final class More {
 
     static String of(String name, String[] w) {
         return switch (name) {
-            case "fish", "item_damage", "item_break", "experience", "level", "fly", "glide", "portal", "shear", "leash", "unleash", "swing", "jump", "edit_book", "lectern_take", "recipe_learn", "statistic", "armor_change", "shoot_bow", "client_settings", "fertilize", "tab_complete", "respawned", "totem", "shield_disable", "open_sign", "egg_land", "block_experience" -> {
+            case "harvest", "name_creature", "riptide", "elytra_boost", "mend", "swim", "beacon_set", "furnace_extract", "set_spawn", "lectern_put", "lectern_page", "creative_slot", "enchant", "trade", "fish", "item_damage", "item_break", "experience", "level", "fly", "glide", "portal", "shear", "leash", "unleash", "swing", "jump", "edit_book", "lectern_take", "recipe_learn", "statistic", "armor_change", "shoot_bow", "client_settings", "fertilize", "tab_complete", "respawned", "totem", "shield_disable", "open_sign", "egg_land", "block_experience" -> {
                 TitanPlayer who = player(w[0]);
                 yield who == null ? null : theirs(name, who, who.api, w);
             }
-            case "heal", "burn", "effect", "creeper_power", "tame", "breed", "love", "mount", "dismount", "item_spawn", "item_despawn", "transform", "target", "vehicle_create", "vehicle_destroy" -> {
+            case "barter", "wool_regrow", "creeper_lit", "entity_teleport", "vehicle_move", "heal", "burn", "effect", "creeper_power", "tame", "breed", "love", "mount", "dismount", "item_spawn", "item_despawn", "transform", "target", "vehicle_create", "vehicle_destroy" -> {
                 Entity it = Being.of(w[0]);
                 yield it == null ? null : alive(name, it, w);
             }
-            case "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger" -> somewhere(name, world(w[0]), w);
+            case "slime_split", "firework_burst", "hopper_pickup", "compost", "cauldron", "campfire_cook", "tnt_prime", "crafter", "brew_fuel", "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger" -> somewhere(name, world(w[0]), w);
             case "spawn_change" -> {
                 org.bukkit.World world = Host.worlds[0].api;
                 yield out(new org.bukkit.event.world.SpawnChangeEvent(world, new Location(world, d(w[0]), d(w[1]), d(w[2]))));
+            }
+            case "time_skip" -> out(new org.bukkit.event.world.TimeSkipEvent(Host.worlds[0].api, null, org.bukkit.event.world.ClockTimeSkipEvent.SkipReason.NIGHT_SKIP, Long.parseLong(w[0])));
+            case "game_rule" -> {
+                var rule = org.bukkit.GameRule.getByName(w[0]);
+                if (rule == null) yield null;
+                var event = new io.papermc.paper.event.world.WorldGameRuleChangeEvent(Host.worlds[0].api, null, rule, w[1]);
+                yield out(event) != null ? "no" : event.getValue().equals(w[1]) ? null : "=" + event.getValue();
+            }
+            case "difficulty" -> out(new io.papermc.paper.event.world.WorldDifficultyChangeEvent(Host.worlds[0].api, null, org.bukkit.Difficulty.valueOf(w[0].toUpperCase(java.util.Locale.ROOT))));
+            case "border_size" -> {
+                org.bukkit.World world = Host.worlds[0].api;
+                long ticks = Long.parseLong(w[2]);
+                yield out(new io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent(world, world.getWorldBorder(), ticks > 0 ? io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.Type.STARTED_MOVE : io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.Type.INSTANT_MOVE, d(w[0]), d(w[1]), ticks));
+            }
+            case "border_center" -> {
+                org.bukkit.World world = Host.worlds[0].api;
+                yield out(new io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent(world, world.getWorldBorder(), world.getWorldBorder().getCenter(), new Location(world, d(w[0]), 0, d(w[1]))));
+            }
+            case "whitelist" -> out(new com.destroystokyo.paper.event.server.WhitelistToggleEvent(w[0].equals("true")));
+            case "remote_command" -> {
+                var event = new org.bukkit.event.server.RemoteServerCommandEvent(Host.console.api, w[0]);
+                yield out(event) != null ? "no" : event.getCommand().equals(w[0]) ? null : "=" + event.getCommand();
             }
             case "unknown_command" -> {
                 TitanPlayer who = null;
@@ -244,6 +301,72 @@ final class More {
                 Entity it = Being.of(w[1]);
                 return it == null ? null : out(new org.bukkit.event.player.PlayerUnleashEntityEvent(it, api, EquipmentSlot.HAND));
             }
+            case "harvest": return out(new org.bukkit.event.player.PlayerHarvestBlockEvent(api, block(who.world(), w, 1), EquipmentSlot.HAND, new ArrayList<>(List.of(item(w[4])))));
+            case "name_creature": {
+                if (!(Being.of(w[1]) instanceof LivingEntity it)) return null;
+                var words = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection();
+                var event = new io.papermc.paper.event.player.PlayerNameEntityEvent(api, it, words.deserialize(w[2]), true);
+                if (out(event) != null) return "no";
+                String now = event.getName() == null ? w[2] : words.serialize(event.getName());
+                return now.equals(w[2]) ? null : "=" + now;
+            }
+            case "riptide": return out(new org.bukkit.event.player.PlayerRiptideEvent(api, item(w[1]), api.getVelocity()));
+            case "elytra_boost": {
+                Location at = api.getLocation();
+                Entity rocket = ghost(who.world(), "-1", "firework_rocket", new String[] {"" + at.getX(), "" + at.getY(), "" + at.getZ()}, 0, item(w[1]));
+                return rocket instanceof org.bukkit.entity.Firework firework ? out(new com.destroystokyo.paper.event.player.PlayerElytraBoostEvent(api, item(w[1]), firework, EquipmentSlot.HAND)) : null;
+            }
+            case "mend": {
+                EquipmentSlot slot = switch (w[1]) {
+                    case "5" -> EquipmentSlot.HEAD;
+                    case "6" -> EquipmentSlot.CHEST;
+                    case "7" -> EquipmentSlot.LEGS;
+                    case "8" -> EquipmentSlot.FEET;
+                    default -> hand(w[1]);
+                };
+                Location at = api.getLocation();
+                Entity orb = ghost(who.world(), "-1", "experience_orb", new String[] {"" + at.getX(), "" + at.getY(), "" + at.getZ()}, 0);
+                if (!(orb instanceof org.bukkit.entity.ExperienceOrb xp)) return null;
+                var event = new org.bukkit.event.player.PlayerItemMendEvent(api, item(w[2]), slot, xp, n(w[3]), Math.max(1, n(w[3]) / 2));
+                return out(event) != null ? "no" : event.getRepairAmount() == n(w[3]) ? null : "=" + Math.max(0, event.getRepairAmount());
+            }
+            case "swim": return out(new org.bukkit.event.entity.EntityToggleSwimEvent(api, w[1].equals("true")));
+            case "beacon_set": return out(new io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent(api, effect(w[4]), effect(w[5]), block(who.world(), w, 1)));
+            case "furnace_extract": {
+                var event = new org.bukkit.event.inventory.FurnaceExtractEvent(api, block(who.world(), w, 1), item(w[4]), n(w[5]), n(w[6]));
+                out(event);
+                return event.getExpToDrop() == n(w[6]) ? null : "=" + Math.max(0, event.getExpToDrop());
+            }
+            case "set_spawn": {
+                Location at = new Location(world(w[1]).api, d(w[2]), d(w[3]), d(w[4]));
+                String why = w[5].toUpperCase(java.util.Locale.ROOT);
+                boolean forced = why.equals("COMMAND");
+                if (wants(P + "PlayerSpawnChangeEvent") && out(new org.bukkit.event.player.PlayerSpawnChangeEvent(api, at, forced, org.bukkit.event.player.PlayerSpawnChangeEvent.Cause.valueOf(why))) != null) return "no";
+                return wants(D + "player.PlayerSetSpawnEvent") ? out(new com.destroystokyo.paper.event.player.PlayerSetSpawnEvent(api, com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.Cause.valueOf(why), at, forced, !forced, null)) : null;
+            }
+            case "lectern_put": return out(new io.papermc.paper.event.player.PlayerInsertLecternBookEvent(api, block(who.world(), w, 1), item(w[4])));
+            case "lectern_page": {
+                if (!(block(who.world(), w, 1).getState() instanceof org.bukkit.block.Lectern lectern) || !(lectern.getInventory() instanceof org.bukkit.inventory.LecternInventory held)) return null;
+                int from = n(w[4]), to = n(w[5]);
+                var way = to < from ? io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.LEFT : io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection.RIGHT;
+                var event = new io.papermc.paper.event.player.PlayerLecternPageChangeEvent(api, held, lectern, held.getItem(0), way, from, to);
+                return out(event) != null ? "no" : event.getNewPage() == to ? null : "=" + event.getNewPage();
+            }
+            case "creative_slot": {
+                // (Thrown out of the window is a slot below none.)
+                int slot = n(w[1]);
+                org.bukkit.inventory.InventoryView view = api.getOpenInventory();
+                return view == null ? null : out(new org.bukkit.event.inventory.InventoryCreativeEvent(view, slot < 0 ? org.bukkit.event.inventory.InventoryType.SlotType.OUTSIDE : slot >= 36 && slot < 45 ? org.bukkit.event.inventory.InventoryType.SlotType.QUICKBAR : slot >= 5 && slot < 9 ? org.bukkit.event.inventory.InventoryType.SlotType.ARMOR : org.bukkit.event.inventory.InventoryType.SlotType.CONTAINER, slot < 0 ? -999 : slot, item(w[2])));
+            }
+            case "enchant": {
+                ItemStack made = item(w[6]), plain = made.clone();
+                Map<org.bukkit.enchantments.Enchantment, Integer> on = new HashMap<>(made.getItemMeta() instanceof org.bukkit.inventory.meta.EnchantmentStorageMeta book ? book.getStoredEnchants() : made.getEnchantments());
+                if (on.isEmpty()) return null;
+                for (var one : on.keySet()) plain.removeEnchantment(one);
+                var first = on.entrySet().iterator().next();
+                return out(new org.bukkit.event.enchantment.EnchantItemEvent(api, api.getOpenInventory(), block(who.world(), w, 1), plain, n(w[4]), on, first.getKey(), first.getValue(), n(w[5]) - 1));
+            }
+            case "trade": return Being.of(w[1]) instanceof org.bukkit.entity.AbstractVillager villager ? out(new io.papermc.paper.event.player.PlayerTradeEvent(api, villager, new org.bukkit.inventory.MerchantRecipe(item(w[2]), 0, 1, true), true, true)) : null;
             case "swing": return out(new io.papermc.paper.event.player.PlayerArmSwingEvent(api, EquipmentSlot.HAND));
             case "jump": return out(new com.destroystokyo.paper.event.player.PlayerJumpEvent(api, api.getLocation(), api.getLocation()));
             case "respawned": return out(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(api, api.getLocation(), false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
@@ -308,6 +431,11 @@ final class More {
         }
     }
 
+    private static org.bukkit.potion.PotionEffectType effect(String name) {
+        NamespacedKey key = name.equals("-") ? null : NamespacedKey.fromString(name);
+        return key == null ? null : org.bukkit.Registry.EFFECT.get(key);
+    }
+
     private static final Map<UUID, String> SPOKEN = new ConcurrentHashMap<>();
 
     /** A statistic by the game's name for it, as "minecraft.mined:minecraft.stone". */
@@ -340,6 +468,16 @@ final class More {
                     default -> EntityRegainHealthEvent.RegainReason.CUSTOM;
                 });
                 return out(event) != null ? "no" : event.getAmount() == d(w[1]) ? null : "=" + event.getAmount();
+            }
+            case "barter": return it instanceof org.bukkit.entity.Piglin piglin ? out(new org.bukkit.event.entity.PiglinBarterEvent(piglin, new ItemStack(org.bukkit.Material.GOLD_INGOT), new ArrayList<>(List.of(item(w[1]))))) : null;
+            case "wool_regrow": return it instanceof org.bukkit.entity.Sheep sheep ? out(new org.bukkit.event.entity.SheepRegrowWoolEvent(sheep)) : null;
+            case "creeper_lit": return it instanceof org.bukkit.entity.Creeper creeper ? out(new com.destroystokyo.paper.event.entity.CreeperIgniteEvent(creeper, true)) : null;
+            case "entity_teleport": return out(new org.bukkit.event.entity.EntityTeleportEvent(it, new Location(it.getWorld(), d(w[1]), d(w[2]), d(w[3])), new Location(it.getWorld(), d(w[4]), d(w[5]), d(w[6]))));
+            case "vehicle_move": {
+                if (!(it instanceof org.bukkit.entity.Vehicle vehicle)) return null;
+                if (wants(V + "VehicleUpdateEvent")) out(new org.bukkit.event.vehicle.VehicleUpdateEvent(vehicle));
+                if (wants(V + "VehicleMoveEvent")) out(new org.bukkit.event.vehicle.VehicleMoveEvent(vehicle, new Location(it.getWorld(), d(w[1]), d(w[2]), d(w[3])), new Location(it.getWorld(), d(w[4]), d(w[5]), d(w[6]))));
+                return null;
             }
             case "burn": return out(new org.bukkit.event.entity.EntityCombustEvent(it, (float) d(w[1])));
             case "effect": {
@@ -402,6 +540,35 @@ final class More {
                 Map<LivingEntity, Double> hit = new HashMap<>();
                 for (String id : w[6].equals("-") ? new String[0] : w[6].split(" ")) if (Being.of(id) instanceof LivingEntity one) hit.put(one, 1.0);
                 return ghost(in, w[1], "splash_potion", w, 2, item(w[5])) instanceof org.bukkit.entity.ThrownPotion potion ? out(new org.bukkit.event.entity.PotionSplashEvent(potion, hit)) : null;
+            }
+            case "slime_split": return ghost(in, w[1], w[2], w, 3) instanceof org.bukkit.entity.AbstractCubeMob cube ? out(new org.bukkit.event.entity.SlimeSplitEvent(cube, n(w[6]))) : null;
+            case "firework_burst": return ghost(in, w[1], "firework_rocket", w, 2, item(w[5])) instanceof org.bukkit.entity.Firework firework ? out(new org.bukkit.event.entity.FireworkExplodeEvent(firework)) : null;
+            case "hopper_pickup": return block(in, w, 1).getState() instanceof org.bukkit.block.Container into && Being.of(w[4]) instanceof org.bukkit.entity.Item lying ? out(new org.bukkit.event.inventory.InventoryPickupItemEvent(into.getInventory(), lying)) : null;
+            case "compost": {
+                var event = new io.papermc.paper.event.block.CompostItemEvent(block(in, w, 1), item(w[4]), n(w[5]));
+                out(event);
+                int now = event.willRaiseLevel() ? 1 : 0;
+                return now == n(w[5]) ? null : "=" + now;
+            }
+            case "cauldron": {
+                TitanPlayer who = player(w[6]);
+                String to = w[4].startsWith("minecraft:") ? w[4] : "minecraft:" + w[4];
+                return out(new org.bukkit.event.block.CauldronLevelChangeEvent(block(in, w, 1), who == null ? null : who.api, org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason.valueOf(w[5].toUpperCase(java.util.Locale.ROOT)), TitanBlock.placed(in, n(w[1]), n(w[2]), n(w[3]), to).getState()));
+            }
+            case "campfire_cook": {
+                ItemStack made = item(w[5]);
+                var event = new org.bukkit.event.block.BlockCookEvent(block(in, w, 1), item(w[4]), made.clone(), null);
+                return out(event) != null ? "no" : event.getResult().equals(made) ? null : "=" + Items.of(event.getResult()).text();
+            }
+            case "tnt_prime": return out(new org.bukkit.event.block.TNTPrimeEvent(block(in, w, 1), org.bukkit.event.block.TNTPrimeEvent.PrimeCause.valueOf(w[4].toUpperCase(java.util.Locale.ROOT)), null, null));
+            case "crafter": {
+                ItemStack made = item(w[4]);
+                var event = new org.bukkit.event.block.CrafterCraftEvent(block(in, w, 1), null, made.clone());
+                return out(event) != null ? "no" : event.getResult().equals(made) ? null : "=" + Items.of(event.getResult()).text();
+            }
+            case "brew_fuel": {
+                var event = new org.bukkit.event.inventory.BrewingStandFuelEvent(block(in, w, 1), item(w[4]), n(w[5]));
+                return out(event) != null ? "no" : event.getFuelPower() == n(w[5]) ? null : "=" + event.getFuelPower();
             }
             case "potion_linger": return ghost(in, w[1], "lingering_potion", w, 2, item(w[5])) instanceof org.bukkit.entity.ThrownPotion potion && ghost(in, "-1", "area_effect_cloud", w, 2, item(w[5])) instanceof org.bukkit.entity.AreaEffectCloud cloud ? out(new org.bukkit.event.entity.LingeringPotionSplashEvent(potion, cloud)) : null;
             case "experience_bottle": {

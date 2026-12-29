@@ -256,6 +256,9 @@ pub fn spawnpoint(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     let at = (at.0.floor() + 0.5, at.1.floor(), at.2.floor() + 0.5);
     let dim = ctx.server.map_or(0, |s| s.dim);
     for (uuid, _) in &who {
+        if crate::happen::tell(crate::happen::Of::Home, || about![uuid, dim, at.0, at.1, at.2, "command"]).no() {
+            continue;
+        }
         ctx.players.set_spawn_point(*uuid, at, dim);
     }
     Ok(format!("Set the spawn point to {} {} {} for {}", at.0.floor(), at.1, at.2.floor(), if who.len() == 1 { who[0].1.clone() } else { format!("{} players", who.len()) }))
@@ -392,12 +395,18 @@ pub fn worldborder(words: &[&str], ctx: &Context<'_>) -> Result<String, String> 
             let n = number(2)?;
             let size = if how == "add" { border.shape().target + n } else { n };
             let ticks = seconds(3)?;
+            if crate::happen::tell(crate::happen::Of::Border, || about![border.shape().size(now), size, ticks]).no() {
+                return Err("! A plugin keeps the world border as it is".to_owned());
+            }
             let packet = border.resize(size, ticks, now);
             shared.players.broadcast_everywhere(packet);
             Ok(if ticks > 0 { format!("Growing the world border to {size:.0} block(s) wide over {} second(s)", ticks / 20) } else { format!("Set the world border to {size:.0} block(s) wide") })
         }
         Some("center") => {
             let (x, z) = (coordinate(words.get(2).ok_or("! Usage: /worldborder center <x> <z>")?, ctx.position.0)?, coordinate(words.get(3).ok_or("! Usage: /worldborder center <x> <z>")?, ctx.position.2)?);
+            if crate::happen::tell(crate::happen::Of::BorderCentre, || about![x, z]).no() {
+                return Err("! A plugin keeps the world border as it is".to_owned());
+            }
             shared.players.broadcast_everywhere(frame(&border.recenter((x, z), now)));
             Ok(format!("Set the center of the world border to {x:.1}, {z:.1}"))
         }

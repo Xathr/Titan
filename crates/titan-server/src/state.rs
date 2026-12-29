@@ -948,7 +948,7 @@ impl Shared {
             let chest_gone = entities.chest(pos).is_some() && !kind.is_some_and(crate::container::holds_items);
             let furnace_gone = entities.furnace(pos).is_some() && !kind.is_some_and(|n| crate::container::furnace_kind(n).is_some());
             if furnace_gone {
-                crate::container::furnace_experience(self, pos, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+                crate::container::furnace_experience(self, pos, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), None);
             }
             if crate::books::is_shelf(self.world.blocks().name_of(old)) && !kind.is_some_and(crate::books::is_shelf) {
                 crate::books::shelf_gone(self, pos, old);

@@ -233,6 +233,17 @@ game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing
 | `jump` | player |  | A player jumps. |
 | `edit_book` | player slot item | yes | A player writes in a book, or signs it. |
 | `lectern_take` | player x y z | yes | A player takes the book off a lectern. |
+| `harvest` | player x y z item | yes | Berries are picked off a bush or a cave vine. `item` is what comes of it. |
+| `name_creature` | player entity name | yes * | A player uses a name tag. Answer with another name. |
+| `riptide` | player item | yes | A riptide trident takes a player along. |
+| `elytra_boost` | player item | yes | A gliding player uses a firework rocket. |
+| `mend` | player slot item amount | yes * | Mending uses experience to repair something. |
+| `swim` | player on | yes | A player starts or stops swimming. |
+| `beacon_set` | player x y z primary secondary | yes | A player chooses a beacon's powers. |
+| `furnace_extract` | player x y z item count experience | yes * | A player takes what a furnace made. Answer with how much experience they get. |
+| `set_spawn` | player dimension x y z why | yes | Where a player comes back to changes. `why` is bed, respawn_anchor or command. |
+| `lectern_put` | player x y z item | yes | A player lays a book on a lectern. |
+| `lectern_page` | player x y z from to | yes * | A player turns the page of a book on a lectern. |
 | `recipe_learn` | player recipe | yes | A player learns a recipe. |
 | `statistic` | player statistic from to |  | A statistic went up (this comes often). |
 | `armor_change` | player slot from to |  | What a player wears changed. |
@@ -255,6 +266,13 @@ game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing
 | `item_despawn` | entity item |  | An item lay too long and is gone. |
 | `transform` | entity into why | lightning only | A creature becomes another kind. |
 | `target` | entity player | yes | A creature goes after a player. Stopped, it leaves them alone from then on. |
+| `slime_split` | dimension entity kind x y z count |  | A slime, magma cube or sulfur cube splits into smaller ones. |
+| `barter` | entity item |  | A piglin throws something out for its gold. |
+| `wool_regrow` | entity |  | A shorn sheep has its wool back. |
+| `creeper_lit` | entity |  | Somebody lights a creeper. |
+| `entity_teleport` | entity from_x from_y from_z x y z |  | An enderman or a shulker teleports. |
+| `firework_burst` | dimension entity x y z item |  | A firework rocket goes off. |
+| `vehicle_move` | entity from_x from_y from_z x y z |  | A boat or minecart moved, told once a tick. |
 | `vehicle_create` | entity | taken away | A boat or minecart is in the world. |
 | `vehicle_destroy` | entity player | yes | A boat or minecart is about to be broken. |
 | `sponge` | dimension x y z count | yes | A sponge soaks up so many blocks of water. |
@@ -264,6 +282,13 @@ game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing
 | `furnace_burn` | dimension x y z ticks fuel |  | A furnace has taken fuel. |
 | `smelt` | dimension x y z source result |  | A furnace has finished an item. |
 | `brew` | dimension x y z ingredient | yes | A brewing stand is about to finish. |
+| `brew_fuel` | dimension x y z item power | yes * | A brewing stand uses up blaze powder. |
+| `campfire_cook` | dimension x y z source result | yes * | Something on a campfire is done. |
+| `compost` | dimension x y z item rises | yes * | Something goes into a composter. Answer 1 for it to fill up further, 0 for not. |
+| `cauldron` | dimension x y z to why player | yes | A player fills, empties or washes something in a cauldron. |
+| `tnt_prime` | dimension x y z why | yes | TNT is lit. `why` is player, redstone, fire, explosion or projectile. |
+| `crafter` | dimension x y z item | yes * | A crafter makes something. |
+| `hopper_pickup` | dimension x y z entity item | yes | A hopper takes in an item lying on it. |
 | `fertilize` | player x y z | yes | A player uses bone meal. |
 | `note` | dimension x y z instrument note | yes * | A note block is about to play. |
 | `bell` | dimension x y z face player | yes | A bell is rung. |
@@ -276,6 +301,13 @@ game's own text (`{id: "minecraft:stone", count: 1}`) and `-` stands for nothing
 | `world_save` |  |  | The world was saved. |
 | `raid` | dimension x y z state wave |  | A raid is at its `start`, a `wave`, `won` or `lost`. |
 | `tab_complete` | player line | yes * | A player presses Tab (the answer is what to offer, one a line). |
+| `time_skip` | ticks | yes | The night is slept through. |
+| `game_rule` | rule value | yes * | A game rule is set. |
+| `difficulty` | to |  | The difficulty changed. |
+| `border_size` | from to ticks | yes | The world border gets another size. |
+| `border_center` | x z | yes | The world border moves. |
+| `whitelist` | on |  | The whitelist is turned on or off. |
+| `remote_command` | command | yes * | A command comes in over RCON. |
 | `tick` |  |  | Every tick. Keep it quick. |
 | `respawned` | player |  | A player is back after dying, where they are to be. |
 | `totem` | player slot item | yes | A totem is about to save a player. |

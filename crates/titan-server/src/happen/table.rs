@@ -21,6 +21,20 @@ things! {
     OpenSign "open_sign" ("player" "x" "y" "z" "front"),
     Unknown "unknown_command" ("player" "line"),
     Egg "egg_land" ("player" "entity" "x" "y" "z" "chicks"),
+    /// Berries picked off a bush or a cave vine.
+    Harvest "harvest" ("player" "x" "y" "z" "item"),
+    NameTag "name_creature" ("player" "entity" "name"),
+    Riptide "riptide" ("player" "item"),
+    Boost "elytra_boost" ("player" "item"),
+    Mend "mend" ("player" "slot" "item" "amount"),
+    Swim "swim" ("player" "on"),
+    /// `primary` and `secondary` are effects by name.
+    BeaconSet "beacon_set" ("player" "x" "y" "z" "primary" "secondary"),
+    Extract "furnace_extract" ("player" "x" "y" "z" "item" "count" "experience"),
+    /// `why` is bed, respawn_anchor or command.
+    Home "set_spawn" ("player" "dimension" "x" "y" "z" "why"),
+    LecternPut "lectern_put" ("player" "x" "y" "z" "item"),
+    LecternPage "lectern_page" ("player" "x" "y" "z" "from" "to"),
     Book "edit_book" ("player" "slot" "item"),
     Lectern "lectern_take" ("player" "x" "y" "z"),
     Recipe "recipe_learn" ("player" "recipe"),
@@ -49,6 +63,14 @@ things! {
     Transform "transform" ("entity" "into" "why"),
     /// A creature goes after a player.
     Target "target" ("entity" "player"),
+    Split "slime_split" ("dimension" "entity" "kind" "x" "y" "z" "count"),
+    Barter "barter" ("entity" "item"),
+    Regrow "wool_regrow" ("entity"),
+    CreeperLit "creeper_lit" ("entity"),
+    /// One that moves itself: an enderman or a shulker.
+    Blink "entity_teleport" ("entity" "from_x" "from_y" "from_z" "x" "y" "z"),
+    Firework "firework_burst" ("dimension" "entity" "x" "y" "z" "item"),
+    VehicleMoved "vehicle_move" ("entity" "from_x" "from_y" "from_z" "x" "y" "z"),
     VehicleMade "vehicle_create" ("entity"),
     VehicleBroken "vehicle_destroy" ("entity" "player"),
     // What blocks do.
@@ -65,6 +87,16 @@ things! {
     Note "note" ("dimension" "x" "y" "z" "instrument" "note"),
     Bell "bell" ("dimension" "x" "y" "z" "face" "player"),
     Hopper "hopper_move" ("dimension" "from_x" "from_y" "from_z" "to_x" "to_y" "to_z" "item"),
+    HopperPick "hopper_pickup" ("dimension" "x" "y" "z" "entity" "item"),
+    /// `rises` is 1 if this one fills it further, 0 if not.
+    Compost "compost" ("dimension" "x" "y" "z" "item" "rises"),
+    /// `to` is the block it is to be.
+    Cauldron "cauldron" ("dimension" "x" "y" "z" "to" "why" "player"),
+    CampfireCook "campfire_cook" ("dimension" "x" "y" "z" "source" "result"),
+    /// `why` is player, redstone, fire, explosion or projectile.
+    TntLit "tnt_prime" ("dimension" "x" "y" "z" "why"),
+    Crafter "crafter" ("dimension" "x" "y" "z" "item"),
+    BrewFuel "brew_fuel" ("dimension" "x" "y" "z" "item" "power"),
     // What is made and traded.
     Craft "craft" ("player" "item"),
     Enchant "enchant" ("player" "x" "y" "z" "level" "cost" "item"),
@@ -74,6 +106,14 @@ things! {
     SpawnPoint "spawn_change" ("x" "y" "z"),
     Saved "world_save" (),
     Raid "raid" ("dimension" "x" "y" "z" "state" "wave"),
+    /// The night is slept through: by how many ticks it jumps on.
+    TimeSkip "time_skip" ("ticks"),
+    Rule "game_rule" ("rule" "value"),
+    Difficulty "difficulty" ("to"),
+    Border "border_size" ("from" "to" "ticks"),
+    BorderCentre "border_center" ("x" "z"),
+    Whitelist "whitelist" ("on"),
+    Remote "remote_command" ("command"),
     Complete "tab_complete" ("player" "line"),
     Tick "tick" (),
 }
