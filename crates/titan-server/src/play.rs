@@ -529,7 +529,8 @@ where
     let mut carried: Vec<&'static str> = Vec::new();
     let mut looking = false;
     // A suspicious block being brushed: where, since when, and the dust shown so far.
-    type Brushing = ((i32, i32, i32), Instant, Option<u8>);
+    // Which block is being brushed, on which side, since when, and the strokes made.
+    type Brushing = (((i32, i32, i32), u8), Instant, u32);
     let mut brushing: Option<Brushing> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
     // Where riding a vehicle in lava began (`ServerPlayer.trackEnteredOrExitedLavaOnVehicle`).
@@ -957,8 +958,8 @@ where
                                         }
                                     }
                                 }
-                                // Stepping on redstone ore (moved onto it) makes it glow for a moment.
-                                if mv.on_ground
+                                // Stepping on redstone ore (moved onto it, not on tiptoe) makes it glow.
+                                if mv.on_ground && !slot.is_sneaking()
                                     && last_move.is_none_or(|((px, _, pz), _)| (x - px).abs() > 1.0e-4 || (z - pz).abs() > 1.0e-4)
                                 {
                                     crate::redstone::lit_ore(&shared, (bx, by - 1, bz));
@@ -1270,16 +1271,16 @@ where
                                 write_typed(w, &rest).await?;
                             }
                         }
-                        building::handle_use_item(&shared, slot, &used);
+                        if slot.game_mode() != 3 {
+                            building::handle_use_item(&shared, slot, &used);
+                        }
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
                         }
-                        // Food and drink are started on (creative players drink too), and what is worn is put on.
+                        // Food and drink are started on (in creative too, hungry or not), and what is worn is put on.
                         if slot.game_mode() != 3 {
                             if crate::uses::says(&using, "consumable").is_some() {
-                                if crate::vitals::Vitals::vulnerable(slot.game_mode()) || crate::iteminfo::food(&using).is_none() {
-                                    eating = crate::uses::Eating::start(using, slot.selected_hotbar(), &vitals);
-                                }
+                                eating = crate::uses::Eating::start(using, slot.selected_hotbar(), &vitals, !crate::vitals::Vitals::vulnerable(slot.game_mode()));
                                 if eating.is_some() {
                                     show_shield(&shared, slot, Some(used.off_hand));
                                 }
@@ -1303,10 +1304,9 @@ where
                                 shared.players.set_slot(slot.uuid(), key, crate::menu::Stack { count: rocket.count - 1, ..rocket }.to_raw());
                             }
                         }
-                        // A brush on suspicious sand or gravel starts brushing it.
-                        let suspicious = shared.world.block_at(used.pos.0, used.pos.1, used.pos.2).is_some_and(|s| shared.world.blocks().name_of(s).starts_with("suspicious_"));
-                        if suspicious && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("brush") {
-                            brushing = Some((used.pos, Instant::now(), None));
+                        // A brush on a block starts brushing it.
+                        if slot.reaches(used.pos) && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("brush") {
+                            brushing = Some(((used.pos, used.face), Instant::now(), 0));
                         }
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
@@ -2161,10 +2161,16 @@ where
                 if scorch && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     let (x, y, z) = slot.position();
                     let feet = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-                    let heat = crate::fire::heat(&shared, feet);
+                    let within = shared.world.block_at(feet.0, feet.1, feet.2).map_or("", |s| shared.world.blocks().name_of(s));
+                    let heat = if within == "lava_cauldron" { 4.0 } else { crate::fire::heat(&shared, feet) };
+                    // (A cauldron puts it out too, and has a level less for it.)
+                    let cauldron = matches!(within, "water_cauldron" | "powder_snow_cauldron");
+                    if cauldron && burning_until.is_some_and(|t| t > now) && !crate::building::guarded(&shared, slot, feet) {
+                        crate::farming::douse(&shared, feet);
+                    }
                     // Fire keeps burning after you step out: fifteen seconds from lava, eight from fire,
                     // until it runs out or water puts it out.
-                    let wet = shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
+                    let wet = cauldron || shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
                     let fire_hurts = shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) && !vitals.effects.has(crate::effects::id::FIRE_RESISTANCE);
                     if heat > 0.0 {
                         if fire_hurts {
@@ -2508,19 +2514,15 @@ where
                     }
                 }
                 // Brushing, a stroke each half second while the brush is held on the block.
-                if let Some((pos, since, shown)) = brushing {
+                if let Some(((pos, face), since, made)) = brushing {
                     if slot.held_item().and_then(crate::drops::item_name) != Some("brush") {
                         brushing = None;
                     } else {
-                        let stage = crate::archaeology::brush_stage(now.duration_since(since));
-                        if stage != shown {
-                            brushing = Some((pos, since, stage));
-                            if crate::archaeology::brush(&shared, slot.uuid(), pos, stage) {
-                                brushing = None;
-                                if slot.spends() {
-                                    building::wear_held_tool(&shared, slot, |_| 1);
-                                }
-                            }
+                        // (Ten seconds is as long as one go lasts.)
+                        let strokes = crate::archaeology::strokes_in(now.duration_since(since));
+                        brushing = (strokes < 20).then_some(((pos, face), since, strokes));
+                        if strokes > made && crate::archaeology::brush(&shared, (slot.uuid(), slot.entity_id()), pos, face) && slot.spends() {
+                            building::wear_held_tool(&shared, slot, |_| 1);
                         }
                     }
                 }

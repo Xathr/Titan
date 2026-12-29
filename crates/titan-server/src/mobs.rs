@@ -248,51 +248,38 @@ pub fn entity_name_of(id: i32) -> Option<&'static str> {
 /// A villager a zombie killed, to rise as a zombie villager: its id, where, its job and trades, its look.
 type Infected = (i32, (f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Box<repute::Dealings>>);
 
-/// Ticks a dried ghast in water takes for each of its four steps (twenty minutes in all, as in the game).
-const DRIED_GHAST_STEP: i64 = 6000;
+/// A bell that was rung with raiders about: a quarter second on it hums if one is within 32
+/// blocks, and two seconds after that all within 48 show through walls (`BellBlockEntity`).
+struct Bell {
+    pos: (i32, i32, i32),
+    since: u32,
+    hums: bool,
+    round: Vec<i32>,
+}
 
-/// Once a second: each dried ghast in water due another step soaks up some
-/// (its looks change, with a sound), and after the last a ghastling comes out
-/// of it, to grow into a happy ghast in twenty minutes.
-fn soak_dried_ghasts(shared: &Shared, dried: &mut std::collections::HashMap<(i32, i32, i32), i64>, list: &mut Vec<Mob>, now: i64, rng: &mut Rng) {
-    let blocks = shared.world.blocks();
-    // Read back from disk: each starts its step again from now.
-    for t in dried.values_mut().filter(|t| **t == 0) {
-        *t = now + DRIED_GHAST_STEP;
-    }
-    let due: Vec<(i32, i32, i32)> = dried.iter().filter(|(_, t)| **t <= now).map(|(p, _)| *p).collect();
-    for pos in due {
-        let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
-        if blocks.name_of(state) != "dried_ghast" {
-            dried.remove(&pos);
-            continue;
-        }
-        dried.insert(pos, now + DRIED_GHAST_STEP);
-        // Out of water it waits.
-        if blocks.property(state, "waterlogged") != Some("true") {
-            continue;
-        }
-        let hydration: u8 = blocks.property(state, "hydration").and_then(|h| h.parse().ok()).unwrap_or(0);
-        let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
-        let sound = |name: &str| {
-            if let Some(sound) = crate::sounds::id(name) {
-                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), pos.0, pos.2);
+fn bells_hum(shared: &Shared, bells: &mut Vec<Bell>, list: &mut [Mob]) {
+    bells.retain_mut(|b| {
+        b.since += 1;
+        let at = (f64::from(b.pos.0) + 0.5, f64::from(b.pos.1) + 0.5, f64::from(b.pos.2) + 0.5);
+        let within = |m: &Mob, far: f64| b.round.contains(&m.id) && m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2) < far * far;
+        // (Somebody may come within earshot while it still swings.)
+        if !b.hums {
+            if b.since >= 5 && list.iter().any(|m| within(m, 32.0)) {
+                b.hums = true;
+                b.since = 0;
+                crate::redstone::sound(shared, "block.bell.resonate", b.pos, 1.0, 1.0);
             }
-        };
-        if hydration < 3 {
-            let _ = shared.edit_block(pos, blocks.changed(state, &[("hydration", &(hydration + 1).to_string())]));
-            sound("block.dried_ghast.transition");
-        } else {
-            // The ghastling: a baby happy ghast, where the block was (now water).
-            dried.remove(&pos);
-            let _ = shared.edit_block(pos, blocks.fluid_state(crate::fluid::Fluid::Water, 0));
-            sound("entity.ghastling.spawn");
-            let mut ghast = make(shared, Kind::HappyGhast, at, Some((pos.0 >> 4, pos.2 >> 4)), rng);
-            ghast.baby = GROW_TICKS;
-            shared.players.broadcast(frame(&SetEntityData { entity_id: ghast.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-            list.push(ghast);
+            return b.since < 50;
         }
-    }
+        if b.since < 40 {
+            return true;
+        }
+        for m in list.iter_mut().filter(|m| within(m, 48.0)) {
+            m.glow = 60;
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+        }
+        false
+    });
 }
 
 /// Everyone riding a creature, the one who steers first.
@@ -2076,8 +2063,8 @@ struct State {
     obituaries: Vec<Obituary>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
-    /// Dried ghasts placed, and the tick each next takes in water.
-    dried: std::collections::HashMap<(i32, i32, i32), i64>,
+    /// Bells still swinging with raiders about.
+    bells: Vec<Bell>,
     /// Beds villagers have taken (their head halves).
     beds: std::collections::HashSet<(i32, i32, i32)>,
     /// The wandering trader: ticks until the next may come, and the chance in a hundred that it does.
@@ -3014,12 +3001,6 @@ impl State {
         for ((x, y, z), name) in trials {
             let _ = writeln!(out, "R {x} {y} {z} {name}");
         }
-        // Dried ghasts soaking (their next step is counted again from the start).
-        let mut dried: Vec<_> = self.dried.keys().collect();
-        dried.sort_unstable();
-        for (x, y, z) in dried {
-            let _ = writeln!(out, "G {x} {y} {z}");
-        }
         // How long each player has gone without sleep (for phantoms).
         let mut awake: Vec<_> = self.awake.iter().filter(|(_, t)| **t > 0).collect();
         awake.sort_unstable();
@@ -3064,11 +3045,6 @@ impl State {
                 Some(&"R") => {
                     if let (Some(x), Some(y), Some(z), Some(name)) = (int(1), int(2), int(3), parts.get(4)) {
                         self.trials.insert((x, y, z), trial::Trial::generated(name));
-                    }
-                }
-                Some(&"G") => {
-                    if let (Some(x), Some(y), Some(z)) = (int(1), int(2), int(3)) {
-                        self.dried.insert((x, y, z), 0);
                     }
                 }
                 Some(&"A") => {
@@ -3183,7 +3159,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raids: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { bells: Vec::new(), list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raids: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -4309,14 +4285,20 @@ impl Mobs {
         }
         let mut state = self.state();
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
+        let mut round = Vec::new();
         for m in state.list.iter_mut().filter(|m| m.dead == 0) {
             let d2 = (m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2);
             if m.kind == Kind::Villager && d2 < 32.0 * 32.0 {
                 m.hide = 500;
             } else if m.kind.raider() && d2 < 48.0 * 48.0 {
-                m.glow = 60;
-                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+                round.push(m.id);
             }
+        }
+        // (One rung again while it hums begins again.)
+        let hums = state.bells.iter().any(|b| b.pos == pos && b.hums);
+        state.bells.retain(|b| b.pos != pos);
+        if hums || !round.is_empty() {
+            state.bells.push(Bell { pos, since: 0, hums, round });
         }
     }
 
@@ -4358,9 +4340,10 @@ impl Mobs {
         self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| m.pos)
     }
 
-    /// A dried ghast was placed: in water it soaks up and, in time, a ghastling comes out.
-    pub fn dried_ghast_placed(&self, pos: (i32, i32, i32), now: i64) {
-        self.state().dried.insert(pos, now + DRIED_GHAST_STEP);
+    /// There is a creaking heart here, for its creaking to be called up from.
+    pub fn heart_found(&self, shared: &Shared, pos: (i32, i32, i32)) {
+        let called = self.state().hearts.entry(pos).or_insert(None).is_some();
+        wake_heart(shared, pos, called);
     }
 
     /// Makes a creature with a given entity id (one a plugin was promised). False if there is no such creature.
@@ -4588,6 +4571,7 @@ impl Mobs {
     }
 
     /// Where every creature is.
+    #[cfg(test)]
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| m.pos).collect()
     }
@@ -5329,16 +5313,14 @@ impl Mobs {
                 wake(shared, &mut state, c);
             }
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, phantoms, callers, beds, claimed, dried, fangs, obituaries, knots, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, phantoms, callers, beds, claimed, fangs, obituaries, knots, bells, .. } = &mut *state;
+        bells_hum(shared, bells, list);
         leads::tick(shared, list, knots, ticks);
         {
             let mut solid = self.solid.lock().unwrap_or_else(|e| e.into_inner());
             solid.clear();
             shared.vehicles.hulls(&mut solid);
             solid.extend(list.iter().filter(|m| m.kind == Kind::Shulker && m.dead == 0).map(|m| physics::Aabb::of(m.pos, m.kind.attr().width, m.kind.attr().height)));
-        }
-        if ticks % 20 == 0 && !dried.is_empty() {
-            soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) {
             let light = Light::now(shared);
@@ -5591,8 +5573,9 @@ impl Mobs {
             if m.dead == 0 {
                 let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.2), cell(m.pos.2));
                 let fireproof = m.kind.attr().fireproof || m.view.under.iter().any(|e| e.id == crate::effects::id::FIRE_RESISTANCE);
+                let within = block_here(shared, x, y, z);
                 if !fireproof {
-                    if lava_at(shared, x, y, z) {
+                    if within == "lava_cauldron" || lava_at(shared, x, y, z) {
                         set_alight(shared, m, 300);
                         if ticks % 10 == 0 {
                             blows.push((m.id, 4.0, m.pos, ("lava", None)));
@@ -5610,7 +5593,12 @@ impl Mobs {
                     pricked(shared, m, (x, y, z), fireproof, &mut blows);
                 }
                 if m.burning > 0 {
-                    let doused = fireproof || water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
+                    let cauldron = matches!(within, "water_cauldron" | "powder_snow_cauldron");
+                    if cauldron {
+                        let now = shared.world.block_at_resident(x, y, z).unwrap_or(0);
+                        shared.mobs.would(shared, m, (x, y, z), now, move |shared| crate::farming::douse(shared, (x, y, z)));
+                    }
+                    let doused = fireproof || cauldron || water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
                     m.burning = if doused { 0 } else { m.burning - 1 };
                     if m.burning == 0 {
                         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), x, z);
@@ -6849,55 +6837,59 @@ impl Mobs {
             natural_spawns(shared, &players, monsters, ticks, list, rng);
         }
         part("natural spawning");
-        // At night a creaking heart with a player near wakes and calls up its creaking near it;
-        // by day, or with its heart broken, the creaking goes.
+        // At night a creaking heart with its logs about it wakes, and with a player near calls up
+        // its creaking (`CreakingHeartBlockEntity`); by day, or with its heart broken, that goes.
+        for (heart, creaking) in hearts.iter() {
+            let from = creaking.and_then(|id| list.iter().find(|m| m.id == id && m.dead == 0)).map(|m| m.pos);
+            if creaking.is_some() {
+                let feet = (f64::from(heart.0) + 0.5, f64::from(heart.1), f64::from(heart.2) + 0.5);
+                shared.redstone.creaking_off(*heart, from.map(|p| ((p.0 - feet.0).powi(2) + (p.1 - feet.1).powi(2) + (p.2 - feet.2).powi(2)).sqrt()));
+            }
+        }
         if shared.dim == 0 && ticks % 20 == 7 {
             let known: Vec<((i32, i32, i32), Option<i32>)> = hearts.iter().map(|(p, c)| (*p, *c)).collect();
             for (heart, creaking) in known {
                 if !shared.world.is_resident(heart.0 >> 4, heart.2 >> 4) {
                     continue;
                 }
-                let blocks = shared.world.blocks();
-                let state_now = shared.world.block_at_resident(heart.0, heart.1, heart.2);
-                let alive_heart = state_now.is_some_and(|s| blocks.name_of(s) == "creaking_heart");
-                let near = players.iter().any(|p| (p.0 - f64::from(heart.0)).powi(2) + (p.2 - f64::from(heart.2)).powi(2) < 32.0 * 32.0);
-                let creaking_hours = crate::environment::flag_at(shared, "gameplay/creaking_active", heart);
+                let state = wake_heart(shared, heart, creaking.is_some());
+                let feet = (f64::from(heart.0), f64::from(heart.1), f64::from(heart.2));
+                let near = players.iter().any(|p| (p.0 - feet.0).powi(2) + (p.1 - feet.1).powi(2) + (p.2 - feet.2).powi(2) < 32.0 * 32.0);
                 let creature = creaking.and_then(|id| list.iter_mut().find(|m| m.id == id && m.dead == 0));
                 match creature {
-                    Some(c) if !alive_heart || !creaking_hours || (c.pos.0 - f64::from(heart.0)).hypot(c.pos.2 - f64::from(heart.2)) > 34.0 => {
+                    Some(c) if state != Some("awake") || (c.pos.0 - feet.0 - 0.5).hypot(c.pos.2 - feet.2 - 0.5).hypot(c.pos.1 - feet.1) > 34.0 => {
                         // It falls apart.
                         c.dead = DEATH_TICKS;
                         shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
                         hearts.insert(heart, None);
+                        shared.redstone.creaking_off(heart, None);
                     }
                     // (Resin comes when a player strikes the creaking, not with time: see `wound`.)
                     Some(_) => {}
-                    None if alive_heart && creaking_hours && near && monsters => {
-                        let spot = (0..12).find_map(|_| {
-                            let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);
-                            (heart.1 - 8..=heart.1 + 4).rev().find(|&y| dry_floor(shared, x, y, z) && passable(shared, x, y + 2, z)).map(|y| (x, y, z))
+                    None if state == Some("awake") && near && monsters => {
+                        let blocks = shared.world.blocks();
+                        let leaves = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_none_or(|s| blocks.name_of(s).ends_with("_leaves"));
+                        let spot = (0..5).find_map(|_| {
+                            let (x, z) = (heart.0 + (rng.next() % 33) as i32 - 16, heart.2 + (rng.next() % 33) as i32 - 16);
+                            (heart.1 - 8..=heart.1 + 8).rev().find(|&y| dry_floor(shared, x, y, z) && !leaves(x, y - 1, z) && passable(shared, x, y + 2, z)).map(|y| (x, y, z))
                         });
+                        hearts.insert(heart, None);
                         if let Some((x, y, z)) = spot {
                             let m = make(shared, Kind::Creaking, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
                             hearts.insert(heart, Some(m.id));
+                            crate::sounds::play(shared, "entity.creaking.spawn", sound_source::HOSTILE, m.pos, 1.0, 1.0);
+                            crate::redstone::sound(shared, "block.creaking_heart.spawn", heart, 1.0, 1.0);
                             list.push(m);
-                            if let Some(s) = state_now {
-                                let _ = shared.edit_block(heart, blocks.changed(s, &[("creaking_heart_state", "awake")]));
-                            }
                         }
                     }
                     None => {
                         if creaking.is_some() {
                             hearts.insert(heart, None);
-                        }
-                        if let Some(s) = state_now.filter(|_| alive_heart && !creaking_hours) {
-                            if blocks.property(s, "creaking_heart_state") == Some("awake") {
-                                let _ = shared.edit_block(heart, blocks.changed(s, &[("creaking_heart_state", "dormant")]));
-                            }
+                            shared.redstone.creaking_off(heart, None);
                         }
                     }
                 }
-                if !alive_heart {
+                if state.is_none() {
                     hearts.remove(&heart);
                 }
             }
@@ -8428,6 +8420,23 @@ fn ravager_tick(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         if !broke && m.on_ground {
             m.vel.1 = 0.42;
             m.on_ground = false;
+        }
+    }
+    // What grows on farmland it walks through is trodden down.
+    if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+        let (half, high) = (m.kind.attr().width / 2.0 - 1.0e-5, m.kind.attr().height);
+        for x in cell(m.pos.0 - half)..=cell(m.pos.0 + half) {
+            for y in cell(m.pos.1 + 1.0e-5)..=cell(m.pos.1 + high) {
+                for z in cell(m.pos.2 - half)..=cell(m.pos.2 + half) {
+                    if matches!(block_here(shared, x, y, z), "wheat" | "carrots" | "potatoes" | "beetroots" | "torchflower_crop" | "pitcher_crop") {
+                        shared.mobs.would(shared, m, (x, y, z), 0, move |shared| {
+                            if let Some(state) = shared.world.block_at_resident(x, y, z) {
+                                crate::building::smash(shared, (x, y, z), state);
+                            }
+                        });
+                    }
+                }
+            }
         }
     }
     m.view.bite = m.view.bite.saturating_sub(1);
@@ -10306,6 +10315,25 @@ fn in_water_spawner(kind: Kind) -> bool {
 }
 
 /// Room to stand on solid ground, out of water.
+/// A creaking heart as it should be now: uprooted without a pale oak log of its own grain at
+/// both ends (unless its creaking is about), else awake at night and dormant by day. What it is
+/// then; nothing if there is no heart there.
+fn wake_heart(shared: &Shared, heart: (i32, i32, i32), called: bool) -> Option<&'static str> {
+    let blocks = shared.world.blocks();
+    let state = shared.world.block_at_resident(heart.0, heart.1, heart.2).filter(|s| blocks.name_of(*s) == "creaking_heart")?;
+    let axis = blocks.property(state, "axis").unwrap_or("y");
+    let (dx, dy, dz) = match axis { "x" => (1, 0, 0), "z" => (0, 0, 1), _ => (0, 1, 0) };
+    let logs = [1, -1].iter().all(|d| {
+        let there = shared.world.block_at_resident(heart.0 + dx * d, heart.1 + dy * d, heart.2 + dz * d);
+        there.is_some_and(|s| crate::script::packs::in_tag("block", "pale_oak_logs", blocks.name_of(s)) && blocks.property(s, "axis").is_none_or(|a| a == axis))
+    });
+    let now = if !logs && !called { "uprooted" } else if crate::environment::flag_at(shared, "gameplay/creaking_active", heart) { "awake" } else { "dormant" };
+    if blocks.property(state, "creaking_heart_state") != Some(now) {
+        let _ = shared.edit_block(heart, blocks.changed(state, &[("creaking_heart_state", now)]));
+    }
+    Some(now)
+}
+
 fn dry_floor(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     standable(shared, x, y, z) && !water_at(shared, x, y, z)
 }
@@ -10426,6 +10454,9 @@ fn pricked(shared: &Shared, m: &mut Mob, (x, y, z): (i32, i32, i32), fireproof: 
             if (m.pos.0 - m.view.last.0).abs() >= 0.003 || (m.pos.2 - m.view.last.2).abs() >= 0.003 {
                 blows.push((m.id, 1.0, m.pos, ("sweet_berry_bush", None)));
             }
+        }
+        "open_eyeblossom" if m.kind == Kind::Bee && shared.rules.difficulty() > 0 && !m.view.under.iter().any(|e| e.id == crate::effects::id::POISON) => {
+            m.view.under.push(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 25, how: 0 });
         }
         "wither_rose" if shared.rules.difficulty() > 0 && !matches!(m.kind, Kind::Wither | Kind::WitherSkeleton) => {
             blows.push((m.id, 1.0, m.pos, ("wither", None)));
@@ -11373,12 +11404,12 @@ pub(crate) mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut state = State { bells: Vec::new(), knots: Default::default(), list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { bells: Vec::new(), knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { pack: None, lead: None, kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness").into(), (0, "iron_axe").into()], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default(), mind: Mind::default() }]);
@@ -11901,12 +11932,15 @@ pub(crate) mod tests {
         let blocks = shared.world.blocks();
         let heart = (0, -58, 0);
         shared.edit_block(heart, blocks.parse_state("creaking_heart[axis=y,creaking_heart_state=dormant,natural=true]").unwrap()).unwrap();
+        for at in [(0, -57, 0), (0, -59, 0)] {
+            shared.edit_block(at, blocks.parse_state("pale_oak_log[axis=y]").unwrap()).unwrap();
+        }
         shared.mobs.state().hearts.insert(heart, None);
         shared.set_day_time(18_000);
         let slot = shared.players.reserve(Uuid::from_u128(1), "Walker", 99).unwrap();
         let _ = slot.announce();
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((10.0, -60.0, 10.0)), rotation: Some((90.0, 0.0)), on_ground: true });
-        for t in 1..=40 {
+        for t in 1..=100 {
             shared.mobs.tick(&shared, t);
         }
         let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
@@ -12821,13 +12855,11 @@ pub(crate) mod tests {
         // A dried ghast in water: four steps, then a ghastling.
         let blocks = shared.world.blocks();
         shared.edit_block((10, -60, 10), blocks.parse_state("dried_ghast[waterlogged=true]").unwrap()).unwrap();
-        shared.mobs.dried_ghast_placed((10, -60, 10), 0);
-        let mut list = Vec::new();
-        let mut dried = shared.mobs.state().dried.clone();
-        for step in 1..=4 {
-            soak_dried_ghasts(&shared, &mut dried, &mut list, step * DRIED_GHAST_STEP, &mut rng);
+        for _ in 1..=4 {
+            let now = shared.world.block_at(10, -60, 10).unwrap();
+            assert!(crate::nature::changing::due(&shared, (10, -60, 10), now));
         }
-        assert!(list.iter().any(|m| m.kind == Kind::HappyGhast && m.baby > 0), "a ghastling");
+        assert!(shared.mobs.state().list.iter().any(|m| m.kind == Kind::HappyGhast && m.baby > 0), "a ghastling");
         assert!(blocks.liquid_of(shared.world.block_at(10, -60, 10).unwrap()).is_some(), "the block is water now");
     }
 
@@ -13709,7 +13741,7 @@ pub(crate) mod tests {
             assert_eq!(kept.name.as_deref(), Some("Old Bones"));
             state.to_text()
         };
-        let mut back = State { knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
+        let mut back = State { bells: Vec::new(), knots: Default::default(), list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, phantoms: 0, callers: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         let zombie = back.away.values().flatten().find(|k| k.kind == Kind::Zombie).unwrap().clone();
         assert_eq!(zombie.name.as_deref(), Some("Old Bones"), "the name, spaces and all, read back");

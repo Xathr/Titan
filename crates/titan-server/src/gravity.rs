@@ -110,22 +110,28 @@ pub fn check(shared: &Shared, pos: Pos) {
         if !hangs(state) || held {
             return;
         }
-        let mut at = pos;
-        while let Some(s) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| hangs(*s)) {
-            let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
-            let size = (1 + pos.1 - at.1).max(6) as f32;
-            start(shared, at, s, tip.then_some((size, 40)), false);
-            if tip {
-                break;
-            }
-            at.1 -= 1;
-        }
-        return;
+        return hanging_falls(shared, pos);
     }
     if !falls(name) || pos.1 <= low_y() || !open(shared, (pos.0, pos.1 - 1, pos.2)) {
         return;
     }
     start(shared, pos, state, name.ends_with("anvil").then_some((2.0, 40)), name.starts_with("suspicious"));
+}
+
+/// A spike comes down from `pos` on, down to its tip.
+pub fn hanging_falls(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    let hangs = |s: u16| hangs(blocks, s);
+    let mut at = pos;
+    while let Some(s) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| hangs(*s)) {
+        let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
+        let size = (1 + pos.1 - at.1).max(6) as f32;
+        start(shared, at, s, tip.then_some((size, 40)), false);
+        if tip {
+            break;
+        }
+        at.1 -= 1;
+    }
 }
 
 /// Scaffolding too far out comes down.

@@ -256,6 +256,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         shared.sculk.tick(shared, ticks);
         shared.creeping.tick(shared, ticks);
         shared.geysers.tick(shared, ticks);
+        crate::archaeology::tick(shared, ticks);
         lap.mark("sculk");
         shared.raids.tick(shared, ticks);
         lap.mark("raids");

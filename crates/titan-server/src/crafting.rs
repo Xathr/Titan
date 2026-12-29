@@ -173,6 +173,23 @@ pub struct Table {
 }
 
 impl Table {
+    /// Whether some smithing recipe takes this as its template (0), what is worked on (1) or what is added (2).
+    pub fn smithed_with(&self, place: usize, stack: &Stack) -> bool {
+        self.smithing.iter().map(|i| &self.list[*i].kind).any(|kind| {
+            let (template, base, addition) = match kind {
+                Kind::Upgrade { template, base, addition } => (template.as_ref(), base, addition.as_ref()),
+                Kind::Trim { template, base, addition, .. } => (Some(template), base, Some(addition)),
+                _ => return false,
+            };
+            [template, Some(base), addition].get(place).copied().flatten().is_some_and(|t| t.fits(stack))
+        })
+    }
+
+    /// Whether a stonecutter cuts this.
+    pub fn cut(&self, stack: &Stack) -> bool {
+        self.cuts.iter().any(|i| matches!(&self.list[*i].kind, Kind::Cut(from) if from.fits(stack)))
+    }
+
     fn new(list: Vec<Arc<Recipe>>, version: u32) -> Self {
         let mut this = Self { list, version, ..Self::default() };
         for (i, r) in this.list.iter().enumerate() {

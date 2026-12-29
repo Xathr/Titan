@@ -121,6 +121,8 @@ pub struct Shared {
     /// Sculk shriekers, their warnings, and the warden they call.
     pub sculk: crate::sculk::Sculk,
     pub geysers: crate::nature::changing::Geysers,
+    /// Suspicious sand and gravel half brushed.
+    pub dusted: crate::archaeology::Dusted,
     pub creeping: crate::nature::creeping::Creeping,
     /// A raid on a village, if one is on.
     pub raids: crate::raids::Raids,
@@ -284,6 +286,7 @@ impl Shared {
             locator: Default::default(),
             sculk: Default::default(),
             geysers: Default::default(),
+            dusted: Default::default(),
             creeping: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
@@ -426,6 +429,7 @@ impl Shared {
             locator: self.locator.clone(),
             sculk: Default::default(),
             geysers: Default::default(),
+            dusted: Default::default(),
             creeping: Default::default(),
             raids: Default::default(),
             vaults: {
@@ -606,7 +610,7 @@ impl Shared {
         for (&(pos, state), &old) in changed.iter().zip(&olds) {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
-            crate::support::changed(self, pos, state);
+            crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
             self.redstone.vibration_at(self, pos, old, state);
         }
@@ -622,7 +626,7 @@ impl Shared {
             if matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)) {
                 crate::fluid::touch(self, pos);
                 self.redstone.changed_from(self, pos, old, state);
-                crate::support::changed(self, pos, state);
+                crate::support::changed(self, pos, old, state);
                 self.redstone.vibration_at(self, pos, old, state);
                 if self.world.light_changed(old, state) {
                     lit.push(pos);
@@ -912,7 +916,7 @@ impl Shared {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             self.redstone.vibration_at(self, pos, old, state);
-            crate::support::changed(self, pos, state);
+            crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);

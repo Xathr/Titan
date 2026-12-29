@@ -119,7 +119,7 @@ fn resync(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
 
 /// Whether a block is in the protected square round the world's spawn and this player is
 /// not an operator (`spawn_protection`; as in the game, only once there is an operator).
-fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
+pub fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
     let reach = i64::from(shared.config.spawn_protection);
     if reach == 0 || shared.dim != 0 || crate::access::is_op(slot.name()) || !crate::access::any_ops() {
         return false;
@@ -385,9 +385,17 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     let _ = shared.take_block(head);
                 }
             }
+            // Shears take a string away without a tug on its hooks.
+            if let Some(string) = old.filter(|s| allowed && shared.world.blocks().name_of(*s) == "tripwire" && slot.held_item().and_then(crate::drops::item_name) == Some("shears")) {
+                let _ = shared.edit_block(pos, shared.world.blocks().changed(string, &[("disarmed", "true")]));
+            }
             if !allowed || shared.take_block(pos).is_err() {
                 resync(shared, slot, pos);
             } else {
+                // Unstable TNT goes off when it is broken.
+                if slot.spends() && shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) && old.is_some_and(|s| shared.world.blocks().name_of(s) == "tnt" && shared.world.blocks().property(s, "unstable") == Some("true")) {
+                    crate::explosion::prime_by(shared, pos, 80, 0, None);
+                }
                 // Ice broken without silk touch melts to water where something is under it to hold it (not in the nether).
                 if mode == 0 && old.is_some_and(|s| shared.world.blocks().name_of(s) == "ice") && crate::enchant::level(&slot.held_stack(), "silk_touch") == 0 && !crate::environment::flag_at(shared, "gameplay/water_evaporates", pos) {
                     let blocks = shared.world.blocks();
@@ -400,10 +408,6 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 }
                 connect::refresh(shared, pos);
                 crate::support::settle(shared);
-                // Redstone ore glows for a moment when it is broken.
-                if old.is_some_and(|s| matches!(shared.world.blocks().name_of(s), "redstone_ore" | "deepslate_redstone_ore")) {
-                    crate::redstone::lit_ore(shared, pos);
-                }
                 // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.
                 if old.map(|s| shared.world.blocks().name_of(s)).is_some_and(guarded_by_piglins) {
                     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), false);
@@ -706,7 +710,14 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
             crate::advancements::award(shared, slot.uuid(), "item_durability_changed", &crate::advancements::Event { item: Some("warped_fungus_on_a_stick"), ..Default::default() });
         }
         if slot.spends() {
-            wear_held_tool(shared, slot, |held| if crate::drops::item_name(held.item) == Some("carrot_on_a_stick") { 7 } else { 1 });
+            let held = slot.held_stack();
+            let wears = if crate::drops::item_name(held.item) == Some("carrot_on_a_stick") { 7 } else { 1 };
+            let worn = crate::wear::change(shared, slot.uuid(), 36 + slot.selected_hotbar(), wears);
+            // Worn out, what is left is the fishing rod, with all it had but the wear.
+            if let (crate::wear::Wear::Broken, Some(rod)) = (worn, crate::drops::item_named("fishing_rod")) {
+                let rod = crate::enchant::with_damage(&crate::menu::Stack { item: rod, count: 1, ..held }, 0);
+                shared.players.set_slot(slot.uuid(), 36 + slot.selected_hotbar(), rod.to_raw());
+            }
         }
         return;
     }
@@ -714,23 +725,12 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     if slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
         let (x, y, z) = slot.position();
         let breath = shared.clouds.bottle(shared, (x, y, z));
-        let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
+        let found = crate::fluid::cast((x, y + slot.eye_height(), z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
         let water = found.is_some_and(|ray| shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
         let full = if breath { crate::drops::item_named("dragon_breath").map(|i| crate::drops::stack_of(i, 1)) } else { crate::effects::potion_stack("potion", "water", 1).filter(|_| water) };
         if let Some(full) = full {
             shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
-            if slot.spends() {
-                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-                if crate::container::item_of(&left).is_none() {
-                    slot.record_stack(36 + i16::from(slot.selected_hotbar()), &full);
-                } else if !slot.give(&full) {
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), full);
-                }
-            } else if !slot.give(&full) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), full);
-            }
-            let stack = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
+            fill_held(shared, slot, full);
             if let Some(sound) = crate::sounds::id(if breath { "item.bottle.fill_dragonbreath" } else { "item.bottle.fill" }) {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: (x, y, z), volume: 1.0, pitch: 1.0 }), x.floor() as i32, z.floor() as i32);
             }
@@ -741,7 +741,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     if let Some(boat) = slot.held_item().and_then(crate::drops::item_name).filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
         let (x, y, z) = slot.position();
         let stack = held_stack(slot);
-        if let Some(at) = aimed_at(shared, (x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH)
+        if let Some(at) = aimed_at(shared, (x, y + slot.eye_height(), z), packet.yaw, packet.pitch, REACH)
             && shared.vehicles.launch(shared, boat, Some(&stack), at, packet.yaw)
         {
             shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
@@ -756,7 +756,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     // (A sulfur cube's bucket has no water in it.)
     if animal == Some("sulfur_cube_bucket") {
         let (x, y, z) = slot.position();
-        let found = fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none()));
+        let found = fluid::cast((x, y + slot.eye_height(), z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none()));
         if let Some(at) = found.and_then(|r| r.before) {
             if shared.mobs.out_of_bucket(shared, at, &slot.held_stack()) && slot.spends() {
                 swap_held(shared, slot, "bucket");
@@ -767,7 +767,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     let bucket = slot.held_item().and_then(|item| blocks.bucket(item)).or(animal.map(|_| Some(crate::fluid::Fluid::Water)));
     if let Some(held) = bucket {
         let (x, y, z) = slot.position();
-        let eyes = (x, y + EYE_HEIGHT, z);
+        let eyes = (x, y + slot.eye_height(), z);
         let state_at = |c: (i32, i32, i32)| shared.world.block_at(c.0, c.1, c.2);
         match held {
             None => {
@@ -784,10 +784,8 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     others_hear(shared, slot, fill_sound(full), ray.hit);
                     crate::support::settle(shared);
                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
-                    if slot.spends() {
-                        // The empty bucket becomes a full one.
-                        swap_held(shared, slot, full);
-                    }
+                    // The empty bucket becomes a full one.
+                    swap_held(shared, slot, full);
                 }
             }
             Some(kind) => {
@@ -918,13 +916,35 @@ pub fn pour(shared: &Shared, at: (i32, i32, i32), there: u16, kind: crate::fluid
     true
 }
 
-/// Replaces the item in hand with one of another kind (a bucket filling or emptying).
+/// One of what is in hand becomes something of another kind (a bucket filling or emptying).
 fn swap_held(shared: &Shared, slot: &PlayerSlot<'_>, item: &str) {
-    let Some(id) = crate::drops::item_named(item) else { return };
-    let stack = crate::drops::stack_of(id, 1);
+    if let Some(id) = crate::drops::item_named(item) {
+        fill_held(shared, slot, crate::drops::stack_of(id, 1));
+    }
+}
+
+/// One of what is in hand becomes `into` (`ItemUtils.createFilledResult`): in the hand if that was
+/// the last of it, else wherever there is room, or on the ground. In creative nothing is used up,
+/// and they are given one only if they have none like it.
+pub fn fill_held(shared: &Shared, slot: &PlayerSlot<'_>, into: Vec<u8>) {
     let hand = slot.selected_hotbar();
-    slot.record_stack(36 + i16::from(hand), &stack);
-    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hand), stack }));
+    if !slot.spends() {
+        let like = crate::menu::Stack::from_raw(&into);
+        if !slot.inventory().is_some_and(|all| all.iter().any(|s| crate::menu::Stack::from_raw(s).same(&like))) {
+            slot.give(&into);
+        }
+        return;
+    }
+    let left = slot.use_one(hand).unwrap_or_else(|| vec![0]);
+    let last = crate::container::item_of(&left).is_none();
+    let shown = if last { into.clone() } else { left };
+    if last {
+        slot.record_stack(36 + i16::from(hand), &into);
+    }
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hand), stack: shown }));
+    if !last && !slot.give(&into) {
+        shared.drops.throw(shared, slot, into);
+    }
 }
 
 /// A water bottle emptied on a block that turns to mud does that, leaving the bottle behind.
@@ -1045,11 +1065,11 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         // Outside creative the block is used up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
-    // The last block of a wither or an iron golem brings it to life; a dried ghast starts soaking.
+    // The last block of a wither or an iron golem brings it to life; a creaking heart looks for its logs.
     if let Some(pos) = placed {
         crate::golems::built(shared, pos);
-        if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "dried_ghast") {
-            shared.mobs.dried_ghast_placed(pos, shared.world_ticks());
+        if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "creaking_heart") {
+            shared.mobs.heart_found(shared, pos);
         }
     }
     // As the game does: say what the clicked block and the one beside it really
@@ -1352,6 +1372,15 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         }
         return true;
     }
+    // Redstone ore glows at a touch, and that is all that comes of it but for a block put on it.
+    if matches!(name, "redstone_ore" | "deepslate_redstone_ore") && slot.reaches(click.pos) {
+        crate::redstone::lit_ore(shared, click.pos);
+        return !slot.held_item().is_some_and(|i| blocks.state_for_item(i).is_some());
+    }
+    // A head goes on top of a note block rather than changing its note.
+    if name == "note_block" && click.face == 1 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| crate::script::packs::in_tag("item", "note_block_top_instruments", n)) {
+        return false;
+    }
     set_by_hand(shared, slot, click, state)
 }
 
@@ -1450,8 +1479,7 @@ fn set_by_hand(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
             crate::redstone::sound(shared, "block.lever.click", click.pos, 0.3, if on { 0.6 } else { 0.5 });
         } else if def.name.ends_with("_button") {
             if on {
-                let wood = !(def.name.contains("stone") || def.name.contains("blackstone"));
-                crate::redstone::sound(shared, if wood { "block.wooden_button.click_on" } else { "block.stone_button.click_on" }, click.pos, 0.3, 0.6);
+                crate::redstone::pressed_sound(shared, &def.name, click.pos, true);
             }
         } else if let Some(sound) = crate::sounds::id(&crate::redstone::door_sound_name(&def.name, def.get(state, "open") != Some("true"))) {
             let pos = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
@@ -1578,6 +1606,7 @@ fn try_place(
     placement.state = planted(shared, placement.pos, placement.state, click.face)?;
     // An item may say more of the block it makes (a statue its pose, a light how bright).
     placement.state = as_item_says(blocks, placement.state, &slot.held_stack());
+    placement.state = crate::support::under_what_is(shared, placement.pos, placement.state);
     if !ok
         || !crate::support::may_stand(shared, placement.pos, placement.state)
         || (crate::mapmaker::is_masters(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
@@ -1621,6 +1650,16 @@ fn try_place(
         crate::nature::joined(shared, placement.pos, placement.state);
         connect::refresh(shared, placement.pos);
         crate::fitting::after(shared, placement.pos, placement.state);
+        match blocks.name_of(placement.state) {
+            "pale_moss_carpet" => {
+                crate::support::moss_climbs(shared, placement.pos, || crate::enchant::chance(2) == 0);
+            }
+            "dried_ghast" => {
+                let wet = blocks.property(placement.state, "waterlogged") == Some("true");
+                crate::redstone::sound(shared, if wet { "block.dried_ghast.place_in_water" } else { "block.dried_ghast.place" }, placement.pos, 1.0, 1.0);
+            }
+            _ => {}
+        }
         if crate::container::is_chest(blocks.name_of(placement.state)) {
             shared.world.entities().create_chest(placement.pos);
         }
@@ -1953,5 +1992,20 @@ mod tests {
         // Eight blocks straight up from the eyes is just reachable.
         assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0), 0.0));
         assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0), 0.0));
+    }
+
+    #[test]
+    fn a_bucket_from_a_stack_fills_one_and_keeps_the_rest() {
+        let shared = crate::script::tests::flat(None);
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(5), "Filler", 99).unwrap();
+        let item = |n: &str| crate::drops::item_named(n).unwrap();
+        slot.record_stack(36, &crate::menu::Stack::new(item("bucket"), 3).to_raw());
+        fill_held(&shared, &slot, crate::menu::Stack::new(item("water_bucket"), 1).to_raw());
+        assert_eq!((slot.held_stack().item, slot.held_stack().count), (item("bucket"), 2));
+        assert!(slot.inventory().unwrap().iter().any(|s| crate::container::item_of(s) == Some(item("water_bucket"))));
+        slot.record_stack(36, &crate::menu::Stack::new(item("bucket"), 1).to_raw());
+        fill_held(&shared, &slot, crate::menu::Stack::new(item("lava_bucket"), 1).to_raw());
+        assert_eq!(slot.held_stack().item, item("lava_bucket"));
+        std::mem::forget(slot);
     }
 }

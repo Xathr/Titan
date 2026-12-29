@@ -256,21 +256,6 @@ impl Menu {
         }
     }
 
-    pub fn armor_slot(item: i32) -> Option<usize> {
-        let name = crate::drops::item_name(item)?;
-        if name.ends_with("_helmet") || name == "turtle_helmet" || name == "carved_pumpkin" || name.ends_with("_head") || name.ends_with("_skull") {
-            Some(5)
-        } else if name.ends_with("_chestplate") || name == "elytra" {
-            Some(6)
-        } else if name.ends_with("_leggings") {
-            Some(7)
-        } else if name.ends_with("_boots") {
-            Some(8)
-        } else {
-            None
-        }
-    }
-
     fn may_place(&self, i: usize, stack: &Stack) -> bool {
         if self.is_output(i) {
             return false;
@@ -287,13 +272,13 @@ impl Menu {
             _ => {}
         }
         match self.kind {
-            MenuKind::Inventory if (5..9).contains(&i) => Self::armor_slot(stack.item) == Some(i),
+            MenuKind::Inventory if (5..9).contains(&i) => crate::uses::worn_at(stack).is_some_and(|(key, _)| usize::from(key) == i),
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             // A beacon is paid with an ingot or a gem.
             MenuKind::Station(crate::station::Station::Beacon, ..) if i == 0 => crate::drops::item_name(stack.item).is_some_and(|n| crate::script::packs::in_tag("item", "beacon_payment_items", n)),
-            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i < n => crate::station::fits(station, i, stack),
+            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography | crate::station::Station::Smithing), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
     }
@@ -586,8 +571,9 @@ impl Menu {
                 0 => self.move_to(&mut moving, 9, 45, true),
                 1..=8 | 45 => self.move_to(&mut moving, 9, 45, false),
                 _ => {
-                    let armor = Self::armor_slot(moving.item).filter(|a| self.slots[*a].is_empty());
-                    match armor {
+                    // What is worn goes where it is worn, a shield to the other hand.
+                    let worn = crate::uses::worn_at(&moving).map(|(key, _)| usize::from(key)).filter(|a| self.slots[*a].is_empty());
+                    match worn {
                         Some(a) => self.move_to(&mut moving, a, a + 1, false),
                         None if i < 36 => self.move_to(&mut moving, 36, 45, false),
                         None => self.move_to(&mut moving, 9, 36, false),
@@ -608,8 +594,37 @@ impl Menu {
                 }
             }
             MenuKind::Station(station, n, _) => {
+                use crate::station::Station;
                 let inputs = if station.makes_something() { n - 1 } else { n };
-                if i < n { self.move_to(&mut moving, n, n + 36, i >= inputs) } else { self.move_to(&mut moving, 0, inputs, false) }
+                let filled = |m: &Self, s: usize| !m.slots[s].is_empty();
+                // Whether it goes in the station at all; what doesn't goes between the hotbar and the rest.
+                let goes_in = match station {
+                    Station::Merchant => false,
+                    Station::Grindstone => !(filled(self, 0) && filled(self, 1)),
+                    Station::Smithing => (0..inputs).any(|s| !filled(self, s) && self.may_place(s, &moving)),
+                    Station::Stonecutter => crate::station::fits(station, 0, &moving),
+                    Station::Beacon => !filled(self, 0) && moving.count == 1 && self.may_place(0, &moving),
+                    _ => true,
+                };
+                if i < n {
+                    self.move_to(&mut moving, n, n + 36, i >= inputs || matches!(station, Station::Enchanting | Station::Beacon))
+                } else if station == Station::Enchanting {
+                    // Lapis goes beside the item to enchant, and anything else one at a time.
+                    if self.may_place(1, &moving) {
+                        self.move_to(&mut moving, 1, 2, true)
+                    } else if filled(self, 0) {
+                        false
+                    } else {
+                        self.slots[0] = moving.split(1);
+                        true
+                    }
+                } else if goes_in {
+                    self.move_to(&mut moving, 0, inputs, false)
+                } else if i < n + 27 {
+                    self.move_to(&mut moving, n + 27, n + 36, false)
+                } else {
+                    self.move_to(&mut moving, n, n + 27, false)
+                }
             }
             MenuKind::Furnace(place) => match i {
                 2 => self.move_to(&mut moving, 3, 39, true),
@@ -1247,5 +1262,32 @@ mod tests {
         m.carried = Stack::new(item("oak_log"), 1);
         m.click(1, 0, 0);
         assert_eq!(m.slots[0].item, item("oak_planks"));
+    }
+
+    #[test]
+    fn a_shift_click_goes_where_the_game_puts_it() {
+        use crate::station::Station;
+        let open = |station, slots: usize, first: Stack| {
+            let mut all = vec![Stack::EMPTY; slots + 36];
+            all[slots] = first;
+            Menu::new(MenuKind::Station(station, slots, 0), all, Stack::EMPTY, Stack::EMPTY, false, DragState::default())
+        };
+        // A villager's payment is never filled in: it goes between the bag and the hotbar.
+        let mut menu = open(Station::Merchant, 3, Stack::new(item("emerald"), 9));
+        menu.click(3, 0, 1);
+        assert!(menu.slots[0].is_empty() && menu.slots[3].is_empty());
+        assert!(menu.slots[30..39].iter().any(|s| s.item == item("emerald") && s.count == 9));
+        // Lapis goes to its own place on an enchanting table, and one sword to the other.
+        let mut menu = open(Station::Enchanting, 2, Stack::new(item("lapis_lazuli"), 9));
+        menu.click(2, 0, 1);
+        assert_eq!((menu.slots[0].is_empty(), menu.slots[1].count), (true, 9));
+        // A shield goes to the off hand of the player's own window.
+        let mut slots = vec![Stack::EMPTY; 46];
+        slots[9] = Stack::new(item("shield"), 1);
+        slots[10] = Stack::new(item("iron_helmet"), 1);
+        let mut menu = Menu::new(MenuKind::Inventory, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        menu.click(9, 0, 1);
+        menu.click(10, 0, 1);
+        assert_eq!((menu.slots[45].item, menu.slots[5].item), (item("shield"), item("iron_helmet")));
     }
 }

@@ -193,6 +193,7 @@ impl Drops {
     }
 
     /// Where every dropped item is.
+    #[cfg(test)]
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.list().iter().map(|d| d.pos).collect()
     }
@@ -624,7 +625,9 @@ impl Drop {
         if self.on_ground && self.vel.1 < 0.0 {
             self.vel.1 *= -0.5;
         }
-        self.burn(shared, lava > 0.0);
+        let c = self.cell();
+        let lava = lava > 0.0 || shared.world.block_at_resident(c.0, c.1, c.2).is_some_and(|s| shared.world.blocks().name_of(s) == "lava_cauldron");
+        self.burn(shared, lava);
         self.on_ground && (self.vel.0 - before.0).abs() + (self.vel.2 - before.2).abs() < 1.0e-4
     }
 

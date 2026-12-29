@@ -127,6 +127,11 @@ impl Mobs {
         true
     }
 
+    /// Those that press what they stand on (a bat does not), and how wide and high they are.
+    pub fn pressing(&self) -> Vec<Frame> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.kind != Kind::Bat).map(|m| (m.id, m.pos, super::leads::size_of(m))).map(|(id, pos, (wide, tall))| (id, pos, wide, tall)).collect()
+    }
+
     /// Every living creature's body.
     pub fn boxes(&self) -> Vec<Frame> {
         let grown = |m: &Mob| if m.baby > 0 { 0.5 } else { 1.0 };

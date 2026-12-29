@@ -963,11 +963,11 @@ fn there(shared: &Shared, b: &Aabb) -> bool {
 
 /// The slot something would be worn or held in, by the number packets give it.
 fn slot_for(stack: &[u8]) -> usize {
-    let Some(item) = crate::container::item_of(stack) else { return 0 };
-    if crate::drops::item_name(item) == Some("shield") {
-        return 1;
+    match crate::uses::worn_at(&crate::menu::Stack::from_raw(stack)) {
+        Some((45, _)) => 1,
+        Some((key, _)) => 10 - usize::from(key),
+        None => 0,
     }
-    crate::menu::Menu::armor_slot(item).map_or(0, |s| 10 - s)
 }
 
 impl Props {
@@ -1296,6 +1296,13 @@ impl Props {
     // ---- commands ----
 
     /// All there are (of one kind, if asked), for selectors.
+    /// The armor stands that press what they stand on, with how wide and high each is (one that
+    /// only marks a place presses nothing).
+    pub fn stands(&self) -> Vec<(i32, V3, f64, f64)> {
+        let list = self.list();
+        list.all.values().filter(|p| p.kind == Kind::Stand && !is(&p.nbt, "Marker")).map(|p| (p.id, p.pos, p.size().0, p.size().1)).collect()
+    }
+
     pub fn seen(&self, only: Option<&str>) -> Vec<Seen> {
         let list = self.list();
         list.all.values().filter(|p| only.is_none_or(|k| k == p.kind.name())).map(|p| see(&list, p)).collect()

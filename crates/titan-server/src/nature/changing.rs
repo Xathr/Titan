@@ -30,7 +30,7 @@ fn pitch() -> f32 {
 }
 
 /// Goes without a drop, its pieces flying.
-fn shatter(shared: &Shared, pos: Pos, state: u16) {
+pub(super) fn shatter(shared: &Shared, pos: Pos, state: u16) {
     event(shared, titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, i32::from(state));
     let _ = shared.take_block(pos);
 }
@@ -151,6 +151,21 @@ pub fn due(shared: &Shared, pos: Pos, state: u16) -> bool {
                 shared.mobs.summon(shared, "tadpole", (f64::from(pos.0) + off(), f64::from(pos.1) - 0.5, f64::from(pos.2) + off()));
             }
         }
+        "dried_ghast" => {
+            let wetness = here.number(state, "hydration");
+            let soaks = blocks.property(state, "waterlogged") == Some("true");
+            if soaks && wetness == 3 {
+                // The ghastling: a baby happy ghast, where the block was (now water).
+                let _ = shared.take_block(pos);
+                shared.mobs.summon_baby(shared, "happy_ghast", (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5), None);
+                sound(shared, "entity.ghastling.spawn", pos, 1.0, 1.0);
+            } else if soaks {
+                sound(shared, "block.dried_ghast.transition", pos, 1.0, 1.0);
+                here.set(pos, here.with(state, &[("hydration", &(wetness + 1).to_string())]));
+            } else if wetness > 0 {
+                here.set(pos, here.with(state, &[("hydration", &(wetness - 1).to_string())]));
+            }
+        }
         "sniffer_egg" => {
             let hatch = here.number(state, "hatch");
             if hatch < 2 {
@@ -232,6 +247,8 @@ pub fn stood_on(shared: &Shared, at: (f64, f64, f64), who: Option<&str>) {
                 shared.schedule(24, under);
             }
         }
+        // (Players light it as they move: see `play.rs`.)
+        "redstone_ore" | "deepslate_redstone_ore" if who.is_some() => crate::redstone::lit_ore(shared, under),
         // Turtle eggs break under feet now and then (not under a turtle's or a bat's).
         "turtle_egg" if chance(100) == 0 => {
             let may = match who {

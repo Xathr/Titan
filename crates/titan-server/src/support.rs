@@ -119,6 +119,12 @@ enum Rule {
     Spike,
     Blossom,
     Scaffolding,
+    /// Snowy or not, by what lies on it.
+    Snowy,
+    /// Back to dirt with something solid on it.
+    Trodden,
+    /// Joins what is beside it: fences, panes, bars, walls and stairs.
+    Joins,
 }
 
 fn rule_named(name: &str) -> Rule {
@@ -157,6 +163,9 @@ fn rule_named(name: &str) -> Rule {
         "snow" => Rule::Snow,
         "pointed_dripstone" | "icicle" | "sulfur_spike" => Rule::Spike,
         "scaffolding" => Rule::Scaffolding,
+        "grass_block" | "podzol" | "mycelium" => Rule::Snowy,
+        "dirt_path" | "farmland" => Rule::Trodden,
+        _ if ends(&["_fence", "_pane", "_bars", "_wall", "_stairs"]) => Rule::Joins,
         _ if growth(name).is_some() => Rule::Grows,
         _ if name.starts_with("potted_") => Rule::Free,
         _ if ends(&["_candle_cake"]) || name == "candle_cake" => Rule::Solid,
@@ -311,7 +320,7 @@ impl<'a> Spot<'a> {
             _ => ground() && (!whole || short() || self.half(UP, "upper")),
         };
         match rule(self.state) {
-            Rule::Free | Rule::Scaffolding => true,
+            Rule::Free | Rule::Scaffolding | Rule::Snowy | Rule::Trodden | Rule::Joins => true,
             Rule::Whole => self.held(DOWN),
             Rule::Rim => has(self.at(DOWN), EDGE_UP),
             Rule::Middle => self.middle_below(),
@@ -458,6 +467,16 @@ impl<'a> Spot<'a> {
         any.then_some(now)
     }
 
+    fn snowy(&self) -> u16 {
+        self.blocks.changed(self.state, &[("snowy", if self.on(UP, "snow") { "true" } else { "false" })])
+    }
+
+    /// Whether a path or farmland has something on it that makes dirt of it.
+    fn smothered(&self) -> bool {
+        let stays = if self.blocks.name_of(self.state) == "farmland" { self.on(UP, "maintains_farmland") } else { self.name(UP).ends_with("_fence_gate") };
+        rule(self.state) == Rule::Trodden && has(self.at(UP), SOLID) && !stays
+    }
+
     /// How many blocks this scaffolding is from one that stands on something.
     fn reach(&self) -> u8 {
         let far = |s: u16| self.of(s, "distance").parse::<u8>().unwrap_or(REACH);
@@ -491,6 +510,8 @@ impl<'a> Spot<'a> {
             Rule::MossCarpet => self.moss_carpet()?,
             Rule::Moss => self.blocks.changed(self.state, &[("tip", if self.name(DOWN) == me { "false" } else { "true" })]),
             Rule::Scaffolding => self.scaffolding(),
+            Rule::Snowy => self.snowy(),
+            Rule::Joins => crate::connect::desired(self.blocks, self.state, crate::connect::AROUND.map(|(x, z)| Some(self.at((x, 0, z)))), Some(self.at(UP))),
             Rule::Dripleaf if self.name(UP) == me => {
                 let stem = self.blocks.state_of("big_dripleaf_stem").unwrap_or(self.state);
                 self.blocks.changed(stem, &[("facing", self.is("facing")), ("waterlogged", self.is("waterlogged"))])
@@ -530,6 +551,35 @@ pub fn may_stand(shared: &Shared, pos: Pos, state: u16) -> bool {
     Spot { shared, blocks: shared.world.blocks(), pos, state }.stands(false)
 }
 
+/// A block put at `pos` as what is on it has it: grass snowy, a path or farmland under
+/// something solid dirt, pale moss climbing the walls beside it.
+pub fn under_what_is(shared: &Shared, pos: Pos, state: u16) -> u16 {
+    let spot = Spot { shared, blocks: shared.world.blocks(), pos, state };
+    match rule(state) {
+        Rule::Snowy => spot.snowy(),
+        Rule::Trodden if spot.smothered() => spot.blocks.state_of("dirt").unwrap_or(state),
+        Rule::MossCarpet => spot.moss_carpet().unwrap_or(state),
+        _ => state,
+    }
+}
+
+/// Pale moss climbs on from the carpet at `pos` up the walls round the place over it, each side
+/// as `takes` says (`MossyCarpetBlock.createTopperWithSideChance`). Whether any did.
+pub fn moss_climbs(shared: &Shared, pos: Pos, takes: impl Fn() -> bool) -> bool {
+    let blocks = shared.world.blocks();
+    let over = add(pos, UP);
+    let Some((there, moss)) = shared.world.block_at(over.0, over.1, over.2).zip(blocks.state_of("pale_moss_carpet")) else { return false };
+    let mossy = blocks.name_of(there) == "pale_moss_carpet";
+    if mossy && blocks.property(there, "bottom") != Some("false") || !mossy && !blocks.is_air(there) && !crate::building::replaceable(blocks.name_of(there)) {
+        return false;
+    }
+    let state = blocks.changed(moss, &[("bottom", "false"), ("north", "low"), ("south", "low"), ("west", "low"), ("east", "low")]);
+    let Some(grown) = (Spot { shared, blocks, pos: over, state }).moss_carpet() else { return false };
+    let bare: Vec<(&str, &str)> = SIDES.iter().filter(|s| blocks.property(grown, s.0) == Some("none") || !takes()).map(|s| (s.0, "none")).collect();
+    let grown = blocks.changed(grown, &bare);
+    bare.len() < 4 && grown != there && shared.edit_block(over, grown).is_ok()
+}
+
 /// Scaffolding put at `pos`, knowing how far out it is.
 pub fn scaffolding(shared: &Shared, pos: Pos, state: u16) -> u16 {
     Spot { shared, blocks: shared.world.blocks(), pos, state }.scaffolding()
@@ -550,15 +600,48 @@ impl Loose {
     }
 }
 
-/// The block at `pos` is another: those round it that lean on something are looked at soon.
-pub fn changed(shared: &Shared, pos: Pos, state: u16) {
+thread_local! {
+    /// Whether this thread changes blocks just as it says, with no thought for those beside them.
+    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Changes blocks, and nothing beside them if `strict` (as `/setblock ... strict` has it).
+pub fn strictly<T>(strict: bool, work: impl FnOnce() -> T) -> T {
+    STRICT.set(strict);
+    let done = work();
+    STRICT.set(false);
+    done
+}
+
+/// The block at `pos` is another than it was: those round it that lean on something are looked
+/// at soon.
+pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
+    if STRICT.get() {
+        return;
+    }
+    let blocks = shared.world.blocks();
     let mut found = [None; 7];
-    if rule(state) == Rule::Scaffolding {
+    let own = rule(state);
+    // (A fence somebody has turned with a debug stick stays as they have it.)
+    if own == Rule::Scaffolding || matches!(own, Rule::Snowy | Rule::Trodden | Rule::Joins | Rule::MossCarpet) && blocks.name_of(old) != blocks.name_of(state) {
         found[6] = Some(pos);
     }
     for (slot, d) in found.iter_mut().zip(ROUND) {
         let p = add(pos, d);
-        *slot = shared.world.block_at_resident(p.0, p.1, p.2).filter(|s| *s != 0 && rule(*s) != Rule::Free).map(|_| p);
+        *slot = shared
+            .world
+            .block_at_resident(p.0, p.1, p.2)
+            .filter(|s| {
+                *s != 0
+                    && match rule(*s) {
+                        Rule::Free => false,
+                        // (These ask only about what is on them.)
+                        Rule::Snowy | Rule::Trodden => d == DOWN,
+                        Rule::Joins => d != UP,
+                        _ => true,
+                    }
+            })
+            .map(|_| p);
     }
     if found.iter().any(Option::is_some) {
         shared.loose.list().extend(found.into_iter().flatten());
@@ -587,6 +670,10 @@ pub fn settle(shared: &Shared) {
                 continue;
             }
             let spot = Spot { shared, blocks, pos, state };
+            if spot.smothered() {
+                crate::farming::back_to_dirt(shared, pos);
+                continue;
+            }
             match spot.after() {
                 // (One hanging from the ceiling falls in one piece: see the gravity.)
                 None if crate::gravity::hangs(blocks, state) => crate::gravity::check(shared, pos),
@@ -730,5 +817,49 @@ mod tests {
         for x in 0..7 {
             assert_eq!(there(&shared, (x, -39, 0)).0, "air", "{x}");
         }
+    }
+
+    #[test]
+    fn blocks_look_to_what_is_on_and_beside_them_however_it_came() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let is = |pos: Pos, key: &str| blocks.property(there(&shared, pos).1, key).unwrap_or("").to_owned();
+        put(&shared, (0, -40, 0), "grass_block[snowy=false]");
+        put(&shared, (0, -39, 0), "snow[layers=1]");
+        settle(&shared);
+        assert_eq!(is((0, -40, 0), "snowy"), "true");
+        put(&shared, (0, -39, 0), "air");
+        settle(&shared);
+        assert_eq!(is((0, -40, 0), "snowy"), "false");
+        // A path under a gate stays; under stone it is dirt. Farmland stays under a melon's stem.
+        for (x, ground, over, becomes) in [(2, "dirt_path", "oak_fence_gate", "dirt_path"), (4, "dirt_path", "stone", "dirt"), (6, "farmland", "stone", "dirt"), (8, "farmland", "wheat", "farmland")] {
+            put(&shared, (x, -40, 0), ground);
+            put(&shared, (x, -39, 0), over);
+            settle(&shared);
+            assert_eq!(there(&shared, (x, -40, 0)).0, becomes, "{ground} under {over}");
+        }
+        // Fences join what is put beside them, but not leaves nor gates running along.
+        put(&shared, (0, -40, 5), "oak_fence");
+        for (at, what) in [((1, -40, 5), "stone"), ((-1, -40, 5), "oak_leaves"), ((0, -40, 6), "oak_fence_gate[facing=north]"), ((0, -40, 4), "oak_fence_gate[facing=east]")] {
+            put(&shared, at, what);
+        }
+        settle(&shared);
+        assert_eq!(["east", "west", "south", "north"].map(|s| is((0, -40, 5), s)), ["true", "false", "false", "true"]);
+        // What is put strictly is left as it is, and so is what stands beside it.
+        strictly(true, || put(&shared, (1, -40, 5), "air"));
+        settle(&shared);
+        assert_eq!(is((0, -40, 5), "east"), "true");
+        // Pale moss climbs the walls round it.
+        put(&shared, (0, -40, 9), "stone");
+        put(&shared, (0, -39, 9), "pale_moss_carpet");
+        for y in [-39, -38] {
+            put(&shared, (1, y, 9), "stone");
+        }
+        settle(&shared);
+        assert_eq!(is((0, -39, 9), "east"), "low");
+        assert!(moss_climbs(&shared, (0, -39, 9), || true));
+        settle(&shared);
+        assert_eq!((is((0, -39, 9), "east"), is((0, -38, 9), "east"), is((0, -38, 9), "bottom")), ("tall".to_owned(), "low".to_owned(), "false".to_owned()));
+        assert!(!moss_climbs(&shared, (0, -39, 9), || true), "it has");
     }
 }

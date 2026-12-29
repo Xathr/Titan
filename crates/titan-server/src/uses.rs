@@ -82,10 +82,11 @@ pub struct Eating {
 }
 
 impl Eating {
-    /// A player starts on what they hold, if that can be eaten or drunk (and they are hungry).
-    pub fn start(stack: Stack, hand: u8, vitals: &crate::vitals::Vitals) -> Option<Self> {
+    /// A player starts on what they hold, if that can be eaten or drunk (and they are hungry,
+    /// or `whole`: in creative nobody needs to be).
+    pub fn start(stack: Stack, hand: u8, vitals: &crate::vitals::Vitals, whole: bool) -> Option<Self> {
         let how = says(&stack, "consumable")?;
-        if crate::iteminfo::food(&stack).is_some_and(|f| !vitals.can_eat(f.always)) {
+        if crate::iteminfo::food(&stack).is_some_and(|f| !vitals.can_eat(f.always || whole)) {
             return None;
         }
         let ticks = (float(&how, "consume_seconds", 1.6).clamp(0.0, 1e6) * 20.0) as u64;
@@ -521,24 +522,24 @@ mod tests {
         let mut vitals = crate::vitals::Vitals::default();
         let hold = |text: &str| shared.players.set_slot(who, 36, made(text).to_raw());
         let held = || crate::drops::item_name(slot.held_stack().item).unwrap_or("").to_owned();
-        assert!(Eating::start(made("{id:\"mushroom_stew\",count:1}"), 0, &vitals).is_none(), "full");
+        assert!(Eating::start(made("{id:\"mushroom_stew\",count:1}"), 0, &vitals, false).is_none(), "full");
         vitals.exhaust(40.0);
         vitals.tick(200, false, false, 0.0);
         vitals.hurt(5.0);
         hold("{id:\"mushroom_stew\",count:1}");
-        let stew = Eating::start(slot.held_stack(), 0, &vitals).unwrap();
+        let stew = Eating::start(slot.held_stack(), 0, &vitals, false).unwrap();
         assert!(!stew.done(Instant::now()) && stew.done(Instant::now() + Duration::from_millis(1600)));
         assert!(stew.finish(&shared, &slot, &mut vitals).is_empty());
         assert_eq!(held(), "bowl");
         // Honey takes poison away, and dried kelp is quick.
         hold("{id:\"honey_bottle\",count:1}");
-        let honey = Eating::start(slot.held_stack(), 0, &vitals).unwrap();
+        let honey = Eating::start(slot.held_stack(), 0, &vitals, false).unwrap();
         assert_eq!(honey.finish(&shared, &slot, &mut vitals).iter().map(|e| (e.id, e.ticks)).collect::<Vec<_>>(), [(crate::effects::id::POISON, 0)]);
         assert_eq!(held(), "glass_bottle");
-        assert!(Eating::start(made("{id:\"golden_apple\",count:1}"), 0, &vitals).unwrap().finish(&shared, &slot, &mut vitals).len() == 2);
+        assert!(Eating::start(made("{id:\"golden_apple\",count:1}"), 0, &vitals, false).unwrap().finish(&shared, &slot, &mut vitals).len() == 2);
         // A stick that can be eaten, and rests after.
         let odd = made("{id:\"stick\",count:1,components:{consumable:{consume_seconds:0.0f},use_cooldown:{seconds:3.0f,cooldown_group:\"a:b\"}}}");
-        assert!(Eating::start(odd.clone(), 0, &vitals).unwrap().done(Instant::now()));
+        assert!(Eating::start(odd.clone(), 0, &vitals, false).unwrap().done(Instant::now()));
         let mut resting = Resting::default();
         assert!(!resting.on(&odd));
         assert_eq!(resting.used(&odd).map(|c| (c.group, c.ticks)), Some(("a:b".to_owned(), 60)));

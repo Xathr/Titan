@@ -451,10 +451,6 @@ impl Vehicles {
         self.list().iter().filter(|v| !v.is_boat()).flat_map(|v| v.cart.crossed.iter().copied().chain([v.cell()])).collect()
     }
 
-    pub fn positions(&self) -> Vec<V3> {
-        self.list().iter().map(|v| v.pos).collect()
-    }
-
     /// The bodies of all of them, for what is shot to hit.
     pub fn boxes(&self) -> Vec<(i32, V3, f64, f64)> {
         self.list().iter().map(|v| (v.id, v.pos, v.size().0, v.size().1)).collect()

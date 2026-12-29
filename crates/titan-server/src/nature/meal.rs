@@ -237,6 +237,7 @@ pub(super) fn feed(here: &Here<'_>, pos: Pos, state: u16) -> Option<bool> {
             true
         }
         "moss_block" if here.empty(above) => raise(shared, "moss_patch_bonemeal", above, Vec::new()),
+        "pale_moss_carpet" if blocks.property(state, "bottom") != Some("false") => return crate::support::moss_climbs(shared, pos, || true).then_some(true),
         "pale_moss_block" if here.empty(above) => raise(shared, "pale_moss_patch_bonemeal", above, Vec::new()),
         "crimson_nylium" | "warped_nylium" if here.empty(above) => raise(shared, "nylium_bonemeal", above, Vec::new()),
         "netherrack" if here.state(above).is_some_and(|s| blocks.dampening(s) == 0) => {

@@ -2,6 +2,27 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Buckets fill one at a time.** Filling a bucket or bottle from a stack no longer destroys the rest: one is filled and the others stay.
+- **A worn-out carrot on a stick leaves its rod.** So does a warped fungus on a stick.
+- **Shift-click puts things where the game does.** A shield goes to the off hand, lapis to its own place, and a smithing table never gets the wrong thing in the template slot.
+- **Eating in creative.** Golden apples, chorus fruit and the rest can be eaten there.
+- **Aiming goes by where your eyes are.** Buckets, bottles and boats aim lower while you sneak, swim or glide.
+- **Items and arrows press things.** Dropped items press wooden and weighted plates and pull tripwire, and arrows press wooden buttons. What lies on the rim of a plate counts too.
+- **Cut string gives a pulse.** Breaking a tripwire sets off its hooks for a moment, unless it is cut with shears.
+- **Comparators read more.** Lit copper bulbs, creaking hearts and sculk sensors all give the right signal.
+- **Note blocks play the right instrument.** Every block underneath now counts as it does in the game, and a mob head on top makes its own sound.
+- **Dragon and piglin heads move with redstone.** They flap and snap their jaws while they have power.
+- **Redstone ore glows for as long as it should.** It goes out by a random tick, about a minute later, and not after a moment.
+- **Fences, walls and bars join up however they came.** After `/setblock`, `/fill`, a piston or a blast. `strict` leaves them alone. What each joins is the game's own list.
+- **Snowy grass, buried paths.** Grass, podzol and mycelium turn snowy under snow, and a dirt path or farmland under a solid block turns to dirt.
+- **Icicles and sulfur spikes grow.** Icicles also melt by light, and brittle ice does too.
+- **Cauldrons burn and put out.** Lava in one burns what stands in it, water or powder snow puts out what burns and goes down a level, and powder snow can be taken back out.
+- **Creaking hearts and shriekers you place yourself work.** A heart wakes between two pale oak logs, whoever put it there.
+- **Shulker boxes lift what stands on them.** A lid also stays open until the last player looking in has left.
+- **Ravagers trample crops, and eyeblossoms poison bees.** As in the game.
+- **Brushing takes ten strokes.** The item comes out bit by bit, and sand left half brushed settles back.
+- **Bells take their time.** The hum comes a moment after the ring, and raiders glow after that.
+- **Smaller things with blocks.** Unstable TNT goes off when broken, a dried ghast dries out again without water, pale moss climbs with bone meal, and pumpkins can be carved from the top.
 - **Plugins can open anvils, workbenches and shops.** A Java plugin can open any workstation anywhere with its own title and items already in it, set what an anvil makes, and make traders that sell what it likes. Its own inventories now show as the right window (a furnace, a brewing stand, a dropper) and not as a chest. Server plugins can open a workstation anywhere too.
 - **Windows close when they should.** Break an open chest, furnace or anvil, or walk away from it, and its window shuts, as in the game.
 - **Anvils show results you can't afford.** The item shows with its price in red, as in the game, and stays put until you have the levels.

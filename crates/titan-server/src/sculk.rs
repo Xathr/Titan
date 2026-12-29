@@ -58,7 +58,7 @@ impl Sculk {
     pub fn tick(&self, shared: &Shared, now: i64) {
         // Look through new chunks near players for sensors and shriekers.
         if now % 40 == 0 {
-            let mut waiting = Vec::new();
+            let (mut waiting, mut hearts) = (Vec::new(), Vec::new());
             let players = shared.players.positions();
             let mut scanned = self.scanned.lock().unwrap_or_else(|e| e.into_inner());
             for p in &players {
@@ -69,10 +69,12 @@ impl Sculk {
                             continue;
                         }
                         scanned.insert((cx, cz));
-                        for pos in shared.world.find_in_chunk(cx, cz, |n| matches!(n, "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker") || crate::nature::changing::waits(n)) {
+                        for pos in shared.world.find_in_chunk(cx, cz, |n| matches!(n, "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" | "creaking_heart") || crate::nature::changing::waits(n)) {
                             let name = shared.world.block_at(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s));
                             if name == "sculk_shrieker" {
                                 self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+                            } else if name == "creaking_heart" {
+                                hearts.push(pos);
                             } else if crate::nature::changing::waits(name) {
                                 waiting.push(pos);
                             } else {
@@ -86,6 +88,9 @@ impl Sculk {
                 scanned.clear();
             }
             drop(scanned);
+            for pos in hearts {
+                shared.mobs.heart_found(shared, pos);
+            }
             for pos in waiting {
                 crate::nature::changing::found(shared, pos);
             }

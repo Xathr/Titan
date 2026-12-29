@@ -211,6 +211,17 @@ pub fn pose_height(pose: i32) -> f64 {
     }
 }
 
+/// How far over a player's feet their eyes are in a pose (`Avatar.POSES`).
+pub fn eyes_of_pose(pose: i32) -> f64 {
+    use titan_protocol::packets::play::entity_data::{POSE_CROUCHING, POSE_FALL_FLYING, POSE_SLEEPING, POSE_SWIMMING};
+    match pose {
+        POSE_CROUCHING => 1.27,
+        POSE_FALL_FLYING | POSE_SWIMMING => 0.4,
+        POSE_SLEEPING => 0.2,
+        _ => 1.62,
+    }
+}
+
 /// What other players see of a player beyond where they stand and look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Look {
@@ -1023,6 +1034,11 @@ impl Players {
     /// Everyone here that can be pushed: who, where, and whether they are crouching.
     pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// Everyone who presses what they stand on, with how tall they are as they stand.
+    pub fn standing(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|m| (m.entity_id, (m.motion.x, m.motion.y, m.motion.z), pose_height(m.look.pose()))).collect()
     }
 
     /// The entity ids of everyone within so many blocks of a spot.
@@ -2837,6 +2853,13 @@ impl PlayerSlot<'_> {
         Some((0..46u8).map(|i| member.slots.get(&i).cloned().unwrap_or_else(|| vec![0])).collect())
     }
 
+    /// How far over their feet the player's eyes are, as they stand, crouch, swim or glide.
+    pub fn eye_height(&self) -> f64 {
+        // (The members are let go of before the attribute asks for them.)
+        let pose = self.players.members().get(&self.uuid).map_or(0, |m| m.look.pose());
+        eyes_of_pose(pose) * self.attribute("scale")
+    }
+
     pub fn is_sneaking(&self) -> bool {
         self.players.members().get(&self.uuid).is_some_and(|m| m.look.sneaking)
     }
@@ -3397,5 +3420,14 @@ mod tests {
         let mut rx = players.subscribe();
         drop(players.reserve(id(1), "Ghost", 1).unwrap());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn eyes_are_as_high_as_somebody_stands() {
+        let shared = crate::script::tests::flat(None);
+        let slot = shared.players.reserve(Uuid::from_u128(5), "Looker", 99).unwrap();
+        assert!((slot.eye_height() - 1.62).abs() < 1.0e-6, "{}", slot.eye_height());
+        assert!(eyes_of_pose(0) > eyes_of_pose(5) && eyes_of_pose(5) > eyes_of_pose(3), "crouching, and swimming");
+        std::mem::forget(slot);
     }
 }
