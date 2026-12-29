@@ -12,6 +12,8 @@
 //! This is a start and not all of the game's API: a plugin that asks for something Titan
 //! does not have yet is told nothing (and the log says what it asked for, once).
 
+mod archive;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -65,30 +67,6 @@ pub fn add_command_for_tests(name: &str, help: &str, plugin: &str) {
     COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_owned(), help.to_owned(), plugin.to_owned()));
 }
 
-/// How Java is set to take little memory and start quickly. Measured with WorldEdit loaded,
-/// these take Java's share from about 160 MB to 80 and a third off the work of starting.
-const LEAN: &[&str] = &[
-    // One simple collector, with no threads of its own.
-    "-XX:+UseSerialGC",
-    // The quick compiler only: the thorough one costs seconds of work and tens of megabytes
-    // for speed that plugins which wait on events seldom need.
-    "-XX:TieredStopAtLevel=1",
-    // Start small, and hand memory back once it is no longer used.
-    "-Xms8m",
-    "-XX:MinHeapFreeRatio=5",
-    "-XX:MaxHeapFreeRatio=15",
-    // A small nursery: by default it is a third of the heap, held whether used or not. Measured
-    // with three plugins, this takes 8 MB off and costs nothing in starting.
-    "-XX:NewSize=2m",
-    "-XX:MaxNewSize=6m",
-    "-Xss512k",
-    "-XX:ReservedCodeCacheSize=48m",
-    "-XX:-UsePerfData",
-    // Smaller objects (Java 25 and newer; an older or other Java passes over what it does not know).
-    "-XX:+IgnoreUnrecognizedVMOptions",
-    "-XX:+UseCompactObjectHeaders",
-];
-
 /// Starts Java and the plugins in `dir`, if the settings ask for them and there are any.
 pub fn start(shared: &Arc<Shared>, dir: &Path) {
     if !shared.config.java_plugins || running() {
@@ -105,6 +83,8 @@ pub fn start(shared: &Arc<Shared>, dir: &Path) {
             let _ = JAVA.set(java);
             let count = with(|env, host| env.call_static_method(host, "count", "()I", &[])?.i()).unwrap_or(0);
             tracing::info!("Java plugins: {count} running");
+            // (Starting takes a good deal that is not needed after.)
+            crate::stats::give_back_memory();
         }
         Err(why) => tracing::error!("Java plugins could not be started: {why}"),
     }
@@ -126,10 +106,15 @@ fn launch(shared: &Arc<Shared>, dir: &Path) -> Result<Java, String> {
         .option("-Xrs")
         .option(format!("-Xmx{}m", shared.config.java_memory_mb.max(64)))
         .option("-Djava.awt.headless=true")
+        .option(format!("-Dtitan.packages={}", Path::new("libraries").join(PACKAGES).display()))
         .option("-Dfile.encoding=UTF-8")
         .option("--enable-native-access=ALL-UNNAMED");
-    for option in LEAN {
+    for option in archive::LEAN {
         args = args.option(*option);
+    }
+    let known = archive::Launch { home: &home, path: &path, jars: &jars, plugins: dir, lean: archive::LEAN, owner: &shared.config.java_options };
+    for option in archive::options(&known, Path::new("libraries"), "java-classes") {
+        args = args.option(option);
     }
     // The owner's own come last, and so win over Titan's.
     for option in shared.config.java_options.split_whitespace() {
@@ -173,6 +158,12 @@ fn java_home(named: &str) -> Result<PathBuf, String> {
         std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| program(h).exists())
     };
     let asked = from.as_deref().map_or_else(|| PathBuf::from("java"), program);
+    // Java says what it is in a file beside it: asking it means starting it, which takes a while.
+    if let Some((home, version)) = from.clone().or_else(on_path).and_then(|home| Some((stated(&home)?, home))).map(|(v, h)| (h, v))
+        && version >= JAVA_NEEDED
+    {
+        return Ok(home);
+    }
     let out = std::process::Command::new(&asked)
         .args(["-XshowSettings:properties", "-version"])
         .output()
@@ -187,6 +178,23 @@ fn java_home(named: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(home))
 }
 
+/// Where the `java` that a terminal would run is installed, if that can be told.
+fn on_path() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "java.exe" } else { "java" };
+    let first = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())?;
+    let real = std::fs::canonicalize(first).ok()?;
+    let home = real.parent()?.parent()?.to_string_lossy().into_owned();
+    // (Windows writes a path it has worked out in a way of its own, which Java does not read.)
+    Some(PathBuf::from(home.strip_prefix(r"\\?\").unwrap_or(&home)))
+}
+
+/// The version of the Java in a folder, as its `release` file has it.
+fn stated(home: &Path) -> Option<u32> {
+    let about = std::fs::read_to_string(home.join("release")).ok()?;
+    let version = about.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim().trim_matches('"').to_owned();
+    version.split(['.', '-', '+']).next()?.parse().ok()
+}
+
 /// The files Java is started with, in `dir`: the bridge (written afresh, since it goes with
 /// this build of Titan) and the libraries, fetched the first time and checked every time.
 fn libraries(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -198,11 +206,21 @@ fn libraries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     let mut all = vec![bridge];
     let mut fetched = 0;
+    // What was found right before, and has not been touched since, is not read through again.
+    let noted = dir.join("java-checked.txt");
+    let before = std::fs::read_to_string(&noted).unwrap_or_default();
+    let before: std::collections::HashSet<&str> = before.lines().collect();
+    let mut now = String::new();
     for line in LIBRARIES.lines() {
         let mut parts = line.split(' ');
         let (Some(hash), Some(_size), Some(rel)) = (parts.next(), parts.next(), parts.next()) else { continue };
         let file = dir.join(rel.rsplit('/').next().unwrap_or(rel));
         let right = |bytes: &[u8]| sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == hash;
+        if stamp(&file).is_some_and(|s| before.contains(format!("{hash} {s}").as_str())) {
+            now += &format!("{hash} {}\n", stamp(&file).unwrap_or_default());
+            all.push(file);
+            continue;
+        }
         if !std::fs::read(&file).is_ok_and(|bytes| right(&bytes)) {
             if fetched == 0 {
                 tracing::info!("Fetching what Java plugins are written against into {} (once, about 45 MB)", dir.display());
@@ -214,9 +232,46 @@ fn libraries(dir: &Path) -> Result<Vec<PathBuf>, String> {
             std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
             fetched += 1;
         }
+        now += &format!("{hash} {}\n", stamp(&file).unwrap_or_default());
         all.push(file);
     }
+    now += &format!("bridge {}\n", stamp(&all[0]).unwrap_or_default());
+    if now.lines().any(|l| !before.contains(l)) || !dir.join(PACKAGES).exists() {
+        std::fs::write(dir.join(PACKAGES), packages(&all)).map_err(|e| e.to_string())?;
+        std::fs::write(&noted, now).map_err(|e| e.to_string())?;
+    }
     Ok(all)
+}
+
+/// The file with every package the libraries have, which has the bridge look for a plugin's own
+/// classes in the plugin alone.
+const PACKAGES: &str = "java-packages.txt";
+
+fn packages(jars: &[PathBuf]) -> String {
+    let all = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    for jar in jars {
+        let Ok(raw) = std::fs::read(jar) else { continue };
+        let _ = crate::unzip::unzip(&raw, &|name| {
+            if let Some((package, class)) = name.rsplit_once('/')
+                && class.ends_with(".class")
+            {
+                all.borrow_mut().insert(package.replace('/', "."));
+            }
+            false
+        });
+    }
+    all.into_inner().into_iter().map(|p| p + "\n").collect()
+}
+
+fn say(what: &str) {
+    tracing::info!("{what}");
+}
+
+/// How long a file is and when it was written.
+fn stamp(file: &Path) -> Option<String> {
+    let about = std::fs::metadata(file).ok()?;
+    let when = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} {} {}", file.file_name()?.to_string_lossy(), about.len(), when.as_nanos()))
 }
 
 #[cfg(feature = "online")]
@@ -1427,6 +1482,15 @@ extern "system" fn native_block_state<'l>(env: JNIEnv<'l>, _this: JObject<'l>, d
     state.and_then(|n| env.new_string(n).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+extern "system" fn native_state_at<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, dim: jint, x: jint, y: jint, z: jint) -> jint {
+    world_of(dim).and_then(|s| looked_at(&s, x, y, z)).map_or(-1, jint::from)
+}
+
+extern "system" fn native_state_text<'l>(env: JNIEnv<'l>, _this: JObject<'l>, state: jint) -> jni::sys::jstring {
+    let text = shared().zip(u16::try_from(state).ok()).map_or_else(|| "minecraft:air".to_owned(), |(s, state)| format!("minecraft:{}", s.world.blocks().describe(state)));
+    env.new_string(text).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 extern "system" fn native_time<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) -> jni::sys::jlong {
     shared().map_or(0, |s| s.day_time())
 }
@@ -1681,6 +1745,8 @@ fn natives() -> Vec<NativeMethod> {
         one("isOp", &format!("({S})Z"), native_is_op as *mut _),
         one("state", &format!("({S})[D"), native_state as *mut _),
         one("block", &format!("(IIII){S}"), native_block as *mut _),
+        one("stateAt", "(IIII)I", native_state_at as *mut _),
+        one("stateText", &format!("(I){S}"), native_state_text as *mut _),
         one("setBlock", &format!("(IIII{S})V"), native_set_block as *mut _),
         one("travel", &format!("({S}IDDD)V"), native_travel as *mut _),
         one("flight", &format!("({S}ZZ)V"), native_flight as *mut _),

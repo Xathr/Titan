@@ -6,7 +6,6 @@
 //! `/datapack disable` leaves one out, `/reload` reads them all again.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -65,7 +64,7 @@ const FORMAT: i64 = 129;
 /// as fitting: a server reads every pack in its folder, and only one that names a range
 /// this version is outside of is left out.
 fn pack_fits(path: &Path) -> bool {
-    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return true };
     let major = |v: &Value| v.as_i64().or_else(|| v.get(0)?.as_i64());
     let (low, high) = match &meta["pack"]["supported_formats"] {
@@ -79,7 +78,7 @@ fn pack_fits(path: &Path) -> bool {
 /// The experimental features a pack turns on, from `features.enabled` in its `pack.mcmeta`.
 /// None for an ordinary pack.
 fn pack_flags(path: &Path) -> Vec<String> {
-    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let raw = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let Some(meta) = raw.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice::<Value>(raw).ok()) else { return Vec::new() };
     meta["features"]["enabled"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(super::full)).collect()
 }
@@ -87,7 +86,7 @@ fn pack_flags(path: &Path) -> Vec<String> {
 /// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
 /// version of the game (`overlays`) laid over the rest.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
-    let all = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let all = if path.is_file() { std::fs::read(path).ok().and_then(|raw| crate::unzip::unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
     let meta: Value = all.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice(raw).ok()).unwrap_or_default();
     lay_over(all, &overlays(&meta))
 }
@@ -167,43 +166,6 @@ fn folder(path: &Path) -> Vec<(String, Vec<u8>)> {
         }
     }
     out
-}
-
-/// The most one file in a zip may unpack to.
-const LARGEST: u64 = 16 << 20;
-
-/// The files of a zip, stored or deflated, from its list at the end.
-pub fn unzip(raw: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
-    let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(raw.get(at..at + 2)?.try_into().ok()?)));
-    let u32_at = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
-    let end = (0..=raw.len().checked_sub(22)?).rev().take(70_000).find(|&i| raw[i..].starts_with(b"PK\x05\x06"))?;
-    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
-    let mut out = Vec::new();
-    for _ in 0..count {
-        if !raw.get(at..)?.starts_with(b"PK\x01\x02") {
-            return None;
-        }
-        let (how, packed) = (u16_at(at + 10)?, u32_at(at + 20)?);
-        let (name, extra, note, local) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?, u32_at(at + 42)?);
-        let path = String::from_utf8_lossy(raw.get(at + 46..at + 46 + name)?).into_owned();
-        at += 46 + name + extra + note;
-        if path.ends_with('/') || !wanted(&path) {
-            continue;
-        }
-        let from = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
-        let body = raw.get(from..from + packed)?;
-        let body = match how {
-            0 => body.to_vec(),
-            8 => {
-                let mut plain = Vec::new();
-                flate2::read::DeflateDecoder::new(body).take(LARGEST).read_to_end(&mut plain).ok()?;
-                plain
-            }
-            _ => continue,
-        };
-        out.push((path, body));
-    }
-    Some(out)
 }
 
 /// A function's commands: comments and blank lines gone, lines ending in `\` joined.

@@ -2,9 +2,13 @@ package titan.bridge;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.bukkit.plugin.Plugin;
@@ -15,13 +19,20 @@ import org.bukkit.scheduler.BukkitTask;
 /** The game's scheduler: tasks run on the server's tick, or on other threads for the ones that ask. */
 public final class Scheduler {
     private static final AtomicInteger IDS = new AtomicInteger();
-    private final List<Task> tasks = new CopyOnWriteArrayList<>();
-    private final ExecutorService others = Executors.newCachedThreadPool(r -> {
+    private static final long NEVER = Long.MAX_VALUE;
+    /** Every task there is, and those waiting for their tick, soonest first (its own lock guards that one). */
+    private final Map<Integer, Task> tasks = new ConcurrentHashMap<>();
+    private final PriorityQueue<Task> waiting = new PriorityQueue<>((a, b) -> a.due != b.due ? Long.compare(a.due, b.due) : Integer.compare(a.id, b.id));
+    private final ArrayList<Task> due = new ArrayList<>();
+    /** The tick the soonest is due on: until then there is nothing to do. */
+    private volatile long soonest = NEVER;
+    // (Threads not needed for a few seconds are let go of: each has a stack of its own.)
+    private final ExecutorService others = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 5, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
         Thread t = new Thread(r, "Titan Java plugin task");
         t.setDaemon(true);
         return t;
     });
-    private long now;
+    private volatile long now;
     final BukkitScheduler api = Stub.of(BukkitScheduler.class, this);
 
     final class Task {
@@ -32,8 +43,9 @@ public final class Scheduler {
         final long period;
         long due;
         volatile boolean cancelled;
-        final BukkitTask api = Stub.of(BukkitTask.class, this);
-        final io.papermc.paper.threadedregions.scheduler.ScheduledTask modern = Stub.of(io.papermc.paper.threadedregions.scheduler.ScheduledTask.class, this);
+        // What the plugin is given for it, of whichever kind it asks for.
+        private BukkitTask api;
+        private io.papermc.paper.threadedregions.scheduler.ScheduledTask modern;
         Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> modernWork;
 
         Task(Plugin owner, Consumer<BukkitTask> work, boolean async, long delay, long period) {
@@ -42,6 +54,14 @@ public final class Scheduler {
             this.async = async;
             this.period = period;
             this.due = now + Math.max(0, delay);
+        }
+
+        synchronized BukkitTask api() {
+            return api != null ? api : (api = Stub.of(BukkitTask.class, this));
+        }
+
+        synchronized io.papermc.paper.threadedregions.scheduler.ScheduledTask modern() {
+            return modern != null ? modern : (modern = Stub.of(io.papermc.paper.threadedregions.scheduler.ScheduledTask.class, this));
         }
 
         public int getTaskId() {
@@ -62,7 +82,11 @@ public final class Scheduler {
 
         public void cancel() {
             cancelled = true;
-            tasks.remove(this);
+            if (tasks.remove(id) != null) {
+                synchronized (waiting) {
+                    waiting.remove(this);
+                }
+            }
         }
 
         public Plugin getOwningPlugin() {
@@ -80,10 +104,10 @@ public final class Scheduler {
         void run() {
             try {
                 if (modernWork != null) {
-                    modernWork.accept(modern);
+                    modernWork.accept(modern());
                     return;
                 }
-                work.accept(api);
+                work.accept(api());
             } catch (Throwable t) {
                 Host.failed(owner, "a task", t);
             }
@@ -92,24 +116,50 @@ public final class Scheduler {
 
     private BukkitTask add(Plugin plugin, Consumer<BukkitTask> work, boolean async, long delay, long period) {
         Task task = new Task(plugin, work, async, delay, period);
-        tasks.add(task);
-        return task.api;
+        put(task);
+        return task.api();
+    }
+
+    private void put(Task task) {
+        tasks.put(task.id, task);
+        await(task);
+    }
+
+    private void await(Task task) {
+        synchronized (waiting) {
+            waiting.add(task);
+            soonest = Math.min(soonest, task.due);
+        }
+        // (Called off by another thread meanwhile: it is not to wait for ever.)
+        if (task.cancelled) {
+            synchronized (waiting) {
+                waiting.remove(task);
+            }
+        }
     }
 
     /** One tick of the server. */
     void tick() {
-        now++;
-        List<Task> due = new ArrayList<>();
-        for (Task t : tasks) {
-            if (!t.cancelled && t.due <= now) {
-                due.add(t);
+        long tick = ++now;
+        if (tick < soonest) {
+            return;
+        }
+        synchronized (waiting) {
+            for (Task t = waiting.peek(); t != null && t.due <= tick; t = waiting.peek()) {
+                due.add(waiting.poll());
             }
+            Task next = waiting.peek();
+            soonest = next == null ? NEVER : next.due;
         }
         for (Task t : due) {
+            if (t.cancelled) {
+                continue;
+            }
             if (t.period > 0) {
-                t.due = now + t.period;
+                t.due = tick + t.period;
+                await(t);
             } else {
-                tasks.remove(t);
+                tasks.remove(t.id);
             }
             if (t.async) {
                 others.execute(t::run);
@@ -117,6 +167,7 @@ public final class Scheduler {
                 t.run();
             }
         }
+        due.clear();
     }
 
     /**
@@ -133,8 +184,8 @@ public final class Scheduler {
         io.papermc.paper.threadedregions.scheduler.ScheduledTask add(Plugin p, Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> work, boolean other, long delay, long period) {
             Task task = new Task(p, t -> { }, other, delay, period);
             task.modernWork = work;
-            tasks.add(task);
-            return task.modern;
+            put(task);
+            return task.modern();
         }
 
         public void execute(Plugin p, Runnable r) { add(p, t -> r.run(), false, 0, 0); }
@@ -171,6 +222,10 @@ public final class Scheduler {
 
     void stop() {
         tasks.clear();
+        synchronized (waiting) {
+            waiting.clear();
+            soonest = NEVER;
+        }
         others.shutdownNow();
     }
 
@@ -202,15 +257,14 @@ public final class Scheduler {
     public int scheduleAsyncRepeatingTask(Plugin p, Runnable r, long delay, long period) { return runTaskTimerAsynchronously(p, r, delay, period).getTaskId(); }
 
     public void cancelTask(int id) {
-        for (Task t : tasks) {
-            if (t.id == id) {
-                t.cancel();
-            }
+        Task t = tasks.get(id);
+        if (t != null) {
+            t.cancel();
         }
     }
 
     public void cancelTasks(Plugin plugin) {
-        for (Task t : tasks) {
+        for (Task t : tasks.values()) {
             if (t.owner == plugin) {
                 t.cancel();
             }
@@ -218,7 +272,7 @@ public final class Scheduler {
     }
 
     public boolean isQueued(int id) {
-        return tasks.stream().anyMatch(t -> t.id == id);
+        return tasks.containsKey(id);
     }
 
     public boolean isCurrentlyRunning(int id) {
@@ -227,8 +281,8 @@ public final class Scheduler {
 
     public List<BukkitTask> getPendingTasks() {
         List<BukkitTask> out = new ArrayList<>();
-        for (Task t : tasks) {
-            out.add(t.api);
+        for (Task t : tasks.values()) {
+            out.add(t.api());
         }
         return out;
     }

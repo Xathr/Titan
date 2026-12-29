@@ -21,19 +21,35 @@ public final class Stub implements InvocationHandler {
     private static final Object NONE = new Object();
     private final Object target;
     private final String name;
-    private final Map<Method, Object> found = new ConcurrentHashMap<>();
+    /** Where each call goes, worked out once for each kind of object stood in for. */
+    private static final ClassValue<Map<Method, Object>> FOUND = new ClassValue<>() {
+        @Override protected Map<Method, Object> computeValue(Class<?> kind) { return new ConcurrentHashMap<>(); }
+    };
+    private static final ClassValue<java.lang.reflect.Constructor<?>> MAKERS = new ClassValue<>() {
+        @Override protected java.lang.reflect.Constructor<?> computeValue(Class<?> type) {
+            try {
+                InvocationHandler none = (proxy, method, args) -> null;
+                return Proxy.newProxyInstance(Stub.class.getClassLoader(), new Class<?>[] {type}, none).getClass().getConstructor(InvocationHandler.class);
+            } catch (NoSuchMethodException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    };
+    private final Map<Method, Object> found;
 
     private Stub(Object target, String name) {
         this.target = target;
         this.name = name;
+        this.found = FOUND.get(target.getClass());
     }
 
     @SuppressWarnings("unchecked")
-    public static <T> T of(Class<T> type, Object target, Class<?>... more) {
-        Class<?>[] all = new Class<?>[more.length + 1];
-        all[0] = type;
-        System.arraycopy(more, 0, all, 1, more.length);
-        return (T) Proxy.newProxyInstance(Stub.class.getClassLoader(), all, new Stub(target, type.getSimpleName()));
+    public static <T> T of(Class<T> type, Object target) {
+        try {
+            return (T) MAKERS.get(type).newInstance(new Stub(target, type.getSimpleName()));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Titan could not stand in for " + type.getName(), e);
+        }
     }
 
     /** What a stub was made over, or the object itself. */
@@ -54,7 +70,9 @@ public final class Stub implements InvocationHandler {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        Object own = found.computeIfAbsent(method, m -> {
+        Object own = found.get(method);
+        if (own == null) {
+            own = found.computeIfAbsent(method, m -> {
             try {
                 Method mine = target.getClass().getMethod(m.getName(), m.getParameterTypes());
                 mine.setAccessible(true);
@@ -75,7 +93,8 @@ public final class Stub implements InvocationHandler {
                 }
                 return NONE;
             }
-        });
+            });
+        }
         if (method.getName().equals("equals") && method.getParameterCount() == 1 && args != null) {
             // (Two stand-ins are the same thing if what is behind them is.)
             return proxy == args[0] || target.equals(Subclass.behind(behind(args[0])));

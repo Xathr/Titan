@@ -34,8 +34,7 @@ public final class TitanBlock {
     }
 
     static Material material(String name) {
-        Material found = name == null ? null : Material.matchMaterial(name);
-        return found == null ? Material.AIR : found;
+        return States.named(name);
     }
 
     public int getX() { return x; }
@@ -43,14 +42,14 @@ public final class TitanBlock {
     public int getZ() { return z; }
     public World getWorld() { return world.api; }
     public Location getLocation() { return new Location(world.api, x, y, z); }
-    public Material getType() { return soon != null ? getBlockData().getMaterial() : material(Host.backend.block(world.dim, x, y, z)); }
+    public Material getType() { return soon != null ? getBlockData().getMaterial() : States.kind(Host.backend.stateAt(world.dim, x, y, z)); }
     public void setType(Material to) { Host.backend.setBlock(world.dim, x, y, z, to.getKey().toString()); }
     public void setType(Material to, boolean physics) { setType(to); }
     public org.bukkit.block.PistonMoveReaction getPistonMoveReaction() {
         String how = Host.backend.ask("push", world.dim + " " + x + " " + y + " " + z, "");
         return how.isEmpty() ? org.bukkit.block.PistonMoveReaction.MOVE : org.bukkit.block.PistonMoveReaction.valueOf(how);
     }
-    public org.bukkit.block.data.BlockData getBlockData() { String now = soon != null ? soon : Host.backend.blockState(world.dim, x, y, z); return new TitanBlockData(now == null ? "minecraft:air" : now).api; }
+    public org.bukkit.block.data.BlockData getBlockData() { String now = soon != null ? soon : States.text(Host.backend.stateAt(world.dim, x, y, z)); return new TitanBlockData(now == null ? "minecraft:air" : now).api; }
     public void setBlockData(org.bukkit.block.data.BlockData to) { Host.backend.setBlock(world.dim, x, y, z, to.getAsString()); }
     public void setBlockData(org.bukkit.block.data.BlockData to, boolean physics) { setBlockData(to); }
     public boolean isEmpty() { return getType() == Material.AIR; }

@@ -115,15 +115,21 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
 
     @Override
     public Class<?> loadClass(String name, boolean resolve, boolean checkGlobal, boolean checkLibraries) throws ClassNotFoundException {
+        // Most of what is asked for is the plugin's own. The server's libraries are only looked through (all
+        // sixty of them, each opened and its list of files kept from then on) where one could have it.
+        boolean elsewhere = shared(name);
         try {
-            return super.loadClass(name, resolve);
+            if (elsewhere) {
+                return super.loadClass(name, resolve);
+            }
+            return own(name, resolve);
         } catch (ClassNotFoundException mine) {
             if (checkGlobal) {
                 // A plugin may use the classes of one it depends on.
                 for (PluginLoader other : ALL) {
                     if (other != this) {
                         try {
-                            return other.loadClass(name, resolve, false, false);
+                            return other.own(name, resolve);
                         } catch (ClassNotFoundException e) {
                             // the next
                         }
@@ -132,6 +138,60 @@ final class PluginLoader extends URLClassLoader implements ConfiguredPluginClass
             }
             throw mine;
         }
+    }
+
+    private Class<?> own(String name, boolean resolve) throws ClassNotFoundException {
+        synchronized (getClassLoadingLock(name)) {
+            Class<?> found = findLoadedClass(name);
+            if (found == null) {
+                found = findClass(name);
+            }
+            if (resolve) {
+                resolveClass(found);
+            }
+            return found;
+        }
+    }
+
+    /** The packages the server's libraries have classes in, as Titan noted them; null if it did not. */
+    private static final java.util.Set<String> PACKAGES = packages();
+
+    private static java.util.Set<String> packages() {
+        String file = System.getProperty("titan.packages");
+        if (file == null) {
+            return null;
+        }
+        try {
+            return new java.util.HashSet<>(java.nio.file.Files.readAllLines(java.nio.file.Path.of(file)));
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Whether a class could be Java's or one of the server's libraries'. */
+    private static boolean shared(String name) {
+        if (PACKAGES == null) {
+            return true;
+        }
+        int end = name.lastIndexOf('.');
+        String inside = end < 0 ? "" : name.substring(0, end);
+        if (PACKAGES.contains(inside) || inside.startsWith("java.")) {
+            return true;
+        }
+        for (String java : new String[] {"javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.", "org.ietf.", "netscape."}) {
+            if (name.startsWith(java)) {
+                // (Plugins look for things of these names that Java itself does not have, too.)
+                return ModuleLayer.boot().modules().stream().anyMatch(m -> m.getPackages().contains(inside));
+            }
+        }
+        return false;
+    }
+
+    /** A plugin's own files come before the server's of the same name. */
+    @Override
+    public URL getResource(String name) {
+        URL own = findResource(name);
+        return own != null ? own : super.getResource(name);
     }
 
     /** A class Titan makes for this plugin to find by name (see {@link WorldEditShim}). */

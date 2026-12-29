@@ -100,7 +100,20 @@ public final class WorldEditShim {
         return out;
     }
 
+    // Many blocks have the same few properties: each is made once and shared.
+    private final Map<String, Object> properties = new java.util.concurrent.ConcurrentHashMap<>();
+
     private Object property(String name, List<String> values) throws ReflectiveOperationException {
+        String key = name + "=" + values;
+        Object known = properties.get(key);
+        if (known == null) {
+            known = made(name, values);
+            properties.put(key, known);
+        }
+        return known;
+    }
+
+    private Object made(String name, List<String> values) throws ReflectiveOperationException {
         if (values.stream().allMatch(v -> v.equals("true") || v.equals("false"))) {
             List<Boolean> flags = new ArrayList<>();
             values.forEach(v -> flags.add(Boolean.valueOf(v)));
@@ -158,7 +171,21 @@ public final class WorldEditShim {
         public Object getChunk(int x, int z) { return Boolean.TRUE; }
         public Object getPosition(int x, int y, int z) { return new int[] {x, y, z}; }
 
+        // (There is one of each state in WorldEdit, and a large edit asks for the same few over and over.)
+        private final Map<Object, Object> natives = new java.util.concurrent.ConcurrentHashMap<>();
+
         public Object toNative(Object blockState) throws ReflectiveOperationException {
+            Object known = natives.get(blockState);
+            if (known == null) {
+                known = made(blockState);
+                if (natives.size() < 4096) {
+                    natives.put(blockState, known);
+                }
+            }
+            return known;
+        }
+
+        private Object made(Object blockState) throws ReflectiveOperationException {
             Class<?> holder = Class.forName("com.sk89q.worldedit.world.block.BlockStateHolder", true, plugin);
             Object data = Class.forName("com.sk89q.worldedit.bukkit.BukkitAdapter", true, plugin).getMethod("adapt", holder).invoke(null, blockState);
             return ((org.bukkit.block.data.BlockData) data).getAsString().intern();
@@ -166,8 +193,8 @@ public final class WorldEditShim {
 
         public Object getBlockState(Object chunk, Object position) {
             int[] at = (int[]) position;
-            String now = Host.backend.blockState(0, at[0], at[1], at[2]);
-            return (now == null ? "minecraft:air" : now).intern();
+            String now = States.text(Host.backend.stateAt(0, at[0], at[1], at[2]));
+            return now == null ? "minecraft:air" : now;
         }
 
         public Object setBlockState(Object chunk, Object position, Object state) {

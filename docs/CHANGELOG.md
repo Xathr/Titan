@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Java plugins take less memory and start faster.** Titan now keeps what Java learns about the plugins' classes in a file (`libraries/java-classes.jsa`, about 80 MB of disk) and has Java use it from then on. With WorldEdit, LuckPerms and Strings the server's memory at start went from about 142 MB to 110, and the work of starting is a fifth less. The first start after adding or updating plugins notes what they use, the second takes a few seconds longer to make the file, and every one after that is quick. It looks after itself and is made again when plugins change. The proxy does the same for Velocity plugins (39 MB to 27 with a small one).
+- **Java plugins cost less work while running.** Looking at a block, running a timer and every call a plugin makes are quicker, and big WorldEdit edits no longer work out the same block over and over. A plugin looking for a class it does not have no longer has all sixty library files searched.
 - **Cats settle down.** A tamed cat sits on chests, lit furnaces and the foot of beds of its own accord, lies on beds, and curls up beside its sleeping owner. A cat sitting on a chest now really keeps it shut (the check looked one block too high).
 - **Foxes live like foxes.** They sleep in the shade by day, wake when someone walks up, sit and look about, run for shelter, pick sweet and glow berries, and steal up on chickens and rabbits before they pounce.
 - **Zombies stamp on turtle eggs, and eggs break one at a time.** Zombies look for eggs and jump on them until they are gone. Breaking a clutch by hand takes one egg, and falling on eggs may break one.

@@ -373,7 +373,7 @@ mod tests {
         let name = said[1].strip_prefix("Created debug report in ").unwrap();
         assert!(name.contains("-my world_ 2-") && !name.trim_end_matches(".zip").contains('.'), "{name}");
         let file = std::path::Path::new("debug/profiling").join(name);
-        let files = crate::script::packs::unzip(&std::fs::read(&file).unwrap(), &|_| true).unwrap();
+        let files = crate::unzip::unzip(&std::fs::read(&file).unwrap(), &|_| true).unwrap();
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir("debug/profiling");
         let _ = std::fs::remove_dir("debug");

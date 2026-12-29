@@ -72,6 +72,7 @@ mod mapmaker;
 mod spectating;
 mod trials;
 mod plugins;
+mod unzip;
 mod updates;
 mod placement;
 mod playerdata;

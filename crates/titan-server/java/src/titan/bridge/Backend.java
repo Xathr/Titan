@@ -57,6 +57,12 @@ public interface Backend {
     /** Every block's name ("block") or every item's ("item"), as "minecraft:stone". */
     String[] names(String kind);
 
+    /** The number of the state of the block at a place; -1 where there is none to tell of. */
+    int stateAt(int dim, int x, int y, int z);
+
+    /** A state by its number, written out in full. */
+    String stateText(int state);
+
     /** A block as it is when nothing is set on it, written out in full: "minecraft:oak_log[axis=y]". */
     String defaultState(String block);
 
