@@ -238,7 +238,9 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return None;
             }
             let bites = int("bites");
-            slot.feed(2, 0.4);
+            // Vanilla's cake gives 2 food and a 0.4 saturation *modifier*, which the
+            // game doubles to 0.8 saturation points.
+            slot.feed(2, 0.8);
             shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::EAT_CAKE_SLICE, 1);
             set(if bites >= 6 { 0 } else { blocks.changed(state, &[("bites", &(bites + 1).to_string())]) });
             play(shared, "entity.generic.eat", click.pos);

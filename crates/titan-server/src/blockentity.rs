@@ -746,7 +746,7 @@ impl BlockEntities {
             let Some(lit) = lit(*pos) else { continue };
             for i in 0..4 {
                 if !lit {
-                    fire.cooked[i] = (fire.cooked[i] - 2).clamp(0, fire.takes[i].max(0));
+                    fire.cooked[i] = (fire.cooked[i] - 2).max(0);
                 } else if let Some(item) = crate::container::item_of(&fire.items[i]) {
                     fire.cooked[i] += 1;
                     if fire.cooked[i] >= fire.takes[i] {

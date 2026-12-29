@@ -254,8 +254,8 @@ fn candle_cake(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
     if slot.food() >= 20 && slot.game_mode() != 1 {
         return false;
     }
-    // The candle falls off as the first slice is eaten.
-    slot.feed(2, 0.4);
+    // The candle falls off as the first slice is eaten (0.4 saturation modifier → 0.8 points).
+    slot.feed(2, 0.8);
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::EAT_CAKE_SLICE, 1);
     if let Ok(cut) = shared.world.blocks().parse_state("cake[bites=1]") {
         let _ = shared.edit_block(click.pos, cut);
