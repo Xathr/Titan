@@ -1,6 +1,6 @@
 //! The plugin's text for players, in whatever languages there are files for.
 //!
-//! Every message a player can see has a key (`kick.invalid_session`, `update.out`, ...). A
+//! Every message a player can see has a key (`kick.invalid_session`, `kick.unsupported_version`, ...). A
 //! language is one JSON file of key → text, named after its Minecraft locale: `en_us.json`,
 //! `de_de.json`. The files in the repository's `lang/` folder are built into the plugin and
 //! written to `plugins/data/multiversion/lang/` on first start. From then on the folder is what
