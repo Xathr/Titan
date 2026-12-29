@@ -783,7 +783,7 @@ impl Shared {
 
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
-        let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
+        let changed = self.world.entities().tick_furnaces(self.dim, |p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
         for (pos, lit) in changed {
             if let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) {
                 if let Some(def) = self.world.blocks().def_of(state).filter(|d| crate::container::furnace_kind(&d.name).is_some()) {
@@ -908,6 +908,7 @@ impl Shared {
             self.players.broadcast_near(frame(&BlockUpdate { pos, state: i32::from(state) }), pos.0, pos.2);
         })?;
         if changed {
+            crate::happen::later(crate::happen::Of::Block, || about![self.dim, pos.0, pos.1, pos.2, self.world.blocks().describe(old), self.world.blocks().describe(state)]);
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             self.redstone.vibration_at(self, pos, old, state);

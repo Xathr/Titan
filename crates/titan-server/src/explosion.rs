@@ -253,6 +253,7 @@ pub fn explode_as(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
 /// The same, leaving fires where it has been if `fire`.
 pub fn explode_lit(shared: &Shared, center: (f64, f64, f64), power: f32, fire: bool, by: By, setter: Setter, kind: &str) {
     use crate::gamerules::rule;
+    let Some(power) = crate::happen::tell(crate::happen::Of::Prime, || about![shared.dim, kind, center.0, center.1, center.2, power]).number(power) else { return };
     let by_monster = by == By::Monster;
     let who = if let Setter::Player(p) = setter { Some(p) } else { None };
     let breaks_blocks = by != By::Air && (!by_monster || shared.rules.on(rule::MOB_GRIEFING));

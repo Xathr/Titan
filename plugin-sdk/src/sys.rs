@@ -54,6 +54,10 @@ unsafe extern "C" {
     pub fn udp_send(handle: i32, address: *const u8, address_len: usize, data: *const u8, len: usize) -> i32;
     pub fn socket_close(handle: i32);
     pub fn http_request(method: *const u8, method_len: usize, url: *const u8, url_len: usize, headers: *const u8, headers_len: usize, body: *const u8, body_len: usize) -> i32;
+    pub fn listen(name: *const u8, len: usize) -> i32;
+    pub fn answer(text: *const u8, len: usize);
+    pub fn ask(what: *const u8, what_len: usize, a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> i32;
+    pub fn take_answer(out: *mut u8, capacity: usize) -> i32;
     // Titan Proxy's own.
     pub fn send_to_server(player: *const u8, player_len: usize, server: *const u8, server_len: usize);
     pub fn get_player_server(player: *const u8, player_len: usize, out: *mut u8, capacity: usize) -> i32;

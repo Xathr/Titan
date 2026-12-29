@@ -361,6 +361,9 @@ struct Attr {
     follow: f64,
     /// How much of a blow's push it shrugs off, from none (0) to all (1).
     resist: f64,
+    /// How hard its blows are and how much armour it is born with, before what it holds and wears.
+    attack: f64,
+    armor: f64,
     width: f64,
     height: f64,
     /// How high its eyes are.
@@ -381,7 +384,7 @@ fn attrs() -> &'static [Attr] {
             let p: Vec<&str> = line.split_whitespace().collect();
             let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
             let num = |i: usize| p.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0, step: 0.6, jump: 0.42, gravity: 0.08 };
+            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), attack: num(2), armor: num(6), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0, step: 0.6, jump: 0.42, gravity: 0.08 };
         }
         // How each steps, jumps and falls (the game's step height, jump strength and gravity).
         for line in include_str!("../data/mob_physics.txt").lines().filter(|l| !l.starts_with('#')) {
@@ -1686,6 +1689,9 @@ const MANNEQUIN_POSES: [(&str, i32); 5] = [("standing", 0), ("crouching", 5), ("
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// The player it is after, and those plugins have it leave alone.
+    quarry: Option<Uuid>,
+    spares: Vec<Uuid>,
     /// What an armadillo, goat, llama, turtle or shulker has in mind (see `quirks`).
     quirk: quirks::Quirk,
     /// A rabbit after somebody's carrots.
@@ -2215,8 +2221,8 @@ impl Marks {
             tempt: self.tempt.filter(|v| *v != 10.0),
             follow: self.follow.filter(|v| (v - attr.follow).abs() > 1e-6),
             resist: self.resist.filter(|v| (v - attr.resist).abs() > 1e-6),
-            attack: self.attack.filter(|v| *v != 0.0),
-            armor: self.armor.filter(|v| *v != 0.0),
+            attack: self.attack.filter(|v| (v - attr.attack).abs() > 1e-6),
+            armor: self.armor.filter(|v| (v - attr.armor).abs() > 1e-6),
             ..self
         }
     }
@@ -3701,6 +3707,7 @@ impl Mobs {
             // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
             if (rng.next() % 100) < u64::from(m.temper) {
                 m.tamed = true;
+                crate::happen::later(crate::happen::Of::Tame, || about![entity_id, rider.0]);
                 shared.mobs.did(Deed { who: rider.0, trigger: "tame_animal", creature: Some(m.kind.name()), variety: None, item: None, baby: false, passenger: None });
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
@@ -3784,7 +3791,7 @@ impl Mobs {
 
     pub fn tame_or_sit(&self, shared: &Shared, entity_id: i32, player: Uuid, held: Option<&str>) -> Option<bool> {
         let mut state = self.state();
-        let State { list, rng, earned, lovers, .. } = &mut *state;
+        let State { list, rng, lovers, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && matches!(m.kind, Kind::Wolf | Kind::Cat))?;
         if m.tamed {
             let owned = m.owner == Some(player);
@@ -3824,6 +3831,16 @@ impl Mobs {
             return eaten.then_some(true);
         }
         if rng.next() % 3 == 0 {
+            if crate::happen::wanted(crate::happen::Of::Tame) {
+                // (Plugins are asked with nothing held, and it may be gone by the time they answer.)
+                drop(state);
+                if crate::happen::tell(crate::happen::Of::Tame, || about![entity_id, player]).no() {
+                    return Some(true);
+                }
+                state = self.state();
+            }
+            let State { list, earned, .. } = &mut *state;
+            let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0)?;
             m.tamed = true;
             m.owner = Some(player);
             m.sitting = true;
@@ -4019,6 +4036,20 @@ impl Mobs {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
         }
         Some(filled)
+    }
+
+    /// A plugin has a creature leave a player alone.
+    pub fn leave_be(&self, id: i32, who: Uuid) {
+        self.with(id, |m| {
+            if !m.view.spares.contains(&who) {
+                m.view.spares.push(who);
+            }
+        });
+    }
+
+    /// Whether shears would take something off a creature.
+    pub fn shearable(&self, entity_id: i32) -> bool {
+        self.state().list.iter().any(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && !m.sheared && matches!(m.kind, Kind::Sheep | Kind::Mooshroom | Kind::SnowGolem | Kind::Bogged | Kind::CopperGolem))
     }
 
     pub fn shear(&self, shared: &Shared, entity_id: i32) -> bool {
@@ -4268,6 +4299,9 @@ impl Mobs {
     /// within 48 glow for three seconds.
     pub fn ring_bell(&self, shared: &Shared, pos: (i32, i32, i32), face: i32) {
         const BELL: i32 = 948;
+        if crate::happen::tell(crate::happen::Of::Bell, || about![shared.dim, pos.0, pos.1, pos.2, face, "-"]).no() {
+            return;
+        }
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::BlockEvent { pos, action: 1, param: face.clamp(0, 5) as u8, block: BELL }), pos.0, pos.2);
         if let Some(sound) = crate::sounds::id("block.bell.use") {
             let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
@@ -4749,6 +4783,9 @@ impl Mobs {
                 _ => None,
             };
             if let Some(into) = into {
+                if crate::happen::tell(crate::happen::Of::Transform, || about![id, into, "lightning"]).no() {
+                    continue;
+                }
                 let name = self.with(id, |m| m.name.clone()).flatten();
                 self.despawn(shared, id);
                 let new = shared.next_entity_id();
@@ -4764,6 +4801,7 @@ impl Mobs {
             if kind != Kind::Mooshroom {
                 self.hurt(shared, at, (None, "lightning_bolt"), id, if kind == Kind::Turtle { f32::MAX } else { 5.0 }, 64.0);
             }
+            let stays = kind == Kind::Creeper && crate::happen::tell(crate::happen::Of::Charged, || about![id]).no();
             let mut state = self.state();
             let Some(m) = state.list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
             match kind {
@@ -4780,7 +4818,7 @@ impl Mobs {
                     m.work = None;
                     show_variety(shared, m);
                 }
-                Kind::Creeper => {
+                Kind::Creeper if !stays => {
                     m.look = CHARGED;
                     show_variety(shared, m);
                 }
@@ -5630,6 +5668,7 @@ impl Mobs {
                             if let Some(sound) = crate::sounds::id("entity.piglin.converted_to_zombified") {
                             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                         }
+                            crate::happen::later(crate::happen::Of::Transform, || about![m.id, if hoglin { "zoglin" } else { "zombified_piglin" }, "piglin_zombified"]);
                             changed.push((if hoglin { Kind::Zoglin } else { Kind::ZombifiedPiglin }, Kept::of(m)));
                             gone.push(m.id);
                             continue;
@@ -5642,6 +5681,7 @@ impl Mobs {
                             if let Some(sound) = crate::sounds::id("entity.tadpole.grow_up") {
                             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 0.15, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                         }
+                            crate::happen::later(crate::happen::Of::Transform, || about![m.id, "frog", "metamorphosis"]);
                             changed.push((Kind::Frog, Kept::of(m)));
                             gone.push(m.id);
                             continue;
@@ -8531,7 +8571,19 @@ fn dark_here(shared: &Shared, m: &Mob) -> bool {
 /// nearest player in range and in plain sight. Sneaking players are noticed
 /// from four fifths as far. Returns who, where, and how far across the ground.
 fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
-    let range = m.marks.follow.unwrap_or(m.kind.attr().follow).max(8.0);
+    let found = hunted_by(shared, m, targets, sneaking, ticks, rng).filter(|p| m.view.spares.is_empty() || !m.view.spares.contains(&p.0));
+    let who = found.map(|p| p.0);
+    if m.view.quarry != who {
+        m.view.quarry = who;
+        if let Some(who) = who {
+            crate::happen::later(crate::happen::Of::Target, || about![m.id, who]);
+        }
+    }
+    found
+}
+
+fn hunted_by(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
+    let range = m.marks.follow.unwrap_or(m.kind.attr().follow.max(8.0));
     let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
     let d3 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
     let seen = |p: &(f64, f64, f64)| m.kind.senses_unseen() || in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
@@ -11136,12 +11188,13 @@ fn baby_data(m: &Mob) -> DataEntry {
 
 /// How hard a creature's own blow is: a cube's goes by its size, the others' by what they hold.
 fn blow_of(m: &Mob, damage: f32) -> f32 {
-    let damage = match (m.kind, m.size) {
-        (Kind::Slime, size) => f32::from(size),
-        (Kind::MagmaCube, size) => f32::from(size) + 2.0,
+    let damage = match (m.marks.attack, m.kind, m.size) {
+        (Some(own), ..) => own as f32 + weapon_bonus(&m.gear),
+        (None, Kind::Slime, size) => f32::from(size),
+        (None, Kind::MagmaCube, size) => f32::from(size) + 2.0,
         _ => damage + weapon_bonus(&m.gear),
     };
-    (damage + m.marks.attack.unwrap_or(0.0) as f32 + might(m)).max(0.0)
+    (damage + might(m)).max(0.0)
 }
 
 /// What a creature's bite does besides, and for how long.

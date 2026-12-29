@@ -441,6 +441,9 @@ pub fn summon(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<
     let made = make(shared, kind, at, tag);
     if let Some(id) = made {
         crate::java::heard::launched(shared, id);
+        if crate::vehicles::is_vehicle(kind) {
+            crate::happen::later(crate::happen::Of::VehicleMade, || about![id]);
+        }
     }
     made
 }

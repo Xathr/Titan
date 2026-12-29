@@ -1577,6 +1577,9 @@ impl Players {
 
     /// Sets a player burning for `seconds`.
     pub fn ignite(&self, uuid: Uuid, seconds: u32) {
+        if seconds > 0 && seconds != DOUSE {
+            crate::happen::later(crate::happen::Of::Burn, || about![uuid, seconds]);
+        }
         if let Some(m) = self.members().get_mut(&uuid) {
             m.ignite = m.ignite.max(seconds);
         }

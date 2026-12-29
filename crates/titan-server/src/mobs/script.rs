@@ -213,6 +213,9 @@ impl Mobs {
     /// Puts a creature under a potion effect.
     pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
         use crate::effects::id as e;
+        if crate::happen::tell(crate::happen::Of::Effect, || about![id, crate::effects::effect_name(effect.id).unwrap_or("-"), effect.amplifier, effect.ticks]).no() {
+            return;
+        }
         let undead = self.seen_one(id).is_some_and(|m| crate::script::packs::in_tag("entity_type", "undead", m.kind));
         let amount = |base: i32| (base << effect.amplifier.min(20)) as f32;
         let (heals, harms) = (effect.id == e::INSTANT_HEALTH, effect.id == e::INSTANT_DAMAGE);
@@ -432,8 +435,8 @@ impl Mobs {
             "tempt_range" => Some(m.marks.tempt.unwrap_or(10.0)),
             "follow_range" => Some(m.marks.follow.unwrap_or(m.kind.attr().follow)),
             "knockback_resistance" => Some(m.marks.resist.unwrap_or(m.kind.attr().resist)),
-            "attack_damage" => Some(m.marks.attack.unwrap_or(0.0)),
-            "armor" => Some(m.marks.armor.unwrap_or(0.0)),
+            "attack_damage" => Some(m.marks.attack.unwrap_or(match m.kind { Kind::Slime => f64::from(m.size), Kind::MagmaCube => f64::from(m.size) + 2.0, kind => kind.attr().attack })),
+            "armor" => Some(m.marks.armor.unwrap_or(if m.kind == Kind::MagmaCube { f64::from(m.size) * 3.0 } else { m.kind.attr().armor })),
             _ => None,
         }).flatten()
     }

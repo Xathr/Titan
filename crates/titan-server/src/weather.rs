@@ -510,6 +510,9 @@ fn rod_near(shared: &Shared, at: Pos) -> Option<Pos> {
 /// Lightning strikes a spot. A `harmless` one is only for show. Returns its entity's id.
 pub fn strike(shared: &Shared, at: V3, harmless: bool) -> i32 {
     let id = shared.next_entity_id();
+    if crate::happen::tell(crate::happen::Of::Lightning, || about![shared.dim, at.0, at.1, at.2, harmless]).no() {
+        return id;
+    }
     shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: LIGHTNING_BOLT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
     locked(&shared.skies.bolts).push(Bolt { dim: shared.dim, id, at, life: 2, flashes: chance(3) + 1, harmless, hit: Vec::new(), blocks_set_on_fire: 0 });
     id

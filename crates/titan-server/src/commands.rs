@@ -745,7 +745,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => vec![crate::lang::tr("type_help")],
         other => match ctx.server.and_then(|s| s.plugins.command(s, ctx.name, command, ctx.op)) {
             Some(lines) => lines,
-            None => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+            None => match crate::happen::tell(crate::happen::Of::Unknown, || about![ctx.name, command]) {
+                crate::happen::Answer::Yes => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+                crate::happen::Answer::No => Vec::new(),
+                crate::happen::Answer::Instead(told) => vec![told],
+            },
         },
     }
 }
@@ -1579,28 +1583,86 @@ fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
-/// `/version`: what the server is, what it speaks and how it is set up.
+/// Words that show more in a box when the pointer rests on them and, where `click` says so
+/// (`url:`, `run:` or `copy:`), do something when they are clicked. The console sees the words alone.
+fn rich(words: &str, box_of: &[String], click: &str) -> String {
+    format!("§<{}§>§[{click}§]{words}§r§[§]§<§>", box_of.join("\n"))
+}
+
+/// `/version`: what the server is, what it speaks and how it is set up. Most of it tells more
+/// when the pointer rests on it, and the links can be clicked.
 fn version(ctx: &Context<'_>) -> Vec<String> {
+    const SITE: &str = "https://thetitanproject.dev";
+    const CODE: &str = "https://github.com/Xathr/Titan";
+    let (own, game, protocol) = (crate::updates::VERSION, titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION);
+    let build = format!("{} {}, {}", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug build" } else { "release build" });
+    let release = if crate::updates::RELEASE.is_some() { "§aA released version" } else { "§eBuilt from the newest code, after the last release" };
+    let copied = format!("Titan {own}, Minecraft {game} (protocol {protocol}), {build}");
     let mut lines = vec![
-        format!("# Titan {}", crate::updates::VERSION),
-        format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
-        "§7Website:§r thetitanproject.dev".to_owned(),
+        format!("# {}", rich(&format!("Titan {own}"), &[format!("§fTitan {own}"), release.to_owned(), format!("§7Built for: §f{build}"), "§8Click to copy, for a bug report".to_owned()], &format!("copy:{copied}"))),
     ];
+    if let Some(newer) = crate::updates::found() {
+        lines.push(format!("§7Update:§r {}", rich(&format!("§a§n{newer} is out"), &[format!("§7This is §f{own}"), "§8Click to open the download page".to_owned()], &format!("url:{}", crate::updates::PAGE))));
+    }
+    let mut speaks = vec![format!("§fMinecraft: Java Edition {game}"), format!("§7Protocol: §f{protocol}")];
+    let mut lets_in = None;
     if let Some(server) = ctx.server {
         let config = &server.config;
-        lines.push(match (config.multiversion, config.allowed_versions.is_empty()) {
-            (false, _) => "§7Other versions:§r §cnot accepted".to_owned(),
-            (true, true) => "§7Other versions:§r §aaccepted§r §8(older clients are translated)".to_owned(),
-            (true, false) => format!("§7Other versions:§r §aaccepted§r: {}", config.allowed_versions.join(", ")),
-        });
-        lines.push(format!("§7World:§r {} §8(view distance {})", config.world_type, config.view_distance));
-        lines.push(format!("§7Players:§r §f{}§r of {} §8({})", ctx.players.online(), config.max_players, if config.online_mode { "online mode" } else { "offline mode" }));
+        let (short, more) = match (config.multiversion, config.allowed_versions.is_empty()) {
+            (false, _) => ("§cnot accepted".to_owned(), vec![format!("§7Only §f{game}§7 can join"), "§7Set §fmultiversion = true§7 to let others in".to_owned()]),
+            (true, true) => ("§aaccepted".to_owned(), vec!["§7Older clients are translated by Titan itself".to_owned()]),
+            (true, false) => ("§asome accepted".to_owned(), vec![format!("§7Let in: §f{}", config.allowed_versions.join(", "))]),
+        };
+        speaks.push(format!("§7Other versions: {short}"));
+        lets_in = Some(rich(&short, &[more, vec!["§8Click to read about older clients".to_owned()]].concat(), &format!("url:{SITE}/titan/docs/older-clients/")));
+    }
+    speaks.push("§8Click to read about this version".to_owned());
+    lines.push(format!("§7Minecraft:§r {}{}", rich(&format!("§f{game}"), &speaks, &format!("url:https://minecraft.wiki/w/Java_Edition_{game}")), lets_in.map(|l| format!(" §8·§r §7other versions§r {l}")).unwrap_or_default()));
+    if let Some(server) = ctx.server {
+        let config = &server.config;
+        let mut names = ctx.players.names();
+        names.sort_unstable();
+        let more = names.len().saturating_sub(10);
+        let mut who = vec![if config.online_mode { "§7Accounts are checked with Mojang §f(online mode)" } else { "§7Accounts are not checked §f(offline mode)" }.to_owned()];
+        who.extend(names.iter().take(10).map(|n| format!("§8- §f{}", n.replace('§', ""))));
+        who.extend((more > 0).then(|| format!("§8and {more} more")));
+        who.push("§8Click for the list of players".to_owned());
+        lines.push(format!("§7Players:§r {}", rich(&format!("§f{}§r of {}", ctx.players.online(), config.max_players), &who, "run:/list")));
+        let world = [format!("§7Kind of world: §f{}", config.world_type), format!("§7View distance: §f{} chunks", config.view_distance), format!("§7Simulation distance: §f{} chunks", config.simulation_distance), format!("§7Difficulty: §f{}", server.rules.difficulty_name())];
+        lines.push(format!("§7World:§r {}", rich(&format!("§f{}", config.world_type), &world, "")));
+        let plugins = server.plugins.names();
+        let java = crate::java::details();
+        let mut list: Vec<String> = plugins.iter().chain(java.iter().map(|p| &p.name)).take(10).map(|n| format!("§8- §f{}", n.replace('§', ""))).collect();
+        let count = plugins.len() + java.len();
+        list.extend((count > 10).then(|| format!("§8and {} more", count - 10)));
+        list.push("§8Click for more about each".to_owned());
+        lines.push(format!("§7Plugins:§r {}", rich(&format!("§f{count}"), &list, "run:/plugins")));
     }
     if let Some(stats) = ctx.stats {
-        lines.push(format!("§7Running for:§r §a{}", format_duration(stats.uptime())));
+        let minute = std::time::Duration::from_secs(60);
+        let mut health = vec![format!("§7Ticks a second: §f{:.1} §8of 20", stats.tps(minute).min(20.0))];
+        health.extend(stats.tick_times(minute).map(|t| format!("§7A tick takes: §f{:.1} ms §8of 50", t.average)));
+        health.push("§8Click for more".to_owned());
+        lines.push(format!("§7Running for:§r {}", rich(&format!("§a{}", format_duration(stats.uptime())), &health, "run:/tps")));
     }
-    lines.push(format!("§7Built for:§r {} {} §8({})", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug build" } else { "release build" }));
-    lines.push("§7Made in Rust, under the GPL-3.0.§r §8github.com/Xathr/Titan".to_owned());
+    // (The console has no links to click.)
+    if ctx.name == CONSOLE {
+        lines.push(format!("§7Website:§r {SITE}"));
+        lines.push(format!("§7Source and bug reports:§r {CODE} §8(Rust, GPL-3.0)"));
+        return lines;
+    }
+    let link = |name: &str, says: &str, to: &str| rich(&format!("§b§n{name}"), &[format!("§f{says}"), format!("§8{}", to.trim_start_matches("https://"))], &format!("url:{to}"));
+    lines.push(format!(
+        "§7Links:§r {}",
+        [
+            link("Website", "Titan's website", SITE),
+            link("Docs", "How to set Titan up and use it", &format!("{SITE}/titan/docs/")),
+            link("Changes", "What is new, change by change", &format!("{CODE}/blob/main/docs/CHANGELOG.md")),
+            link("Source", "Titan's code: Rust, under the GPL-3.0", CODE),
+            link("Report a bug", "Tell us what went wrong", &format!("{CODE}/issues/new")),
+        ]
+        .join(" §8|§r ")
+    ));
     lines
 }
 
@@ -1943,6 +2005,20 @@ mod tests {
         assert!(run("help nothing", &ctx)[0].starts_with("! No command"));
         assert!(run("help 99", &ctx)[0].starts_with("! There are pages"));
         assert!(run("help 2", &ctx)[0].contains("page 2"));
+        // The version has links to click for a player, and their addresses for the console.
+        let shown: Vec<_> = run("version", &ctx).iter().map(|l| shown(l, true)).collect();
+        let runs: Vec<_> = shown.iter().flat_map(|l| titan_protocol::text::styled_runs(l)).collect();
+        // Written out, each line is a text the game takes, links and all.
+        for line in &shown {
+            let mut out = Vec::new();
+            titan_protocol::text::write_styled_nbt(&mut out, line);
+            let (tag, read) = crate::nbt::read_network(&out).unwrap();
+            assert!(read == out.len() && crate::script::rich::sound(&tag).is_some(), "{line}");
+        }
+        assert!(runs.iter().any(|r| r.text == "Website" && r.hover.is_some() && r.click == Some((titan_protocol::text::Click::Url, "https://thetitanproject.dev".to_owned()))), "{runs:?}");
+        assert!(runs.iter().any(|r| r.text == titan_protocol::GAME_VERSION && r.hover.as_ref().is_some_and(|h| h.contains("Protocol"))));
+        assert!(runs.last().is_some_and(|r| r.click.is_some()) && runs.iter().filter(|r| r.click.is_none()).all(|r| r.text != "Website"));
+        assert!(plain(run("version", &Context { name: CONSOLE, players: &players, world: &world, ..ctx })).iter().any(|l| l.contains("https://thetitanproject.dev")));
         assert!(run("fly now", &ctx)[0].starts_with("! Unknown command: /fly"));
         assert!(run("", &ctx)[0].contains("/help"));
         for name in NAMES {

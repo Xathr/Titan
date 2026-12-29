@@ -277,6 +277,9 @@ pub fn saved(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str) -> Option<Vec<
         let how = says(&stack, "death_protection")?;
         Some((key, stack, how))
     })?;
+    if crate::happen::tell(crate::happen::Of::Totem, || about![who, key, crate::java::looks::item(&stack.to_raw())]).no() {
+        return None;
+    }
     shared.statistics.item(who, crate::statistics::kind::USED, Some(stack.item), 1);
     crate::advancements::award(shared, who, "used_totem", &crate::advancements::Event { item: crate::drops::item_name(stack.item), ..Default::default() });
     // Everyone sees it burst from their hands, so that is told before it is gone.
@@ -368,6 +371,7 @@ pub fn dressed(shared: &Shared, slot: &PlayerSlot<'_>, before: &mut Option<[Vec<
     let now: [Vec<u8>; 4] = std::array::from_fn(|i| shared.players.slot_of(slot.uuid(), 5 + i as u8).unwrap_or_default());
     if let Some(was) = before.as_ref().filter(|was| **was != now && slot.game_mode() != 3) {
         for (i, (was, now)) in was.iter().zip(&now).enumerate().filter(|(_, (a, b))| a != b && !b.is_empty()) {
+            crate::happen::tell(crate::happen::Of::ArmorChange, || about![slot.uuid(), ["head", "chest", "legs", "feet"][i], crate::java::looks::item(was), crate::java::looks::item(now)]);
             let (was, now) = (Stack::from_raw(if was.is_empty() { &[0] } else { was }), Stack::from_raw(now));
             // (Worn a little more, it is still what they had on.)
             let same = was.item == now.item && crate::enchant::with_damage(&was, 0).data == crate::enchant::with_damage(&now, 0).data;

@@ -113,7 +113,11 @@ impl Statistics {
         let mut sheets = self.sheets();
         let sheet = sheets.entry(player).or_insert_with(|| self.read(player));
         let v = sheet.entry((kind, what)).or_default();
+        let was = *v;
         *v = v.saturating_add(amount);
+        if crate::happen::wanted(crate::happen::Of::Statistic) {
+            crate::happen::later(crate::happen::Of::Statistic, || about![player, criterion(kind, what).unwrap_or_default(), was, *v]);
+        }
         drop(sheets);
         self.note(player, (kind, what), amount, false);
     }

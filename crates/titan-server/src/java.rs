@@ -13,7 +13,7 @@
 //! does not have yet is told nothing (and the log says what it asked for, once).
 
 mod archive;
-mod looks;
+pub mod looks;
 pub mod heard;
 pub use looks::stack_of;
 
@@ -522,7 +522,17 @@ pub fn told_of(kind: u64, what: &str, name: &str, first: &str, second: &str, num
 
 /// Whether Java runs and a plugin there listens for a kind of thing.
 pub fn listens(kind: u64) -> bool {
+    crate::happen::own_older(kind) || java_listens(kind)
+}
+
+fn java_listens(kind: u64) -> bool {
     LISTENS.load(std::sync::atomic::Ordering::Relaxed) & kind != 0 && running()
+}
+
+/// Tells the server's own plugins of what Java's are told of by a call of its own: true if one
+/// of them stopped it.
+fn own_stopped(kind: u64, what: &str, about: impl FnOnce() -> String) -> bool {
+    crate::happen::own_older(kind) && crate::happen::tell_older(what, &about()) == "no"
 }
 
 extern "system" fn native_listening<'l>(_env: JNIEnv<'l>, _this: JObject<'l>, kinds: jni::sys::jlong) {
@@ -618,7 +628,7 @@ pub fn block_placed(name: &str, pos: (i32, i32, i32), block: &str) -> bool {
 
 /// A player hit a block (the first of breaking it); true if a plugin took the hit for itself.
 pub fn hit(name: &str, pos: (i32, i32, i32)) -> bool {
-    listens(INTERACT | DIG) && at_block(name, "hit", pos, None)
+    own_stopped(DIG, "hit", || format!("{name} {} {} {}", pos.0, pos.1, pos.2)) || java_listens(INTERACT | DIG) && at_block(name, "hit", pos, None)
 }
 
 /// A block was clicked. Whether a plugin would have the block not used, and what is in the hand not.
@@ -643,6 +653,12 @@ pub fn pouring(what: &str, slot: &crate::players::PlayerSlot<'_>, pos: (i32, i32
         return false;
     }
     let id = slot.uuid().to_string();
+    if own_stopped(POUR, "pour", || format!("{id} {what} {} {} {} {face} {item} {off_hand}", pos.0, pos.1, pos.2)) {
+        return true;
+    }
+    if !java_listens(POUR) {
+        return false;
+    }
     with(|env, host| {
         let (what, id, item) = (text(env, what)?, text(env, &id)?, text(env, item)?);
         let about = [
@@ -666,6 +682,12 @@ pub fn touched(shared: &Shared, who: Uuid, entity: i32, struck: bool, off_hand: 
         return false;
     }
     let Some((kind, at)) = what_is(shared, entity) else { return false };
+    if own_stopped(TOUCH, "touch", || format!("{who} {entity} {kind} {:.3} {:.3} {:.3} {struck} {off_hand}", at.0, at.1, at.2)) {
+        return true;
+    }
+    if !java_listens(TOUCH) {
+        return false;
+    }
     with(|env, host| {
         let (id, kind) = (text(env, &who.to_string())?, text(env, kind)?);
         let about = [
@@ -689,8 +711,27 @@ fn happening(kind: u64, what: &str, about: impl FnOnce() -> String) -> String {
     if !listens(kind) {
         return String::new();
     }
+    let about = about();
+    let mut answer = String::new();
+    if crate::happen::own_older(kind) {
+        answer = crate::happen::tell_older(what, &about);
+        if answer == "no" {
+            return answer;
+        }
+    }
+    if !java_listens(kind) {
+        return answer;
+    }
+    match ask_of(what, &about) {
+        said if said.is_empty() => answer,
+        said => said,
+    }
+}
+
+/// What Java's plugins make of something: see [`happening`].
+pub fn ask_of(what: &str, about: &str) -> String {
     with(|env, host| {
-        let (what, about) = (text(env, what)?, text(env, &about())?);
+        let (what, about) = (text(env, what)?, text(env, about)?);
         let answer = env.call_static_method(host, "happening", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&what), JValue::Object(&about)])?.l()?;
         Ok(if answer.is_null() { String::new() } else { said(env, &JString::from(answer)) })
     })
@@ -777,7 +818,10 @@ fn what_is(shared: &Shared, entity: i32) -> Option<(&'static str, (f64, f64, f64
 /// Fire is about to be lit at `pos` (`cause` as Bukkit names it), or a block there eaten by it
 /// (`BURN`), by way of the fire or lava at `from`. True if a plugin stopped it.
 pub fn ignited(dim: u8, cause: &str, pos: (i32, i32, i32), from: (i32, i32, i32), who: Option<Uuid>) -> bool {
-    if !listens(FIRE) {
+    if own_stopped(FIRE, "fire", || format!("{dim} {cause} {} {} {} {} {} {} {}", pos.0, pos.1, pos.2, from.0, from.1, from.2, who.map_or_else(|| "-".to_owned(), |w| w.to_string()))) {
+        return true;
+    }
+    if !java_listens(FIRE) {
         return false;
     }
     with(|env, host| {
@@ -805,6 +849,17 @@ pub fn exploding(dim: u8, kind: &str, at: (f64, f64, f64), power: f32, hit: &std
         return None;
     }
     let cells: Vec<(i32, i32, i32)> = hit.iter().copied().collect();
+    let about = || {
+        let list: Vec<String> = cells.iter().map(|c| format!("{} {} {}", c.0, c.1, c.2)).collect();
+        format!("{dim} {} {:.3} {:.3} {:.3} {power} {}", if kind.is_empty() { "-" } else { kind }, at.0, at.1, at.2, list.join(" "))
+    };
+    // (The server's own plugins let it break all of them or none.)
+    if own_stopped(EXPLODE, "explode", about) {
+        return Some(std::collections::BTreeSet::new());
+    }
+    if !java_listens(EXPLODE) {
+        return None;
+    }
     let row: Vec<jint> = cells.iter().flat_map(|c| [c.0, c.1, c.2]).collect();
     let kept = with(|env, host| {
         let kind = text(env, kind)?;
@@ -1613,6 +1668,14 @@ pub fn wire_over(id: i32) {
     with(|env, host| env.call_static_method(host, "wireOver", "(I)V", &[JValue::Int(id)]).map(|_| ()));
 }
 
+/// The same door for the server's own plugins, as far as it is open to them.
+pub fn asked_by_own(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
+    if !looks::OPEN.contains(&what) {
+        return None;
+    }
+    asked(s, what, a, b)
+}
+
 fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
     // A place: "dim x y z".
     let place = |text: &str| -> Option<(Arc<Shared>, i32, i32, i32)> {
@@ -1620,6 +1683,12 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         Some((s.dimension((*n.first()?).clamp(0, 2) as u8), *n.get(1)?, *n.get(2)?, *n.get(3)?))
     };
     Some(match what {
+        // Everything there is to listen for: its name, and what is said of it.
+        "events" => crate::happen::list().map(|(name, about)| format!("{name} {about}\n")).collect(),
+        "hears" => {
+            crate::happen::java_hears(a);
+            String::new()
+        }
         // Whether connections go by way of plugins from now on.
         "wired" => {
             crate::wire::want(a == "1");

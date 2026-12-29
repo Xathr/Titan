@@ -309,6 +309,12 @@ pub fn told(shared: &Shared, player: Uuid) -> Vec<crate::players::Frame> {
 /// Teaches a player recipes. Returns how many entries that put in their book.
 pub fn learn(shared: &Shared, player: Uuid, which: impl IntoIterator<Item = usize>) -> usize {
     let table = table();
+    let mut which: Vec<usize> = which.into_iter().collect();
+    if crate::happen::wanted(crate::happen::Of::Recipe) {
+        let known: Vec<bool> = shared.players.with_book(player, |book| which.iter().map(|i| book.known.contains(&table.list[*i].id)).collect()).unwrap_or_default();
+        let mut known = known.into_iter();
+        which.retain(|i| known.next().unwrap_or(true) || !crate::happen::tell(crate::happen::Of::Recipe, || about![player, table.list[*i].id]).no());
+    }
     let new = shared.players.with_book(player, |book| book.learn(&table, which)).unwrap_or_default();
     if new.is_empty() {
         return 0;

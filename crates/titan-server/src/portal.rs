@@ -197,6 +197,9 @@ pub fn light(shared: &Shared, pos: Pos) -> bool {
             if shape.inside().iter().any(|p| name_at(shared, *p) == "nether_portal") {
                 continue;
             }
+            if crate::happen::tell(crate::happen::Of::PortalMade, || about![shared.dim, shape.corner.0, shape.corner.1, shape.corner.2, "fire"]).no() {
+                return false;
+            }
             fill(shared, &shape);
             return true;
         }

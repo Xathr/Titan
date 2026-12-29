@@ -231,7 +231,7 @@ public final class Creature extends Breed {
     private String itemAt() { return switch (kind) { case "item", "item_frame", "glow_item_frame", "potion", "splash_potion", "lingering_potion", "snowball", "egg", "ender_pearl", "eye_of_ender", "fireball", "small_fireball", "experience_bottle" -> "Item"; case "firework_rocket" -> "FireworksItem"; default -> "item"; }; }
     public ItemStack getItemStack() { return stackOr(); }
     public ItemStack getItem() { return stackOr(); }
-    private ItemStack stackOr() { ItemStack one = Items.api(Items.read(look(itemAt()))); return one == null ? Items.stack(Material.AIR, 0) : one; }
+    private ItemStack stackOr() { if (told != null) return told; ItemStack one = Items.api(Items.read(look(itemAt()))); return one == null ? Items.stack(Material.AIR, 0) : one; }
     public void setItemStack(ItemStack to) { if (Slots.nothing(to)) { if (kind.equals("item")) remove(); else Game.drop(who(), itemAt()); } else put(itemAt(), Nbt.read(Items.of(to).text())); }
     public void setItem(ItemStack to) { setItemStack(to); }
     public void setItem(ItemStack to, boolean sound) { setItemStack(to); }

@@ -459,6 +459,9 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     if list.is_empty() {
         return;
     }
+    if crate::happen::tell(crate::happen::Of::Enchant, || about![slot.uuid(), at.0, at.1, at.2, cost, need, crate::java::looks::item(&crate::enchant::apply(&item, &list).to_raw())]).no() {
+        return;
+    }
     window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
     shared.statistics.one(slot.uuid(), "enchant_item");
     crate::advancements::award(shared, slot.uuid(), "enchanted_item", &Default::default());
@@ -1206,6 +1209,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
+        crate::happen::later(crate::happen::Of::Trade, || about![slot.uuid(), villager, crate::java::looks::item(&before[2].to_raw())]);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event { amount: Some(slot.position().1), ..Default::default() });
         let mut xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
         if let Some((trader, levelled)) = shared.mobs.record_trades(shared, slot.uuid(), villager, &menu.trades_made) {
@@ -1313,6 +1317,9 @@ fn made_by(shared: &Shared, slot: &PlayerSlot<'_>, used: &[(std::sync::Arc<crate
         // (A furnace's are counted by what is taken out.)
         if !matches!(r.kind, crate::crafting::Kind::Cook { .. }) {
             shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, r.made.item, r.made.count.max(1));
+        }
+        if !matches!(r.kind, crate::crafting::Kind::Cook { .. }) {
+            crate::happen::later(crate::happen::Of::Craft, || about![slot.uuid(), crate::java::looks::item(&r.made.stack().to_raw())]);
         }
         let names: Vec<&str> = with.iter().filter_map(|i| crate::drops::item_name(*i)).collect();
         crate::advancements::award(shared, slot.uuid(), "recipe_crafted", &crate::advancements::Event { recipe: Some(&r.id), inventory: &names, ..Default::default() });

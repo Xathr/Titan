@@ -271,6 +271,7 @@ pub fn setworldspawn(words: &[&str], ctx: &Context<'_>) -> Result<String, String
     let block = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
     let dir = (!shared.config.world_dir.as_os_str().is_empty()).then_some(shared.config.world_dir.as_path());
     shared.world.move_spawn(block, dir);
+    crate::happen::later(crate::happen::Of::SpawnPoint, || about![block.0, block.1, block.2]);
     shared.players.set_spawn((f64::from(block.0) + 0.5, f64::from(block.1), f64::from(block.2) + 0.5));
     shared.players.broadcast(frame(&titan_protocol::packets::play::SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: block.0, y: block.1, z: block.2, yaw: 0.0, pitch: 0.0 }));
     Ok(format!("Set the world spawn point to {} {} {}", block.0, block.1, block.2))

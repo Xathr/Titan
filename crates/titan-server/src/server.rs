@@ -103,6 +103,7 @@ impl Server {
                 () = self.shared.save_requested.notified() => {
                     info!("Saving the game...");
                     save_world(&self.shared, true).await;
+                    crate::happen::later(crate::happen::Of::Saved, String::new);
                     info!("Saved the game");
                 }
                 line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {

@@ -125,6 +125,12 @@ pub fn tick(shared: &Shared, now: i64) {
             let d = offset(facing);
             let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
             if let Some(mut theirs) = Store::at(shared, target) {
+                if crate::happen::wanted(crate::happen::Of::Hopper) {
+                    let next = own.iter().find_map(|s| with_count_one(s));
+                    if crate::happen::tell(crate::happen::Of::Hopper, || about![shared.dim, pos.0, pos.1, pos.2, target.0, target.1, target.2, crate::java::looks::item(&next.unwrap_or_default())]).no() {
+                        continue;
+                    }
+                }
                 let was_empty = theirs.is_empty();
                 let side = if facing == "down" { Side::Top } else { Side::Flank };
                 for slot in own.iter_mut() {

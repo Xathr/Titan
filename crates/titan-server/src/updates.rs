@@ -29,6 +29,13 @@ pub fn newer(answer: &str, own: &str) -> Option<String> {
     (latest != own && !latest.is_empty()).then(|| latest.to_owned())
 }
 
+/// The newer release there is, once it has been found.
+static NEWER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn found() -> Option<&'static str> {
+    NEWER.get().map(String::as_str)
+}
+
 /// Asks, in the background, and says so if there is a newer release.
 pub fn check(enabled: bool) {
     let (true, Some(own)) = (enabled, RELEASE) else { return };
@@ -44,6 +51,7 @@ pub fn check(enabled: bool) {
             }
             if let Some(latest) = newer(&body, own) {
                 tracing::info!("A newer Titan is out: {latest} (this is {own}). Get it at {PAGE}");
+                let _ = NEWER.set(latest);
             }
         })
         .ok();

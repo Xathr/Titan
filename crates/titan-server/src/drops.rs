@@ -286,6 +286,7 @@ impl Drops {
     }
 
     pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
+        crate::happen::later(crate::happen::Of::ItemSpawn, || about![id, crate::java::looks::item(&stack)]);
         let core = Core::with_id(id, pos, vel);
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid: core.uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
@@ -506,6 +507,9 @@ impl Drops {
                 d.age += 1;
             }
             if d.health <= 0 || (d.age != FOR_GOOD && d.age >= lifetime) {
+                if d.health > 0 {
+                    crate::happen::later(crate::happen::Of::ItemDespawn, || about![d.id, crate::java::looks::item(&d.stack)]);
+                }
                 gone.push(d.id);
                 return false;
             }

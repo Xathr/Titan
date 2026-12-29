@@ -173,9 +173,13 @@ public abstract class Breed extends Being {
     public void setIsIncendiary(boolean to) { }
     public String getMinecartCommand() { return String.valueOf(look("Command")); }
 
+    /** What it held, for one told of when it is gone from the world already. */
+    org.bukkit.inventory.ItemStack told;
+
     // What a cloud, an arrow or a potion holds.
     private String brew() { return kind().equals("area_effect_cloud") ? "potion_contents" : (kind().contains("arrow") ? "item" : "Item") + ".components.\"minecraft:potion_contents\""; }
     private org.bukkit.inventory.meta.PotionMeta potion() {
+        if (told != null && told.getItemMeta() instanceof org.bukkit.inventory.meta.PotionMeta its) return its;
         ItemStack held = Items.stack(Material.POTION, 1);
         Object kept = look(brew());
         if (kept != null) held = Items.api(Items.read(Nbt.write(new LinkedHashMap<>(Map.of("id", "minecraft:potion", "count", 1, "components", new LinkedHashMap<>(Map.of("minecraft:potion_contents", kept)))))));

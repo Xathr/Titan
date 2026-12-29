@@ -477,6 +477,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                             points = 20 + crate::enchant::chance(5);
                         }
                         if points > 0 {
+                            points = crate::happen::tell(crate::happen::Of::BlockExperience, || about![slot.uuid(), pos.0, pos.1, pos.2, points]).number(points).unwrap_or(0);
+                        }
+                        if points > 0 {
                             shared.orbs.drop_xp(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), points);
                         }
                     }
@@ -1730,6 +1733,9 @@ pub fn being_written(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32
 
 /// The player starts writing on a sign, and nobody else may meanwhile.
 pub fn write_on(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32), front: bool) {
+    if crate::happen::tell(crate::happen::Of::OpenSign, || about![slot.uuid(), pos.0, pos.1, pos.2, front]).no() {
+        return;
+    }
     let mut writers = shared.writers();
     // (One at a time each: whatever they wrote on before, they are done with.)
     writers.retain(|_, w| *w != slot.uuid());

@@ -411,6 +411,9 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
     }
     if held == "bone_meal" {
+        if crate::happen::tell(crate::happen::Of::Fertilize, || about![slot.uuid(), click.pos.0, click.pos.1, click.pos.2]).no() {
+            return true;
+        }
         let on = match crate::nature::feed(shared, click.pos) {
             Some(true) => click.pos,
             _ if crate::nature::feed_water(shared, click.pos, click.face) => beside(click),

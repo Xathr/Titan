@@ -6,6 +6,7 @@
 //! lands a catch from the game's fishing loot. A bobber that meets a creature, a player or a
 //! dropped item holds on to it, and reeling in pulls it along.
 
+use crate::happen::{self, Of};
 use std::sync::Mutex;
 
 use titan_protocol::packets::play::{DataEntry, EntityEvent, RemoveEntities, SetEntityData, SpawnObject, sound_source};
@@ -76,6 +77,19 @@ impl Fishing {
         if let Some(i) = list.iter().position(|b| b.owner.0 == owner.0) {
             let b = list.remove(i);
             drop(list);
+            if happen::wanted(Of::Fish) {
+                let (state, hooked) = match b.doing {
+                    Doing::Hooked(id) => ("hooked", id),
+                    _ if b.biting > 0 => ("caught", -1),
+                    _ if b.core.on_ground => ("ground", -1),
+                    _ => ("in", -1),
+                };
+                // (What is caught is told of as it comes: see `retrieve`.)
+                if state != "caught" && happen::tell(Of::Fish, || about![owner.0, state, if hooked < 0 { b.core.id } else { hooked }, "-"]).no() {
+                    self.list().push(b);
+                    return Used::Reeled(0);
+                }
+            }
             let worn = retrieve(shared, &b, rod);
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![b.core.id] }));
             crate::sounds::play(shared, "entity.fishing_bobber.retrieve", sound_source::NEUTRAL, eyes, 1.0, pitched);
@@ -88,6 +102,7 @@ impl Fishing {
         let vel = (dir.0 * speed(), dir.1 * speed(), dir.2 * speed());
         let pos = (eyes.0 - yaw.sin() * 0.3, eyes.1, eyes.2 + yaw.cos() * 0.3);
         let core = Core::new(shared, pos, vel);
+        let id = core.id;
         shared.players.broadcast(frame(&SpawnObject { entity_id: core.id, uuid: core.uuid, kind: BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
         crate::sounds::play(shared, "entity.fishing_bobber.throw", sound_source::NEUTRAL, eyes, 0.5, pitched);
         shared.statistics.item(owner.0, crate::statistics::kind::USED, Some(rod.item), 1);
@@ -95,6 +110,10 @@ impl Fishing {
         let lure = (crate::powers::of_item(shared, rod, "fishing_time_reduction", 0.0, None) * 20.0).max(0.0) as i32;
         let luck = crate::powers::of_item(shared, rod, "fishing_luck_bonus", 0.0, None).max(0.0).trunc();
         list.push(Bobber { core, owner, doing: Doing::Flying, age: 0, lying: 0, lured: 0, comes: 0, biting: 0, angle: 0.0, open: true, dry: 0, lure, luck });
+        drop(list);
+        if happen::tell(Of::Fish, || about![owner.0, "cast", id, "-"]).no() {
+            self.reel_away(shared, owner.0);
+        }
         Used::Cast
     }
 
@@ -384,7 +403,12 @@ fn retrieve(shared: &Shared, b: &Bobber, rod: &crate::menu::Stack) -> u32 {
         for stack in crate::script::loot::named("gameplay/fishing", &case).unwrap_or_default() {
             let caught = crate::drops::item_name(crate::menu::Stack::from_raw(&stack).item);
             crate::advancements::award(shared, b.owner.0, "fishing_rod_hooked", &crate::advancements::Event { item: caught, ..Default::default() });
-            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), pos, vel, stack, 0);
+            let (id, named) = (shared.next_entity_id(), if happen::wanted(Of::Fish) { crate::java::looks::item(&stack) } else { String::new() });
+            shared.drops.spawn_moving(&shared.players, id, pos, vel, stack, 0);
+            if happen::tell(Of::Fish, || about![b.owner.0, "caught", id, named]).no() {
+                crate::things::remove(shared, id);
+                continue;
+            }
             shared.orbs.drop_xp(shared, (to.0, to.1 + 0.5, to.2 + 0.5), 1 + (shared.drops.roll() * 6.0) as u32);
             if caught.is_some_and(|n| crate::script::packs::in_tag("item", "fishes", n)) {
                 shared.statistics.one(b.owner.0, "fish_caught");

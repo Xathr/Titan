@@ -62,6 +62,164 @@ pub mod __private {
     }
 }
 
+// --- Everything that happens, and everything there is -----------------------
+
+/// Something that happened, as [`on_event!`] is given it.
+pub struct Event<'a> {
+    /// Its name, as it was listened for.
+    pub name: &'a str,
+    about: &'a str,
+}
+
+impl<'a> Event<'a> {
+    #[doc(hidden)]
+    pub fn new(name: &'a str, about: &'a str) -> Self {
+        Self { name, about }
+    }
+
+    /// What is said about it under a name (`player`, `x`, `item`), or an empty text.
+    pub fn get(&self, field: &str) -> String {
+        self.about.lines().find_map(|l| l.strip_prefix(field)?.strip_prefix(' ')).map(unescape).unwrap_or_default()
+    }
+
+    /// The same as a number; 0 if it is none.
+    pub fn number(&self, field: &str) -> f64 {
+        self.get(field).parse().unwrap_or(0.0)
+    }
+
+    /// Whether it is "true".
+    pub fn is(&self, field: &str) -> bool {
+        self.get(field) == "true"
+    }
+
+    /// A block's place, from the fields `x`, `y` and `z`.
+    pub fn block(&self) -> (i32, i32, i32) {
+        (self.number("x").floor() as i32, self.number("y").floor() as i32, self.number("z").floor() as i32)
+    }
+
+    /// The names of all that is said about it.
+    pub fn fields(&self) -> Vec<&'a str> {
+        self.about.lines().filter_map(|l| l.split(' ').next()).collect()
+    }
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Has the plugin told of something by name (in its [`on_event!`]). False if there is no such
+/// thing; `ask("events", "", "")` lists them all.
+pub fn listen(name: &str) -> bool {
+    unsafe { sys::listen(name.as_ptr(), name.len()) != 0 }
+}
+
+/// Inside [`on_event!`], for what can come out otherwise: what it is to be instead (a number of
+/// points, an item). It still happens: return false.
+pub fn answer(text: &str) {
+    unsafe { sys::answer(text.as_ptr(), text.len()) }
+}
+
+/// Asks something of the server, or has it do something, at once. See "Asking for anything" in
+/// `docs/PLUGINS.md` for all there is. `None` where there is no answer.
+pub fn ask(what: &str, a: &str, b: &str) -> Option<String> {
+    let length = unsafe { sys::ask(what.as_ptr(), what.len(), a.as_ptr(), a.len(), b.as_ptr(), b.len()) };
+    let length = usize::try_from(length).ok()?;
+    let mut buffer = vec![0u8; length];
+    unsafe { sys::take_answer(buffer.as_mut_ptr(), buffer.len()) };
+    String::from_utf8(buffer).ok()
+}
+
+/// What came of a command run with [`command`].
+pub struct Outcome {
+    pub worked: bool,
+    /// The number it gives (what `/execute store result` would keep).
+    pub result: i32,
+    /// What it said.
+    pub said: String,
+}
+
+/// Runs a command as the server, at once, in a dimension (0 the overworld, 1 the nether, 2 the end).
+pub fn command(dimension: u8, line: &str) -> Outcome {
+    let told = ask("run", &dimension.to_string(), line.trim_start_matches('/')).unwrap_or_default();
+    let (head, said) = told.split_once('\n').unwrap_or((&told, ""));
+    let mut head = head.split(' ');
+    Outcome { worked: head.next() == Some("1"), result: head.next().and_then(|n| n.parse().ok()).unwrap_or(0), said: said.to_owned() }
+}
+
+/// Anything in the world: a player, a creature, an item lying about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Being {
+    pub id: i32,
+    pub kind: String,
+    /// 0 the overworld, 1 the nether, 2 the end.
+    pub dimension: u8,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub uuid: String,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Being {
+    fn read(line: &str) -> Option<Self> {
+        let w: Vec<&str> = line.split(' ').collect();
+        let n = |i: usize| w.get(i)?.parse::<f64>().ok();
+        Some(Self { id: w.first()?.parse().ok()?, kind: (*w.get(1)?).to_owned(), dimension: n(2)? as u8, x: n(3)?, y: n(4)?, z: n(5)?, uuid: (*w.get(6)?).to_owned(), yaw: n(7)? as f32, pitch: n(8)? as f32 })
+    }
+
+    /// Something of its data by path (`Health`, `Inventory[0]`), as `/data get entity` shows it.
+    pub fn data(&self, path: &str) -> Option<String> {
+        ask("look", &self.id.to_string(), path).filter(|t| !t.is_empty())
+    }
+}
+
+/// One entity by its number, its UUID or, for a player, their name.
+pub fn being(who: &str) -> Option<Being> {
+    Being::read(&ask("being", who, "")?)
+}
+
+/// Everything a selector finds (`@e[type=cow,limit=3]`), in the overworld unless it says otherwise.
+pub fn select(selector: &str) -> Vec<Being> {
+    ask("select", selector, "").unwrap_or_default().lines().filter_map(Being::read).collect()
+}
+
+/// Something of a block's data by path, as `/data get block` shows it.
+pub fn block_data(dimension: u8, x: i32, y: i32, z: i32, path: &str) -> Option<String> {
+    ask("look_block", &format!("{dimension} {x} {y} {z}"), path).filter(|t| !t.is_empty())
+}
+
+/// What happens that has no macro of its own: only what [`listen`] was called for, by name.
+/// Return true to stop it, where it can be stopped.
+///
+/// ```ignore
+/// on_load!(|| { listen("fish"); });
+/// on_event!(|event| event.name == "fish" && event.get("state") == "cast");
+/// ```
+#[macro_export]
+macro_rules! on_event {
+    ($handler:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn on_event(np: *const u8, nl: usize, ap: *const u8, al: usize) -> i32 {
+            let handler: fn(&$crate::Event) -> bool = $handler;
+            let event = $crate::Event::new(unsafe { $crate::__private::text(np, nl) }, unsafe { $crate::__private::text(ap, al) });
+            i32::from(handler(&event))
+        }
+    };
+}
+
 // --- Memory the server writes text into -------------------------------------
 
 /// The server asks for room here before handing text to an event.

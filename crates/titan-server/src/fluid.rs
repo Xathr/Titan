@@ -430,7 +430,7 @@ fn soak(shared: &Shared, sponge: Pos) {
             queue.extend([DOWN, UP, SIDES[0], SIDES[2], SIDES[3], SIDES[1]].iter().map(|d| (add(p, *d), steps + 1)).filter(|(q, _)| seen.insert(*q)));
         }
     }
-    if dry.is_empty() {
+    if dry.is_empty() || crate::happen::tell(crate::happen::Of::Sponge, || about![shared.dim, sponge.0, sponge.1, sponge.2, dry.len()]).no() {
         return;
     }
     // Wet first, so that taking the water away does not set it going again.

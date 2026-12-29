@@ -251,10 +251,13 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
         "farmland" => {
             let moisture = here.number(state, "moisture");
             if crate::farming::water_near(shared, pos) || crate::weather::rain_on(shared, above) {
-                if moisture < 7 {
+                if moisture < 7 && !dampens(&here, pos, 7) {
                     here.set(pos, here.with(state, &[("moisture", "7")]));
                 }
             } else if moisture > 0 {
+                if dampens(&here, pos, moisture - 1) {
+                    return;
+                }
                 here.set(pos, here.with(state, &[("moisture", &(moisture - 1).to_string())]));
             } else if !here.tagged(above, "maintains_farmland") {
                 // Dry and with nothing growing on it: back to dirt.
@@ -721,6 +724,11 @@ fn grow_spike(here: &Here<'_>, from: Pos, way: i32) {
         let thickness = if n == 0 { "frustum" } else if last { "base" } else { "middle" };
         here.set(p, here.with(s, &[("thickness", thickness)]));
     }
+}
+
+/// Whether plugins keep farmland from becoming as wet, or as dry, as this.
+fn dampens(here: &Here<'_>, pos: Pos, to: u32) -> bool {
+    crate::happen::tell(crate::happen::Of::Moisture, || about![here.shared.dim, pos.0, pos.1, pos.2, to]).no()
 }
 
 /// A drop falls from a dripstone's tip into a cauldron up to eleven blocks below.

@@ -288,6 +288,7 @@ impl Vehicles {
     fn put(&self, shared: &Shared, mut v: Vehicle) {
         furnish(shared, &mut v);
         things::born(shared, &mut v);
+        crate::happen::later(crate::happen::Of::VehicleMade, || about![v.id]);
         self.list().push(v);
     }
 
@@ -663,6 +664,11 @@ impl Vehicles {
     pub fn hurt(&self, shared: &Shared, id: i32, amount: f32, how: Hurt) {
         let creative = matches!(how, Hurt::Player { creative: true, .. });
         let mut boom = None;
+        let by = match how {
+            Hurt::Player { by, .. } => Some(by),
+            Hurt::Shot { by, .. } => by,
+            _ => None,
+        };
         let broken = {
             let mut list = self.list();
             let Some(v) = list.iter_mut().find(|v| v.id == id) else { return };
@@ -674,11 +680,6 @@ impl Vehicles {
             v.hurt = 10;
             v.damage += amount * 10.0;
             v.tell_hurt(shared);
-            let by = match how {
-                Hurt::Player { by, .. } => Some(by),
-                Hurt::Shot { by, .. } => by,
-                _ => None,
-            };
             let lights = matches!(how, Hurt::Fire | Hurt::Blast | Hurt::Shot { burning: true, .. });
             if v.kind == "tnt_minecart" {
                 if let Hurt::Shot { burning: true, speed, .. } = how {
@@ -697,7 +698,7 @@ impl Vehicles {
         if let Some((at, power, by)) = boom {
             things::remove(shared, id);
             crate::explosion::explode_by(shared, at, power, crate::explosion::By::Cart, by);
-        } else if broken {
+        } else if broken && !crate::happen::tell(crate::happen::Of::VehicleBroken, || about![id, by.map(|b| b.0.to_string()).unwrap_or_default()]).no() {
             self.wreck(shared, id, !creative);
         }
     }
