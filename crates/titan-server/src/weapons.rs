@@ -60,6 +60,11 @@ struct Spear {
 const THROWS_AT: f64 = 5.1;
 const HURTS_AT: f64 = 4.6;
 
+/// A trident is thrown once it has been drawn for ten ticks (`TridentItem.THROW_THRESHOLD_TIME`).
+fn trident_drawn(ticks: f64) -> bool {
+    ticks >= 10.0
+}
+
 fn spear(item: &str) -> Option<Spear> {
     let (delay, unseats, throws, hurts, harm) = match item.strip_suffix("_spear")? {
         "wooden" => (15, (100, 14.0), 200, 300, 0.7),
@@ -212,7 +217,7 @@ impl Weapons {
         let ticks = u.since.elapsed().as_secs_f64() * 20.0;
         let done = match name_in(&stack) {
             "bow" => self.shoot_bow(shared, &me, u.key, &stack, ticks),
-            "trident" => ticks >= 9.0 && self.throw_trident(shared, &me, u.key, &stack),
+            "trident" => trident_drawn(ticks) && self.throw_trident(shared, &me, u.key, &stack),
             _ => false,
         };
         if done {
@@ -555,6 +560,14 @@ fn soaked(shared: &Shared, at: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trident_needs_ten_ticks_of_draw_before_it_throws() {
+        assert!(!trident_drawn(0.0));
+        assert!(!trident_drawn(9.0));
+        assert!(trident_drawn(10.0));
+        assert!(trident_drawn(20.0));
+    }
 
     #[test]
     fn three_bolts_go_straight_and_to_either_side() {

@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Repeater locking takes only diodes.** A redstone wire or block beside a repeater no longer locks it; as in the game, only a repeater or comparator pointing into its side does.
+- **Axolotls play dead only when something hits them.** Lava, cacti, fire and drowning no longer made an axolotl go limp in water; as in the game, only damage from a player or another creature does.
+- **Nether stems hold up leaves.** Leaves near crimson or warped stems and hyphae no longer decay when a log is broken nearby, matching the game's logs tag.
+- **Tridents need a full ten ticks of draw.** A trident released after nine ticks no longer threw itself, matching the game's throw threshold.
+- **Player-only selectors stay player-only.** `@a[type=cow]`, `@p[type=cow]` and `@r[type=cow]` no longer let a `type=` option search creatures; as in the game, they still look only at players.
 - **The server list text matches the rest of Titan.** The default text of Titan and Titan Proxy, and the proxy's maintenance text, now go from violet to ice blue, the colours of the command messages and the website, instead of the logo's orange. A settings file that still has the old default is brought up to date; one you wrote yourself is left alone.
 - **Java plugins take less memory and start faster.** Titan now keeps what Java learns about the plugins' classes in a file (`libraries/java-classes.jsa`, about 100 MB of disk) and has Java use it from then on. With WorldEdit, LuckPerms and Strings the server's memory at start went from about 142 MB to 112, and the work of starting is a fifth less. The first start after adding or updating plugins notes what they use, the second takes a few seconds longer to make the file, and every one after that is quick. It looks after itself and is made again when plugins change. The proxy does the same for Velocity plugins (39 MB to 27 with a small one).
 - **Java plugins cost less work while running.** Looking at a block, running a timer and every call a plugin makes are quicker, and big WorldEdit edits no longer work out the same block over and over. A plugin looking for a class it does not have no longer has all sixty library files searched.

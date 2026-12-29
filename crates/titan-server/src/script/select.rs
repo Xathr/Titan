@@ -233,6 +233,13 @@ impl Range {
     }
 }
 
+/// Whether a `type=` option lets a selector search non-player entities.
+/// `@a`, `@p` and `@r` are player-only in Java Edition: `includesEntities`
+/// stays false even when `type=cow` narrows the type filter.
+fn includes_non_players(kind: char, name: &str, no: bool) -> bool {
+    !matches!(kind, 'a' | 'p' | 'r') && name != "player" && !no
+}
+
 type Test = Box<dyn Fn(&Being) -> bool>;
 
 fn draw(n: usize) -> usize {
@@ -330,8 +337,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
                         if name.is_empty() {
                             return Err("! type needs an entity type".to_owned());
                         }
-                        if name != "player" && !no {
-                            only_players = false;
+                        if includes_non_players(kind, &name, no) {
                             only = Some(name.clone());
                         }
                         tests.push(Box::new(move |b| (b.kind == name) != no));
@@ -465,7 +471,7 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
-    use super::{Range, title};
+    use super::{Range, includes_non_players, title};
 
     #[test]
     fn titles_survive_empty_words() {
@@ -499,5 +505,19 @@ mod tests {
         assert!(wrapped.holds_angle(120.0));
         assert!(wrapped.holds_angle(-120.0));
         assert!(!wrapped.holds_angle(0.0));
+    }
+
+    #[test]
+    fn player_selectors_stay_player_only_with_type() {
+        for kind in ['a', 'p', 'r'] {
+            assert!(!includes_non_players(kind, "cow", false));
+            assert!(!includes_non_players(kind, "player", false));
+            assert!(!includes_non_players(kind, "cow", true));
+        }
+        for kind in ['e', 'n', 's'] {
+            assert!(includes_non_players(kind, "cow", false));
+            assert!(!includes_non_players(kind, "player", false));
+            assert!(!includes_non_players(kind, "cow", true));
+        }
     }
 }
