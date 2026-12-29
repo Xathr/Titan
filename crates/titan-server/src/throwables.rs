@@ -264,7 +264,7 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
                     if t.thrower.0.is_nil() {
                         shared.mobs.shot_by(shared, *id, t.pos, (t.thrower.1 != 0).then_some(t.thrower.1), damage, what);
                     } else {
-                        shared.mobs.shot(shared, *id, t.pos, Some(t.thrower), damage, what);
+                        shared.mobs.shot(shared, *id, t.pos, (Some(t.thrower), 0), damage, what);
                     }
                 }
                 Landed::Block(_) => {}

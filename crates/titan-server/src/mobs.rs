@@ -26,11 +26,13 @@ mod spawner;
 pub(crate) mod touch;
 mod allay;
 mod breeding;
+mod foes;
 mod cube;
 mod dolphin;
 mod parrot;
 mod quirks;
 mod rabbit;
+pub mod raiding;
 mod repute;
 pub(crate) mod trial;
 mod voice;
@@ -796,14 +798,19 @@ fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rn
         }
         v.strafing = Some(0);
     }
-    let speed_mod = if m.kind == Kind::Illusioner { 0.5 } else { 1.0 };
     if v.strafing.is_some() {
         if d2 > radius2 * 0.75 {
             v.strafe_back = false;
         } else if d2 < radius2 * 0.25 {
             v.strafe_back = true;
         }
-        v.strafe = Some((if v.strafe_cw { 0.5 } else { -0.5 }, if v.strafe_back { -0.5 } else { 0.5 }, speed * speed_mod));
+        // (At a quarter of its pace, `MoveControl.strafe`; where the next step is no ground to stand
+        // on it goes straight on instead.)
+        let (side, on, pace) = (if v.strafe_cw { 0.5 } else { -0.5 }, if v.strafe_back { -0.5 } else { 0.5 }, speed * 0.25);
+        let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();
+        let (x, y, z) = (cell(m.pos.0 + (on * cos - side * sin) * pace), cell(m.pos.1), cell(m.pos.2 + (side * cos + on * sin) * pace));
+        let walkable = passable(shared, x, y, z) && firm(shared, x, y - 1, z);
+        v.strafe = Some(if walkable { (side, on, pace) } else { (0.0, 1.0, pace) });
         // It faces its target as it circles.
         m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
     }
@@ -1672,6 +1679,10 @@ struct View {
     quirk: quirks::Quirk,
     /// A rabbit after somebody's carrots.
     raid: rabbit::Raid,
+    /// A raider's part in a raid.
+    band: raiding::Band,
+    /// Whom a villager is trading with, and for how many ticks more unless they are seen at it again.
+    customer: Option<(Uuid, u8)>,
     /// What a villager thinks of players, and its restocking.
     dealings: Option<Box<repute::Dealings>>,
     /// Whom a fox trusts: it does not run from them.
@@ -1830,8 +1841,13 @@ struct View {
     tow: Option<(f64, f64, f64)>,
     /// Soul fire near a piglin, which it keeps from.
     repellent: Option<(f64, f64, f64)>,
-    /// An iron golem's foe, kept until it is gone or far off.
+    /// The creature it is after, kept until it is gone, far off or long unseen; its id for good
+    /// (where known), and whether it went for it because it was hurt by it.
     foe: Option<i32>,
+    foe_uuid: Uuid,
+    /// Ticks before a piglin may hunt again.
+    hunted: Option<u32>,
+    foe_hurt: bool,
     /// An enderman: ticks since its target changed, whether its target stares at it now,
     /// and ticks it has been far from its target unstared at.
     aggro_ago: u32,
@@ -2220,11 +2236,13 @@ struct Mind {
     egg: bool,
     trusts: Vec<Uuid>,
     dealings: Option<Box<repute::Dealings>>,
+    /// A raider's raid, and the wave it came with.
+    raid: Option<(i32, i32)>,
 }
 
 impl Mind {
     fn of(m: &Mob) -> Self {
-        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone() }
+        Self { under: m.view.under.clone(), note: m.view.allay.note(), fed: m.view.dolphin.fed, dry: if m.kind == Kind::Dolphin { m.view.dry } else { 0 }, hive: m.hive, out: m.view.stay_out, stung: if m.kind == Kind::Bee { m.charge } else { 0 }, voice: m.view.voice, mannequin: m.view.mannequin.clone(), love: m.love, rest: m.rest, beach: m.view.quirk.home.filter(|_| m.kind == Kind::Turtle), egg: m.view.quirk.egg, trusts: m.view.trusts.clone(), dealings: m.view.dealings.clone(), raid: m.view.band.member }
     }
 
     fn put(self, m: &mut Mob) {
@@ -2237,6 +2255,7 @@ impl Mind {
         (m.love, m.rest, m.view.trusts) = (self.love, self.rest, self.trusts);
         (m.view.quirk.home, m.view.quirk.egg) = (self.beach, self.egg);
         m.view.dealings = self.dealings;
+        m.view.band.member = self.raid;
         if m.kind == Kind::Bee {
             (m.hive, m.view.stay_out, m.charge) = (self.hive, self.out, self.stung);
         }
@@ -2300,6 +2319,7 @@ impl Mind {
             out.push(("Trusted".to_owned(), Tag::List(self.trusts.iter().map(|u| u.as_u128()).map(|v| Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])).collect())));
         }
         out.extend(self.dealings.iter().filter(|_| matches!(kind, Kind::Villager | Kind::ZombieVillager)).flat_map(|d| d.to_game()));
+        raiding::to_game(self.raid, &mut out);
         if kind == Kind::Dolphin {
             out.push(("GotFish".to_owned(), Tag::Byte(i8::from(self.fed))));
             out.push(("Moistness".to_owned(), Tag::Int(2400 - i32::from(self.dry))));
@@ -2341,6 +2361,7 @@ impl Mind {
             }).collect(),
             mannequin: mannequin_fields(tag),
             dealings: repute::Dealings::from_game(tag),
+            raid: raiding::from_game(tag),
             dry: number("Moistness").map_or(0, |n| (2400.0 - n).clamp(0.0, 60_000.0) as u16),
         }
     }
@@ -2821,8 +2842,8 @@ pub struct Mobs {
     slowest_turn: Mutex<Turn>,
     /// Note blocks that played since the last tick, for allays to hear.
     notes: Mutex<Vec<(i32, i32, i32)>>,
-    /// The creatures in the raid under way, as it was at the start of the tick.
-    raiders: Mutex<std::collections::HashSet<i32>>,
+    /// The raids under way, as raiders know them.
+    raids: Mutex<Vec<raiding::Going>>,
     /// What packs' structures come with besides creatures, not yet made.
     left: Mutex<Vec<StructureCreature>>,
     /// Arrows and tridents creatures have let fly this tick, not yet on their way.
@@ -2869,7 +2890,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), resin_wait: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), knots: Default::default() }), burst: Default::default(), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), slowest_turn: Mutex::new(Turn::default()), raids: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), wishes: Default::default(), notes: Default::default(), deeds: Default::default() }
     }
 }
 
@@ -3212,6 +3233,27 @@ impl Mobs {
         let state = self.state();
         let m = state.list.iter().find(|m| m.id == entity_id && m.dead == 0 && matches!(m.kind, Kind::Villager | Kind::WanderingTrader))?;
         Some(m.trader.as_deref().filter(|t| t.trades()).cloned())
+    }
+
+    /// A villager is trading with somebody at `at`: it stays with them a while. Whether it can,
+    /// alive and no more than `reach` from them.
+    pub fn serve(&self, entity_id: i32, who: Uuid, at: (f64, f64, f64), reach: f64) -> bool {
+        self.with(entity_id, |m| {
+            let eyes = (at.0, at.1 + 1.62, at.2);
+            let half = m.kind.attr().width / 2.0;
+            let off = |a: f64, low: f64, high: f64| (low - a).max(a - high).max(0.0);
+            let gap = (off(eyes.0, m.pos.0 - half, m.pos.0 + half).powi(2) + off(eyes.1, m.pos.1, m.pos.1 + m.kind.attr().height).powi(2) + off(eyes.2, m.pos.2 - half, m.pos.2 + half).powi(2)).sqrt();
+            let can = gap <= reach && m.view.customer.is_none_or(|c| c.0 == who);
+            if can {
+                m.view.customer = Some((who, 15));
+            }
+            can
+        }) == Some(true)
+    }
+
+    /// Whether a villager has no time for a player: it sleeps, or trades with another.
+    pub fn engaged(&self, entity_id: i32, who: Uuid) -> bool {
+        self.with(entity_id, |m| m.asleep || m.view.customer.is_some_and(|c| c.0 != who)) == Some(true)
     }
 
     /// A player made these trades with a villager: it learns from them, and
@@ -3880,28 +3922,6 @@ impl Mobs {
         self.state().list.iter().any(|m| m.id == entity_id && m.dead == 0)
     }
 
-    /// Whether any villager is within `reach` of `at`.
-    pub fn villagers_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
-        self.state().list.iter().any(|m| m.kind == Kind::Villager && m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.2 - at.2).powi(2) < reach * reach)
-    }
-
-    /// A raider of a wave brought to `at`, heading for `toward`, its weapon enchanted with the `odds`
-    /// given; its captain, where it is one that can be and `captain` says so. Returns its id, and whether it is.
-    pub fn summon_toward(&self, shared: &Shared, name: &str, at: (f64, f64, f64), toward: (f64, f64), (wave, odds, captain): (u32, f64, bool)) -> Option<(i32, bool)> {
-        let kind = Kind::of_structure(name)?;
-        let mut state = self.state();
-        let State { list, rng, .. } = &mut *state;
-        let mut m = make(shared, kind, at, None, rng);
-        m.target = Some(toward);
-        m.on_ground = true;
-        let captain = captain && matches!(kind, Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Illusioner);
-        gear::for_raid(&mut m, wave, odds, captain, rng);
-        shared.players.broadcast(frame(&gear_packet(&m)));
-        let id = m.id;
-        list.push(m);
-        Some((id, captain))
-    }
-
     #[cfg(test)]
     pub fn kill_for_tests(&self, entity_id: i32) {
         if let Some(m) = self.state().list.iter_mut().find(|m| m.id == entity_id) {
@@ -4088,10 +4108,10 @@ impl Mobs {
 
     /// A creature was struck by a fireball, bullet or the like at `at`; `by` the player who
     /// threw it or turned it back, if one did. A ghast's own fireball sent back kills it.
-    pub fn shot(&self, shared: &Shared, entity_id: i32, at: (f64, f64, f64), by: Option<(Uuid, i32)>, damage: f32, (cause, what): (&'static str, &'static str)) {
+    pub fn shot(&self, shared: &Shared, entity_id: i32, at: (f64, f64, f64), (by, owner): (Option<(Uuid, i32)>, i32), damage: f32, (cause, what): (&'static str, &'static str)) {
         let ghast = what == "fireball" && by.is_some() && self.state().list.iter().any(|m| m.id == entity_id && m.kind == Kind::Ghast);
         let direct = Some(crate::script::Being::flying(what, 0, at, shared.dim));
-        self.struck(shared, entity_id, &Wound { from: at, by, cause, damage: if ghast { 1000.0 } else { damage }, reach: f64::MAX, push: 0.0, weapon: None, direct, other: None });
+        self.struck(shared, entity_id, &Wound { from: at, by, cause, damage: if ghast { 1000.0 } else { damage }, reach: f64::MAX, push: 0.0, weapon: None, direct, other: (by.is_none() && owner != 0).then_some(owner) });
     }
 
     /// Something in flight struck a creature.
@@ -4514,6 +4534,8 @@ impl Mobs {
         // What a player's kill was done with, for `player_killed_entity` criteria.
         #[allow(clippy::type_complexity)]
         let mut killed_by: Option<(Uuid, &'static str, Option<&'static str>, Option<&'static str>, Option<f64>, bool)> = None;
+        // Which creature did it, if one did.
+        let other = w.other.filter(|_| by.is_none()).and_then(|id| list.iter().find(|m| m.id == id && m.dead == 0)).map(|o| foes::By::Creature(o.id, o.kind, o.uuid));
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
@@ -4657,6 +4679,7 @@ impl Mobs {
         if m.health <= 0.0 {
             m.dead = 1;
             m.target = None;
+            raiding::felled(shared, m, by);
             obituaries.extend(obituary(m, (cause, behind)));
             m.passengers.clear();
             if m.rider.take().is_some() {
@@ -4719,18 +4742,16 @@ impl Mobs {
             m.view.grudge = by.map(|b| b.0).filter(|_| !universal);
             m.prey = m.view.grudge;
             m.unseen = 0;
+            m.view.drops_foe();
         } else if m.kind.hostile() && by.is_some() {
             // A monster turns on whoever hurt it, seen or not.
             m.prey = by.map(|b| b.0);
             m.unseen = 0;
+            m.view.drops_foe();
         } else {
-            // It panics for as long as the game remembers the blow (two seconds), running
-            // from spot to spot near it (see `step`).
-            m.panic = if m.kind == Kind::IronGolem { 0 } else { 40 };
-            m.target = None;
-            m.path.clear();
-            m.wait = 0;
+            foes::struck(shared, m, other, cause);
         }
+        let call = by.map(|b| foes::By::Player(b.0)).or(other).filter(|_| m.dead == 0);
         // A villager remembers who hurt it, and so do those who see one killed.
         let mut murdered = None;
         if let Some(who) = by.map(|b| b.0).filter(|_| m.kind == Kind::Villager) {
@@ -4740,9 +4761,6 @@ impl Mobs {
         let pack = (m.kind == Kind::Wolf && m.dead == 0 && by.is_some()).then(|| (m.pos, m.owner, by.map(|b| b.0)));
         // Bees likewise: those within forty-eight blocks across (ten up or down) that have not stung.
         let swarm = (m.kind == Kind::Bee && m.dead == 0 && by.is_some()).then(|| (m.pos, by.map(|b| b.0)));
-        if m.kind == Kind::IronGolem && by.is_none() {
-            m.view.foe = w.other.or(m.view.foe);
-        }
         // Zombified piglins stand together: those near one that is hurt turn on the player too.
         if m.kind == Kind::ZombifiedPiglin && by.is_some() {
             let at = m.pos;
@@ -4759,6 +4777,9 @@ impl Mobs {
         // A wolf calls its pack: wolves near it (sixteen blocks across, ten up or down) with
         // nobody to go for and the same owner turn on whoever hurt it, unless it is their
         // owner (the game's HurtByTargetGoal, alerting others).
+        if let Some(call) = call {
+            foes::rally(shared, list, entity_id, call);
+        }
         if let Some((at, who)) = murdered {
             repute::saw_murder(shared, list, at, who);
         }
@@ -4902,7 +4923,6 @@ impl Mobs {
     /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
         self.lift_raised(shared);
-        *self.raiders.lock().unwrap_or_else(|e| e.into_inner()) = shared.raids.raider_ids().into_iter().collect();
         // Times its parts, keeping the slowest.
         let mut part_started = std::time::Instant::now();
         let mut slowest = ("", std::time::Duration::ZERO);
@@ -5003,6 +5023,10 @@ impl Mobs {
         let golems: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::IronGolem && m.dead == 0).map(|m| m.pos).collect();
         let villagers: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::Villager && m.dead == 0 && m.baby == 0).map(|m| m.pos).collect();
         let hated = repute::hated(list);
+        // The young of those that some monsters tell from the grown.
+        let young: std::collections::HashSet<i32> = list.iter().filter(|m| m.baby > 0 && matches!(m.kind, Kind::Turtle | Kind::Villager)).map(|m| m.id).collect();
+        // What creatures' bites do besides (poison and the like): to whom.
+        let mut doses: Vec<(i32, crate::effects::Effect)> = Vec::new();
         let golden = shared.players.wearing(|item| item.starts_with("golden_"));
         let gazes = shared.players.gazes();
         let masked = shared.players.wearing(|item| item == "carved_pumpkin");
@@ -5124,7 +5148,7 @@ impl Mobs {
             // A wild, unnamed monster nobody is near, left idle for half a minute, may wander off now and
             // then (one chance in 800 a tick, as in the game), so the ones out of sight do not
             // use up the room for more.
-            if m.idle > 600 && m.home.is_none() && m.name.is_none() && m.view.lead.is_none() && !m.marks.has(STAYS) && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && !m.kind.raider() && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.idle > 600 && m.home.is_none() && m.name.is_none() && m.view.lead.is_none() && !m.marks.has(STAYS) && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && m.view.band.member.is_none() && !m.view.band.patrol && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
@@ -5658,7 +5682,13 @@ impl Mobs {
                         m.view.foe = found.map(|b| b.0);
                         found
                     }
-                    Kind::Wolf if !m.sitting => m.owner.and_then(|o| foes.get(&o)).and_then(|id| bodies.iter().find(|b| b.0 == *id && b.0 != m.id)).filter(|b| d2(b.1) < 256.0).copied(),
+                    // (Or whatever hurt it.)
+                    Kind::Wolf if !m.sitting => m.owner.and_then(|o| foes.get(&o)).copied().into_iter().chain(m.view.foe).find_map(|id| bodies.iter().find(|b| b.0 == id && b.0 != m.id).filter(|b| d2(b.1) < 256.0).copied())
+                        // (Tame or not, wolves go for skeletons.)
+                        .or_else(|| {
+                            let bony = bodies.iter().filter(|b| foes::archer(b.2) && d2(b.1) < 256.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied();
+                            bony.filter(|_| rng.next() % 10 == 0).inspect(|b| m.view.foe = Some(b.0))
+                        }),
                     _ => None,
                 };
                 if let Some((foe_id, at, foe_kind)) = foe {
@@ -5735,12 +5765,32 @@ impl Mobs {
                 gone.push(m.id);
                 continue;
             }
-            let busy = (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
+            // With a customer it goes nowhere, but up to them (`LookAndFollowTradingPlayerSink`).
+            let trading = match m.view.customer.take() {
+                Some((who, left)) if left > 0 => {
+                    m.view.customer = Some((who, left - 1));
+                    let at = owners.get(&who).copied();
+                    (m.view.gaze, m.view.gaze_player) = (2, true);
+                    m.hunting = false;
+                    m.wait = 5;
+                    match at.filter(|at| m.kind == Kind::Villager && m.panic == 0 && (at.0 - m.pos.0).hypot(at.2 - m.pos.2) > 2.0) {
+                        Some(at) => (m.target, m.view.speed_mod) = (Some((at.0, at.2)), Some(0.5)),
+                        None => m.target = None,
+                    }
+                    m.panic == 0
+                }
+                _ => false,
+            };
+            let busy = trading || (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
             if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 if m.kind == Kind::Fox {
                     gear::fox_mouth(shared, m, !m.hunting && m.panic == 0 && m.view.flee.is_none() && !m.sitting, rng);
                 }
-                animal_mind(shared, m, &Around { bodies: &bodies, targets: &targets, sneaking: &sneaking, holding: &holding, in_love: &in_love, grown: &grown, small: &small }, &mut blows, ticks, rng);
+                animal_mind(shared, m, &Around { bodies: &bodies, targets: &targets, sneaking: &sneaking, holding: &holding, in_love: &in_love, grown: &grown, small: &small, young: &young }, &mut blows, ticks, rng);
+            }
+            // (An enderman goes for the endermites it sees, unprovoked.)
+            if m.kind == Kind::Enderman && m.angry == 0 {
+                foes::look(shared, m, &bodies, &young, rng);
             }
             if m.kind.hostile() || m.angry > 0 {
                 if m.cooldown > 0 {
@@ -5766,7 +5816,19 @@ impl Mobs {
                 }
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
-                let prey = if dread.is_some() && m.kind != Kind::Evoker { None } else { prey_of(shared, m, &targets, &sneaking, ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
+                // A creature it is after: one that hurt it comes before any player, one it hunts after.
+                let cowed = dread.is_some() && m.kind != Kind::Evoker;
+                let mut quarry = foes::kept(shared, m, &bodies, &young, ticks, rng);
+                let bound = quarry.is_some() && (m.view.foe_hurt || m.kind.neutral());
+                let prey = if cowed || bound { None } else { prey_of(shared, m, &targets, &sneaking, ticks, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.baby > 0) && !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
+                if prey.is_some() {
+                    m.view.drops_foe();
+                    quarry = None;
+                } else if quarry.is_none() && !cowed && !(m.kind.neutral() && m.angry > 0) {
+                    quarry = foes::look(shared, m, &bodies, &young, rng);
+                }
+                let quarry = quarry.filter(|_| !cowed);
+                let prey = prey.or(quarry.map(|q| (q.uuid, q.at, (q.at.0 - m.pos.0).powi(2) + (q.at.2 - m.pos.2).powi(2))));
                 m.hunting = prey.is_some();
                 if prey.is_none() && m.view.beam.is_some() {
                     guardian_beam_off(shared, m);
@@ -5781,6 +5843,9 @@ impl Mobs {
                     if let Some(entry) = entry {
                         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![entry] }), cell(m.pos.0), cell(m.pos.2));
                     }
+                }
+                if m.view.band.member.is_some() {
+                    raiding::march(shared, m, rng);
                 }
                 if let Some((_, p, d2)) = prey {
                     // A spider (or an angry wolf) a few blocks off springs at its prey.
@@ -5809,6 +5874,8 @@ impl Mobs {
                     m.high = p.1;
                     m.panic = 0;
                     let style = m.style();
+                    // What follows aims at a player's height: at a creature, a third of the way up it.
+                    let p = quarry.map_or(p, |q| (p.0, p.1 + q.kind.attr().height / 3.0 - 0.6, p.2));
                     // Guardians keep to their water; they only turn to look.
                     if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) {
                         m.target = None;
@@ -5878,7 +5945,12 @@ impl Mobs {
                         }
                         // An archer without its weapon only comes nearer.
                         Style::Arrows(_) => {}
-                        Style::Spell(damage, ..) if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) => guardian_beam(shared, m, id, p, damage),
+                        Style::Spell(damage, ..) if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) => {
+                            let struck = quarry.map(|q| q.id);
+                            if guardian_beam(shared, m, id, struck, p, damage) {
+                                blows.extend(struck.map(|q| (q, damage, m.pos, ("mob_attack", Some(m.id)))));
+                            }
+                        }
                         Style::Spell(..) if m.kind == Kind::Evoker => {
                             let vexes = bodies.iter().filter(|b| b.2 == Kind::Vex && (b.1.0 - m.pos.0).powi(2) + (b.1.1 - m.pos.1).powi(2) + (b.1.2 - m.pos.2).powi(2) < 256.0).count();
                             evoker_casts(shared, m, p, ticks, vexes, &mut summons, &mut new_fangs, rng);
@@ -6005,6 +6077,25 @@ impl Mobs {
                                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                             }
                         }
+                        // A creature it is after is struck as a player is, within reach and in sight.
+                        Style::Melee(damage) if quarry.is_some() => {
+                            if let Some(q) = quarry.filter(|q| m.cooldown == 0 && foes::within(m, q.at, q.kind) && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (q.at.0, q.at.1 + q.kind.attr().eye, q.at.2))) {
+                                m.cooldown = HIT_EVERY;
+                                // (The difficulty is for players alone.)
+                                blows.push((q.id, blow_of(m, damage), m.pos, ("mob_attack", Some(m.id))));
+                                doses.extend(bite_of(shared, m).map(|(id, ticks)| (q.id, crate::effects::Effect { id, amplifier: 0, ticks, how: 0 })));
+                                if m.kind == Kind::Ravager {
+                                    ravager_bites(shared, m);
+                                }
+                                if matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::ZombifiedPiglin) {
+                                    bitten.push(q.id);
+                                }
+                                if m.kind == Kind::Bee {
+                                    foes::forget(m);
+                                    stung(shared, m, rng);
+                                }
+                            }
+                        }
                         // A phantom bites only as its swoop touches them (its box, widened a fifth of a
                         // block, meeting theirs), and then circles again.
                         Style::Melee(damage) if m.kind == Kind::Phantom => {
@@ -6022,16 +6113,12 @@ impl Mobs {
                             }
                         }
                         Style::Melee(damage) => {
-                            if within_melee(m, &p) && m.cooldown == 0 && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && !(m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                            // (The smallest slime does no harm.)
+                            if within_melee(m, &p) && m.cooldown == 0 && !(m.kind == Kind::Slime && m.size <= 1) && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && !(m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
                                 m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
                                 // A cube hits by its size; the smallest slime not at all.
-                                let damage = match (m.kind, m.size) {
-                                    (Kind::Slime, size) => f32::from(size),
-                                    (Kind::MagmaCube, size) => f32::from(size) + 2.0,
-                                    _ => damage + weapon_bonus(&m.gear),
-                                };
-                                let damage = (damage + might(m)).max(0.0);
+                                let damage = blow_of(m, damage);
                                 // An axe knocks a raised shield aside.
                                 let aside = if m.held().is_some_and(|p| p.1.ends_with("_axe")) { 5.0 } else { 0.0 };
                                 // What the enchantments on its weapon add is worked out where the blow lands.
@@ -6071,52 +6158,12 @@ impl Mobs {
                                 }
                                 // A bee that stings loses its sting: it calms down, and dies within a minute.
                                 if m.kind == Kind::Bee {
-                                    m.angry = 0;
-                                    m.charge = 200 + (rng.next() % 1000) as u16;
-                                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 4)] }), cell(m.pos.0), cell(m.pos.2));
+                                    stung(shared, m, rng);
                                 }
-                                // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
-                                // wither skeleton's blow withers for 10.
-                                let poison = match (m.kind, shared.rules.difficulty()) {
-                                    (Kind::CaveSpider, 2) => Some((crate::effects::id::POISON, 140)),
-                                    (Kind::CaveSpider, 3) => Some((crate::effects::id::POISON, 300)),
-                                    (Kind::WitherSkeleton, _) => Some((crate::effects::id::WITHER, 200)),
-                                    // A husk's hit makes you hungry, longer the harder the game.
-                                    (Kind::Husk, d) if d > 0 && m.held().is_none() => Some((crate::effects::id::HUNGER, 140 * crate::dwell::hard_at(shared, m.pos.0, m.pos.2) as i32)),
-                                    (Kind::Frostbite, _) => Some((crate::effects::id::FREEZING, 60)),
-                                    // A bee's sting poisons for ten seconds on normal, eighteen on hard.
-                                    (Kind::Bee, 2) => Some((crate::effects::id::POISON, 200)),
-                                    (Kind::Bee, 3) => Some((crate::effects::id::POISON, 360)),
-                                    _ => None,
-                                };
+                                let poison = bite_of(shared, m);
                                 if let Some((effect, ticks)) = poison {
                                     shared.players.give_effect(id, crate::effects::Effect { id: effect, amplifier: 0, ticks, how: 0 });
                                 }
-                            }
-                        }
-                    }
-                } else if m.kind.raider() || matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Zoglin) {
-                    // With no player to go for, raiders and zombies go for the villagers and their golems.
-                    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
-                    let victim = bodies.iter().filter(|b| matches!(b.2, Kind::Villager | Kind::IronGolem | Kind::WanderingTrader) && d2(b.1) < 32.0 * 32.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied();
-                    if let Some((victim, at, _)) = victim {
-                        m.hunting = true;
-                        m.target = Some((at.0, at.2));
-                        m.high = at.1;
-                        if d2(at) < 3.0 * 3.0 && m.cooldown == 0 {
-                            m.cooldown = HIT_EVERY;
-                            let damage = match m.style() {
-                                Style::Melee(d) => d + weapon_bonus(&m.gear),
-                                Style::Spell(d, ..) => d,
-                                _ => 4.0,
-                            };
-                            // (The difficulty is for players alone.)
-                            blows.push((victim, damage, m.pos, ("mob_attack", Some(m.id))));
-                            if m.kind == Kind::Ravager {
-                                ravager_bites(shared, m);
-                            }
-                            if !m.kind.raider() {
-                                bitten.push(victim);
                             }
                         }
                     }
@@ -6245,7 +6292,13 @@ impl Mobs {
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: f.id, event: 4 }), cell(f.pos.0), cell(f.pos.2));
             }
             if f.warmup == -8 {
-                // Whoever stands on it (its 0.5 by 0.8 box against theirs).
+                // Whoever stands on it (its 0.5 by 0.8 box against theirs), but for the evoker's fellows.
+                for (id, p, kind) in bodies.iter().filter(|b| b.0 != f.owner && !foes::fellow(b.2)) {
+                    let a = kind.attr();
+                    if (p.0 - f.pos.0).abs() < 0.25 + a.width / 2.0 && (p.2 - f.pos.2).abs() < 0.25 + a.width / 2.0 && p.1 < f.pos.1 + 0.8 && f.pos.1 < p.1 + a.height {
+                        blows.push((*id, 6.0, f.pos, ("indirect_magic", Some(f.owner))));
+                    }
+                }
                 for (id, p) in &targets {
                     if (p.0 - f.pos.0).abs() < 0.55 && (p.2 - f.pos.2).abs() < 0.55 && p.1 < f.pos.1 + 0.8 && f.pos.1 < p.1 + 1.8 {
                         shared.players.strike(*id, crate::players::Blow { amount: 6.0, cause: "indirect_magic", by: f.owner, direct: Some("evoker_fangs"), ..Default::default() });
@@ -6268,8 +6321,12 @@ impl Mobs {
         let mut turned: Vec<Infected> = Vec::new();
         // Blows that enchantments have a say in, dealt once the creatures are let go of.
         let mut later: Vec<Blow> = Vec::new();
+        // Who was hurt, for their kind to come to their help.
+        let mut calls: Vec<(i32, foes::By)> = Vec::new();
         for (id, damage, from, cause) in blows {
-            let armed = cause.1.and_then(|by| list.iter().find(|m| m.id == by)).is_some_and(|m| m.enchanted_weapon().is_some());
+            let striker = cause.1.and_then(|by| list.iter().find(|m| m.id == by));
+            let armed = striker.is_some_and(|m| m.enchanted_weapon().is_some());
+            let other = striker.filter(|m| m.dead == 0).map(|o| foes::By::Creature(o.id, o.kind, o.uuid));
             let Some(m) = list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
             if m.hurt > 0 || m.charge > 0 || m.marks.has(INVULNERABLE) {
                 continue;
@@ -6284,6 +6341,10 @@ impl Mobs {
             m.love = 0;
             gear::saved(shared, m, cause.0);
             m.hurt = HURT_TICKS;
+            if m.health > 0.0 {
+                foes::struck(shared, m, other, cause.0);
+                calls.extend(other.map(|o| (id, o)));
+            }
             if let Some(by) = cause.1 {
                 shared.script.struck(id, by, false, shared.world_ticks());
             }
@@ -6327,6 +6388,12 @@ impl Mobs {
                 let xp = if m.baby == 0 { m.kind.experience() } else { 0 };
                 fallen.push((script::fallen(m, cause.0, cause.1), drops, xp, std::mem::take(&mut m.gear)));
             }
+        }
+        for (id, by) in calls {
+            foes::rally(shared, list, id, by);
+        }
+        if shared.dim == 1 && ticks % 20 == 0 {
+            foes::hunt(shared, list, rng);
         }
         // It keeps its job and trades, to have them back if it is cured.
         for (id, at, trader, look, dealings) in turned {
@@ -6443,6 +6510,9 @@ impl Mobs {
         self.grant(shared);
         for shot in std::mem::take(&mut *self.shots()) {
             gear::loose(shared, shot);
+        }
+        for (id, dose) in doses {
+            self.give_effect(shared, id, dose);
         }
         for (id, damage, from, (cause, by)) in later {
             let weapon = by.and_then(|b| self.with(b, |m| m.enchanted_weapon())).flatten();
@@ -6867,6 +6937,7 @@ struct Around<'a> {
     in_love: &'a [(i32, (f64, f64, f64), Kind)],
     grown: &'a [((f64, f64, f64), Kind)],
     small: &'a std::collections::HashSet<i32>,
+    young: &'a std::collections::HashSet<i32>,
 }
 
 /// A creature's flight from something it dreads (the game's `AvoidEntityGoal`):
@@ -6899,16 +6970,21 @@ fn keep_fleeing(m: &mut Mob) {
 
 /// A spot away from `from` (the game's `DefaultRandomPos.getPosAway`).
 fn spot_away(shared: &Shared, m: &Mob, h: i32, v: i32, from: (f64, f64, f64), rng: &mut Rng) -> Option<(f64, f64, f64)> {
+    spot_by(shared, m, (h, v), (m.pos.0 - from.0, m.pos.2 - from.2), std::f64::consts::FRAC_PI_2, rng)
+}
+
+/// A spot within `h` blocks across and `v` up or down, no further than `within` off a way
+/// to go (the game's `DefaultRandomPos.getPosTowards`).
+fn spot_by(shared: &Shared, m: &Mob, (h, v): (i32, i32), (mut ax, mut az): (f64, f64), within: f64, rng: &mut Rng) -> Option<(f64, f64, f64)> {
     let malus = path_malus(m.kind);
     let full = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_some_and(|s| physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]]);
-    let (mut ax, mut az) = (m.pos.0 - from.0, m.pos.2 - from.2);
     if ax == 0.0 && az == 0.0 {
         (ax, az) = (rng.unit() - 0.5, rng.unit() - 0.5);
     }
     let centre = az.atan2(ax) - std::f64::consts::FRAC_PI_2;
     let mut best: Option<((i32, i32, i32), f64)> = None;
     for _ in 0..10 {
-        let angle = centre + (2.0 * rng.unit() - 1.0) * std::f64::consts::FRAC_PI_2;
+        let angle = centre + (2.0 * rng.unit() - 1.0) * within;
         let dist = rng.unit().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
         let (xt, zt) = (-dist * angle.sin(), dist * angle.cos());
         if xt.abs() > f64::from(h) || zt.abs() > f64::from(h) {
@@ -7072,7 +7148,9 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     if let Some((quarry, range, bite)) = quarry_of(m) {
         m.cooldown = m.cooldown.saturating_sub(1);
         let frog = m.kind == Kind::Frog;
-        let found = around.bodies.iter().filter(|b| quarry(b.2) && d2(b.1) < range * range && (!frog || around.small.contains(&b.0))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+        // (Wolves, foxes and cats take a turtle's hatchlings too, on land.)
+        let hatchling = |b: &(i32, (f64, f64, f64), Kind)| b.2 == Kind::Turtle && matches!(m.kind, Kind::Wolf | Kind::Fox | Kind::Cat | Kind::Ocelot) && around.young.contains(&b.0) && !water_at(shared, cell(b.1.0), cell(b.1.1 + 0.1), cell(b.1.2));
+        let found = around.bodies.iter().filter(|b| d2(b.1) < range * range && (quarry(b.2) || hatchling(b)) && (!frog || around.small.contains(&b.0))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
         if let Some(&(id, at, _)) = found {
             m.target = Some((at.0, at.2));
             m.hunting = true;
@@ -7643,7 +7721,7 @@ fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
 /// four seconds (an elder's, three) it hurts, magic that armour does not stop (1,
 /// 3 on hard, 2 more from an elder) and then its own blow. Losing sight of them, or
 /// (all but an elder) having them within three blocks, ends it.
-fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), damage: f32) {
+fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, creature: Option<i32>, p: (f64, f64, f64), damage: f32) -> bool {
     let elder = m.kind == Kind::ElderGuardian;
     m.target = None;
     m.path.clear();
@@ -7653,13 +7731,13 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
         if m.view.beam.is_some() {
             guardian_beam_off(shared, m);
         }
-        return;
+        return false;
     }
     m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
     let t = m.view.beam.map_or(-10, |t| t + 1);
     m.view.beam = Some(t);
     if t == 0 {
-        if let Some(target) = shared.players.entity_id_of(id) {
+        if let Some(target) = creature.or_else(|| shared.players.entity_id_of(id)) {
             shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(GUARDIAN_TARGET, target)] }), cell(m.pos.0), cell(m.pos.2));
             shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 21 }), cell(m.pos.0), cell(m.pos.2));
         }
@@ -7668,7 +7746,9 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
         shared.players.harm_player_by(id, shared.rules.monster_damage(magic), "indirect_magic", m.id);
         shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (0.0, 0.0));
         guardian_beam_off(shared, m);
+        return true;
     }
+    false
 }
 
 /// Whether the wither has its armour on: at half its health or less, when arrows glance off it.
@@ -8118,7 +8198,7 @@ fn enderman_holdable(name: &str) -> bool {
 /// Whether a vindicator breaks down doors: in a raid, on normal and hard (the game's
 /// `VindicatorBreakDoorGoal`).
 fn vindicator_breaks_doors(shared: &Shared, m: &Mob) -> bool {
-    m.kind == Kind::Vindicator && shared.rules.difficulty() >= 2 && shared.mobs.raiders.lock().unwrap_or_else(|e| e.into_inner()).contains(&m.id)
+    m.kind == Kind::Vindicator && shared.rules.difficulty() >= 2 && raiding::fighting(shared, m)
 }
 
 /// A zombie knocks at a wooden door in its way: a knock a second, and after
@@ -8764,6 +8844,7 @@ fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>
                     m.gear.push(Piece::captains());
                     shared.players.broadcast(frame(&gear_packet(&m)));
                 }
+                m.view.band.patrol = true;
                 // They walk toward the player's part of the land rather than stand about.
                 m.target = Some((player.0 + rng.range(-16.0, 16.0), player.2 + rng.range(-16.0, 16.0)));
                 list.push(m);
@@ -9757,6 +9838,7 @@ fn seat_height(mount: Kind) -> f64 {
     match mount {
         Kind::Spider => 0.6,
         Kind::Chicken => 0.45,
+        Kind::Ravager => 1.6625,
         _ => 0.9,
     }
 }
@@ -10207,7 +10289,7 @@ impl Mob {
     fn kept_home(&self) -> Option<(i32, i32)> {
         self.home.or_else(|| {
             let jockey = self.kind == Kind::Chicken && !self.passengers.is_empty();
-            (self.kind.kept_when_far() && !jockey || self.name.is_some() || self.view.lead.is_some() || self.marks.has(STAYS)).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
+            (self.kind.kept_when_far() && !jockey || self.name.is_some() || self.view.lead.is_some() || self.view.band.member.is_some() || self.marks.has(STAYS)).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
         })
     }
 }
@@ -10610,6 +10692,42 @@ fn baby_data(m: &Mob) -> DataEntry {
     DataEntry::Bool(BABY + u8::from(m.kind == Kind::Piglin), m.baby > 0)
 }
 
+/// How hard a creature's own blow is: a cube's goes by its size, the others' by what they hold.
+fn blow_of(m: &Mob, damage: f32) -> f32 {
+    let damage = match (m.kind, m.size) {
+        (Kind::Slime, size) => f32::from(size),
+        (Kind::MagmaCube, size) => f32::from(size) + 2.0,
+        _ => damage + weapon_bonus(&m.gear),
+    };
+    (damage + might(m)).max(0.0)
+}
+
+/// What a creature's bite does besides, and for how long.
+fn bite_of(shared: &Shared, m: &Mob) -> Option<(u8, i32)> {
+    use crate::effects::id;
+    // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
+    // wither skeleton's blow withers for 10.
+    match (m.kind, shared.rules.difficulty()) {
+        (Kind::CaveSpider, 2) => Some((id::POISON, 140)),
+        (Kind::CaveSpider, 3) => Some((id::POISON, 300)),
+        (Kind::WitherSkeleton, _) => Some((id::WITHER, 200)),
+        // A husk's hit makes you hungry, longer the harder the game.
+        (Kind::Husk, d) if d > 0 && m.held().is_none() => Some((id::HUNGER, 140 * crate::dwell::hard_at(shared, m.pos.0, m.pos.2) as i32)),
+        (Kind::Frostbite, _) => Some((id::FREEZING, 60)),
+        // A bee's sting poisons for ten seconds on normal, eighteen on hard.
+        (Kind::Bee, 2) => Some((id::POISON, 200)),
+        (Kind::Bee, 3) => Some((id::POISON, 360)),
+        _ => None,
+    }
+}
+
+/// A bee has lost its sting: it is calm, and dies within a minute.
+fn stung(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    m.angry = 0;
+    m.charge = 200 + (rng.next() % 1000) as u16;
+    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 4)] }), cell(m.pos.0), cell(m.pos.2));
+}
+
 /// What strength and weakness add to its blows.
 fn might(m: &Mob) -> f32 {
     m.view.under.iter().fold(0.0, |n, e| match e.id {
@@ -10639,8 +10757,8 @@ fn show_variety(shared: &Shared, m: &Mob) {
 
 /// A boss's bar, shown to everyone in its dimension.
 fn boss_bar(m: &Mob) -> titan_protocol::packets::play::BossEvent {
-    use titan_protocol::packets::play::{BossChange, BossEvent};
-    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.most_health()).clamp(0.0, 1.0), color: 5, notches: 0, flags: 1 } }
+    use titan_protocol::packets::play::{BossChange, BossEvent, Title};
+    BossEvent { id: m.uuid, change: BossChange::Add { title: m.name.clone().map_or_else(|| Title::Key("entity.minecraft.wither".to_owned()), Title::Text), progress: (m.health / m.most_health()).clamp(0.0, 1.0), color: 5, notches: 0, flags: 1 } }
 }
 
 /// How a tamed creature shows it: a horse's tamed flag, or a wolf's or cat's
@@ -11651,6 +11769,26 @@ pub(crate) mod tests {
         shared
     }
 
+    #[test]
+    fn a_villager_stays_with_the_customer_it_has() {
+        let shared = flat_with_a_player();
+        let (amy, ben) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        shared.mobs.summon(&shared, "villager", (5.5, -60.0, 12.0));
+        let id = shared.mobs.state().list[0].id;
+        assert!(!shared.mobs.serve(id, amy, (12.0, -60.0, 12.0), 5.0), "out of reach");
+        for t in 1..=300 {
+            assert!(shared.mobs.serve(id, amy, (12.0, -60.0, 12.0), 7.0));
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(shared.mobs.engaged(id, ben) && !shared.mobs.engaged(id, amy) && !shared.mobs.serve(id, ben, (6.0, -60.0, 12.0), 7.0));
+        let gap = shared.mobs.with(id, |m| (m.pos.0 - 12.0).hypot(m.pos.2 - 12.0)).unwrap();
+        assert!((1.0..2.2).contains(&gap), "it came up to them: {gap}");
+        for t in 301..=320 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(!shared.mobs.engaged(id, ben), "free again once the window is shut");
+    }
+
     /// How long the creatures' ticks take: `cargo test --release bench_creature_ticks -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -11873,14 +12011,15 @@ pub(crate) mod tests {
         let enderman = add(Kind::Enderman, (12.5, 32.5));
         // A zombie with a villager beside it, far from the player and out of the zombie's sight of them.
         let zombie = add(Kind::Zombie, (44.5, -20.5));
-        // The villager is down a pit two deep, or it would simply outrun the zombie (as villagers do).
-        for y in [-61, -62] {
-            shared.edit_block((46, y, -21), 0).unwrap();
+        // They are down a pit two deep, or the villager would simply outrun the zombie (as villagers do).
+        for (x, y) in [(46, -61), (46, -62), (47, -61), (47, -62)] {
+            shared.edit_block((x, y, -21), 0).unwrap();
         }
         let villager = add(Kind::Villager, (46.5, -20.5));
         if let Some(v) = shared.mobs.state().list.iter_mut().find(|m| m.id == villager) {
             v.pos.1 = -62.0;
         }
+        shared.mobs.with(zombie, |z| z.pos = (47.5, -62.0, -20.5));
         let look = |yaw: f32, pitch: f32| slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: None, rotation: Some((yaw, pitch)), on_ground: true });
         look(180.0, 0.0);
         for t in 1..=40 {
@@ -11904,7 +12043,6 @@ pub(crate) mod tests {
         let state = shared.mobs.state();
         assert!(!state.list.iter().any(|m| m.id == villager && m.dead == 0), "the zombie got the villager");
         assert!(state.list.iter().any(|m| m.kind == Kind::ZombieVillager), "and it rose as one of them");
-        let _ = zombie;
     }
 
     #[test]
@@ -12687,7 +12825,7 @@ pub(crate) mod tests {
             if skeleton.view.attack_time > before {
                 shots.push(t);
             }
-            circled |= skeleton.view.strafe.is_some();
+            circled |= skeleton.view.strafe.is_some_and(|s| s.2 == skeleton.speed() * 0.25);
         }
         // Drawn for a second before each shot, two seconds between on normal: shots at about 21, 82, 143.
         assert_eq!(shots.len(), 3, "{shots:?}");

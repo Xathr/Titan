@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{BossChange, BossEvent, DataEntry, DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SetEntityData, SpawnMob, SpawnObject};
+use titan_protocol::packets::play::{BossChange, BossEvent, DataEntry, DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SetEntityData, SpawnMob, SpawnObject, Title};
 use uuid::Uuid;
 
 use crate::players::frame;
@@ -773,7 +773,7 @@ fn top_at(shared: &Shared, x: i32, z: i32) -> Option<i32> {
 }
 
 fn bar_add(health: f32) -> BossEvent {
-    BossEvent { id: BAR, change: BossChange::Add { title: "Ender Dragon".to_owned(), progress: health / MAX_HEALTH, color: 5, notches: 0, flags: 2 | 4 } }
+    BossEvent { id: BAR, change: BossChange::Add { title: Title::Key("entity.minecraft.ender_dragon".to_owned()), progress: health / MAX_HEALTH, color: 5, notches: 0, flags: 2 | 4 } }
 }
 
 fn crystal_spawn(c: &Crystal) -> SpawnObject {

@@ -270,13 +270,14 @@ fn a_helmet_wears_out_in_the_sun() {
 #[test]
 fn raids_and_ominous_trials_arm_theirs() {
     let shared = flat(None);
-    let captain = shared.mobs.summon_toward(&shared, "pillager", (0.5, -60.0, 0.5), (9.0, 9.0), (6, 1.0, true)).unwrap();
-    let axe = shared.mobs.summon_toward(&shared, "vindicator", (2.5, -60.0, 0.5), (9.0, 9.0), (2, 1.0, false)).unwrap();
-    assert!(captain.1 && !axe.1);
-    let gear = gear_of(&shared, captain.0);
-    assert!(gear.contains(&Piece::captains()) && gear.iter().any(|p| crate::enchant::level(&p.stack(), "quick_charge") == 2));
-    assert_eq!(crate::enchant::level(&gear_of(&shared, axe.0)[0].stack(), "sharpness"), 1);
     let mut rng = Rng(8);
+    let mut captain = make(&shared, Kind::Pillager, (0.5, -60.0, 0.5), None, &mut rng);
+    for_raid(&mut captain, 6, 1.0, true, &mut rng);
+    let mut axe = make(&shared, Kind::Vindicator, (2.5, -60.0, 0.5), None, &mut rng);
+    for_raid(&mut axe, 2, 1.0, false, &mut rng);
+    let gear = &captain.gear;
+    assert!(gear.contains(&Piece::captains()) && gear.iter().any(|p| crate::enchant::level(&p.stack(), "quick_charge") == 2));
+    assert_eq!(crate::enchant::level(&axe.gear[0].stack(), "sharpness"), 1);
     let (mut worn, mut armed) = (0, 0);
     for _ in 0..40 {
         let mut m = make(&shared, Kind::Zombie, (0.5, -60.0, 0.5), None, &mut rng);

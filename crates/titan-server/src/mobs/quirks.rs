@@ -838,7 +838,7 @@ mod tests {
                 (m.health, m.hurt) = (30.0, 0);
                 (m.id, m.pos)
             };
-            shared.mobs.shot(shared, id, at, None, 4.0, ("mob_projectile", "shulker_bullet"));
+            shared.mobs.shot(shared, id, at, (None, 0), 4.0, ("mob_projectile", "shulker_bullet"));
         };
         // Shut, a bullet only hurts it.
         for _ in 0..20 {
@@ -864,7 +864,7 @@ mod tests {
                 (m.health, m.hurt, m.burst) = (30.0, 0, 1);
                 (m.id, m.pos)
             };
-            shared.mobs.shot(&shared, id, at, None, 1.0, ("arrow", "arrow"));
+            shared.mobs.shot(&shared, id, at, (None, 0), 1.0, ("arrow", "arrow"));
         }
         assert_eq!(count(), before);
     }

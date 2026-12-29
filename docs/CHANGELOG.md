@@ -2,6 +2,15 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Raids as the game has them.** A village is now wherever villagers have their beds, workplaces and bell, so one you built yourself can be raided too, and the raid centres on it. Waves come from about a hundred blocks out and walk in, then go from bed to bed. More raiders may come than the usual number, later ravagers carry a pillager, an evoker or a vindicator, and patrols nearby join in. The bar shows the raiders' health rather than how many are left, only to players in the raid, and in their own language. Those who killed a raider become heroes of the village, not everybody standing near. A second omen makes a raid stronger, two villages can be raided at once, raiders are kept when you leave and through a restart, and they cheer if the village falls.
+- **Creatures fight each other.** A creature hurt by another goes for it, and its kind near by come to help. A skeleton's stray arrow can start a fight, golems and wolves go for the monsters the game says they do, pillagers and evokers use their bows and spells on villagers and golems, guardians hunt squid, and piglins hunt hoglins together.
+- **Archers step at the right pace.** Skeletons and other bow users circled about four times too fast, which made them very hard to catch.
+- **Animals run from what the game says they should.** Only the kinds of harm that scare them do, and monsters and golems never panic.
+- **Falling blocks and pistons.** Sand landing on a block a piston is moving waits for it instead of breaking.
+- **Fewer leftover monsters.** Witches, vexes and pillagers that are not in a patrol or raid now go away like other monsters when nobody is near, so they no longer use up the room for new ones.
+- **Villagers mind their customer.** A villager you trade with stays with you and turns to face you, nobody else can open its window meanwhile, and the window closes when it dies or you are too far apart. Its title is in your language, or the villager's own name.
+- **Mining on a slow connection.** A block your game finished a little too early for the server now breaks a moment later, as in the game, instead of coming back.
+- **Boss bars in your language.** The bars of the wither and the ender dragon are shown in the player's own language, and a named wither shows its name.
 - **Villagers remember you.** Trading and curing make a villager think better of you, hitting one or killing one in sight of others makes them think worse, and they tell each other. Prices follow, and it all fades a little each day and is saved. Before, only curing counted, and it was forgotten on a restart.
 - **Iron golems fight back.** Hit one, or make a village hate you, and its golem comes for you and throws you in the air. One you built yourself never does. Before, a golem you hit ran away.
 - **Villager trading.** Prices no longer creep up for good each time the server restarts. Villagers restock as in the game (twice a day, two minutes apart), say yes or no to what you offer, shake their heads when they have nothing to sell, and give more experience and heal when they level up.

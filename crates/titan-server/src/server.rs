@@ -247,6 +247,9 @@ async fn save_world(shared: &Arc<Shared>, all: bool) {
     shared.skies.save();
     shared.clocks.save(shared.world_ticks());
     shared.border.save_now(shared.world_ticks());
+    for dim in shared.dimensions() {
+        dim.raids.save();
+    }
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.
@@ -1978,18 +1981,15 @@ mod tests {
         let mut s = login_and_join(addr, "Alice").await;
         command(&mut s, "gamemode survival").await;
         wait_for_chat(&mut s, "Survival").await;
-        // Grass takes 0.9 s by hand. Finishing at once is refused: the block is shown again.
+        // Grass takes 0.9 s by hand. Finished at once, it breaks all the same, but only when its
+        // time has come.
         let grass = (0, -61, 1);
+        let started = std::time::Instant::now();
         dig(&mut s, 0, grass, 1).await;
         dig(&mut s, 3, grass, 2).await;
         let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
-        assert_ne!(block_update(&body), (grass, 0), "too early: still grass");
-        // Starting again and waiting long enough breaks it.
-        dig(&mut s, 0, grass, 3).await;
-        tokio::time::sleep(Duration::from_millis(750)).await;
-        dig(&mut s, 3, grass, 4).await;
-        let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
         assert_eq!(block_update(&body), (grass, 0));
+        assert!(started.elapsed() >= Duration::from_millis(850), "{:?}", started.elapsed());
         // Dirt lies where the grass was, and walking up to it puts it in the hotbar.
         let (id, _) = next_of(&mut s, &[SpawnItem::ID]).await;
         assert_eq!(id, SpawnItem::ID);

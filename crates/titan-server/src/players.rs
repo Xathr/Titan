@@ -370,6 +370,8 @@ struct Member {
     dig: Option<((i32, i32, i32), std::time::Instant)>,
     /// How many ticks that block takes to dig, and how far cracked the others were last shown it (0 to 9).
     dig_shown: (u32, i8),
+    /// They were done with that block before its time: it breaks at this time.
+    dig_late: Option<((i32, i32, i32), std::time::Instant)>,
     /// The dimension they are in: 0 the overworld, 1 the nether.
     dim: u8,
     /// When they lay down in a bed.
@@ -1900,6 +1902,7 @@ impl Players {
                 died,
                 dig: None,
                 dig_shown: (0, -1),
+                dig_late: None,
                 dim: saved_dim,
                 fresh,
                 asleep_since: None,
@@ -2489,6 +2492,23 @@ impl PlayerSlot<'_> {
         let members = self.players.members();
         let (at, since) = members.get(&self.uuid)?.dig?;
         (at == pos).then(|| since.elapsed())
+    }
+
+    /// The block they are digging breaks once `ticks` ticks have gone by since they began.
+    pub fn finish_dig_later(&self, ticks: u32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.dig_late = m.dig.take().map(|(pos, since)| (pos, since + std::time::Duration::from_millis(u64::from(ticks) * 50)));
+        }
+    }
+
+    /// The block they were done with before its time, once that has come.
+    pub fn late_dig(&self) -> Option<(i32, i32, i32)> {
+        self.players.members().get(&self.uuid)?.dig_late.filter(|l| l.1 <= std::time::Instant::now()).map(|l| l.0)
+    }
+
+    /// Whether the block at `pos` is one they are done with now after all (which is then forgotten).
+    pub fn take_late_dig(&self, pos: (i32, i32, i32)) -> bool {
+        self.late_dig() == Some(pos) && self.players.members().get_mut(&self.uuid).is_some_and(|m| m.dig_late.take().is_some())
     }
 
     pub fn stop_dig(&self) {

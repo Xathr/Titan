@@ -36,7 +36,7 @@ impl Bar {
     }
 
     pub fn add_packet(&self) -> BossEvent {
-        BossEvent { id: self.uuid, change: BossChange::Add { title: self.name.clone(), progress: self.progress(), color: self.color, notches: self.style, flags: 0 } }
+        BossEvent { id: self.uuid, change: BossChange::Add { title: self.name.clone().into(), progress: self.progress(), color: self.color, notches: self.style, flags: 0 } }
     }
 
     pub fn shown_to(&self, player: &str) -> bool {
@@ -151,7 +151,7 @@ impl BossBars {
         }
         for name in &sees {
             if saw.contains(name) {
-                send(name, BossChange::Title(bar.name.clone()));
+                send(name, BossChange::Title(bar.name.clone().into()));
                 send(name, BossChange::Progress(bar.progress()));
                 send(name, BossChange::Style { color: bar.color, notches: bar.style });
             } else {

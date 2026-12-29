@@ -486,10 +486,28 @@ const MERCHANT_MENU: i32 = 20;
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
     shared.statistics.one(slot.uuid(), "talked_to_villager");
-    let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
-    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
+    // Its own name, or what it is in the player's language.
+    let title = match shared.mobs.seen_one(villager).and_then(|m| m.name) {
+        Some(name) => Tag::String(name),
+        None if trader.profession == crate::trades::WANDERING => crate::nbt::compound([("translate", Tag::String("entity.minecraft.wandering_trader".to_owned()))]),
+        None => crate::nbt::compound([("translate", Tag::String(format!("entity.minecraft.villager.{job}")))]),
+    };
+    shared.mobs.serve(villager, slot.uuid(), slot.position(), f64::MAX);
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, crate::nbt::write_network(&title));
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(shared.mobs.reputation(villager, slot.uuid()), slot.hero()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
+}
+
+/// While a trading window is open the villager stays with its customer; the window shuts when it
+/// dies or they are out of each other's reach (`AbstractVillager.stillValid`).
+pub fn keep_trading(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let open = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Merchant { villager, .. } = w.kind { Some((w.id, villager)) } else { None });
+    if let Some((window, villager)) = open
+        && !shared.mobs.serve(villager, slot.uuid(), slot.position(), slot.attribute("entity_interaction_range") + 4.0)
+    {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window }));
+        handle_close(shared, slot, hotbar, window);
+    }
 }
 
 /// The player picked an offer in a trading window: what lay in the payment

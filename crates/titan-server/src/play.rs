@@ -430,9 +430,6 @@ where
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
     // (The server's message of the day and icon, for the game's own screens.)
     encode_typed(&mut out, &titan_protocol::packets::play::ServerData { motd: titan_protocol::text::ampersand(&shared.config.motd).replace("{online}", &shared.players.online().to_string()).replace("{max}", &shared.config.max_players.to_string()), icon: Some(crate::status::icon_png()) })?;
-    if let Some(bar) = shared.raids.join_packets() {
-        encode_typed(&mut out, &bar)?;
-    }
     shared.fight.join_packets(&mut out)?;
     encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
     for bar in shared.bossbars.join_packets(name, slot.uuid()) {
@@ -539,7 +536,7 @@ where
     let mut last_attack = Instant::now();
     let mut scorch = false;
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
-    let mut raid_omen: Option<(Instant, (f64, f64, f64), u8)> = None;
+    let mut raid_omen: Option<(f64, f64, f64)> = None;
     // When the player may next throw an ender pearl (a second after the last).
     // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
     let mut frozen: i32 = 0;
@@ -1567,6 +1564,8 @@ where
                             }
                         } else if let Some(trader) = trader {
                             match trader {
+                                // (Asleep, or with somebody else at its stall, it has no time for them.)
+                                _ if shared.mobs.engaged(entity, slot.uuid()) => {}
                                 Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
                                 None => shared.mobs.refuse(&shared, entity),
                             }
@@ -1972,6 +1971,8 @@ where
             }
             _ = heal_ticker.tick() => {
                 slot.show_dig();
+                crate::building::finish_dig(&shared, slot);
+                container::keep_trading(&shared, slot, &hotbar);
                 if overlays.mask != 0 {
                     let packets = overlays.update(&shared, center, radius).concat();
                     if !packets.is_empty() {
@@ -2278,25 +2279,29 @@ where
                 // A player with the bad omen who comes near a trial spawner has it turned into the
                 // trial omen (fifteen minutes), and the spawners near a player with that turn ominous.
                 if let (Some(bad), Some(trial)) = (crate::effects::effect_id("bad_omen"), crate::effects::effect_id("trial_omen")) {
-                    let in_village = || shared.world.structure_at((slot.position().0.floor() as i32, slot.position().1.floor() as i32, slot.position().2.floor() as i32)).is_some_and(|s| s.contains("village"));
+                    let here = (slot.position().0.floor() as i32, slot.position().1.floor() as i32, slot.position().2.floor() as i32);
+                    // (A village is where villagers have their places, whoever built it.)
+                    let in_village = || shared.rules.difficulty() > 0 && slot.game_mode() != 3 && crate::mobs::raiding::in_village(&shared.mobs.villages(), here) && shared.raids.may_grow(here);
                     let raid = crate::effects::effect_id("raid_omen");
                     if let (true, Some(raid)) = (vitals.effects.has(bad) && shared.dim == 0 && in_village(), raid) {
                         // Bad omen brought into a village turns to the raid omen: in thirty seconds a raid begins here.
                         let level = vitals.effects.amplifier(bad).unwrap_or(0);
                         let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0, how: 0 }, crate::effects::Effect { id: raid, amplifier: level, ticks: 600, how: 0 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
-                        raid_omen = Some((now + std::time::Duration::from_millis(29_500), slot.position(), level + 1));
+                        raid_omen = Some(slot.position());
                     } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.uuid(), slot.position()) {
                         let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0, how: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 * (i32::from(vitals.effects.amplifier(bad).unwrap_or(0)) + 1), how: 0 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     } else if vitals.effects.has(trial) {
                         shared.mobs.omen_near(&shared, slot.uuid(), slot.position());
                     }
-                    // The raid omen ran out (and was not drunk away with milk): the raid.
-                    if let Some((when, at, level)) = raid_omen.filter(|(when, ..)| now >= *when) {
-                        let _ = when;
+                    // The raid omen as good as ran out (and was not drunk away with milk): the raid, where
+                    // it came over them. (Back in the world with it still on them, that is where they are now.)
+                    let left = raid.and_then(|r| vitals.effects.list().iter().find(|e| e.id == r)).map(|e| (e.ticks, e.amplifier + 1));
+                    raid_omen = left.map(|_| raid_omen.unwrap_or_else(|| slot.position()));
+                    if let (Some(at), Some((_, level))) = (raid_omen, left.filter(|(ticks, _)| (0..=20).contains(ticks))) {
                         raid_omen = None;
-                        if raid.is_some_and(|r| vitals.effects.has(r)) && shared.dim == 0 && !vitals.is_dead() {
+                        if shared.dim == 0 && !vitals.is_dead() && slot.game_mode() != 3 {
                             if shared.raids.start(&shared, at, level) {
                                 shared.statistics.one(slot.uuid(), "raid_trigger");
                             }
@@ -2709,9 +2714,6 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.mobs.join_packets(&mut out)?;
     crate::things::join_packets(shared, &mut out);
     creature_attributes(shared, &mut out);
-    if let Some(bar) = shared.raids.join_packets() {
-        encode_typed(&mut out, &bar)?;
-    }
     shared.fight.join_packets(&mut out)?;
     if shared.dim != 2 {
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;
@@ -3808,8 +3810,8 @@ mod tests {
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
         add("OminousBanner", &|o| encode_typed(o, &titan_protocol::packets::play::SetEquipment { entity_id: 7, entries: vec![(5, crate::mobs::ominous_banner())] }).unwrap());
-        add("RaidBar", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Add { title: "Raid".into(), progress: 0.5, color: 2, notches: 2, flags: 0 } }).unwrap());
-        add("RaidTitle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Title("Raid - Raiders Remaining: 2".into()) }).unwrap());
+        add("RaidBar", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Add { title: titan_protocol::packets::play::Title::Key("event.minecraft.raid".into()), progress: 0.5, color: 2, notches: 2, flags: 0 } }).unwrap());
+        add("RaidTitle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Title(titan_protocol::packets::play::Title::Count("event.minecraft.raid", "event.minecraft.raid.raiders_remaining", 2)) }).unwrap());
         add("TitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitleText { text: "§6Welcome".into() }).unwrap());
         add("SubtitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetSubtitleText { text: "to the server".into() }).unwrap());
         add("TitleTimes", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitlesAnimation { fade_in: 10, stay: 70, fade_out: 20 }).unwrap());

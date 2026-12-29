@@ -504,7 +504,7 @@ pub fn bossbar(command: &str, ctx: &Context<'_>) -> Result<String, String> {
                 if let Some((entity, _)) = ctx.players.entity_of(name) {
                     let change = if saw.contains(name) {
                         match field {
-                            "name" => BossChange::Title(bar.name.clone()),
+                            "name" => BossChange::Title(bar.name.clone().into()),
                             "color" | "style" => BossChange::Style { color: bar.color, notches: bar.style },
                             _ => BossChange::Progress(bar.progress()),
                         }

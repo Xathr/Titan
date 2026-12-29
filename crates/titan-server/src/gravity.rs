@@ -205,7 +205,12 @@ impl Fall {
             }
         }
         if self.on_ground {
-            return true;
+            // On a block a piston is moving it waits, bouncing, until that has settled.
+            let c = self.cell();
+            if shared.world.block_at_resident(c.0, c.1, c.2).is_none_or(|s| blocks.name_of(s) != "moving_piston") {
+                return true;
+            }
+            self.vel = (self.vel.0 * 0.7, self.vel.1 * -0.5, self.vel.2 * 0.7);
         }
         let y = self.cell().1;
         if self.lost(shared) || (self.time > 100 && (y <= shared.limits().0 || y > shared.limits().1)) || self.time > 600 {
@@ -277,7 +282,7 @@ impl Fall {
             }
             for (id, p, width, height) in shared.mobs.boxes() {
                 if inside(p, width / 2.0, height) {
-                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage, (cause, "falling_block"));
+                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), (None, 0), damage, (cause, "falling_block"));
                 }
             }
         }

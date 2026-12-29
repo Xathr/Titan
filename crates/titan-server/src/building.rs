@@ -188,6 +188,15 @@ fn acknowledge(shared: &Shared, slot: &PlayerSlot<'_>, sequence: i32) {
     shared.players.send_to(slot.entity_id(), frame(&BlockChangedAck { sequence }));
 }
 
+/// Breaks a block whose digger was done with it before its time, now that the time has come.
+pub fn finish_dig(shared: &Shared, slot: &PlayerSlot<'_>) {
+    if let Some(pos) = slot.late_dig() {
+        handle_action(shared, slot, &PlayerAction { action: BlockAction::StopDestroy, pos, face: 1, sequence: 0 });
+        // (Whatever came of it, it is not tried again.)
+        slot.take_late_dig(pos);
+    }
+}
+
 /// Handles the digging packet.
 pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerAction) {
     // Adventure and spectator players cannot break blocks; survival players
@@ -261,7 +270,15 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 // The game accepts a break once seven tenths of the time has passed.
                 _ => {
                     let needed = std::time::Duration::from_millis(u64::from(ticks) * 50 * 7 / 10).saturating_sub(std::time::Duration::from_millis(100));
-                    breaks_now = ticks == 0 || slot.dig_time(pos).is_some_and(|t| t >= needed);
+                    let dug = slot.dig_time(pos);
+                    breaks_now = ticks == 0 || dug.is_some_and(|t| t >= needed) || slot.take_late_dig(pos);
+                    // Done too soon (a slow connection): it breaks all the same once the rest of the time
+                    // has gone by (`hasDelayedDestroy`).
+                    if !breaks_now && dug.is_some() {
+                        slot.finish_dig_later(ticks);
+                        acknowledge(shared, slot, action.sequence);
+                        return;
+                    }
                 }
             }
         }
@@ -307,7 +324,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     }
     match action.action {
         BlockAction::StartDestroy | BlockAction::StopDestroy => {
-            slot.stop_dig();
+            if slot.dig_time(pos).is_some() {
+                slot.stop_dig();
+            }
             let allowed = World::in_bounds(pos.0, pos.1, pos.2)
                 && (shared.limits().0..=shared.limits().1).contains(&pos.1)
                 && slot.reaches(pos)
@@ -1811,6 +1830,28 @@ mod tests {
         write_on(&shared, &a, at, true);
         shared.players.teleport("First", (90.0, -59.0, 6.5));
         assert!(!being_written(&shared, &b, at), "whoever left is done with it");
+    }
+
+    #[test]
+    fn a_block_dug_too_fast_breaks_when_its_time_has_come() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Fast", 99).unwrap();
+        let _ = slot.announce();
+        shared.players.set_game_mode_for_tests(slot.uuid(), 0);
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        let (first, second) = ((1, -61, 0), (0, -61, 1));
+        let there = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !shared.world.blocks().is_air(s));
+        let dig = |action, pos| handle_action(&shared, &slot, &PlayerAction { action, pos, face: 1, sequence: 1 });
+        dig(BlockAction::StartDestroy, first);
+        dig(BlockAction::StopDestroy, first);
+        // On to the next already.
+        dig(BlockAction::StartDestroy, second);
+        finish_dig(&shared, &slot);
+        assert!(there(first), "grass takes a moment by hand");
+        std::thread::sleep(std::time::Duration::from_millis(950));
+        finish_dig(&shared, &slot);
+        assert!(!there(first) && there(second));
+        assert!(slot.dig_time(second).is_some(), "still at the second");
     }
 
     #[test]

@@ -257,11 +257,18 @@ impl Shown {
         if self.wants(kind::PLACES) || self.wants(kind::VILLAGES) {
             self.points(shared, center, radius, &mut now);
         }
-        if self.wants(kind::RAIDS) && let Some(at) = shared.raids.center().filter(|p| near(p.0 >> 4, p.2 >> 4)) {
-            let mut v = Vec::new();
-            v.write_varint(1);
-            v.write_i64(pack_position(at.0, at.1, at.2));
-            now.insert((kind::RAIDS, OverlayAt::Chunk((at.0 >> 4, at.2 >> 4))), v);
+        if self.wants(kind::RAIDS) {
+            // The middles of those in a chunk, together.
+            let mut by_chunk: HashMap<(i32, i32), Vec<Pos>> = HashMap::new();
+            for at in shared.raids.centers().into_iter().filter(|p| near(p.0 >> 4, p.2 >> 4)) {
+                by_chunk.entry((at.0 >> 4, at.2 >> 4)).or_default().push(at);
+            }
+            for (chunk, all) in by_chunk {
+                let mut v = Vec::new();
+                v.write_varint(all.len() as i32);
+                all.iter().for_each(|at| v.write_i64(pack_position(at.0, at.1, at.2)));
+                now.insert((kind::RAIDS, OverlayAt::Chunk(chunk)), v);
+            }
         }
         if self.wants(kind::LISTENERS) {
             for (at, reach) in shared.redstone.listeners(shared, |p| near(p.0 >> 4, p.2 >> 4)) {

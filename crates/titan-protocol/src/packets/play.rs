@@ -4417,12 +4417,39 @@ pub enum BossChange {
     /// Shows the bar: its title, how full, its colour (5 purple), and its flags
     /// (1 darkens the sky, 2 plays boss music, 4 makes fog).
     /// `notches` is how the bar is divided: 0 not at all, then 6, 10, 12 or 20 parts.
-    Add { title: String, progress: f32, color: i32, notches: i32, flags: u8 },
+    Add { title: Title, progress: f32, color: i32, notches: i32, flags: u8 },
     Remove,
     Progress(f32),
-    Title(String),
+    Title(Title),
     /// The colour (0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white) and the notches.
     Style { color: i32, notches: i32 },
+}
+
+/// What a bar says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Title {
+    /// As written.
+    Text(String),
+    /// In the player's own language.
+    Key(String),
+    /// Two such with a dash between, the second telling how many.
+    Count(&'static str, &'static str, u32),
+}
+
+impl From<String> for Title {
+    fn from(text: String) -> Self {
+        Title::Text(text)
+    }
+}
+
+impl Title {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Title::Text(text) => crate::text::write_component_nbt(out, text, None),
+            Title::Key(key) => crate::text::write_translated_nbt(out, key, &[]),
+            Title::Count(first, second, many) => crate::text::write_counted_nbt(out, first, second, *many),
+        }
+    }
 }
 
 impl Packet for BossEvent {
@@ -4435,7 +4462,7 @@ impl Encode for BossEvent {
         match &self.change {
             BossChange::Add { title, progress, color, notches, flags } => {
                 out.write_varint(0);
-                crate::text::write_component_nbt(out, title, None);
+                title.write(out);
                 out.write_f32(*progress);
                 out.write_varint(*color);
                 out.write_varint(*notches);
@@ -4448,7 +4475,7 @@ impl Encode for BossEvent {
             }
             BossChange::Title(title) => {
                 out.write_varint(3);
-                crate::text::write_component_nbt(out, title, None);
+                title.write(out);
             }
             BossChange::Style { color, notches } => {
                 out.write_varint(4);

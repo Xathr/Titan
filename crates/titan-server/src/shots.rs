@@ -423,7 +423,7 @@ impl Shots {
                         hit(p, 6.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 6.0, (cause, what));
+                        shared.mobs.shot(shared, c, at, (returned, owner), 6.0, (cause, what));
                     }
                     crate::explosion::explode_as(shared, at, power, crate::explosion::By::Monster, setter, "fireball");
                     // It leaves fires round where it went off.
@@ -445,7 +445,7 @@ impl Shots {
                         hit(p, 5.0);
                         shared.players.ignite(p, 5);
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 5.0, (cause, what));
+                        shared.mobs.shot(shared, c, at, (returned, owner), 5.0, (cause, what));
                     } else if griefing {
                         // Where it struck a block it lights fire, on the side it came from.
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -468,7 +468,7 @@ impl Shots {
                         }
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, hard, (cause, what));
+                        shared.mobs.shot(shared, c, at, (returned, owner), hard, (cause, what));
                     }
                     crate::explosion::explode_as(shared, at, 1.0, crate::explosion::By::Monster, setter, "wither_skull");
                 }
@@ -477,7 +477,7 @@ impl Shots {
                         hit(p, 1.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 1.0, kind.harm());
                     }
                     let mine = kind == Kind::PlayerWind;
                     let (radius, push, sound) = if mine { (1.2, 1.22, "entity.wind_charge.wind_burst") } else { (3.0, 1.0, "entity.breeze.wind_burst") };
@@ -489,7 +489,7 @@ impl Shots {
                         hit(p, 4.0);
                         shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200, how: 0 });
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 4.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 4.0, kind.harm());
                     }
                     sound(shared, "entity.shulker_bullet.hit", at);
                     crate::particles::show(shared, "explosion", at, (0.0, 0.0, 0.0), 0.0, 1);
@@ -499,7 +499,7 @@ impl Shots {
                         hit(p, 1.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
+                        shared.mobs.shot(shared, c, at, (returned, owner), 1.0, kind.harm());
                     }
                 }
             }
