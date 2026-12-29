@@ -315,6 +315,18 @@ fn with_provider(p: &mut Piece, name: &str, hard: f64, rng: &mut Rng) {
     *p = Piece::of(p.0, enchanted, p.chance()).unwrap_or_else(|| p.clone());
 }
 
+/// What the rider of a skeleton horse trap holds and wears: a bow and at least an iron helmet, both enchanted.
+pub(super) fn for_trap(m: &mut Mob, hard: f64, rng: &mut Rng) {
+    for (slot, name) in [(0, "bow"), (5, "iron_helmet")] {
+        if !m.gear.iter().any(|g| g.0 == slot) {
+            m.gear.extend(crate::drops::item_named(name).and_then(|i| Piece::of(slot, Stack::new(i, 1), 0.085)));
+        }
+    }
+    for p in m.gear.iter_mut().filter(|g| matches!(g.0, 0 | 5)) {
+        enchant(p, hard, rng);
+    }
+}
+
 /// Whether it is the last of October.
 fn halloween() -> bool {
     let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86_400);

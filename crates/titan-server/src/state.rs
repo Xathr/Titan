@@ -144,6 +144,8 @@ pub struct Shared {
     pub clocks: Arc<crate::clock::Clocks>,
     pub players: Players,
     pub drops: crate::drops::Drops,
+    /// The chests somebody has open, and how many do.
+    pub lids: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), u32>>,
     pub mobs: crate::mobs::Mobs,
     world_ticks: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
@@ -319,6 +321,7 @@ impl Shared {
             crossings: Default::default(),
             players,
             drops: crate::drops::Drops::default(),
+            lids: std::sync::Mutex::default(),
             mobs,
             config: Arc::new(config),
             config_data: Arc::new(config_data),
@@ -448,6 +451,7 @@ impl Shared {
             crossings: Default::default(),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
+            lids: std::sync::Mutex::default(),
             mobs: {
                 // The creatures of fortresses, bastions and end cities, as they were left.
                 let mobs = crate::mobs::Mobs::default();

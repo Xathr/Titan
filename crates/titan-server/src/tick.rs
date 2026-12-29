@@ -206,7 +206,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             crate::script::blocks::wake(shared);
         }
         crate::dwell::tick(shared, ticks);
-        crate::weather::tick(shared, ticks);
+        crate::weather::tick(shared);
         lap.mark("weather");
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");

@@ -647,6 +647,11 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
 }
 
+/// The chests of a dimension somebody has open, and how many do.
+fn lids(shared: &Shared) -> std::sync::MutexGuard<'_, std::collections::HashMap<Pos, u32>> {
+    shared.lids.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Lifts or shuts the lids of a chest for everyone, with the sound.
 pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
     let blocks = shared.world.blocks();
@@ -654,6 +659,15 @@ pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
     if parts.first().and_then(|p| shared.world.block_at(p.0, p.1, p.2)).is_some_and(|s| blocks.name_of(s) == "trapped_chest") {
         shared.redstone.looked_into(parts, open);
     }
+    let mut lids = lids(shared);
+    for part in parts {
+        let lookers = lids.entry(*part).or_insert(0);
+        *lookers = if open { *lookers + 1 } else { lookers.saturating_sub(1) };
+        if *lookers == 0 {
+            lids.remove(part);
+        }
+    }
+    drop(lids);
     for part in parts {
         if let Some(block) = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks, s)) {
             shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
@@ -671,6 +685,11 @@ pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
         let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
         shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 0.5, pitch: 1.0 }));
     }
+}
+
+/// Whether somebody has the chest at a place open.
+pub fn looked_into(shared: &Shared, pos: Pos) -> bool {
+    lids(shared).contains_key(&pos)
 }
 
 /// Opens the chest at `pos` (with its other half, if it is a double chest).

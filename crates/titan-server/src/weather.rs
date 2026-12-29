@@ -107,8 +107,6 @@ struct Bolt {
 pub struct Skies {
     times: Mutex<Times>,
     bolts: Mutex<Vec<Bolt>>,
-    /// Skeleton horses waiting for someone to come near, and when they give up.
-    traps: Mutex<Vec<(i32, i64)>>,
     file: Option<PathBuf>,
 }
 
@@ -302,11 +300,11 @@ pub fn rain_on(shared: &Shared, at: Pos) -> bool {
 }
 
 /// One tick of a dimension's sky.
-pub fn tick(shared: &Shared, now: i64) {
+pub fn tick(shared: &Shared) {
     if shared.dim == 0 {
         turn(shared);
-        near_players(shared, now);
-        spring_traps(shared, now);
+        near_players(shared);
+        spring_traps(shared);
     }
     flash(shared);
 }
@@ -340,7 +338,7 @@ fn times(n: u32, odds: u32) -> u32 {
 }
 
 /// Snow, ice and lightning in the chunks round each player.
-fn near_players(shared: &Shared, now: i64) {
+fn near_players(shared: &Shared) {
     let speed = shared.rules.number(rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u32;
     let reach = i32::from(shared.config.view_distance).clamp(2, NEAR);
     let wide = (2 * reach + 1) as u32;
@@ -361,7 +359,7 @@ fn near_players(shared: &Shared, now: i64) {
         if thunder {
             for _ in 0..times(wide * wide, 100_000) {
                 if let Some((x, z)) = column() {
-                    thunderclap(shared, x, z, now);
+                    thunderclap(shared, x, z);
                 }
             }
         }
@@ -441,7 +439,7 @@ fn fill_cauldron(shared: &Shared, pos: Pos, state: u16, falls: Falls) {
 
 /// Lightning wants to strike a column: a rod nearby draws it, then someone standing
 /// under the open sky, and otherwise it hits the ground.
-fn thunderclap(shared: &Shared, x: i32, z: i32, now: i64) {
+fn thunderclap(shared: &Shared, x: i32, z: i32) {
     let Some(top) = open_from(shared, x, z) else { return };
     let mut at = (x, top, z);
     if let Some(rod) = rod_near(shared, at) {
@@ -464,7 +462,7 @@ fn thunderclap(shared: &Shared, x: i32, z: i32, now: i64) {
     let trap = shared.rules.on(rule::SPAWN_MOBS) && !on_rod && f64::from(chance(1 << 24)) / f64::from(1 << 24) < crate::dwell::hard_at(shared, spot.0, spot.2) * 0.01;
     if trap {
         if let Some(id) = shared.mobs.summon_with(shared, "skeleton_horse", spot, None) {
-            locked(&shared.skies.traps).push((id, now + 18_000));
+            shared.mobs.set_trap(id);
         }
     }
     strike(shared, spot, trap);
@@ -649,34 +647,18 @@ fn clean_copper(shared: &Shared, struck: Pos) {
 
 /// A skeleton horse waiting for someone: once a player is within ten blocks, lightning
 /// brings its rider and three more like it.
-fn spring_traps(shared: &Shared, now: i64) {
-    let traps = std::mem::take(&mut *locked(&shared.skies.traps));
-    if traps.is_empty() {
-        return;
-    }
-    let players = shared.players.lively();
-    let mut left = Vec::new();
-    for (id, until) in traps {
-        let Some(at) = shared.mobs.position_of(id) else { continue };
-        if now >= until {
-            shared.mobs.despawn(shared, id);
-            continue;
-        }
-        if !players.iter().any(|p| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 100.0) {
-            left.push((id, until));
-            continue;
-        }
+fn spring_traps(shared: &Shared) {
+    for (id, at) in shared.mobs.sprung(shared, &shared.players.lively()) {
         strike(shared, at, true);
         for n in 0..4 {
             let horse = if n == 0 { Some(id) } else { shared.mobs.summon_with(shared, "skeleton_horse", at, None) };
-            let gear = compound([("head", compound([("id", Tag::String("minecraft:iron_helmet".into())), ("count", Tag::Int(1))])), ("mainhand", compound([("id", Tag::String("minecraft:bow".into())), ("count", Tag::Int(1))]))]);
-            let rider = shared.mobs.summon_with(shared, "skeleton", at, Some(&compound([("equipment", gear)])));
+            let rider = shared.mobs.summon_with(shared, "skeleton", at, None);
             if let (Some(horse), Some(rider)) = (horse, rider) {
+                shared.mobs.trap_riders(shared, horse, rider);
                 shared.mobs.seat(shared, None, Some(rider), horse);
             }
         }
     }
-    locked(&shared.skies.traps).append(&mut left);
 }
 
 #[cfg(test)]
@@ -764,14 +746,14 @@ mod tests {
             shared.mobs.summon(&shared, kind, (x, near.1, near.2));
         }
         strike(&shared, (2.5, -58.0, 2.5), false);
-        tick(&shared, 1);
+        tick(&shared);
         let rod = shared.world.block_at(2, -59, 2).unwrap();
         assert_eq!(blocks.property(rod, "powered"), Some("true"));
         let mut kinds: Vec<&str> = shared.mobs.nearby(near, 8.0).into_iter().map(|m| m.1).collect();
         kinds.sort_unstable();
         assert_eq!(kinds, ["creeper", "witch", "zombified_piglin"]);
-        for now in 1..200 {
-            tick(&shared, now);
+        for _ in 1..200 {
+            tick(&shared);
         }
         assert!(locked(&shared.skies.bolts).is_empty(), "it is over");
         assert_eq!(cleaner(&shared, copper, false).map(|s| blocks.name_of(s)), Some("weathered_copper"));

@@ -834,6 +834,7 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
     }
     if !m.tamed {
         // It rears up at anything else held out to it.
+        habits::rears(shared, m);
         let who = m.kind.name();
         if !matches!(m.kind, Kind::SkeletonHorse | Kind::ZombieHorse) {
             heard(shared, m, &format!("entity.{}.angry", if who == "trader_llama" { "llama" } else { who }));

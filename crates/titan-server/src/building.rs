@@ -120,6 +120,9 @@ fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool
 
 /// A player landed after falling this far: farmland is trampled, surer the further the fall.
 pub fn came_down(shared: &Shared, slot: &PlayerSlot<'_>, feet: (i32, i32, i32), fell: f64) {
+    if fell > 0.0 && !guarded(shared, slot, feet) {
+        crate::nature::changing::fell_on(shared, feet, None);
+    }
     if f64::from(crate::enchant::chance(1000)) >= (fell - 0.5) * 1000.0 {
         return;
     }
@@ -432,6 +435,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 }
                 if mode == 0 {
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
+                    // Of turtle eggs only one breaks: the rest are still there.
+                    if let Some(eggs) = old.filter(|s| shared.world.blocks().name_of(*s) == "turtle_egg") {
+                        crate::nature::changing::break_egg(shared, pos, eggs);
+                    }
                     if crate::wear::cost_of_breaking(&slot.held_stack()) > 0 {
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                     }

@@ -2,6 +2,14 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Cats settle down.** A tamed cat sits on chests, lit furnaces and the foot of beds of its own accord, lies on beds, and curls up beside its sleeping owner. A cat sitting on a chest now really keeps it shut (the check looked one block too high).
+- **Foxes live like foxes.** They sleep in the shade by day, wake when someone walks up, sit and look about, run for shelter, pick sweet and glow berries, and steal up on chickens and rabbits before they pounce.
+- **Zombies stamp on turtle eggs, and eggs break one at a time.** Zombies look for eggs and jump on them until they are gone. Breaking a clutch by hand takes one egg, and falling on eggs may break one.
+- **Skeletons keep out of the sun.** One that burns runs for the shade, and one in the shade does not walk out of it by day.
+- **Fish swim in schools and dolphins leap.** Cod, salmon and tropical fish follow one of their own, and dolphins jump out of the water when there is room.
+- **Small habits.** Iron golems hold out a poppy to villagers, evokers turn blue sheep red, horses rear up, wandering traders drink a potion to go unseen at night (and milk in the morning), and a vindicator named Johnny goes for everything.
+- **Pets give you some room.** Wolves and cats come to you once you are ten blocks away, not three.
+- **Skeleton horse traps are saved.** A trap still waiting when the server stops is still there after a restart, and its riders have enchanted bows and helmets.
 - **Your horse leaves with you.** What you ride alone when you leave the server, a horse or a boat with all in it, goes with you and is under you again when you come back, as in the game. Nobody can make off with it meanwhile.
 - **Creatures remember what they were doing.** After a restart, or once you had walked far off and back, a lot was forgotten. A pet told to sit stood up, a wandering trader stayed for good, a villager lost its opinion of you, its food and how sought after its wares were, and a zombie villager's cure, a turtle's beach, a fox's trust, an animal's love, a goat's lost horns, an enderman's block, a tadpole's age and the side a shulker sits on all went. All of it is kept now, in Titan's own file and in the game's.
 - **Riders keep their seats.** A villager in a parked minecart or boat was standing beside it once you had been 128 blocks away; now it is still in it, and so is a creature riding another. Worlds from the game bring the creatures sitting in things along, and get them back the same way.

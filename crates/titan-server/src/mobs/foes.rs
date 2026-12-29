@@ -177,7 +177,9 @@ fn hunts(m: &Mob, other: Kind, child: bool) -> Option<(u8, bool)> {
         kind if archer(kind) => (golem || hatchling).then_some((3, true)),
         Kind::Spider | Kind::CaveSpider | Kind::Slime | Kind::MagmaCube => golem.then_some((3, true)),
         Kind::Pillager => (folk || golem).then_some((3, golem)),
-        Kind::Vindicator => (folk || golem).then_some((3, true)),
+        Kind::Vindicator if folk || golem => Some((3, true)),
+        // (Johnny goes for anything but his own.)
+        Kind::Vindicator => (m.view.habit.johnny && !illager(other)).then_some((4, true)),
         Kind::Evoker | Kind::Illusioner => (folk || golem).then_some((3, false)),
         Kind::Ravager => (golem || folk && !child).then_some((4, true)),
         Kind::Guardian | Kind::ElderGuardian => matches!(other, Kind::Squid | Kind::GlowSquid | Kind::Axolotl).then_some((1, true)),
@@ -187,6 +189,10 @@ fn hunts(m: &Mob, other: Kind, child: bool) -> Option<(u8, bool)> {
         Kind::Zoglin if m.baby == 0 => (!matches!(other, Kind::Zoglin | Kind::Creeper)).then_some((3, true)),
         _ => None,
     }
+}
+
+fn illager(kind: Kind) -> bool {
+    matches!(kind, Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Pillager)
 }
 
 /// Whether a kind ever goes for creatures of its own accord.
