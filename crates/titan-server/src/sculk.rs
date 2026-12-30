@@ -131,7 +131,8 @@ impl Sculk {
         }
         for (sensor, by) in heard {
             if let Some(player) = by {
-                set_off.extend(shriekers.iter().filter(|s| dist_blocks(**s, sensor) <= REACH).map(|s| (*s, player)));
+                let from = middle(sensor);
+                set_off.extend(shriekers.iter().filter(|s| dist_blocks(**s, sensor) <= REACH && !crate::vibrations::muffled(shared, from, middle(**s))).map(|s| (*s, player)));
             }
         }
         for (shrieker, player) in set_off {
@@ -225,6 +226,10 @@ fn dist_blocks(a: Pos, b: Pos) -> f64 {
     f64::from((a.0 - b.0).pow(2) + (a.1 - b.1).pow(2) + (a.2 - b.2).pow(2)).sqrt()
 }
 
+fn middle(a: Pos) -> (f64, f64, f64) {
+    (f64::from(a.0) + 0.5, f64::from(a.1) + 0.5, f64::from(a.2) + 0.5)
+}
+
 fn set(shared: &Shared, pos: Pos, property: &str, value: &str) {
     if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
         let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[(property, value)]));
@@ -286,5 +291,25 @@ mod tests {
         shared.sculk.tick(&shared, now + 1);
         assert!(shared.sculk.responses.lock().unwrap().is_empty() && shared.sculk.shrieking.lock().unwrap().is_empty());
         assert!(blocks.describe(shared.world.block_at(0, -61, 0).unwrap()).contains("stone"));
+    }
+
+    #[test]
+    fn wool_between_a_sensor_and_a_shrieker_stops_the_shriek() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let blocks = shared.world.blocks();
+        let shrieker = (0, -61, 0);
+        let sensor = (4, -61, 0);
+        shared.edit_block(shrieker, blocks.parse_state("sculk_shrieker[can_summon=true,shrieking=false,waterlogged=false]").unwrap()).unwrap();
+        shared.sculk.shriekers.lock().unwrap().insert(shrieker);
+        let player = Uuid::from_u128(7);
+        shared.sculk.heard(sensor, Some(player));
+        shared.sculk.tick(&shared, 1000);
+        assert!(shared.sculk.shrieking.lock().unwrap().contains_key(&shrieker), "an unoccluded sensor sets off the shrieker");
+        shared.sculk.shrieking.lock().unwrap().clear();
+        shared.edit_block((2, -61, 0), blocks.parse_state("white_wool").unwrap()).unwrap();
+        shared.sculk.heard(sensor, Some(player));
+        shared.sculk.tick(&shared, 1100);
+        assert!(shared.sculk.shrieking.lock().unwrap().is_empty(), "wool between them stops the vibration");
     }
 }

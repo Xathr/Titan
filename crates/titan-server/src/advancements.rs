@@ -941,6 +941,22 @@ mod tests {
     }
 
     #[test]
+    fn variant_advancements_require_their_creature() {
+        let adv = Advancements::default();
+        let p = Uuid::from_u128(44);
+        let got = |id: &str| adv.with_player(p, |progress| progress.get(id).is_some_and(|met| !met.is_empty()));
+        // A cat's or wolf's variant only counts on that creature, as Java's variant predicates ask.
+        adv.trigger(p, "tame_animal", &Event { entity: Some("wolf"), variant: Some("tabby"), ..Default::default() });
+        assert!(!got("husbandry/complete_catalogue"));
+        adv.trigger(p, "tame_animal", &Event { entity: Some("cat"), variant: Some("ashen"), ..Default::default() });
+        assert!(!got("husbandry/whole_pack"));
+        adv.trigger(p, "tame_animal", &Event { entity: Some("cat"), variant: Some("tabby"), ..Default::default() });
+        assert!(got("husbandry/complete_catalogue"));
+        adv.trigger(p, "tame_animal", &Event { entity: Some("wolf"), variant: Some("ashen"), ..Default::default() });
+        assert!(got("husbandry/whole_pack"));
+    }
+
+    #[test]
     fn what_was_done_to_which_block_with_what_is_checked() {
         let adv = Advancements::default();
         let p = Uuid::from_u128(2);

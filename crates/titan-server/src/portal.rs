@@ -24,6 +24,9 @@ const MAX_SIZE: i32 = 21;
 /// A portal gone through: a place in it, and where one stands in the portal it leads to.
 type Link = (Pos, (f64, f64, f64));
 
+/// How long an end gateway cools down after a trip (`TheEndGatewayBlockEntity.COOLDOWN_TIME`).
+const GATEWAY_COOLDOWN: i64 = 40;
+
 #[derive(Default)]
 pub struct Portals {
     known: Mutex<Vec<(Pos, char)>>,
@@ -32,6 +35,8 @@ pub struct Portals {
     /// other world's), so a pair stays a pair even when the other is far from
     /// where the search for it would look.
     links: Mutex<Vec<Link>>,
+    /// When each end gateway started cooling down and until when (`TheEndGatewayBlockEntity.teleportCooldown`).
+    cooling: Mutex<std::collections::HashMap<Pos, (i64, i64)>>,
 }
 
 impl Portals {
@@ -50,7 +55,27 @@ impl Portals {
                     .collect()
             })
             .unwrap_or_default();
-        Self { known: Mutex::new(known), file, links: Mutex::new(Vec::new()) }
+        Self { known: Mutex::new(known), file, links: Mutex::new(Vec::new()), cooling: Mutex::new(std::collections::HashMap::new()) }
+    }
+
+    /// Whether an end gateway is ready to take a body at `now`, starting its
+    /// cooldown if so (`EndGatewayBlock.entityInside`). Another look on the
+    /// same tick still sees it ready, as the game's portal checks do.
+    fn gateway_ready(&self, shared: &Shared, at: Pos, now: i64) -> bool {
+        let mut cooling = self.cooling.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(since, until)) = cooling.get(&at)
+            && since < now
+            && now < until
+        {
+            return false;
+        }
+        cooling.insert(at, (now, now + GATEWAY_COOLDOWN));
+        if let Some(state) = shared.world.block_at(at.0, at.1, at.2)
+            && let Some(block) = crate::statistics::block_id(state)
+        {
+            shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::BlockEvent { pos: at, action: 1, param: 0, block }), at.0, at.2);
+        }
+        true
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -418,7 +443,16 @@ fn open_end_portal(shared: &Shared, frame_pos: Pos) {
         let whole = ring.into_iter().all(|((x, z), want)| frame_at((x, centre.1, z)).is_some_and(|s| blocks.property(s, "facing") == Some(want) && blocks.property(s, "eye") == Some("true")));
         if whole {
             let Some(portal) = blocks.state_of("end_portal") else { return };
-            let edits: Vec<(Pos, u16)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| ((centre.0 + dx, centre.1, centre.2 + dz), portal))).collect();
+            let spots: Vec<Pos> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (centre.0 + dx, centre.1, centre.2 + dz))).collect();
+            // What stood inside is broken as it would be by hand, so it drops (`EnderEyeItem.useOn`).
+            for p in spots.iter().copied() {
+                if let Some(old) = shared.world.block_at(p.0, p.1, p.2)
+                    && !matches!(blocks.name_of(old), "air" | "end_portal")
+                {
+                    crate::building::break_by_world(shared, p, old);
+                }
+            }
+            let edits: Vec<(Pos, u16)> = spots.into_iter().map(|p| (p, portal)).collect();
             shared.edit_many(&edits);
             shared.players.global_event(&shared.rules, 1038, centre);
             return;
@@ -469,7 +503,14 @@ fn told_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(Pos, bool)> {
 
 /// Whether a body is in a gateway that goes somewhere: any in the end, one told where elsewhere.
 pub fn by_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
-    in_gateway(shared, feet) && (shared.dim == 2 || told_exit(shared, feet).is_some())
+    if !in_gateway(shared, feet) || !(shared.dim == 2 || told_exit(shared, feet).is_some()) {
+        return false;
+    }
+    let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    let Some(at) = [feet.1, feet.1 + 1.0].map(|y| (x, y.floor() as i32, z)).into_iter().find(|p| name_at(shared, *p) == "end_gateway") else {
+        return false;
+    };
+    shared.portals.gateway_ready(shared, at, shared.world_ticks())
 }
 
 /// Whether the player's body is in an end portal.
@@ -727,6 +768,33 @@ mod ring_tests {
         assert_eq!((name(30, -59, 30), name(29, -59, 31), name(31, -59, 29)), ("end_portal", "end_portal", "end_portal"));
     }
 
+    /// The game breaks what stood in the 3x3 before putting the portal there, so it drops.
+    #[test]
+    fn opening_an_end_portal_breaks_what_stood_inside() {
+        let shared = flat(None);
+        let name = |x: i32, y: i32, z: i32| shared.world.blocks().name_of(shared.world.block_at(x, y, z).unwrap());
+        say(&shared, "setblock 30 -59 30 torch").unwrap();
+        let mut frames = Vec::new();
+        for k in -1..=1 {
+            for (x, z, facing) in [(30 + k, 28, "south"), (30 + k, 32, "north"), (28, 30 + k, "east"), (32, 30 + k, "west")] {
+                say(&shared, &format!("setblock {x} -59 {z} end_portal_frame[facing={facing}]")).unwrap();
+                frames.push((x, -59, z));
+            }
+        }
+        for at in frames {
+            assert!(super::insert_eye(&shared, "ender_eye", at));
+        }
+        assert_eq!(name(30, -59, 30), "end_portal");
+        let dropped: Vec<String> = shared
+            .drops
+            .seen()
+            .iter()
+            .filter_map(|d| shared.drops.stack(d.0))
+            .filter_map(|s| crate::container::item_of(&s).and_then(crate::drops::item_name).map(str::to_owned))
+            .collect();
+        assert_eq!(dropped, vec!["torch".to_owned()], "the torch inside is broken, not swallowed");
+    }
+
     fn run(shared: &std::sync::Arc<crate::state::Shared>, ticks: i64) {
         for _ in 0..ticks {
             let now = shared.advance_world();
@@ -807,6 +875,23 @@ mod ring_tests {
         say(&shared, "forceload add 200 300").unwrap();
         say(&shared, "setblock 203 -50 301 stone").unwrap();
         assert_eq!(super::gateway_exit(&shared, feet), Some((203.5, -49.0, 301.5)));
+    }
+
+    /// An end gateway cools down for forty ticks after taking someone (`EndGatewayBlock.entityInside`).
+    #[test]
+    fn a_gateway_cools_down_after_a_trip() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -58 10 end_gateway{exit_portal:[I;200,-40,300],ExactTeleport:1b}").unwrap();
+        let feet = (10.5, -58.0, 10.5);
+        // Both portal checks in the same tick see it before it cools.
+        assert!(super::by_gateway(&shared, feet));
+        assert!(super::by_gateway(&shared, feet));
+        for _ in 0..39 {
+            shared.advance_world();
+            assert!(!super::by_gateway(&shared, feet), "still cooling down");
+        }
+        shared.advance_world();
+        assert!(super::by_gateway(&shared, feet), "ready again after forty ticks");
     }
 
     /// In a stronghold the game made: the frames that came without an eye get one, and the portal opens.

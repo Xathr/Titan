@@ -52,7 +52,7 @@ pub struct Config {
     /// Experiments of the game this world has: `minecart_improvements` and the like.
     /// Also read as `initial_enabled_packs` or `initial-enabled-packs`, the game's own
     /// setting (a comma-separated list of names, or a TOML list).
-    #[serde(alias = "initial_enabled_packs", alias = "initial-enabled-packs", deserialize_with = "read_experiments")]
+    #[serde(alias = "initial_enabled_packs", alias = "initial-enabled-packs", deserialize_with = "read_packs")]
     pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
@@ -218,6 +218,9 @@ pub struct Config {
     /// The id of the resource pack; empty for one made from its link.
     pub resource_pack_id: String,
     /// Data packs a new world starts with turned off.
+    /// Also read as `initial_disabled_packs` or `initial-disabled-packs`, the game's own
+    /// setting (a comma-separated list of names, or a TOML list).
+    #[serde(alias = "initial_disabled_packs", alias = "initial-disabled-packs", deserialize_with = "read_packs")]
     pub disabled_packs: Vec<String>,
     /// Seconds with nobody on after which the world stands still (0 = never).
     pub pause_when_empty_seconds: u32,
@@ -353,8 +356,8 @@ impl Default for Config {
 /// The server list text files were first written with, in the orange of the logo.
 const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
 
-/// The game's experiments, as a TOML list or the comma-separated text `initial-enabled-packs` uses.
-fn read_experiments<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+/// The game's pack lists, as a TOML list or the comma-separated text `initial-*-packs` uses.
+fn read_packs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     struct Given;
     impl<'de> serde::de::Visitor<'de> for Given {
         type Value = Vec<String>;
@@ -871,7 +874,8 @@ generator_settings = {generator_settings}
 generate_structures = {generate_structures}
 
 # Data packs (in the world's datapacks folder) a NEW world starts with turned off,
-# by the names of their files. /datapack enable turns one on.
+# by the names of their files (the game's "initial-disabled-packs").
+# /datapack enable turns one on.
 disabled_packs = {disabled_packs}
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -1214,6 +1218,10 @@ mod tests {
         assert_eq!(from_game.experiments, ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
         assert_eq!(from_hyphen.experiments, ["minecart_improvements"]);
         assert_eq!(crate::gamerules::experiments_of(None, &from_game), ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
+        let from_disabled: Config = toml::from_str("initial_disabled_packs = \"vanilla,minecraft:redstone_experiments\"\n").unwrap();
+        let from_disabled_hyphen: Config = toml::from_str("initial-disabled-packs = [\"vanilla\"]\n").unwrap();
+        assert_eq!(from_disabled.disabled_packs, ["vanilla", "minecraft:redstone_experiments"]);
+        assert_eq!(from_disabled_hyphen.disabled_packs, ["vanilla"]);
     }
 
     #[test]
