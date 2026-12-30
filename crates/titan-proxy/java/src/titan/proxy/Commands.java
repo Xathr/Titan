@@ -152,12 +152,12 @@ public final class Commands {
         String alias = line.split(" ", 2)[0].toLowerCase(Locale.ROOT);
         String rest = line.contains(" ") ? line.substring(line.indexOf(' ') + 1) : "";
         if (!(byName.get(alias) instanceof BrigadierCommand tree)) {
-            return CompletableFuture.completedFuture(Suggestions.empty());
+            return Suggestions.empty();
         }
         try {
             return trees.getCompletionSuggestions(trees.parse(tree.getNode().getName() + " " + rest, source));
         } catch (Throwable t) {
-            return CompletableFuture.completedFuture(Suggestions.empty());
+            return Suggestions.empty();
         }
     }
 }

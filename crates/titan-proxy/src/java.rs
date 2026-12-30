@@ -581,7 +581,7 @@ fn register_natives(env: &mut JNIEnv<'_>, class: &JClass<'_>) -> jni::errors::Re
     let known: Vec<NativeMethod> = natives()
         .into_iter()
         .filter(|one| {
-            let there = env.get_method_id(class, one.name.as_str(), one.sig.as_str()).is_ok();
+            let there = env.get_method_id(class, one.name.clone(), one.sig.clone()).is_ok();
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
