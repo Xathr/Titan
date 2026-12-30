@@ -32,14 +32,16 @@ const NO_SUCH_METHOD: (i64, &str) = (-32601, "Method not found");
 const INVALID_PARAMS: (i64, &str) = (-32602, "Invalid params");
 const INTERNAL: (i64, &str) = (-32603, "Internal error");
 
+type Known = HashMap<String, (Option<Uuid>, Instant)>;
 type Problem = ((i64, &'static str), String);
 
 /// Where word of what happens goes, once the management server is up.
 static BELL: OnceLock<broadcast::Sender<Arc<str>>> = OnceLock::new();
 /// How often everyone connected is sent the server's status, in seconds (0 = never).
 static HEARTBEAT: AtomicU32 = AtomicU32::new(0);
-/// The ids of players by name in small letters; nothing for a name that is no account.
-static KNOWN: Mutex<Option<HashMap<String, Option<Uuid>>>> = Mutex::new(None);
+/// The ids of players by name in small letters, and when that was found; nothing for a name
+/// that is no account (or was not found to be one: that is asked again after a while).
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 
 /// Tells everyone connected of something. (Costs nothing while nobody is.)
 pub fn tell(what: &str, about: impl FnOnce() -> Option<Value>) {
@@ -100,11 +102,11 @@ pub fn listed(list: List, line: &str, on: bool) {
 }
 
 fn remember(name: &str, id: Option<Uuid>) {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(name.to_lowercase(), id);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(name.to_lowercase(), (id, Instant::now()));
 }
 
 fn remembered(name: &str) -> Option<Option<Uuid>> {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&name.to_lowercase()).copied()
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&name.to_lowercase()).filter(|k| k.0.is_some() || k.1.elapsed() < Duration::from_secs(60)).map(|k| k.0)
 }
 
 /// A player by name, with their id if it is known.
@@ -433,8 +435,7 @@ fn setting(shared: &Shared, name: &str) -> Option<(&'static str, Value)> {
         "operator_user_permission_level" => ("level", json!(access::usual_op_level())),
         "hide_online_players" => ("hide", json!(live.hide_online_players())),
         "status_replies" => ("enable", json!(live.server_list())),
-        // (Whatever is in the chunks a player has is shown to them.)
-        "entity_broadcast_range" => ("percentage_points", json!(100)),
+        "entity_broadcast_range" => ("percentage_points", json!(live.entity_broadcast_range_percentage())),
         _ => return None,
     })
 }
@@ -467,7 +468,7 @@ fn set(shared: &Shared, name: &str, param: &'static str, params: Option<&Value>)
             crate::commands::kick_unlisted(shared);
         }
         "max_players" => {
-            let most = number()?;
+            let most = number()?.max(1);
             shared.players.set_max(most as usize);
             crate::config::keep(|c| c.max_players = most);
         }
@@ -554,7 +555,12 @@ fn set(shared: &Shared, name: &str, param: &'static str, params: Option<&Value>)
             live.set_server_list(on);
             crate::config::keep(|c| c.server_list = on);
         }
-        _ => drop(given::<i32>(params, param)?),
+        "entity_broadcast_range" => {
+            let percent = number()?.clamp(10, 1000);
+            live.set_entity_broadcast_range_percentage(percent);
+            crate::config::keep(|c| c.entity_broadcast_range_percentage = percent);
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -648,7 +654,8 @@ fn apply(shared: &Shared, method: &str, params: Option<&Value>) -> Result<Value,
             ip_bans()
         }
         "ip_bans/remove" => {
-            given::<Vec<String>>(params, "ip")?.iter().try_for_each(|ip| put(List::BannedIps, ip, false))?;
+            // (Written the way they are kept, however that is given.)
+            given::<Vec<String>>(params, "ip")?.iter().try_for_each(|ip| put(List::BannedIps, &ip.parse::<std::net::IpAddr>().map_or(ip.clone(), |ip| ip.to_string()), false))?;
             ip_bans()
         }
         "ip_bans/clear" => {
@@ -1016,7 +1023,11 @@ pub async fn listen(shared: Arc<Shared>) {
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((stream, peer)) = accepted else { continue };
+                let Ok((stream, peer)) = accepted else {
+                    // (Out of file handles, most likely: the others have a moment to finish.)
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
                 let from = if config.log_ips { peer.ip().to_string() } else { "a hidden address".to_owned() };
                 let (shared, door) = (shared.clone(), door.clone());
@@ -1137,7 +1148,7 @@ mod tests {
             assert_eq!(answer["code"], -32602, "{name}: {answer}");
         }
         // Every setting takes what it is told and says so.
-        for (name, param, to) in [("view_distance", "distance", json!(5)), ("simulation_distance", "distance", json!(4)), ("max_players", "max", json!(3)), ("motd", "message", json!("Hello")), ("allow_flight", "allow", json!(true)), ("spawn_protection_radius", "radius", json!(9)), ("game_mode", "mode", json!("adventure")), ("force_game_mode", "force", json!(true)), ("difficulty", "difficulty", json!("hard")), ("accept_transfers", "accept", json!(true)), ("hide_online_players", "hide", json!(true)), ("status_replies", "enable", json!(false)), ("pause_when_empty_seconds", "seconds", json!(7)), ("enforce_allowlist", "enforce", json!(false))] {
+        for (name, param, to) in [("view_distance", "distance", json!(5)), ("simulation_distance", "distance", json!(4)), ("max_players", "max", json!(3)), ("motd", "message", json!("Hello")), ("allow_flight", "allow", json!(true)), ("spawn_protection_radius", "radius", json!(9)), ("game_mode", "mode", json!("adventure")), ("force_game_mode", "force", json!(true)), ("difficulty", "difficulty", json!("hard")), ("accept_transfers", "accept", json!(true)), ("hide_online_players", "hide", json!(true)), ("status_replies", "enable", json!(false)), ("entity_broadcast_range", "percentage_points", json!(50)), ("pause_when_empty_seconds", "seconds", json!(7)), ("enforce_allowlist", "enforce", json!(false))] {
             let method = format!("minecraft:serversettings/{name}");
             assert_eq!(ask(s, &format!("{method}/set"), json!({ param: to })).await, to, "{name}");
             assert_eq!(ask(s, &method, json!([])).await, to, "{name}");

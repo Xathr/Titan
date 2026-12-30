@@ -108,7 +108,10 @@ pub async fn rcon(shared: Arc<Shared>, port: u16, password: String) {
     tracing::info!("§7Remote console (RCON) listening on port {port}");
     let password: Arc<str> = password.into();
     loop {
-        let Ok((stream, peer)) = listener.accept().await else { continue };
+        let Ok((stream, peer)) = listener.accept().await else {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            continue;
+        };
         tracing::info!("§7Remote console connection from {}", if shared.config.log_ips { peer.ip().to_string() } else { "a hidden address".to_owned() });
         tokio::spawn(serve(stream, shared.clone(), password.clone()));
     }

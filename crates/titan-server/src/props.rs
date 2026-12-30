@@ -1086,8 +1086,8 @@ impl Props {
     pub fn left_behind(&self, old: Chunk, was: i32, new: Chunk, radius: i32) -> Vec<i32> {
         let within = |c: Chunk, by: Chunk, r: i32| (c.0 - by.0).abs() <= r && (c.1 - by.1).abs() <= r;
         let list = self.list();
-        // (Word of things in the row of chunks beyond those sent reaches a player as well.)
-        list.at.iter().filter(|(c, _)| within(**c, old, was + 1) && !within(**c, new, radius)).flat_map(|(_, l)| l.iter().copied()).collect()
+        // (Word of things in the rows of chunks beyond those sent reaches a player as well.)
+        list.at.iter().filter(|(c, _)| within(**c, old, was + 2) && !crate::sight::has(new, radius, **c)).flat_map(|(_, l)| l.iter().copied()).collect()
     }
 
     /// Everyone riding `vehicle`, whatever it is. (Not to be called while holding the list.)

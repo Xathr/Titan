@@ -122,6 +122,7 @@ mod smelting;
 mod sounds;
 mod state;
 mod steps;
+mod sight;
 mod signed;
 mod suggest;
 mod support;

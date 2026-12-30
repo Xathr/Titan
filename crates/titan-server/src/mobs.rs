@@ -4769,6 +4769,29 @@ impl Mobs {
         crate::drops::item_named(&name)
     }
 
+    /// All creatures, for whoever may have come near; `seen` is given who they are.
+    pub fn looked_at(&self, look: &mut crate::sight::Look, seen: &mut Vec<(i32, Uuid)>) {
+        let state = self.state();
+        for m in state.list.iter().filter(|m| m.dead == 0) {
+            let far = crate::sight::far(if m.rider.is_some() { "player" } else { m.kind.name() });
+            look.at(m.id, far, (m.pos.0, m.pos.2), &mut |out| crate::sight::at_once(out, |out| shown(m, out)));
+            seen.push((m.id, m.uuid));
+        }
+        if !look.any() {
+            return;
+        }
+        // Who rides whom, once both have been shown.
+        for m in state.list.iter().filter(|m| m.dead == 0) {
+            let riders = riders_of(m);
+            if !riders.is_empty() {
+                look.on(m.id, &riders);
+            }
+            if let Some(mount) = m.mount.filter(|mount| state.list.iter().any(|o| o.id == *mount && o.dead == 0)) {
+                look.on(mount, &[m.id]);
+            }
+        }
+    }
+
     /// The packets that show every animal to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
@@ -11361,7 +11384,9 @@ fn variety_name(m: &Mob) -> Option<String> {
 
 /// The packets that show one creature, whatever there is to see of it.
 fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
-    titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
+    // (Where players were last told it is: the small moves that follow go on from there.)
+    let at = if m.view.started && m.mount.is_none() { m.sent } else { m.pos };
+    titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw })?;
     if m.baby > 0 {
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![baby_data(m)] })?;
     }

@@ -113,6 +113,8 @@ pub struct Config {
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
+    /// How far creatures and things are shown, in percent of how far the game shows each kind.
+    pub entity_broadcast_range_percentage: u32,
     /// The level of an operator whose line in `ops.txt` gives none (1 to 4).
     pub op_permission_level: u8,
     /// Minutes a player may do nothing before being kicked (0 = never).
@@ -280,6 +282,7 @@ impl Default for Config {
             signed_chat: false,
             command_symbols: true,
             enforce_whitelist: true,
+            entity_broadcast_range_percentage: 100,
             op_permission_level: 4,
             player_idle_timeout: 0,
             spawn_protection: 0,
@@ -372,7 +375,10 @@ pub fn keep(change: impl FnOnce(&mut Config)) {
     let done = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
         let mut config: Config = toml::from_str(&text).map_err(|e| e.to_string())?;
         change(&mut config);
-        std::fs::write(path, config.render()).map_err(|e| e.to_string())
+        // (Nothing the next start would refuse, and never half a file.)
+        config.validate().map_err(|e| e.to_string())?;
+        let new = path.with_extension("toml.new");
+        std::fs::write(&new, config.render()).and_then(|()| std::fs::rename(&new, path)).map_err(|e| e.to_string())
     });
     if let Err(err) = done {
         tracing::warn!("could not keep a setting in {}: {err}", path.display());
@@ -672,6 +678,11 @@ hardcore = {hardcore}
 # are shown but stand still. Lower it to save CPU. 2 to 32.
 simulation_distance = {simulation_distance}
 
+# How far creatures, players and things are shown, in percent of how far the game
+# shows each kind (a zombie 128 blocks, an arrow 64). From 10 to 1000. Less saves
+# traffic. Nobody sees any of them further than their chunks go.
+entity_broadcast_range_percentage = {entity_broadcast_range_percentage}
+
 # true = plugins made for Paper, Spigot or Bukkit are run: put their .jar
 # files in the plugins folder, beside Titan's own. This needs Java 25 or
 # newer on this computer, and takes more memory (Java's own, and each
@@ -897,6 +908,7 @@ experiments = {experiments}
             signed_chat = self.signed_chat,
             command_symbols = self.command_symbols,
             enforce_whitelist = self.enforce_whitelist,
+            entity_broadcast_range_percentage = self.entity_broadcast_range_percentage,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
             spawn_protection = self.spawn_protection,
@@ -1012,6 +1024,9 @@ experiments = {experiments}
         }
         if !(2..=32).contains(&self.simulation_distance) {
             return Err(ConfigError::Invalid("simulation_distance must be between 2 and 32".into()));
+        }
+        if !(10..=1000).contains(&self.entity_broadcast_range_percentage) {
+            return Err(ConfigError::Invalid("entity_broadcast_range_percentage must be from 10 to 1000".into()));
         }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));

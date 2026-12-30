@@ -600,6 +600,22 @@ fn taken<'a>(shared: &Shared, id: i32, from: impl IntoIterator<Item = &'a dyn Ke
     gone
 }
 
+/// All of them, for whoever may have come near.
+pub fn looked_at(shared: &Shared, look: &mut crate::sight::Look) {
+    for keeper in all_keepers(shared) {
+        keeper.each(&mut |t| {
+            let (id, pos, riders) = (t.core().id, t.core().pos, t.riders());
+            // (With a player in it, it is seen as far as they are.)
+            let far = crate::sight::far(if riders.iter().any(|r| look.player(*r)) { "player" } else { t.kind() });
+            look.at(id, far, (pos.0, pos.2), &mut |out| t.show(out));
+            if !riders.is_empty() {
+                look.on(id, &riders);
+            }
+            true
+        });
+    }
+}
+
 /// What a player who arrives is shown.
 pub fn join_packets(shared: &Shared, out: &mut Vec<u8>) {
     for keeper in keepers(shared) {

@@ -2,6 +2,9 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **A player's own render distance counts.** Whoever sets their game to see less is sent less, where Titan always sent as much as the server allows. The chunks sent are now exactly those the game sends: one row more each way, without which the edge is never drawn, and no corners.
+- **Creatures, things and players far away are taken from a player's game and shown afresh when near again**, each kind as far as the game shows it (`entity_broadcast_range_percentage` makes that more or less). Creatures sheared, tamed, armoured or set alight while you were away used to look as you left them. Players' moves no longer go to everyone in the dimension, which saves traffic and keeps a cheat from reading where everybody is.
+- **Newcomers are told of attributes `/attribute` changed on creatures.** They never were.
 - **The game's management server.** Programs can look after the server over an encrypted WebSocket, as with the game's own: players, bans, the whitelist, operators, game rules and settings, with word of what happens as it happens. Turn it on with `management_enabled`; a secret is made for you.
 - **Bans can end by themselves, and say who made them**, and an operator can be let in when the server is full. See the notes at the top of `banned.txt` and `ops.txt`.
 - **`/whitelist on`, `/whitelist off` and `/setidletimeout` last** after a restart, and taking somebody off the whitelist sends them away, as in the game.

@@ -361,6 +361,7 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
         "hide" | "unhide" => {
             let (viewer, _) = s.players.entity_of(a)?;
             let b = being(s, b)?;
+            s.players.hide(viewer, b.id, what == "hide");
             if b.who == Who::Player {
                 s.players.show_to(viewer, b.uuid, what == "unhide");
             } else if what == "hide" {

@@ -175,24 +175,10 @@ fn sea_level(shared: &Shared) -> i32 {
     })
 }
 
-fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
-    let mut chunks: Vec<(i32, i32)> = (-radius..=radius)
-        .flat_map(|dx| (-radius..=radius).map(move |dz| (center.0 + dx, center.1 + dz)))
-        .collect();
-    chunks.sort_by_key(|&(x, z)| {
-        let (dx, dz) = (i64::from(x - center.0), i64::from(z - center.1));
-        dx * dx + dz * dz
-    });
-    chunks
-}
-
-fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
-    (chunk.0 - center.0).abs() <= radius && (chunk.1 - center.1).abs() <= radius
-}
-
-/// The chunks that leave a player's view when its center moves: the game is told to forget them.
-fn out_of_view(old: (i32, i32), center: (i32, i32), radius: i32) -> Vec<ForgetLevelChunk> {
-    square(old, radius).into_iter().filter(|&c| !in_square(center, radius, c)).map(|(x, z)| ForgetLevelChunk { x, z }).collect()
+/// How many chunks far a player sees: as far as they would have it, but no further than the server does.
+fn sight_of(shared: &Shared, wanted: Option<u8>) -> i32 {
+    let most = i32::from(shared.live.view_distance());
+    wanted.map_or(most, |w| i32::from(w as i8).clamp(2, most.max(2)))
 }
 
 /// Chunks made for a player and not sent yet. (With many players the world's own cache may let
@@ -292,10 +278,14 @@ where
         }
     }
     let _out_of_vehicles = OutOfVehicles(home.dimension(0), slot.uuid());
+    let mut wanted_sight = info.as_ref().map(|i| i.view_distance);
     if let Some(info) = info {
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
-    let mut radius = i32::from(shared.live.view_distance());
+    let mut radius = sight_of(&shared, wanted_sight);
+    slot.set_sight(radius);
+    // (And as the server has it, which their game is told.)
+    let mut server_sight = shared.live.view_distance();
     let mut simulated = shared.live.simulation_distance();
     let (spawn_x, spawn_y, spawn_z) = home.world.spawn();
     // A returning player comes back where they left; a new one starts near the spawn.
@@ -336,8 +326,8 @@ where
             hardcore: shared.config.hardcore,
             dimension_names: home.dimensions().iter().map(|d| d.dimension_name().to_owned()).collect(),
             max_players: shared.players.max() as i32,
-            view_distance: radius,
-            simulation_distance: radius.min(i32::from(simulated)),
+            view_distance: i32::from(server_sight),
+            simulation_distance: i32::from(server_sight.min(simulated)),
             reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
             show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
             limited_crafting: shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING),
@@ -498,7 +488,7 @@ where
     // Chunks still to send, nearest first. They go out a few at a time between
     // everything else the connection has to do, so that generating a big view
     // never holds up chat, movement or the join message.
-    let mut to_send: std::collections::VecDeque<(i32, i32)> = square(center, radius).into();
+    let mut to_send: std::collections::VecDeque<(i32, i32)> = crate::sight::chunks(center, radius).into();
     // Generation runs in the background, ahead of sending: `ready` counts the
     // chunks at the front of `to_send` that are made, `ahead` is the group being made.
     let mut ready = 0usize;
@@ -624,7 +614,7 @@ where
                 ahead = None;
                 if let Ok(list) = list {
                     // (The player may have moved on since: only what is still wanted is kept.)
-                    made.extend(list.into_iter().filter(|(c, _)| in_square(center, radius, *c) && to_send.contains(c)));
+                    made.extend(list.into_iter().filter(|(c, _)| crate::sight::has(center, radius, *c) && to_send.contains(c)));
                     ready = reorder(&mut to_send, &made, center, heading);
                 }
             }
@@ -651,8 +641,12 @@ where
                         Ok(message) => {
                             // Entity packets about this very player are not for them.
                             let mine = slot.entity_id();
-                            let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1)
-                                && message.not_near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) > radius);
+                            let in_sight = message.dim.is_none_or(|d| d == shared.dim) && match (message.near, message.not_near) {
+                                    // (Come from where they do not have the land to where they do, or gone the other way.)
+                                    (Some(near), Some(far)) => crate::sight::has(center, radius, near) && !crate::sight::has(center, radius, far),
+                                    (Some(near), None) => (near.0 - center.0).abs().max((near.1 - center.1).abs()) <= radius + 2,
+                                    _ => true,
+                                };
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 match message.chat.as_deref() {
                                     None => scratch.extend_from_slice(&message.frame),
@@ -1050,13 +1044,13 @@ where
                             if moved != center {
                                 let old = center;
                                 center = moved;
-                                let fresh: Vec<_> = square(center, radius)
+                                let fresh: Vec<_> = crate::sight::chunks(center, radius)
                                     .into_iter()
-                                    .filter(|&c| !in_square(old, radius, c))
+                                    .filter(|&c| !crate::sight::has(old, radius, c))
                                     .collect();
                                 let mut out = Vec::new();
                                 encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
-                                for away in out_of_view(old, center, radius) {
+                                for away in crate::sight::chunks(old, radius).into_iter().filter(|&c| !crate::sight::has(center, radius, c)).map(|(x, z)| ForgetLevelChunk { x, z }) {
                                     encode_typed(&mut out, &away)?;
                                 }
                                 let left = shared.props.left_behind(old, radius, center, radius);
@@ -1065,9 +1059,9 @@ where
                                 }
                                 w.write_all(&out).await.map_err(ProtocolError::from)?;
                                 // What the player moved away from is no longer needed.
-                                to_send.retain(|&c| in_square(center, radius, c));
-                                made.retain(|&c, _| in_square(center, radius, c));
-                                withheld.retain(|&c| in_square(center, radius, c));
+                                to_send.retain(|&c| crate::sight::has(center, radius, c));
+                                made.retain(|&c, _| crate::sight::has(center, radius, c));
+                                withheld.retain(|&c| crate::sight::has(center, radius, c));
                                 to_send.extend(fresh);
                                 // What is being made goes on being made (most of it is still wanted);
                                 // what comes next is whatever is nearest now.
@@ -1921,6 +1915,7 @@ where
                     serverbound::CLIENT_INFORMATION => {
                         let info: ClientInformation = packet.decode()?;
                         slot.set_client_info(info.skin_parts, info.main_hand);
+                        wanted_sight = Some(info.view_distance);
                         crate::happen::tell(crate::happen::Of::Settings, || about![slot.uuid(), info.language, info.view_distance]);
                     }
                     serverbound::CHAT => {
@@ -2137,7 +2132,7 @@ where
                     floating_from = None;
                 }
                 if !withheld.is_empty() {
-                    withheld.retain(|&c| in_square(center, radius, c) && !to_send.contains(&c));
+                    withheld.retain(|&c| crate::sight::has(center, radius, c) && !to_send.contains(&c));
                     to_send.extend(withheld.drain(..));
                 }
                 let now = Instant::now();
@@ -2159,15 +2154,19 @@ where
                         None => shared.players.look_through(slot.uuid(), None),
                     }
                 }
-                // The server was told to show more of the world, or less.
-                let (sight, near) = (i32::from(shared.live.view_distance()), shared.live.simulation_distance());
-                if (sight, near) != (radius, simulated) {
+                // The server was told to show more of the world, or less; or the player's own game was.
+                let distances = (shared.live.view_distance(), shared.live.simulation_distance());
+                let sight = sight_of(&shared, wanted_sight);
+                if distances != (server_sight, simulated) {
+                    (server_sight, simulated) = distances;
+                    write_typed(w, &titan_protocol::packets::play::SetChunkCacheRadius(i32::from(server_sight))).await?;
+                    write_typed(w, &titan_protocol::packets::play::SetSimulationDistance(i32::from(server_sight.min(simulated)))).await?;
+                }
+                if sight != radius {
                     let was = std::mem::replace(&mut radius, sight);
-                    simulated = near;
+                    slot.set_sight(radius);
                     let mut out = Vec::new();
-                    encode_typed(&mut out, &titan_protocol::packets::play::SetChunkCacheRadius(radius))?;
-                    encode_typed(&mut out, &titan_protocol::packets::play::SetSimulationDistance(radius.min(i32::from(simulated))))?;
-                    for (x, z) in square(center, was).into_iter().filter(|&c| !in_square(center, radius, c)) {
+                    for (x, z) in crate::sight::chunks(center, was).into_iter().filter(|&c| !crate::sight::has(center, radius, c)) {
                         encode_typed(&mut out, &ForgetLevelChunk { x, z })?;
                     }
                     let left = shared.props.left_behind(center, was, center, radius);
@@ -2175,10 +2174,10 @@ where
                         encode_typed(&mut out, &titan_protocol::packets::play::RemoveEntities { entity_ids: left })?;
                     }
                     w.write_all(&out).await.map_err(ProtocolError::from)?;
-                    to_send.retain(|&c| in_square(center, radius, c));
-                    withheld.retain(|&c| in_square(center, radius, c));
-                    made.retain(|&c, _| in_square(center, radius, c));
-                    to_send.extend(square(center, radius).into_iter().filter(|&c| !in_square(center, was, c)));
+                    to_send.retain(|&c| crate::sight::has(center, radius, c));
+                    withheld.retain(|&c| crate::sight::has(center, radius, c));
+                    made.retain(|&c, _| crate::sight::has(center, radius, c));
+                    to_send.extend(crate::sight::chunks(center, radius).into_iter().filter(|&c| !crate::sight::has(center, was, c)));
                     ready = reorder(&mut to_send, &made, center, heading);
                 }
                 // Chunks follow a player who rides, or was sent elsewhere and has not moved since.
@@ -2187,18 +2186,18 @@ where
                 if moved != center {
                     let old = center;
                     center = moved;
-                    let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
+                    let fresh: Vec<_> = crate::sight::chunks(center, radius).into_iter().filter(|&c| !crate::sight::has(old, radius, c)).collect();
                     write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
-                    for away in out_of_view(old, center, radius) {
+                    for away in crate::sight::chunks(old, radius).into_iter().filter(|&c| !crate::sight::has(center, radius, c)).map(|(x, z)| ForgetLevelChunk { x, z }) {
                         write_typed(w, &away).await?;
                     }
                     let left = shared.props.left_behind(old, radius, center, radius);
                     if !left.is_empty() {
                         write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
                     }
-                    to_send.retain(|&c| in_square(center, radius, c));
-                    withheld.retain(|&c| in_square(center, radius, c));
-                    made.retain(|&c, _| in_square(center, radius, c));
+                    to_send.retain(|&c| crate::sight::has(center, radius, c));
+                    withheld.retain(|&c| crate::sight::has(center, radius, c));
+                    made.retain(|&c, _| crate::sight::has(center, radius, c));
                     to_send.extend(fresh);
                     heading = ((center.0 - old.0).signum(), (center.1 - old.1).signum());
                     ready = reorder(&mut to_send, &made, center, heading);
@@ -2815,7 +2814,7 @@ where
             if let Some(task) = ahead.take() {
                 let _ = task.await;
             }
-            to_send = square(center, radius).into();
+            to_send = crate::sight::chunks(center, radius).into();
             made.clear();
             withheld.clear();
             ready = 0;
@@ -2929,8 +2928,8 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
 
 /// Tells a player's game of the creatures' attributes `/attribute` changed.
 fn creature_attributes(shared: &Shared, out: &mut Vec<u8>) {
-    for being in crate::script::select::everyone(shared).into_iter().filter(|b| b.dim == shared.dim && b.who == crate::script::Who::Creature) {
-        out.extend(shared.script.attribute_packet(being.uuid, being.id, &|n| shared.mobs.usual(being.id, n)).unwrap_or_default());
+    for (id, uuid) in shared.mobs.names_now() {
+        out.extend(shared.script.attribute_packet(uuid, id, &|n| shared.mobs.usual(id, n)).unwrap_or_default());
     }
 }
 
@@ -3895,33 +3894,23 @@ mod tests {
     }
 
     #[test]
-    fn square_is_sorted_nearest_first_and_complete() {
-        let chunks = square((10, -4), 3);
-        assert_eq!(chunks.len(), 49);
-        assert_eq!(chunks[0], (10, -4));
-        let dist = |c: &(i32, i32)| (c.0 - 10).pow(2) + (c.1 + 4).pow(2);
-        assert!(chunks.windows(2).all(|p| dist(&p[0]) <= dist(&p[1])));
+    fn a_player_sees_no_further_than_they_or_the_server_would() {
+        let shared = crate::script::tests::flat(None);
+        shared.live.set_view_distance(10);
+        assert_eq!([None, Some(4), Some(32), Some(0), Some(200)].map(|w| sight_of(&shared, w)), [10, 4, 10, 2, 2]);
     }
 
     #[test]
-    fn moving_one_chunk_forgets_one_old_row() {
-        let gone = out_of_view((0, 0), (1, 0), 2);
-        assert_eq!(gone.len(), 5);
-        assert_eq!(gone.iter().map(|c| (c.x, c.z)).collect::<std::collections::HashSet<_>>(), [(-2, -2), (-2, -1), (-2, 0), (-2, 1), (-2, 2)].into_iter().collect());
+    fn moving_one_chunk_changes_one_row() {
+        use crate::sight::{chunks, has};
+        let gone: Vec<_> = chunks((0, 0), 2).into_iter().filter(|c| !has((1, 0), 2, *c)).collect();
+        assert_eq!(gone.len(), 7);
+        assert!(gone.iter().all(|c| c.0 < 0));
         let mut out = Vec::new();
         encode_typed(&mut out, &ForgetLevelChunk { x: -2, z: 3 }).unwrap();
         assert_eq!(out[0], 9, "one byte of packet id and eight of chunk position");
         assert_eq!(out[1], ForgetLevelChunk::ID as u8);
         assert_eq!(&out[2..], &((-2i64 & 0xFFFF_FFFF) | (3i64 << 32)).to_be_bytes());
-    }
-
-    #[test]
-    fn moving_one_chunk_loads_one_new_row() {
-        let (old, new) = ((0, 0), (1, 0));
-        let fresh: Vec<_> =
-            square(new, 2).into_iter().filter(|&c| !in_square(old, 2, c)).collect();
-        assert_eq!(fresh.len(), 5);
-        assert!(fresh.iter().all(|&(x, _)| x == 3));
     }
 
     #[test]

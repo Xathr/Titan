@@ -127,6 +127,8 @@ pub struct Shared {
     pub vaults: crate::vaults::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
+    /// What is too far from which player to be shown to them here.
+    pub sight: crate::sight::Sight,
     /// Who shows on whose locator bar, in every dimension.
     pub locator: Arc<crate::locator::Locator>,
     /// Sculk shriekers, their warnings, and the warden they call.
@@ -305,6 +307,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            sight: Default::default(),
             locator: Default::default(),
             sculk: Default::default(),
             geysers: Default::default(),
@@ -460,6 +463,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            sight: Default::default(),
             locator: self.locator.clone(),
             sculk: Default::default(),
             geysers: Default::default(),

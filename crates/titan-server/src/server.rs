@@ -121,7 +121,11 @@ impl Server {
                     Ok((stream, peer)) => {
                         tokio::spawn(connection::handle(stream, peer, self.shared.clone()));
                     }
-                    Err(err) => warn!(%err, "failed to accept connection"),
+                    // (Out of file handles, most likely: the others have a moment to finish.)
+                    Err(err) => {
+                        warn!(%err, "failed to accept connection");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
                 },
             }
         }
@@ -477,7 +481,7 @@ mod tests {
         assert_eq!(tags, 1);
 
         send(&mut s, &FinishConfigurationAck).await;
-        join_world(&mut s, 25).await;
+        join_world(&mut s, 49).await;
     }
 
     /// Reads the join burst: Login (play) first, then a batch of `chunks` chunks.
@@ -628,7 +632,7 @@ mod tests {
         }
         while read_packet(&mut s).await.unwrap().id != FinishConfiguration::ID {}
         send(&mut s, &FinishConfigurationAck).await;
-        let burst = join_world(&mut s, 25).await;
+        let burst = join_world(&mut s, 49).await;
         (s, burst)
     }
 
@@ -640,7 +644,7 @@ mod tests {
         let mut s = login_and_join(addr, "Walker").await;
 
         // One chunk east (walked, not jumped: too far at once is refused): the centre
-        // moves and a new column of 5 chunks arrives.
+        // moves and the 7 chunks now in sight arrive.
         for x in [6.0, 12.0, 17.0] {
             let (id, body) = move_packet(x, 0.5);
             write_packet(&mut s, id, &body).await.unwrap();
@@ -654,13 +658,13 @@ mod tests {
         let mut r = titan_protocol::Reader::new(&raw.body);
         assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (1, 0));
         let mut got = 0;
-        while got < 5 {
+        while got < 7 {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == ChunkBatchFinished::ID {
                 got += titan_protocol::Reader::new(&raw.body).read_varint().unwrap();
             }
         }
-        assert_eq!(got, 5);
+        assert_eq!(got, 7);
 
         // Staying inside the same chunk sends nothing new.
         let (id, body) = move_packet(18.0, 1.0);

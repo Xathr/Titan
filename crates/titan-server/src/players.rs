@@ -344,6 +344,8 @@ struct Member {
     name: String,
     /// Whose eyes a spectator sees through, by entity id.
     camera: Option<i32>,
+    /// How many chunks far they see.
+    sight: i32,
     game_mode: i32,
     entity_id: i32,
     /// True once the player is in the world and visible to others.
@@ -609,6 +611,8 @@ struct Everyone {
     default_mode: std::sync::atomic::AtomicI32,
     /// Whether everyone who joins gets the default mode, whatever they left in.
     force_mode: std::sync::atomic::AtomicBool,
+    /// Who (by entity id) is not to see what, for a plugin.
+    hidden: Mutex<std::collections::HashSet<(i32, i32)>>,
     spawn: Mutex<(f64, f64, f64)>,
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
@@ -709,7 +713,7 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max: max.into(), default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max: max.into(), default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), hidden: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
@@ -1542,6 +1546,7 @@ impl Players {
         let frames = {
             let members = self.members();
             let Some(m) = members.get(&uuid) else { return };
+            self.hide(viewer, m.entity_id, !seen);
             if seen {
                 let entry = PlayerListEntry { uuid, name: m.name.clone(), game_mode: m.game_mode, properties: m.properties.clone() };
                 let spawn = SpawnPlayer { entity_id: m.entity_id, uuid, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch };
@@ -1824,6 +1829,11 @@ impl Players {
         let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None, chat: None });
     }
 
+    /// The same, but only while they are in this dimension.
+    pub fn send_here(&self, entity_id: i32, frame: Frame) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: self.dim, chat: None });
+    }
+
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
     pub fn nearest_taker(&self, pos: (f64, f64, f64), xz: f64, dy: (f64, f64)) -> Option<(Uuid, i32)> {
         let members = self.members();
@@ -1936,11 +1946,47 @@ impl Players {
         })
     }
 
-    /// Tells every viewer about players who moved since the last tick.
+    /// The players here, as those who look at what is round them.
+    pub fn viewers(&self) -> Vec<crate::sight::Viewer> {
+        self.members().values().filter(|m| m.announced && self.sees(m)).map(|m| crate::sight::Viewer { id: m.entity_id, at: (m.motion.x, m.motion.z), sight: m.sight }).collect()
+    }
+
+    /// How many chunks far a player sees from now on.
+    pub fn set_sight(&self, uuid: Uuid, chunks: i32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.sight = chunks;
+        }
+    }
+
+    /// Who is not to see what.
+    pub fn hidden(&self) -> std::collections::HashSet<(i32, i32)> {
+        self.inner.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Keeps something from being shown to a player again, or no longer.
+    pub fn hide(&self, viewer: i32, entity: i32, on: bool) {
+        let mut hidden = self.inner.hidden.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            hidden.insert((viewer, entity));
+        } else {
+            hidden.remove(&(viewer, entity));
+        }
+    }
+
+    /// The players themselves, for whoever may have come near them.
+    pub fn looked_at(&self, look: &mut crate::sight::Look) {
+        for (id, m) in self.members().iter().filter(|(_, m)| m.announced && self.sees(m)) {
+            let spawn = SpawnPlayer { entity_id: m.entity_id, uuid: *id, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch };
+            look.at(m.entity_id, crate::sight::far("player"), (m.motion.x, m.motion.z), &mut |out| out.extend_from_slice(&arrival(&spawn, m)));
+        }
+    }
+
+    /// Tells viewers near about players who moved since the last tick.
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim), chat: None });
+                let near = Some((member.motion.x.floor() as i32 >> 4, member.motion.z.floor() as i32 >> 4));
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near, not_near: None, dim: Some(member.dim), chat: None });
             }
         }
     }
@@ -2022,6 +2068,7 @@ impl Players {
             uuid,
             Member {
                 camera: None,
+                sight: 32,
                 name: name.to_owned(),
                 game_mode,
                 entity_id,
@@ -2340,6 +2387,11 @@ impl PlayerSlot<'_> {
     /// How fast the player digs, from their effects.
     pub fn dig_speed(&self) -> f32 {
         self.players.members().get(&self.uuid).map_or(1.0, |m| m.dig_speed)
+    }
+
+    /// How many chunks far they see from now on.
+    pub fn set_sight(&self, chunks: i32) {
+        self.players.set_sight(self.uuid, chunks);
     }
 
     pub fn set_dig_speed(&self, speed: f32) {
@@ -3012,7 +3064,7 @@ fn arrival(spawn: &SpawnPlayer, me: &Member) -> Frame {
         spawn: spawn.clone(),
         data: SetEntityData { entity_id: me.entity_id, entries: me.look.entries() },
         equipment: me.equipment(),
-        attributes: None,
+        attributes: crate::attributes::seen_packet(&me.sheet, me.entity_id),
         here: true,
     };
     peer.show(&mut out).expect("encodes");
@@ -3032,6 +3084,7 @@ impl Drop for PlayerSlot<'_> {
                 }
             }
         }
+        self.players.inner.hidden.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.0 != self.entity_id && h.1 != self.entity_id);
         if announced {
             let secs = self.joined.elapsed().as_secs();
             let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };

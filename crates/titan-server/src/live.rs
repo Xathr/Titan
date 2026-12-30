@@ -38,6 +38,7 @@ live! {
     hide_online_players set_hide_online_players AtomicBool bool,
     server_list set_server_list AtomicBool bool,
     accept_transfers set_accept_transfers AtomicBool bool,
+    entity_broadcast_range_percentage set_entity_broadcast_range_percentage AtomicU32 u32,
     pause_when_empty_seconds set_pause_when_empty_seconds AtomicU32 u32,
     enforce_whitelist set_enforce_whitelist AtomicBool bool,
     force_gamemode set_force_gamemode AtomicBool bool,

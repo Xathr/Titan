@@ -250,6 +250,7 @@ async fn run(shared: Arc<Shared>) {
             crate::attributes::tick(&dim);
             crate::powers::tick(&dim);
             dim.weapons.tick(&dim);
+            dim.sight.look(&dim, ticks);
         }
         shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
