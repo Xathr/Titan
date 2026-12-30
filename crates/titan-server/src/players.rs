@@ -391,7 +391,13 @@ struct Member {
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
-    xp: u32,
+    xp: crate::xp::Experience,
+    /// Whether a level was come to that others hear of.
+    levelled: bool,
+    /// What the offers of an enchanting table come of.
+    enchant_seed: i32,
+    /// Which way they looked as they lay down in the bed they come back to.
+    bed_look: (f32, f32),
     xp_changed: bool,
     /// Whether the server has moved the player (`teleport`) since their connection last looked.
     put: Option<i32>,
@@ -469,7 +475,7 @@ pub fn idle_minutes() -> u32 {
     IDLE_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
+pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), crate::xp::Experience);
 
 /// A player as the locator bar knows them.
 pub struct Seen {
@@ -555,7 +561,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), mount: self.mount.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, enchant_seed: self.enchant_seed, selected: self.selected, bed_look: self.bed_look, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), mount: self.mount.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -921,8 +927,8 @@ impl Players {
     }
 
     /// Gets those in this dimension out of bed whose bed (its head) is one `of` these. Returns
-    /// each sleeper's entity id and the bed they were in.
-    pub fn wake_where(&self, of: impl Fn(&(i32, i32, i32)) -> bool) -> Vec<(i32, (i32, i32, i32))> {
+    /// who slept and the bed they were in.
+    pub fn wake_where(&self, of: impl Fn(&(i32, i32, i32)) -> bool) -> Vec<(Uuid, (i32, i32, i32))> {
         // (Which beds is asked with nobody's list held on to.)
         let beds: Vec<(i32, i32, i32)> = self.members().values().filter(|m| self.sees(m)).filter_map(|m| m.look.sleeping).collect();
         let beds: Vec<(i32, i32, i32)> = beds.into_iter().filter(|b| of(b)).collect();
@@ -940,13 +946,14 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).filter_map(|(id, m)| Some((*id, m.look.sleeping?))).collect()
     }
 
-    fn rouse(&self, whom: impl Fn(&Uuid, &Member) -> bool) -> Vec<(i32, (i32, i32, i32))> {
-        let mut woken = Vec::new();
-        for (_, m) in self.members().iter_mut().filter(|(id, m)| m.look.sleeping.is_some() && whom(id, m)) {
-            woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
+    fn rouse(&self, whom: impl Fn(&Uuid, &Member) -> bool) -> Vec<(Uuid, (i32, i32, i32))> {
+        let (mut woken, mut ids) = (Vec::new(), Vec::new());
+        for (id, m) in self.members().iter_mut().filter(|(id, m)| m.look.sleeping.is_some() && whom(id, m)) {
+            ids.push(m.entity_id);
+            woken.push((*id, m.look.sleeping.take().unwrap_or_default()));
             m.asleep_since = None;
         }
-        for &(entity_id, _) in &woken {
+        for entity_id in ids {
             self.broadcast(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Pose(entity_data::POSE_STANDING), DataEntry::SleepingAt(None)] }));
             self.broadcast(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::WAKE_UP }));
         }
@@ -991,6 +998,11 @@ impl Players {
         self.members().get(&uuid).map(|m| m.health)
     }
 
+    /// Which way a player looks (yaw, pitch).
+    pub fn look_at(&self, uuid: Uuid) -> Option<(f32, f32)> {
+        self.members().get(&uuid).map(|m| (m.motion.yaw, m.motion.pitch))
+    }
+
     /// Moves a player, turning them too if told.
     pub fn place(&self, uuid: Uuid, to: (f64, f64, f64), look: Option<(f32, f32)>) {
         let Some(name) = self.name_of_uuid(uuid) else { return };
@@ -1020,10 +1032,11 @@ impl Players {
         self.send_to(id, at.map_or_else(|| frame(&titan_protocol::packets::play::TurnPlayer { yaw, pitch }), |at| frame(&at)));
     }
 
-    /// Sets how much experience a player has in all.
-    pub fn set_xp(&self, uuid: Uuid, points: u32) {
+    /// Changes a player's experience; their connection tells them. `how` says whether a level was
+    /// come to that is told of with a sound.
+    pub fn change_xp(&self, uuid: Uuid, how: impl FnOnce(&mut crate::xp::Experience) -> bool) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            m.xp = points;
+            m.levelled |= how(&mut m.xp);
             m.xp_changed = true;
         }
     }
@@ -1220,9 +1233,9 @@ impl Players {
         let yes = |b: bool| u8::from(b);
         Some(format!(
             "{} {} {} {} {} {} {} {} {} {} {} {} {}",
-            crate::xp::level_of(m.xp),
-            crate::xp::progress_of(m.xp),
-            m.xp,
+            m.xp.level,
+            m.xp.bar,
+            m.xp.total,
             yes(m.look.sneaking),
             yes(m.look.sprinting),
             yes(m.look.gliding),
@@ -1259,6 +1272,7 @@ impl Players {
         let Some(m) = members.get_mut(&uuid) else { return false };
         m.bed = Some(at);
         m.spawn_forced = true;
+        m.bed_look = (0.0, 0.0);
         m.bed_dim = dim;
         true
     }
@@ -1415,10 +1429,7 @@ impl Players {
     /// Gives a player experience points; their connection tells them. (What they have that
     /// mends with it takes its share first: `powers::award_xp`.)
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            m.xp = m.xp.saturating_add(amount);
-            m.xp_changed = true;
-        }
+        self.change_xp(uuid, |xp| xp.give(amount.min(i32::MAX as u32) as i32));
     }
 
     /// The player with this entity id who can be hurt, and where they stand.
@@ -2036,7 +2047,8 @@ impl Players {
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let spawn = self.spawn();
         let mut motion = Motion::at(spawn.0, spawn.1, spawn.2);
-        let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
+        let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), crate::xp::Experience::default());
+        let (mut selected, mut enchant_seed, mut bed_look) = (0, 0, (0.0, 0.0));
         let mut bed = None;
         let mut spawn_forced = false;
         let mut seen_credits = false;
@@ -2072,6 +2084,7 @@ impl Players {
             }
             slots = data.slots.into_iter().collect();
             xp = data.xp;
+            (selected, enchant_seed, bed_look) = (data.selected, data.enchant_seed, data.bed_look);
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
             seen_credits = data.seen_credits;
@@ -2103,7 +2116,7 @@ impl Players {
                 fly_speed: 1.0,
                 flying: false,
                 slots,
-                selected: 0,
+                selected,
                 blow: None,
                 flung: None,
                 fell: 0.0,
@@ -2112,6 +2125,9 @@ impl Players {
                 explosion_impact: None,
                 travel: None,
                 xp,
+                levelled: false,
+                enchant_seed: if enchant_seed == 0 { crate::enchant::chance(u32::MAX) as i32 } else { enchant_seed },
+                bed_look,
                 xp_changed: false,
                 put: None,
                 listed: true,
@@ -2470,16 +2486,36 @@ impl PlayerSlot<'_> {
         self.players.members().get_mut(&self.uuid).and_then(|m| m.put.take())
     }
 
-    /// The player's experience total if it changed since the client was told.
-    pub fn take_xp_change(&self) -> Option<u32> {
+    /// The player's experience if it changed since the client was told, and whether they came to
+    /// a level that others hear of.
+    pub fn take_xp_change(&self) -> Option<(crate::xp::Experience, bool)> {
         let mut members = self.players.members();
         let m = members.get_mut(&self.uuid)?;
-        std::mem::take(&mut m.xp_changed).then_some(m.xp)
+        std::mem::take(&mut m.xp_changed).then_some((m.xp, std::mem::take(&mut m.levelled)))
     }
 
-    /// The player's experience total.
-    pub fn xp(&self) -> u32 {
-        self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
+    /// The player's experience.
+    pub fn xp(&self) -> crate::xp::Experience {
+        self.players.members().get(&self.uuid).map(|m| m.xp).unwrap_or_default()
+    }
+
+    /// What an enchanting table's offers come of for this player.
+    pub fn enchant_seed(&self) -> i32 {
+        self.players.members().get(&self.uuid).map_or(0, |m| m.enchant_seed)
+    }
+
+    /// They enchanted something: the next offers are others.
+    pub fn new_enchant_seed(&self) -> i32 {
+        let seed = crate::enchant::chance(u32::MAX) as i32;
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.enchant_seed = seed;
+        }
+        seed
+    }
+
+    /// Which way they looked as they lay down in the bed they come back to.
+    pub fn bed_look(&self) -> (f32, f32) {
+        self.players.members().get(&self.uuid).map_or((0.0, 0.0), |m| m.bed_look)
     }
 
     /// The bed or respawn anchor they come back to, and the dimension it is in.
@@ -2488,6 +2524,7 @@ impl PlayerSlot<'_> {
             m.bed = bed;
             m.bed_dim = dim;
             m.spawn_forced = false;
+            m.bed_look = (crate::script::wrap(m.motion.yaw), m.motion.pitch.clamp(-90.0, 90.0));
         }
     }
 
@@ -2531,18 +2568,16 @@ impl PlayerSlot<'_> {
 
     /// Spends levels (at an anvil or an enchanting table). How full the bar is stays as it was.
     pub fn take_levels(&self, levels: u32) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.xp = crate::xp::less(m.xp, levels);
-            m.xp_changed = true;
-        }
+        self.players.change_xp(self.uuid, |xp| xp.give_levels(-(levels.min(i32::MAX as u32) as i32)));
     }
 
-    /// Back to no experience (after dying).
-    pub fn reset_xp(&self) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.xp = 0;
-            m.xp_changed = true;
-        }
+    /// Back to no experience (after dying); the score, which the death screen tells, only once
+    /// they come back to life.
+    pub fn reset_xp(&self, score: bool) {
+        self.players.change_xp(self.uuid, |xp| {
+            *xp = crate::xp::Experience { score: if score { 0 } else { xp.score }, ..Default::default() };
+            false
+        });
     }
 
     /// Armour points and toughness of what the player wears.

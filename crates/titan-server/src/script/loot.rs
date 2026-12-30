@@ -496,7 +496,7 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
     let player = |v: &Value| {
         b.who == Who::Player && v.as_object().into_iter().flatten().all(|(key, v)| match key.as_str() {
             "type" => true,
-            "level" => within(v, f64::from(crate::xp::level_of(b.xp))),
+            "level" => within(v, f64::from(b.xp.level)),
             "gamemode" => strings(v).contains(&["survival", "creative", "adventure", "spectator"][b.mode.clamp(0, 3) as usize]),
             "food" => within(&v["level"], has("foodLevel").unwrap_or(20.0)) && within(&v["saturation"], has("foodSaturationLevel").unwrap_or(0.0)),
             "advancements" => v.as_object().into_iter().flatten().all(|(id, want)| want.as_bool().is_some_and(|w| w == shared.advancements.has(shared, b.uuid, bare(id)).unwrap_or(false))),

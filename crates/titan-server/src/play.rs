@@ -349,6 +349,7 @@ where
         &mut out,
         &PlayerAbilities::for_game_mode(game_mode),
     )?;
+    encode_typed(&mut out, &titan_protocol::packets::play::SetHeldSlot { slot: i32::from(slot.selected_hotbar()) })?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
     let op_level = crate::access::op_level(name);
     encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, op_level, name) })?;
@@ -422,7 +423,7 @@ where
             peer.show(&mut out)?;
         }
     }
-    if slot.xp() > 0 {
+    if slot.xp() != Default::default() {
         encode_typed(&mut out, &experience(slot.xp()))?;
     }
     // What they rode when they left is there again, under them.
@@ -445,6 +446,7 @@ where
     }
     creature_attributes(&shared, &mut out);
     // Their health, hunger and effects are as they left them.
+    let body = slot.body().unwrap_or_default();
     let mut vitals = slot.body().map(crate::vitals::Vitals::of).unwrap_or_default();
     vitals.begin_loading();
     let mut pace = Pace::default();
@@ -504,6 +506,8 @@ where
     let mut withheld: Vec<(i32, i32)> = Vec::new();
     let mut hotbar = Hotbar::default();
     hotbar.whose = Some((shared.clone(), slot.uuid()));
+    hotbar.select(i16::from(slot.selected_hotbar()));
+    hotbar.enchant_seed.set(slot.enchant_seed());
     // What was come across that teaches recipes.
     let mut found = crate::recipebook::Found::default();
     let mut been_in_water = false;
@@ -547,18 +551,25 @@ where
     let mut crouching = false;
     let mut keys = 0u8;
     let mut last_food = vitals.food();
-    let mut last_level = crate::xp::level_of(slot.xp());
+    let mut last_level = slot.xp().level;
+    // The score their game last heard, and when they last came to a level others hear of.
+    let mut shown_score = 0;
+    let mut last_ring: Option<Instant> = None;
     let mut scorch = false;
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
     let mut raid_omen: Option<(f64, f64, f64)> = None;
     // When the player may next throw an ender pearl (a second after the last).
     // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
-    let mut frozen: i32 = 0;
+    let mut frozen: i32 = body.frozen;
+    if frozen > 0 {
+        slot.set_frozen(f64::from(frozen.min(140)) / 140.0);
+        write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(7, frozen)] }).await?;
+    }
     let mut stood: Option<(f64, f64, f64)> = None;
     // Ticks of gliding since the elytra last wore.
     let mut glide_ticks: u32 = 0;
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
-    let mut air: i32 = 300;
+    let mut air: i32 = body.air.clamp(-20, 300);
     // How fast they were gliding along the ground a move ago: a sudden stop is a wall.
     let mut glide_speed: Option<f64> = None;
     // For advancements: the effects they were last known to be under, where they began to
@@ -571,7 +582,7 @@ where
     let mut told = [i32::MIN; 4];
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Until when the player burns, and whether others see the flames.
-    let mut burning_until: Option<Instant> = None;
+    let mut burning_until: Option<Instant> = (body.fire > 0).then(|| Instant::now() + std::time::Duration::from_millis(body.fire as u64 * 50));
     let mut shown_burning = false;
     let mut burn_beat = false;
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
@@ -1146,12 +1157,7 @@ where
                             eating = None; // let go of the item
                             brushing = None;
                         }
-                        let before = shared.world.block_at(action.pos.0, action.pos.1, action.pos.2);
                         building::handle_action(&shared, slot, &action);
-                        // Breaking a block tires a player a little.
-                        if slot.spends() && before.is_some_and(|b| !shared.world.blocks().is_air(b)) && shared.world.block_at(action.pos.0, action.pos.1, action.pos.2) != before {
-                            vitals.exhaust(0.005);
-                        }
                     }
                     serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
@@ -1554,11 +1560,15 @@ where
                         if command.action == 0 && won {
                             won = false;
                             slot.see_credits();
-                            travel = Some((0, None, 0));
+                            travel = Some((0, None, 1));
                         }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
                             burning_until = None;
+                            // (Their inventory, experience and score come along only where they are kept.)
+                            if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) && slot.game_mode() != 3 {
+                                slot.reset_xp(true);
+                            }
                             slot.lay_effects(Vec::new());
                             crate::attributes::refresh(&shared, slot.uuid());
                             vitals.set_most(slot.attribute("max_health") as f32);
@@ -2335,8 +2345,8 @@ where
                     shown_burning = burning;
                     slot.set_burning(burning);
                 }
-                // Beyond the world border, past its safe distance: harm each second.
-                if scorch && burn_beat {
+                // Beyond the world border, past its safe distance: harm twice a second.
+                if scorch {
                     let (x, _, z) = slot.position();
                     let harm_here = shared.border.harm_at((x, z), shared.world_ticks());
                     if harm_here > 0.0 {
@@ -2496,13 +2506,18 @@ where
                 }
                 slot.set_food(vitals.food());
                 // Objectives that follow these hear when they change (`ServerPlayer.doTick`).
-                let now_has = [vitals.food(), slot.armour().0 as i32, slot.xp() as i32, crate::xp::level_of(slot.xp()) as i32];
+                let xp = slot.xp();
+                let now_has = [vitals.food(), slot.armour().0 as i32, xp.total, xp.level];
                 for (i, criterion) in ["food", "armor", "xp", "level"].into_iter().enumerate() {
                     if now_has[i] != told[i] {
                         shared.scoreboard.count(&shared.players, slot.name(), criterion, now_has[i], true);
                     }
                 }
                 told = now_has;
+                if xp.score != shown_score {
+                    shown_score = xp.score;
+                    write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(SCORE, shown_score)] }).await?;
+                }
                 // A map in either hand is drawn round its holder twice a second.
                 if now.duration_since(map_drawn) >= std::time::Duration::from_millis(500) {
                     map_drawn = now;
@@ -2694,12 +2709,14 @@ where
                 if !given.is_empty() || !vitals.effects.list().is_empty() {
                     take_effects(w, &shared, slot, &mut vitals, given, 5).await?;
                 }
-                if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
-                    // Peaceful: no hunger, and health and food come back on their own.
-                    vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
+                {
+                    // Peaceful: no hunger, and health and food come back on their own. (In creative
+                    // and as an onlooker nothing tires them, but they heal like anyone.)
+                    let vulnerable = crate::vitals::Vitals::vulnerable(slot.game_mode());
+                    vitals.hungry = shared.config.hunger && vulnerable;
                     let over = vitals.set_most(slot.attribute("max_health") as f32);
                     let was = vitals.health();
-                    changed = over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
+                    changed |= over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
                     if vitals.health() > was {
                         let more = vitals.health() - was;
                         let to = crate::happen::tell(crate::happen::Of::Heal, || about![slot.entity_id(), more, if shared.rules.difficulty() == 0 { "peaceful" } else { "satiated" }]).number(more).unwrap_or(0.0);
@@ -2707,7 +2724,7 @@ where
                             vitals.set(crate::players::Vital::Health, was + to);
                         }
                     }
-                    if vitals.take_starving() {
+                    if vitals.take_starving() && vulnerable {
                         suffer(w, &shared, slot, &mut vitals, 1.0, "starve").await?;
                     }
                 }
@@ -2722,14 +2739,21 @@ where
                 if changed {
                     send_health(w, &shared, slot, &vitals).await?;
                 }
-                slot.set_body(vitals.body());
-                if let Some(total) = slot.take_xp_change() {
-                    let level = crate::xp::level_of(total);
+                let fire = burning_until.map_or(0, |t| (t.saturating_duration_since(Instant::now()).as_millis() / 50) as i32);
+                slot.set_body(crate::vitals::Body { air, fire, frozen, ..vitals.body() });
+                if let Some((xp, told_of)) = slot.take_xp_change() {
+                    let level = xp.level;
+                    // Every fifth level is heard by all round them, at most every five seconds.
+                    if told_of && last_ring.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
+                        last_ring = Some(Instant::now());
+                        let volume = (level as f32 / 30.0).min(1.0) * 0.75;
+                        crate::sounds::play(&shared, "entity.player.levelup", titan_protocol::packets::play::sound_source::PLAYERS, slot.position(), volume, 1.0);
+                    }
                     if level != last_level {
                         crate::happen::tell(crate::happen::Of::Level, || about![slot.uuid(), last_level, level]);
                         last_level = level;
                     }
-                    write_typed(w, &experience(total)).await?;
+                    write_typed(w, &experience(xp)).await?;
                 }
                 for (key, stack) in slot.take_slot_changes() {
                     write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: i16::from(key), stack }).await?;
@@ -2782,7 +2806,7 @@ where
                     }
                 } else if out_of_portal && !through(if shared.dim == 2 { 0 } else { 2 }, "end_portal", &mut out_of_portal) {
                     // An end portal takes you at once: into the end, or out of it home.
-                    travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
+                    travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 1 } else { 3 }));
                 }
             }
             _ = ticker.tick() => {
@@ -2821,13 +2845,16 @@ where
             let mut look = slot.rotation();
             // (Coming back to life, they look at their bed or anchor.)
             if keep == 0 {
-                look = (place.zip(slot.bed().filter(|_| !slot.spawn_forced())).map_or(0.0, |(to, bed)| facing(to, bed)), 0.0);
+                look = come_back_look(slot, place);
+                // (Their game's new player has no score till it is told of one.)
+                shown_score = 0;
             }
             // Out of the end: to where they come back to after dying.
             if by_portal && dim == 0 && shared.dim == 2 {
                 let (home_dim, to) = come_back(home, slot, false).await;
                 (dim, place) = (home_dim, Some(to));
-                look = (slot.bed().filter(|_| !slot.spawn_forced()).map_or(0.0, |bed| facing(to, bed)), 0.0);
+                look = come_back_look(slot, Some(to));
+                shown_score = 0;
             }
             let there = home.dimension(dim);
             let to = match place {
@@ -2951,10 +2978,10 @@ fn rides(shared: &Shared, who: uuid::Uuid) -> bool {
 /// charge from, if they `died`), or the spot `/spawnpoint` set; the world's spawn if it is gone.
 async fn come_back(home: &std::sync::Arc<Shared>, slot: &PlayerSlot<'_>, died: bool) -> (u8, (f64, f64, f64)) {
     if let Some(at) = slot.bed() {
-        let (there, forced) = (home.dimension(slot.bed_dim()), slot.spawn_forced());
+        let (there, forced, yaw) = (home.dimension(slot.bed_dim()), slot.spawn_forced(), slot.bed_look().0);
         let dim = there.dim;
         // (Looked for in the background: the chunk may have to be made.)
-        let found = tokio::task::spawn_blocking(move || if forced { Some(at) } else { crate::respawn::beside(&there, at, died) }).await.ok().flatten();
+        let found = tokio::task::spawn_blocking(move || crate::respawn::beside(&there, at, yaw, forced, died)).await.ok().flatten();
         if let Some(to) = found {
             return (dim, to);
         }
@@ -2962,6 +2989,15 @@ async fn come_back(home: &std::sync::Arc<Shared>, slot: &PlayerSlot<'_>, died: b
         home.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat::styled(crate::lang::tr("bed_missing"))));
     }
     (0, near_spawn(home).await)
+}
+
+/// Which way a player looks who comes back at `to`: at their bed or anchor, or as a command that
+/// set the spot has it.
+fn come_back_look(slot: &PlayerSlot<'_>, to: Option<(f64, f64, f64)>) -> (f32, f32) {
+    if slot.spawn_forced() {
+        return slot.bed_look();
+    }
+    (to.zip(slot.bed()).map_or(0.0, |(to, bed)| facing(to, bed)), 0.0)
 }
 
 /// Where a player with no bed appears, worked out in the background.
@@ -2997,7 +3033,7 @@ fn look_for_advancements(shared: &Shared, slot: &PlayerSlot<'_>, carried: &mut V
 }
 
 /// The way somebody at `from` looks who looks at `to`, up and down aside.
-fn facing(from: (f64, f64, f64), to: (f64, f64, f64)) -> f32 {
+pub(crate) fn facing(from: (f64, f64, f64), to: (f64, f64, f64)) -> f32 {
     crate::script::wrap(((to.2 - from.2).atan2(to.0 - from.0).to_degrees() - 90.0) as f32)
 }
 
@@ -3016,6 +3052,20 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         keep,
     })?;
     out.extend_from_slice(&slot.abilities());
+    // (All this their game keeps with the world or the player it has just thrown away.)
+    encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
+    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 24 + crate::access::op_level(slot.name()) })?;
+    encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
+    if let Some(pace) = shared.script.rate.join_packet() {
+        encode_typed(&mut out, &pace)?;
+    }
+    let effects = crate::script::deeds::post_effects_of(slot.uuid());
+    if !effects.is_empty() {
+        encode_typed(&mut out, &titan_protocol::packets::play::PostEffects { effects })?;
+    }
+    if keep & 2 != 0 {
+        encode_typed(&mut out, &titan_protocol::packets::play::SetHeldSlot { slot: i32::from(slot.selected_hotbar()) })?;
+    }
     let spawn = home.world.spawn();
     encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: spawn.0.floor() as i32, y: spawn.1 as i32, z: spawn.2.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
     encode_typed(&mut out, &SyncPlayerPosition { teleport_id, x: to.0, y: to.1, z: to.2, yaw: look.0, pitch: look.1, keep_look: false })?;
@@ -3054,9 +3104,12 @@ fn creature_attributes(shared: &Shared, out: &mut Vec<u8>) {
 }
 
 
-/// The experience bar for a total of points.
-fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
-    titan_protocol::packets::play::SetExperience { progress: crate::xp::progress_of(total), level: crate::xp::level_of(total) as i32, total: total as i32 }
+/// Where a player's own game keeps their score, among what it knows of them.
+const SCORE: u8 = 18;
+
+/// The experience bar.
+fn experience(xp: crate::xp::Experience) -> titan_protocol::packets::play::SetExperience {
+    titan_protocol::packets::play::SetExperience { progress: xp.bar, level: xp.level, total: xp.total }
 }
 
 /// Tells the player how their health stands.
@@ -3640,6 +3693,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let hit_by = (blow.by != 0).then_some(blow.by);
     if let Some(by) = hit_by.filter(|_| amount > 0.0) {
         vitals.foe = Some((by, Instant::now()));
+        if shared.players.name_of(by).is_some() {
+            vitals.foe_player = vitals.foe;
+        }
     }
     if amount > 0.0 && vitals.fights(hit_by.is_some()) {
         write_typed(w, &titan_protocol::packets::play::EnterCombat).await?;
@@ -3650,7 +3706,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
     }
     // Nobody sleeps through being hurt.
     if amount > 0.0 {
-        shared.players.wake(slot.uuid());
+        let bed = slot.sleeping();
+        if let Some(head) = bed.filter(|_| shared.players.wake(slot.uuid())) {
+            crate::farming::stand_by(shared, slot.uuid(), head);
+        }
     }
     // Resistance softens most harm (not starving or falling out of the world).
     let unsoftened = amount;
@@ -3690,11 +3749,14 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if let Some(by) = hit_by {
         shared.script.struck(slot.entity_id(), by, false, shared.world_ticks());
     }
+    // Whoever hurt them in the last five seconds has them on their conscience, though a fall or
+    // a fire finished it.
+    let killer_id = if died { vitals.credit() } else { None };
     // Scoreboards that count deaths, and kills of players by players.
     if died {
         crate::vibrations::by(shared, slot, "entity_die");
         shared.scoreboard.count(&shared.players, slot.name(), "deathCount", 1, false);
-        if let Some(killer) = hit_by.and_then(|id| shared.players.name_of(id)) {
+        if let Some(killer) = killer_id.filter(|id| *id != slot.entity_id()).and_then(|id| shared.players.name_of(id)) {
             shared.scoreboard.count(&shared.players, &killer, "playerKillCount", 1, false);
             shared.scoreboard.count(&shared.players, &killer, "totalKillCount", 1, false);
             shared.scoreboard.team_kill(&shared.players, &killer, slot.name());
@@ -3714,7 +3776,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
         if died {
             stats.add(slot.uuid(), kind::CUSTOM, custom::DEATHS, 1);
             stats.set(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_DEATH, 0);
-            if let Some(killer) = hit_by.and_then(|h| shared.mobs.type_of(h)) {
+            stats.set(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_REST, 0);
+            let kind_of = |id: i32| shared.players.name_of(id).and_then(|_| crate::statistics::entity_id("player")).or_else(|| shared.mobs.type_of(id));
+            if let Some(killer) = killer_id.and_then(kind_of) {
                 stats.add(slot.uuid(), kind::KILLED_BY, killer, 1);
             }
         }
@@ -3761,18 +3825,21 @@ async fn hurt<W: AsyncWrite + Unpin>(
         shared.mobs.player_died(shared, slot.uuid(), slot.position());
         crate::nature::creeping::died(shared, vitals.effects.list(), slot.position(), 1.8, true);
         // The game's own message for how they died, which each player's game shows in their language.
-        if hit_by.is_some() {
+        if let Some(killer) = killer_id {
+            crate::mobs::script::rose(shared, killer, slot.position());
             crate::advancements::award(shared, slot.uuid(), "entity_killed_player", &Default::default());
         }
         // (Whoever hurt them in the last five seconds had a hand in it.)
-        let foe = vitals.foe.filter(|(_, when)| when.elapsed() < std::time::Duration::from_secs(5)).map(|(id, _)| id);
-        let (key, args) = death_message_after(shared, name, cause, hit_by, foe, vitals.climbed.take());
-        vitals.foe = None;
+        let (key, args) = death_message_after(shared, name, cause, hit_by, killer_id, vitals.climbed.take());
+        (vitals.foe, vitals.foe_player) = (None, None);
         if let Some(ticks) = vitals.fight_over(true) {
             write_typed(w, &titan_protocol::packets::play::EndCombat { ticks }).await?;
         }
-        write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
-        if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
+        // (With death messages off, the death screen says nothing of it either.)
+        if !shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
+            write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: String::new() }).await?;
+        } else {
+            write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
             let told = frame(&titan_protocol::packets::play::SystemChatTranslated { key, args });
             // A team may keep its deaths to itself, or from itself (`deathMessageVisibility`).
             match shared.scoreboard.team_of(name).filter(|(_, team)| team.death != 0) {
@@ -3786,7 +3853,8 @@ async fn hurt<W: AsyncWrite + Unpin>(
                 }
             }
         }
-        if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
+        // (An onlooker, whom only a command can kill, keeps it all.)
+        if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) && slot.game_mode() != 3 {
             // Everything carried falls where the player died.
             let at = slot.position();
             if let Some(stacks) = slot.inventory() {
@@ -3794,7 +3862,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
                     if crate::container::item_of(stack).is_some() {
                         // (What is cursed to vanish does.)
                         if !crate::powers::has(&crate::menu::Stack::from_raw(stack), "prevent_equipment_drop") {
-                            shared.drops.spawn(&shared.players, shared.next_entity_id(), (at.0, at.1 + 1.0, at.2), stack.clone());
+                            shared.drops.scatter(&shared.players, shared.next_entity_id(), at, stack.clone());
                         }
                         slot.record_stack(i as i16, &[0]);
                     }
@@ -3802,12 +3870,11 @@ async fn hurt<W: AsyncWrite + Unpin>(
                 write_typed(w, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks: vec![vec![0]; 46], carried: vec![0] }).await?;
             }
             // Seven points for each level they had, up to a hundred, fall as orbs; the rest is gone.
-            let level = crate::xp::level_of(slot.xp());
-            let points = (level * 7).min(100);
+            let points = (slot.xp().level.min(100) * 7).min(100) as u32;
             if points == 0 || !shared.creeping.fed(shared, at, points) {
                 shared.orbs.drop_xp(shared, at, points);
             }
-            slot.reset_xp();
+            slot.reset_xp(false);
         }
         info!("§c! §f{name}§r died");
         tracing::debug!("{name} died at {:?} in {}", slot.position(), shared.dimension_name());

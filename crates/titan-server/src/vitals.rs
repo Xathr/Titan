@@ -21,6 +21,8 @@ pub struct Vitals {
     starving: bool,
     /// Who last hurt them (by entity id) and when: a death soon after is put down to them.
     pub foe: Option<(i32, std::time::Instant)>,
+    /// The player who last hurt them, and when: what comes of it is that player's doing first.
+    pub foe_player: Option<(i32, std::time::Instant)>,
     /// When the fight they are in began, and when they were last hurt in it.
     pub fight: Option<(std::time::Instant, std::time::Instant)>,
     /// Until when nothing hurts them, as their game has not shown them the world yet.
@@ -52,7 +54,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, last: None, drift: Drift::default(), last_hit: None, cap: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, foe: None, foe_player: None, fight: None, loading: None, climbed: None, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, last: None, drift: Drift::default(), last_hit: None, cap: None, timer: 0, age: 0 }
     }
 }
 
@@ -141,6 +143,10 @@ impl Landing {
 /// How long the server waits for a game to say it has shown the world (`clientLoadedTimeoutTimer`).
 const LOADING: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long after the last harm a fight is over (`CombatTracker.RESET_COMBAT_STATUS_TIME`).
+/// How long after a hurt the next lands whole: ten ticks. (What hurts every so often is looked at
+/// by a clock that is a hair early at times, and must not miss its turn for it.)
+const LANDS_AGAIN: std::time::Duration = std::time::Duration::from_millis(475);
+
 const FIGHT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Vitals {
@@ -168,6 +174,13 @@ impl Vitals {
         false
     }
 
+    /// Who has them on their conscience if they die now (`LivingEntity.getKillCredit`): a player
+    /// who hurt them in the last five seconds, or else a creature that did.
+    pub fn credit(&self) -> Option<i32> {
+        let lately = |foe: Option<(i32, std::time::Instant)>| foe.filter(|(_, when)| when.elapsed() < std::time::Duration::from_secs(5)).map(|(id, _)| id);
+        lately(self.foe_player).or_else(|| lately(self.foe))
+    }
+
     /// How many ticks the fight that is now over went on, if one is.
     pub fn fight_over(&mut self, dead: bool) -> Option<i32> {
         let (began, _) = self.fight.filter(|(_, last)| dead || last.elapsed() > FIGHT)?;
@@ -192,20 +205,12 @@ impl Vitals {
         !self.dead && (always || self.food < 20)
     }
 
-    /// Tires the player; enough of it empties saturation, then food.
+    /// Tires the player; enough of it empties saturation, then food, a point a tick at most.
     pub fn exhaust(&mut self, amount: f32) {
         if !self.hungry {
             return;
         }
         self.exhaustion = (self.exhaustion + amount).min(40.0);
-        while self.exhaustion >= 4.0 {
-            self.exhaustion -= 4.0;
-            if self.saturation > 0.0 {
-                self.saturation = (self.saturation - 1.0).max(0.0);
-            } else {
-                self.food = (self.food - 1).max(0);
-            }
-        }
     }
 
     /// Eats something: more food, and saturation up to the food level.
@@ -265,7 +270,7 @@ impl Vitals {
     /// only what it has over the last (`LivingEntity.damageCooldownTime`), and whether they are
     /// struck afresh. `/kill` `bypasses` that.
     pub fn lands(&mut self, amount: f32, bypasses: bool) -> Option<(f32, bool)> {
-        let recent = self.last_hit.filter(|(t, _)| !bypasses && t.elapsed() < std::time::Duration::from_millis(500));
+        let recent = self.last_hit.filter(|(t, _)| !bypasses && t.elapsed() < LANDS_AGAIN);
         match recent {
             Some((_, before)) if amount <= before => None,
             // (The half second runs from the first blow; a harder one only raises the bar.)
@@ -382,6 +387,19 @@ impl Vitals {
             return false;
         }
         let mut changed = false;
+        let (fed, sated) = (self.food, self.saturation > 0.0);
+        for _ in 0..ticks {
+            if self.exhaustion <= 4.0 {
+                break;
+            }
+            self.exhaustion -= 4.0;
+            if self.saturation > 0.0 {
+                self.saturation = (self.saturation - 1.0).max(0.0);
+            } else if !peaceful {
+                self.food = (self.food - 1).max(0);
+            }
+        }
+        changed |= self.food != fed || (self.saturation > 0.0) != sated;
         let before = self.age;
         self.age = self.age.wrapping_add(ticks);
         if peaceful && regen {
@@ -445,13 +463,13 @@ impl Vitals {
 
     /// All of it that is saved.
     pub fn body(&self) -> Body {
-        Body { health: self.health, food: self.food, saturation: self.saturation, exhaustion: self.exhaustion, absorption: self.absorption, effects: self.effects.all() }
+        Body { health: self.health, food: self.food, saturation: self.saturation, exhaustion: self.exhaustion, absorption: self.absorption, timer: self.timer, effects: self.effects.all(), ..Body::default() }
     }
 
     /// As it was saved.
     pub fn of(body: Body) -> Self {
         let effects = crate::effects::Active::of(body.effects);
-        Self { health: body.health.clamp(0.0, 1024.0), food: body.food.clamp(0, 20), saturation: body.saturation.max(0.0), exhaustion: body.exhaustion.clamp(0.0, 40.0), absorption: body.absorption.max(0.0), dead: body.health <= 0.0, most: 1024.0, effects, ..Self::default() }
+        Self { health: body.health.clamp(0.0, 1024.0), food: body.food.clamp(0, 20), saturation: body.saturation.max(0.0), exhaustion: body.exhaustion.clamp(0.0, 40.0), absorption: body.absorption.max(0.0), dead: body.health <= 0.0, most: 1024.0, timer: body.timer, effects, ..Self::default() }
     }
 }
 
@@ -463,7 +481,20 @@ pub struct Body {
     pub saturation: f32,
     pub exhaustion: f32,
     pub absorption: f32,
+    /// The food tick timer, in game ticks.
+    pub timer: u32,
+    /// Ticks of breath left, of being on fire, and of having been in the cold. (These their
+    /// connection keeps count of.)
+    pub air: i32,
+    pub fire: i32,
+    pub frozen: i32,
     pub effects: Vec<crate::effects::Effect>,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, absorption: 0.0, timer: 0, air: 300, fire: 0, frozen: 0, effects: Vec::new() }
+    }
 }
 
 impl Body {
@@ -475,7 +506,11 @@ impl Body {
             ("foodLevel", Tag::Int(self.food)),
             ("foodSaturationLevel", Tag::Float(self.saturation)),
             ("foodExhaustionLevel", Tag::Float(self.exhaustion)),
+            ("foodTickTimer", Tag::Int(self.timer as i32)),
             ("AbsorptionAmount", Tag::Float(self.absorption)),
+            ("Air", Tag::Short(self.air.clamp(-20, 300) as i16)),
+            ("Fire", Tag::Short(self.fire.clamp(0, 32_767) as i16)),
+            ("TicksFrozen", Tag::Int(self.frozen)),
             ("active_effects", Tag::List(effects)),
         ]
         .map(|(k, v)| (k.to_owned(), v))
@@ -485,7 +520,7 @@ impl Body {
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
         let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number).filter(|n| n.is_finite());
         let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().flat_map(crate::effects::Effect::chain_from_nbt);
-        Some(Self { health: number("Health")? as f32, food: number("foodLevel").unwrap_or(20.0) as i32, saturation: number("foodSaturationLevel").unwrap_or(5.0) as f32, exhaustion: number("foodExhaustionLevel").unwrap_or(0.0) as f32, absorption: number("AbsorptionAmount").unwrap_or(0.0) as f32, effects: effects.collect() })
+        Some(Self { health: number("Health")? as f32, food: number("foodLevel").unwrap_or(20.0) as i32, saturation: number("foodSaturationLevel").unwrap_or(5.0) as f32, exhaustion: number("foodExhaustionLevel").unwrap_or(0.0) as f32, absorption: number("AbsorptionAmount").unwrap_or(0.0) as f32, timer: number("foodTickTimer").unwrap_or(0.0).clamp(0.0, 80.0) as u32, air: number("Air").unwrap_or(300.0) as i32, fire: number("Fire").unwrap_or(0.0).max(0.0) as i32, frozen: number("TicksFrozen").unwrap_or(0.0).clamp(0.0, 180.0) as i32, effects: effects.collect() })
     }
 }
 
@@ -610,11 +645,14 @@ mod tests {
         assert!(!v.tick(5, true, false, 1.0));
         assert!(v.tick(5, true, false, 1.0));
         assert_eq!(v.health(), 15.0 + 5.0 / 6.0);
-        assert_eq!(v.saturation(), 4.0, "the five points spent tired the player");
+        assert_eq!(v.saturation(), 5.0);
         // Not full: a heart every four seconds.
-        v.exhaust(19.0);
+        v.exhaust(20.0);
+        assert!(v.tick(5, true, false, 1.0), "the five points spent tired them too");
+        assert_eq!((v.food(), v.saturation()), (20, 0.0));
+        assert!(v.tick(5, true, false, 1.0));
         assert_eq!((v.food(), v.saturation()), (19, 0.0));
-        for _ in 0..15 {
+        for _ in 0..13 {
             assert!(!v.tick(5, true, false, 1.0));
         }
         assert!(v.tick(5, true, false, 1.0));
@@ -624,9 +662,20 @@ mod tests {
     #[test]
     fn exhaustion_uses_saturation_then_food_and_eating_refills() {
         let mut v = Vitals::default();
-        v.exhaust(4.0 * 5.0);
+        v.exhaust(4.0 * 5.0 + 1.0);
+        assert_eq!((v.food(), v.saturation()), (20, 5.0), "not before its tick");
+        v.tick(5, false, false, 1.0);
         assert_eq!((v.food(), v.saturation()), (20, 0.0));
+        v.exhaust(3.0);
+        v.tick(5, false, false, 1.0);
+        assert_eq!(v.food(), 20, "more than four, not four, is a point of it");
         v.exhaust(8.0);
+        v.tick(1, false, false, 1.0);
+        assert_eq!(v.food(), 19, "one a tick");
+        v.tick(1, false, true, 1.0);
+        assert_eq!(v.food(), 19, "peaceful takes none");
+        v.exhaust(4.0);
+        v.tick(5, false, false, 1.0);
         assert_eq!(v.food(), 18);
         assert!(v.can_eat(false));
         v.eat(8, 12.8);
@@ -639,6 +688,7 @@ mod tests {
         let mut v = Vitals::default();
         for _ in 0..4 {
             v.exhaust(40.0);
+            v.tick(10, false, false, 1.0);
         }
         assert_eq!(v.food(), 0);
         for _ in 1..=30 * 16 {

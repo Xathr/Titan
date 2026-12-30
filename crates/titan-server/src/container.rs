@@ -522,7 +522,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     let cost = offers.costs[choice];
     let need = choice as i32 + 1;
     let creative = slot.game_mode() == 1;
-    let level = crate::xp::level_of(slot.xp()) as i32;
+    let level = slot.xp().level;
     let has_lapis = crate::drops::item_name(lapis.item) == Some("lapis_lazuli") && lapis.count >= need;
     if cost <= 0 || (!creative && (!has_lapis || level < need || level < cost)) {
         return;
@@ -543,7 +543,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
     }
     // (Levels are spent in creative as well.)
     slot.take_levels(need as u32);
-    hotbar.enchant_seed.set(crate::enchant::chance(u32::MAX) as i32);
+    hotbar.enchant_seed.set(slot.new_enchant_seed());
     for i in 0..2 {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: window.grid[i].clone() }));
     }
@@ -1212,7 +1212,7 @@ fn click_through(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, cl
         }
     }
     // An anvil's name box, and whether the player can pay for its result.
-    let level = crate::xp::level_of(slot.xp()) as i32;
+    let level = slot.xp().level;
     if let Some(Kind::Bench { rename, .. }) = guard.as_ref().map(|w| &w.kind) {
         menu.rename = rename.clone();
         menu.refresh_result();

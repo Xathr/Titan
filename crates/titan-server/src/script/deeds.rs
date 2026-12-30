@@ -315,40 +315,38 @@ pub fn experience(src: &Source, r: &mut Reader<'_>) -> Deed {
             other => Err(format!("! {other}? Use points or levels")),
         }
     };
-    use crate::xp::{level_of, points_at};
     if what == "query" {
         let [b] = &who[..] else { return Err("! Only one player is allowed here, but that means several".to_owned()) };
-        let level = level_of(b.xp);
-        return Ok(if levels(r)? { (level as i32, format!("§f{}§r has {level} experience levels", b.name)) } else {
-            let points = b.xp - points_at(level);
-            (points as i32, format!("§f{}§r has {points} experience points", b.name))
+        return Ok(if levels(r)? { (b.xp.level, format!("§f{}§r has {} experience levels", b.name, b.xp.level)) } else {
+            let points = b.xp.within();
+            (points, format!("§f{}§r has {points} experience points", b.name))
         });
     }
-    let n: i64 = number(r, "The amount")?;
+    let n: i32 = number(r, "The amount")?;
     let by_level = levels(r)?;
     end(r)?;
-    if n.abs() > 100_000_000 || (what == "set" && n < 0) {
+    if what == "set" && n < 0 {
         return Err("! That amount does not fit".to_owned());
     }
+    // (Only those whose level has room for so many points get them.)
+    if what == "set" && !by_level && who.iter().all(|b| n >= b.xp.needed()) {
+        return Err("! Cannot set experience points above the maximum points for the player's current level".to_owned());
+    }
     for b in &who {
-        let level = level_of(b.xp);
-        let within = b.xp - points_at(level);
-        let at_level = |l: i64, share: f32| {
-            let l = l.clamp(0, 21_862) as u32;
-            points_at(l) + (share * crate::xp::needed_for_next(l) as f32) as u32
-        };
-        let new = match (what, by_level) {
-            ("add", false) => (i64::from(b.xp) + n).clamp(0, i64::from(u32::MAX)) as u32,
-            ("add", true) => at_level(i64::from(level) + n, crate::xp::progress_of(b.xp)),
-            (_, true) => at_level(n, crate::xp::progress_of(b.xp)),
-            _ => {
-                if n >= i64::from(crate::xp::needed_for_next(level)) {
-                    return Err("! Cannot set experience points above the maximum points for the player's current level".to_owned());
-                }
-                b.xp - within + n as u32
+        src.shared.players.change_xp(b.uuid, |xp| match (what, by_level) {
+            ("add", false) => xp.give(n),
+            ("add", true) => xp.give_levels(n),
+            (_, true) => {
+                xp.level = n;
+                false
             }
-        };
-        src.shared.players.set_xp(b.uuid, new);
+            _ => {
+                if n < xp.needed() {
+                    xp.set_within(n);
+                }
+                false
+            }
+        });
     }
     let unit = if by_level { "levels" } else { "points" };
     Ok(count(&who, if what == "add" { format!("Gave §a{n}§r experience {unit} to {}", whom(&who)) } else { format!("Set §a{n}§r experience {unit} on {}", whom(&who)) }))
@@ -772,6 +770,11 @@ pub fn compute(src: &Source, r: &mut Reader<'_>) -> Deed {
 
 /// The screen effects each player's game has been told to draw with.
 static POST_EFFECTS: std::sync::Mutex<Option<std::collections::HashMap<uuid::Uuid, Vec<String>>>> = std::sync::Mutex::new(None);
+
+/// The screen effects a player's game draws with now, which it forgets with the player it had.
+pub fn post_effects_of(who: uuid::Uuid) -> Vec<String> {
+    POST_EFFECTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|all| all.get(&who).cloned()).unwrap_or_default()
+}
 
 /// `/posteffect <add|remove> <players> <effect>`, `/posteffect clear <players>`, `/posteffect
 /// list <player>`: the screen effects (the game's shaders, by name) a player's game draws with.

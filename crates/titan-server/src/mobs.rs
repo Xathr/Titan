@@ -5466,6 +5466,9 @@ impl Mobs {
         if let Some(f) = &fallen {
             script::leave(shared, f, died_at);
         }
+        if let Some(killer) = w.other.filter(|_| killed.is_some() && by.is_none() && shared.script.player_behind(entity_id, shared.world_ticks()).is_none()) {
+            script::rose(shared, killer, died_at);
+        }
         if let (Some((creature, uuid)), Some(by)) = (killed, by) {
             count_kill(shared, by.0, creature, uuid);
         }
@@ -7246,6 +7249,9 @@ impl Mobs {
             }
             // One a player had hurt within five seconds is theirs, though a fall or a fire finished it.
             let by = shared.script.player_behind(f.seen.id, shared.world_ticks()).and_then(|id| shared.players.uuid_of(&shared.players.name_of(id)?));
+            if let Some(killer) = f.by.filter(|_| by.is_none()) {
+                script::rose(shared, killer, f.seen.pos);
+            }
             if drops {
                 gear::fall(shared, &worn, f.seen.pos, by.is_some(), None);
             }

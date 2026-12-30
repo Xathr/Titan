@@ -1321,3 +1321,22 @@ fn a_change_sets_off_only_so_many() {
         assert_eq!(say("execute if block 14 -60 0 redstone_wire[power=1]") == Ok(1), reached, "{most}");
     }
 }
+
+#[test]
+fn whom_the_wither_kills_leaves_a_wither_rose() {
+    let shared = flat(None);
+    say(&shared, "summon wither 0 -40 0 {NoAI:1b,Tags:[\"w\"]}").unwrap();
+    say(&shared, "summon cow 5 -60 5 {NoAI:1b,Tags:[\"c\"]}").unwrap();
+    let id = |kind: &str| shared.mobs.names_now().into_iter().map(|n| n.0).find(|id| shared.mobs.seen_one(*id).is_some_and(|m| m.kind == kind)).unwrap();
+    let (wither, cow) = (id("wither"), id("cow"));
+    let name = |p: (i32, i32, i32)| shared.world.blocks().name_of(shared.world.block_at(p.0, p.1, p.2).unwrap()).to_owned();
+    crate::mobs::script::rose(&shared, cow, (8.5, -60.0, 8.5));
+    assert_eq!(name((8, -60, 8)), "air");
+    crate::mobs::script::rose(&shared, wither, (8.5, -60.0, 8.5));
+    assert_eq!(name((8, -60, 8)), "wither_rose");
+    // On stone it cannot grow: it lies there.
+    say(&shared, "setblock 9 -61 9 stone").unwrap();
+    crate::mobs::script::rose(&shared, wither, (9.5, -60.0, 9.5));
+    assert_eq!(name((9, -60, 9)), "air");
+    assert_eq!(say(&shared, "execute if entity @e[type=item,x=9.5,y=-60,z=9.5,distance=..2]"), Ok(1));
+}

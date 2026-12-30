@@ -311,7 +311,7 @@ fn block_name(id: i32) -> Option<String> {
 }
 
 /// The entity type registry's numbers for creatures, by name (from the creatures Titan has).
-fn entity_id(name: &str) -> Option<i32> {
+pub fn entity_id(name: &str) -> Option<i32> {
     crate::mobs::entity_type_of(name)
 }
 

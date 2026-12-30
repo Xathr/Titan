@@ -499,7 +499,7 @@ fn words(key: &str) -> crate::nbt::Tag {
 }
 
 /// Which way a bed's head is from its foot, and whether a state is the head's half.
-fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
+pub(crate) fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
     let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
     (step, blocks.property(state, "part") != Some("foot"))
 }
@@ -669,12 +669,26 @@ pub fn leave_bed(shared: &Shared, head: Pos) {
     }
 }
 
+/// Somebody gets up from the bed at `head`: they stand beside it, looking at it
+/// (`LivingEntity.stopSleeping`). To be done while the bed is still there.
+pub fn stand_by(shared: &Shared, who: uuid::Uuid, head: Pos) {
+    let blocks = shared.world.blocks();
+    if !shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.name_of(s).ends_with("_bed")) {
+        return;
+    }
+    let yaw = shared.players.look_at(who).map_or(0.0, |l| l.0);
+    let middle = (f64::from(head.0) + 0.5, f64::from(head.1), f64::from(head.2) + 0.5);
+    let to = crate::respawn::stand_up(shared, head, yaw).unwrap_or((middle.0, middle.1 + 1.1, middle.2));
+    shared.players.place(who, to, Some((crate::play::facing(to, middle), 0.0)));
+}
+
 /// A player got up of their own accord.
 pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
     if crate::java::heard::bed(slot.uuid(), false, head) {
         return;
     }
     slot.set_sleeping(None);
+    stand_by(shared, slot.uuid(), head);
     leave_bed(shared, head);
     tell_sleepers(shared);
 }
@@ -719,7 +733,8 @@ pub fn pass_night(shared: &Shared) {
             let straw = shared.world.block_at(head.0, head.1, head.2).map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("_bed")).map(|n| n == "straw_bed");
             straw.is_some_and(|straw| !crate::environment::bed_rule(shared, straw, *head).sleep)
         };
-        for (_, head) in shared.players.wake_where(late) {
+        for (who, head) in shared.players.wake_where(late) {
+            stand_by(shared, who, head);
             leave_bed(shared, head);
         }
         return;
@@ -734,7 +749,8 @@ pub fn pass_night(shared: &Shared) {
     }
     let woken = shared.players.wake_where(|_| true);
     shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
-    for (_, head) in woken {
+    for (who, head) in woken {
+        stand_by(shared, who, head);
         leave_bed(shared, head);
     }
 }

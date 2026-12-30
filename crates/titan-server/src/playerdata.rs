@@ -24,12 +24,18 @@ pub struct PlayerData {
     pub yaw: f32,
     pub pitch: f32,
     pub game_mode: i32,
-    /// Experience points earned in all.
-    pub xp: u32,
+    /// Their experience, and the score with it.
+    pub xp: crate::xp::Experience,
+    /// What the offers of an enchanting table come of for them.
+    pub enchant_seed: i32,
+    /// The hotbar slot they hold (0 to 8).
+    pub selected: u8,
     /// Inventory slot and the stack in it (only slots that hold something).
     pub slots: Vec<(u8, Vec<u8>)>,
     /// The bed the player comes back to after dying, if they have slept in one.
     pub bed: Option<(i32, i32, i32)>,
+    /// Which way they looked as they lay down in it.
+    pub bed_look: (f32, f32),
     /// Whether that spot was set by `/spawnpoint` (so no bed need be there).
     pub respawn_forced: bool,
     /// Whether they have seen the credits, which roll the first time they leave the end.
@@ -66,7 +72,7 @@ impl PlayerData {
         out.extend_from_slice(&self.yaw.to_le_bytes());
         out.extend_from_slice(&self.pitch.to_le_bytes());
         out.push(self.game_mode as u8);
-        out.extend_from_slice(&self.xp.to_le_bytes());
+        out.extend_from_slice(&(self.xp.total as u32).to_le_bytes());
         out.push(self.slots.len() as u8);
         for (slot, stack) in &self.slots {
             out.push(*slot);
@@ -93,7 +99,7 @@ impl PlayerData {
         let yaw = f32::from_le_bytes(take(4)?.try_into().ok()?);
         let pitch = f32::from_le_bytes(take(4)?.try_into().ok()?);
         let game_mode = i32::from(take(1)?[0]);
-        let xp = u32::from_le_bytes(take(4)?.try_into().ok()?);
+        let xp = crate::xp::Experience::of(u32::from_le_bytes(take(4)?.try_into().ok()?));
         let count = take(1)?[0];
         let mut slots = Vec::new();
         for _ in 0..count {
@@ -104,7 +110,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, seen_credits: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], mount: None, body: None })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, enchant_seed: 0, selected: 0, bed_look: (0.0, 0.0), slots, bed: None, died: None, respawn_forced: false, seen_credits: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], mount: None, body: None })
     }
 
     /// The player as the game saves one.
@@ -120,9 +126,12 @@ impl PlayerData {
             ("Pos", Tag::List(vec![Tag::Double(self.position.0), Tag::Double(self.position.1), Tag::Double(self.position.2)])),
             ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(self.pitch)])),
             ("playerGameType", Tag::Int(self.game_mode)),
-            ("XpTotal", Tag::Int(self.xp as i32)),
-            ("XpLevel", Tag::Int(crate::xp::level_of(self.xp) as i32)),
-            ("XpP", Tag::Float(crate::xp::progress_of(self.xp))),
+            ("XpTotal", Tag::Int(self.xp.total)),
+            ("XpLevel", Tag::Int(self.xp.level)),
+            ("XpP", Tag::Float(self.xp.bar)),
+            ("XpSeed", Tag::Int(self.enchant_seed)),
+            ("Score", Tag::Int(self.xp.score)),
+            ("SelectedItemSlot", Tag::Int(i32::from(self.selected))),
             ("Dimension", Tag::String(dimension_name(self.dim).into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
@@ -147,7 +156,7 @@ impl PlayerData {
             items.push(("seenCredits".to_owned(), Tag::Byte(1)));
         }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
-            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(self.bed_dim).into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
+            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(self.bed_dim).into())), ("yaw", Tag::Float(self.bed_look.0)), ("pitch", Tag::Float(self.bed_look.1)), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
         tag
     }
@@ -174,11 +183,21 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
+        let number = |tag: Option<&Tag>| tag.and_then(crate::script::snbt::number).filter(|n| n.is_finite());
+        let whole = |key: &str| number(tag.get(key)).unwrap_or(0.0) as i32;
+        let earned = whole("XpTotal").max(0);
+        // (A file that says only how much was earned: the level is what that comes to.)
+        let xp = match tag.get("XpLevel") {
+            Some(_) => crate::xp::Experience { level: whole("XpLevel").max(0), bar: (number(tag.get("XpP")).unwrap_or(0.0) as f32).clamp(0.0, 1.0), total: earned, score: whole("Score") },
+            None => crate::xp::Experience::of(earned as u32),
+        };
+        let turned = |key: &str, most: f64| number(tag.get("respawn").and_then(|r| r.get(key))).unwrap_or(0.0).clamp(-most, most) as f32;
+        let bed_look = (turned("yaw", 180.0), turned("pitch", 90.0));
         let died = tag.get("LastDeathLocation").and_then(|t| match t.get("pos") {
             Some(Tag::IntArray(p)) if p.len() == 3 => Some((crate::land::number_of(t.get("dimension")?.as_str()?)?, (p[0], p[1], p[2]))),
             _ => None,
         });
-        Some(Self { died, position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, seen_credits: tag.get("seenCredits").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0), respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+        Some(Self { died, position: (x, y, z), yaw, pitch, game_mode, xp, enchant_seed: whole("XpSeed"), selected: whole("SelectedItemSlot").clamp(0, 8) as u8, bed_look, slots, seen_credits: tag.get("seenCredits").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0), respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
             Some(Tag::IntArray(p)) if p.len() == 3 && tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).is_none_or(|d| crate::land::number_of(d).is_some()) => Some((p[0], p[1], p[2])),
             _ => None,
         }, world_seed: match tag.get("TitanWorldSeed") {
@@ -326,7 +345,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, seen_credits: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], mount: Some(compound([("Attach", crate::script::uuid_tag(Uuid::from_u128(9))), ("Entity", compound([("id", Tag::String("minecraft:pig".into())), ("UUID", crate::script::uuid_tag(Uuid::from_u128(9)))]))])), body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900, how: 0 }] }) }
+        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, seen_credits: false, bed_dim: 0, xp: Default::default(), enchant_seed: 0, selected: 0, bed_look: (0.0, 0.0), slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], mount: Some(compound([("Attach", crate::script::uuid_tag(Uuid::from_u128(9))), ("Entity", compound([("id", Tag::String("minecraft:pig".into())), ("UUID", crate::script::uuid_tag(Uuid::from_u128(9)))]))])), body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, timer: 0, air: 300, fire: 0, frozen: 0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900, how: 0 }] }) }
     }
 
     #[test]
@@ -343,6 +362,19 @@ mod tests {
         // Saved now, it is kept as it is.
         let again = PlayerData::from_nbt(&loaded.to_nbt(Uuid::nil())).unwrap();
         assert_eq!(again.slots, loaded.slots);
+    }
+
+    #[test]
+    fn what_a_player_was_at_is_kept_as_the_game_keeps_it() {
+        // Enchanting takes levels and leaves the total: each is read for itself.
+        let mut data = sample();
+        data.xp = crate::xp::Experience { level: 3, bar: 0.25, total: 1400, score: 77 };
+        (data.enchant_seed, data.selected, data.bed, data.bed_look) = (-5, 7, Some((1, 64, 2)), (45.0, 10.0));
+        data.body = Some(crate::vitals::Body { timer: 9, air: 120, fire: 60, frozen: 33, ..Default::default() });
+        let tag = data.to_nbt(Uuid::nil());
+        assert_eq!((tag.get("XpLevel"), tag.get("XpTotal"), tag.get("Score")), (Some(&Tag::Int(3)), Some(&Tag::Int(1400)), Some(&Tag::Int(77))));
+        assert_eq!(tag.get("respawn").and_then(|r| r.get("yaw")), Some(&Tag::Float(45.0)), "the game wants the way they looked");
+        assert_eq!(PlayerData::from_nbt(&tag), Some(data));
     }
 
     #[test]

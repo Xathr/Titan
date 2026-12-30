@@ -44,7 +44,7 @@ pub struct Being {
     pub touched: (Option<Uuid>, Option<Uuid>),
     /// A player's game mode and points.
     pub mode: i32,
-    pub xp: u32,
+    pub xp: crate::xp::Experience,
     pub goes: Goes,
 }
 
@@ -83,7 +83,7 @@ impl Being {
     }
 
     pub fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
-        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: 0, goes: Goes::default() }
+        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: Default::default(), goes: Goes::default() }
     }
 }
 
@@ -309,7 +309,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
                 "level" => {
                     let range = Range::parse(r.plain())?;
                     only_players = true;
-                    tests.push(Box::new(move |b| range.holds(f64::from(crate::xp::level_of(b.xp)))));
+                    tests.push(Box::new(move |b| range.holds(f64::from(b.xp.level))));
                 }
                 "x_rotation" => {
                     let range = Range::parse(r.plain())?;

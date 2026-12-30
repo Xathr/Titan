@@ -460,6 +460,11 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), amount: Some(bee_count as f64), silk_touch, ..Default::default() });
                 }
                 if mode == 0 {
+                    // What the tool gets nothing of tires nobody, and counts for nothing (`Block.playerDestroy`).
+                    let harvested = old.is_some_and(|s| crate::mining::can_harvest(shared.world.blocks().name_of(s), &slot.held_stack()));
+                    if harvested {
+                        shared.players.tire(slot.uuid(), 0.005);
+                    }
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
                     // Of turtle eggs only one breaks: the rest are still there.
                     if let Some(eggs) = old.filter(|s| shared.world.blocks().name_of(*s) == "turtle_egg") {
@@ -471,7 +476,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     if old.is_none_or(|s| crate::mining::takes_time(shared.world.blocks().name_of(s))) {
                         wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     }
-                    if let Some(block) = old.and_then(crate::statistics::block_id) {
+                    if let Some(block) = old.filter(|_| harvested).and_then(crate::statistics::block_id) {
                         shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
                     }
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {

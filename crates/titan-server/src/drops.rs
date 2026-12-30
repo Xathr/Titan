@@ -270,6 +270,13 @@ impl Drops {
         self.spawn_moving(players, id, at, vel, stack, PICKUP_DELAY);
     }
 
+    /// What somebody at `feet` drops as they die flies off every way from them
+    /// (`LivingEntity.createItemStackToDrop`), and lies two seconds before it is picked up.
+    pub fn scatter(&self, players: &Players, id: i32, feet: (f64, f64, f64), stack: Vec<u8>) {
+        let (far, way) = (self.roll() * 0.5, self.roll() * std::f64::consts::TAU);
+        self.spawn_moving(players, id, (feet.0, feet.1 + 1.32, feet.2), (-way.sin() * far, 0.2, way.cos() * far), stack, 40);
+    }
+
     /// Throws a stack from a player's hands the way they are looking.
     pub fn throw(&self, shared: &crate::state::Shared, slot: &crate::players::PlayerSlot<'_>, stack: Vec<u8>) {
         let (feet, (yaw, pitch), id) = (slot.position(), slot.rotation(), shared.next_entity_id());
@@ -761,6 +768,18 @@ impl Keeper for Drops {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_dead_drop_flies_every_way() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        for id in 0..40 {
+            shared.drops.scatter(&shared.players, 5000 + id, (0.5, -60.0, 0.5), stack_of(1, 1));
+        }
+        let ways: Vec<(f64, f64, f64)> = shared.drops.list().iter().map(|d| d.vel).collect();
+        assert!(ways.iter().all(|v| v.0.hypot(v.2) <= 0.5 && v.1 == 0.2));
+        assert!(ways.iter().any(|v| v.0.hypot(v.2) > 0.25), "some of it far");
+        assert!([1.0, -1.0].iter().all(|s| ways.iter().any(|v| v.0 * s > 0.0) && ways.iter().any(|v| v.2 * s > 0.0)));
+    }
 
     #[test]
     fn stacks_merge_only_when_alike_and_under_64() {

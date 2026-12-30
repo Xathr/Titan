@@ -2,6 +2,14 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **Experience is kept as the game keeps it**: your level, how full the bar is and all you ever earned, each for itself. Enchanting used to lower the total, and worlds from the real server could come in with the wrong level. Every fifth level is heard, and the death screen shows your score, which was always 0.
+- **A portal or a respawn no longer loses the world border**, the tick rate, the difficulty, an operator's game mode keys or the hotbar slot you had in hand. The slot is also still in hand when you join again.
+- **You get up beside your bed**, and come back to life beside it, not on top of it. A bed that is walled in counts as gone. Which way you looked is saved with it, without which the real server throws the spot away.
+- **Dying is as in the game.** Your things fly off every way, whoever hurt you in the last five seconds gets the kill even if a fall finished it, spectators keep what they have, and with `show_death_messages` off the death screen says nothing.
+- **The wither leaves a wither rose** where it kills a creature or a player.
+- **Your breath, fire, frost and hunger clock are saved**, so leaving and joining no longer refills your air. An enchanting table's offers stay the same too.
+- **The world border hurts twice a second**, as in the game, where it was once. Harm that comes every half second no longer skips a turn.
+- **Hunger is used up a point a tick**, peaceful never takes food, creative players heal, and a block broken with the wrong tool tires nobody and is not counted as mined.
 - **Items thrown out of the creative inventory land on the ground.** They were simply gone.
 - **You look the way you did when you come out of a portal**, turned with it if the other one stands the other way. You always faced south. Coming back to life you look at your bed, and flying in creative you go on flying.
 - **"Commands only" and "Hidden" chat, and "Allow server listings"** in the game's options do what they say.

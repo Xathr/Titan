@@ -2189,6 +2189,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_death_screen_tells_the_score_and_says_nothing_when_told_not_to() {
+        use titan_protocol::packets::play::{PlayerDied, SetEntityData, SetExperience};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        command(&mut s, "gamerule show_death_messages false").await;
+        command(&mut s, "xp add Alice 100").await;
+        // Among what their game knows of them, number 18, a whole number: the score.
+        loop {
+            let (_, body) = next_of(&mut s, &[SetEntityData::ID]).await;
+            if body.windows(3).any(|w| w == [18, 1, 100]) {
+                break;
+            }
+        }
+        command(&mut s, "kill").await;
+        let (_, body) = next_of(&mut s, &[PlayerDied::ID]).await;
+        assert!(!String::from_utf8_lossy(&body).contains("death.attack"));
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::CLIENT_COMMAND, &[0]).await.unwrap();
+        next_of(&mut s, &[titan_protocol::packets::play::Respawn::ID]).await;
+        let (_, body) = next_of(&mut s, &[SetExperience::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_f32().unwrap(), r.read_varint().unwrap(), r.read_varint().unwrap()), (0.0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn another_dimension_has_the_border_and_the_hand_it_had() {
+        use titan_protocol::packets::play::{EntityEvent, InitializeBorder, Respawn, SetHeldSlot};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        select_slot(&mut s, 4).await;
+        command(&mut s, "execute in the_nether run tp Alice 0 100 0").await;
+        next_of(&mut s, &[Respawn::ID]).await;
+        next_of(&mut s, &[EntityEvent::ID]).await;
+        next_of(&mut s, &[InitializeBorder::ID]).await;
+        let (_, body) = next_of(&mut s, &[SetHeldSlot::ID]).await;
+        assert_eq!(body, [4]);
+    }
+
+    #[tokio::test]
     async fn a_sign_is_placed_written_on_and_everyone_sees_the_text() {
         use titan_protocol::WriteExt;
         use titan_protocol::packets::play::{BlockEntityData, OpenSignEditor, pack_position};

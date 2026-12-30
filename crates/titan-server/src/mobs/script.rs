@@ -45,6 +45,23 @@ pub(super) fn leave(shared: &Shared, f: &crate::script::loot::Fallen, at: (f64, 
     }
 }
 
+/// Where somebody the wither killed stood grows a wither rose, or one lies there
+/// (`LivingEntity.createWitherRose`). Nothing may be held of the creatures.
+pub(crate) fn rose(shared: &Shared, killer: i32, at: (f64, f64, f64)) {
+    if !shared.mobs.seen_one(killer).is_some_and(|m| m.kind == "wither") {
+        return;
+    }
+    let (blocks, pos) = (shared.world.blocks(), (cell(at.0), cell(at.1), cell(at.2)));
+    let Some(rose) = blocks.state_of("wither_rose") else { return };
+    let air = shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.name_of(s).ends_with("air"));
+    if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) && air && crate::support::may_stand(shared, pos, rose) && shared.edit_block(pos, rose).is_ok() {
+        return;
+    }
+    if let Some(item) = crate::drops::item_named("wither_rose") {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, 1));
+    }
+}
+
 /// A creature that has just died, for its loot.
 pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>) -> crate::script::loot::Fallen {
     crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by }
