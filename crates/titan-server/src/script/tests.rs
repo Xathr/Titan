@@ -1272,3 +1272,52 @@ fn items_do_what_their_components_say() {
     assert!(by(&made("shears")));
     assert_eq!((say("execute if items entity @e[tag=pig] armor.feet *"), say("execute if items entity @e[tag=pig] saddle *")), (Ok(0), Ok(1)));
 }
+
+/// Every recipe's hidden advancement answers to `/advancement`: it is done once the recipe is known.
+#[test]
+fn recipes_have_their_hidden_advancements() {
+    let shared = flat(None);
+    let amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    let has = |id: &str| say(&format!("execute if entity @a[advancements={{{id}=true}}]")).unwrap() == 1;
+    let known = |id: &str| shared.players.with_book(amy, |b| b.known.contains(id)).unwrap();
+    assert_eq!(shared.advancements.branch("recipes/root", false, true).len(), 1792);
+    assert!(say("advancement grant Amy only recipes/redstone/diamond").is_err(), "no such one");
+    assert!(!has("recipes/redstone/piston"));
+    say("advancement grant Amy only minecraft:recipes/redstone/piston").unwrap();
+    assert!(has("recipes/redstone/piston") && known("piston"));
+    assert!(say("advancement grant Amy only recipes/redstone/piston").is_err(), "once only");
+    // Taken back, the recipe stays known; and the other way about.
+    say("advancement revoke Amy only recipes/redstone/piston has_redstone").unwrap();
+    assert!(!has("recipes/redstone/piston") && known("piston"));
+    say("advancement grant Amy only recipes/redstone/piston").unwrap();
+    say("recipe take Amy piston").unwrap();
+    assert!(has("recipes/redstone/piston") && !known("piston"));
+    assert_eq!(say("execute if entity @a[advancements={recipes/redstone/piston={has_the_recipe=true}}]"), Ok(1));
+    say("advancement grant Amy everything").unwrap();
+    assert!(has("recipes/root") && has("recipes/misc/map") && known("map") && has("story/mine_stone"));
+    say("advancement revoke Amy from recipes/root").unwrap();
+    assert!(!has("recipes/root") && !has("recipes/misc/map") && has("story/mine_stone"));
+}
+
+/// A change that sets off too much is cut short, as `max_chained_neighbor_updates` says.
+#[test]
+fn a_change_sets_off_only_so_many() {
+    for (most, reached) in [(-1, true), (10, false)] {
+        let config = crate::config::Config { world_type: "flat".to_owned(), max_chained_neighbor_updates: most, ..Default::default() };
+        let shared = std::sync::Arc::new(crate::state::Shared::new(config, Default::default()).unwrap());
+        player(&shared, "Amy", (8.5, -60.0, 8.5));
+        shared.world.block_at(-1, 0, 0);
+        shared.world.block_at(0, 0, 0);
+        let say = |line: &str| asked(&shared, line);
+        say("fill 0 -60 0 14 -60 0 redstone_wire").unwrap();
+        for t in 0..20 {
+            crate::redstone::tick(&shared, t);
+        }
+        say("setblock -1 -60 0 redstone_block").unwrap();
+        for t in 20..40 {
+            crate::redstone::tick(&shared, t);
+        }
+        assert_eq!(say("execute if block 14 -60 0 redstone_wire[power=1]") == Ok(1), reached, "{most}");
+    }
+}

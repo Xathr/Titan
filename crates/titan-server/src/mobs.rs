@@ -5728,21 +5728,19 @@ impl Mobs {
             }
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             m.idle = if m.hunting || m.hurt > 0 || nearest < 32.0 { 0 } else { m.idle.saturating_add(1) };
-            // One told to think of nothing (`NoAI`) stays just as it is.
-            if (m.marks.has(NO_AI) || held_still(m)) && nearest < DESPAWN_DISTANCE {
-                m.hurt = m.hurt.saturating_sub(1);
-                continue;
-            }
+            // One told to think of nothing (`NoAI`) stays where it is: it burns, drowns and chokes
+            // like any other, and does nothing about it.
+            let still = (m.marks.has(NO_AI) || held_still(m)) && nearest < DESPAWN_DISTANCE;
             // A wild, unnamed monster (or cat, or fish) nobody is near, left idle for half a minute, may wander off now and
             // then (one chance in 800 a tick, as in the game), so the ones out of sight do not
             // use up the room for more.
-            if m.idle > 600 && m.kept_home().is_none() && m.dead == 0 && !m.kind.boss() && !m.view.band.patrol && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.idle > 600 && !still && m.kept_home().is_none() && m.dead == 0 && !m.kind.boss() && !m.view.band.patrol && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
             // A boss stays wherever it is.
             // Neither do those the game keeps, in a chunk `/forceload` holds.
-            let near = m.kind.boss() || nearest < if m.kept_home().is_some() { DESPAWN_DISTANCE } else { m.kind.despawns_at() } || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
+            let near = still || m.kind.boss() || nearest < if m.kept_home().is_some() { DESPAWN_DISTANCE } else { m.kind.despawns_at() } || (!forced.is_empty() && m.kept_home().is_some() && forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
             if !near {
                 if let (true, Some(bed)) = (m.asleep, m.bed) {
                     crate::farming::free_bed(shared, bed);
@@ -5754,6 +5752,7 @@ impl Mobs {
                 continue;
             }
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
+                m.hurt = m.hurt.saturating_sub(u32::from(still));
                 continue;
             }
             // A bee that stung, or a vex, dies in a while.
@@ -5843,6 +5842,10 @@ impl Mobs {
                 if m.harm > 0.0 {
                     blows.push((m.id, std::mem::take(&mut m.harm), m.pos, (m.view.landed_on.take().unwrap_or("fall"), None)));
                 }
+            }
+            if still {
+                m.hurt = m.hurt.saturating_sub(1);
+                continue;
             }
             // Whoever rides a nautilus needs no air.
             if ticks % 20 == 0

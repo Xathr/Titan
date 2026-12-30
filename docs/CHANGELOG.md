@@ -2,6 +2,9 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **Creatures told to think of nothing (`NoAI`) still burn, drown and choke**, wear off their effects and fall out of the world, as in the game. They only stand still.
+- **`/advancement` knows the recipes' hidden advancements**, all 1,792 of them (`minecraft:recipes/redstone/piston`), by themselves, by branch and in `everything`. Selectors and data packs can ask after them. They cost no memory: what a player's recipe book holds says which are done.
+- **New setting `max_chained_neighbor_updates`.** A redstone machine gone wild is cut short after a million parts, and the console says where.
 - **Items do what their parts say.** Give any item the parts of another and it works like it: your own furnace and brewing fuel, compost, gliders, banner patterns, disguises, spears and lances, reach, how long a weapon takes to recover, the kind of harm it does, what a villager eats, and the sound of it breaking. An item with a part taken away stops doing it.
 - **Saddles and armour of your own for creatures.** Anything made for a creature's saddle, body or armour slot goes on by hand, dispenser or its window, and shears take off what may be shorn off.
 - **Monsters charge with spears.** Zombies, husks, zombie villagers, piglins and zombified piglins lower a spear, run at you, go by and turn for another. A hit can throw you off what you ride.

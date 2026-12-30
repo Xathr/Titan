@@ -16,6 +16,7 @@
 //! schedule, so a clock or a long line runs at the game's speed.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
 use crate::players::frame;
@@ -218,6 +219,8 @@ impl Role {
 pub struct Redstone {
     /// Where blocks changed since redstone was last looked at.
     dirty: Mutex<Vec<Pos>>,
+    /// How many parts have been looked at since redstone last came to rest.
+    chained: std::sync::atomic::AtomicU64,
     /// Each block state's role, worked out once.
     roles: OnceLock<Vec<Role>>,
     /// Changes that cannot alter any power (water flowing, leaves, grass spreading):
@@ -701,11 +704,20 @@ pub fn tick(shared: &Shared, ticks: i64) {
     loop {
         let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
         if batch.is_empty() {
+            shared.redstone.chained.store(0, Ordering::Relaxed);
             break;
         }
         let mut seen = std::collections::HashSet::new();
         let ended = std::mem::take(&mut *shared.redstone.ended.lock().unwrap_or_else(|e| e.into_inner()));
         for (i, &pos) in batch.iter().enumerate() {
+            let chained = shared.redstone.chained.load(Ordering::Relaxed);
+            if u64::try_from(shared.config.max_chained_neighbor_updates).is_ok_and(|most| chained >= most) {
+                tracing::error!("Too many chained neighbor updates. Skipping the rest. First skipped position: {}, {}, {}", pos.0, pos.1, pos.2);
+                shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                shared.redstone.chained.store(0, Ordering::Relaxed);
+                return;
+            }
+            let before = done;
             if done >= UPDATES_PER_TICK {
                 // Too much for one tick: the rest wait for the next.
                 shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&batch[i..]);
@@ -740,6 +752,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
                     }
                 }
             }
+            shared.redstone.chained.fetch_add((done - before) as u64, Ordering::Relaxed);
         }
     }
     if ticks % 20 == 0 {

@@ -499,7 +499,7 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
             "level" => within(v, f64::from(crate::xp::level_of(b.xp))),
             "gamemode" => strings(v).contains(&["survival", "creative", "adventure", "spectator"][b.mode.clamp(0, 3) as usize]),
             "food" => within(&v["level"], has("foodLevel").unwrap_or(20.0)) && within(&v["saturation"], has("foodSaturationLevel").unwrap_or(0.0)),
-            "advancements" => v.as_object().into_iter().flatten().all(|(id, want)| want.as_bool().is_some_and(|w| w == shared.advancements.has(b.uuid, id).unwrap_or(false))),
+            "advancements" => v.as_object().into_iter().flatten().all(|(id, want)| want.as_bool().is_some_and(|w| w == shared.advancements.has(shared, b.uuid, bare(id)).unwrap_or(false))),
             "recipes" => {
                 let table = crate::crafting::table();
                 v.as_object().into_iter().flatten().all(|(id, want)| table.named(id).is_some_and(|i| shared.players.with_book(b.uuid, |book| book.known.contains(&table.list[i].id)).unwrap_or(false) == want.as_bool().unwrap_or(true)))

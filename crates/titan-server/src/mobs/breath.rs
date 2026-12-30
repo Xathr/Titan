@@ -151,4 +151,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn one_without_a_mind_drowns_and_chokes_where_it_stands() {
+        for what in ["water", "stone"] {
+            let shared = flat_with_a_player();
+            let id = put(&shared, Kind::Pig, (20.5, -60.0, 12.5), false);
+            fill(&shared, (19, -60, 11), (21, -58, 13), what);
+            shared.mobs.with(id, |m| {
+                m.marks.set |= NO_AI;
+                m.view.wanting = 310;
+            });
+            for t in 0..60 {
+                shared.mobs.tick(&shared, t);
+            }
+            let (health, pos) = shared.mobs.with(id, |m| (m.health, m.pos)).unwrap();
+            assert!(health < 10.0, "{what}: {health}");
+            assert_eq!(pos, (20.5, -60.0, 12.5), "{what}");
+        }
+    }
 }

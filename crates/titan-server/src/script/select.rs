@@ -380,8 +380,8 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
                     for (id, want) in wanted {
                         let shared = src.shared.clone();
                         tests.push(Box::new(move |b| match &want {
-                            Ok(want) => shared.advancements.has(b.uuid, bare(&id)) == Some(*want),
-                            Err(each) => each.iter().all(|(c, want)| shared.advancements.has_part(b.uuid, bare(&id), c) == *want),
+                            Ok(want) => shared.advancements.has(&shared, b.uuid, bare(&id)) == Some(*want),
+                            Err(each) => each.iter().all(|(c, want)| shared.advancements.has_part(&shared, b.uuid, bare(&id), c) == *want),
                         }));
                     }
                 }

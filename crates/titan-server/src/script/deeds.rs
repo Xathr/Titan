@@ -873,7 +873,7 @@ pub fn advancement(src: &Source, r: &mut Reader<'_>) -> Deed {
     let how = word(r, "everything, only, from, through or until")?;
     let (list, part) = if how == "everything" { (src.shared.advancements.branch("", true, true), None) } else {
         let id = bare(word(r, "The advancement")?).to_owned();
-        if !src.shared.advancements.known(&id) {
+        if !src.shared.advancements.there(&id) {
             return Err(format!("! There is no advancement {id}"));
         }
         let part = if how == "only" && !done(r) { Some(r.rest().trim().to_owned()) } else { None };

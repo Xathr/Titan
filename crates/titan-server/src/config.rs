@@ -186,6 +186,8 @@ pub struct Config {
     pub chat_spam_seconds: u32,
     /// The same for commands.
     pub command_spam_seconds: u32,
+    /// How many blocks one change may set off through redstone; the rest is left. Below 0, any number.
+    pub max_chained_neighbor_updates: i64,
     /// With `signed_chat`: whether chat that is not signed is refused.
     pub require_signed_chat: bool,
     /// Whether operators are told what commands of the console did.
@@ -303,6 +305,7 @@ impl Default for Config {
             rate_limit: 0,
             chat_spam_seconds: 10,
             command_spam_seconds: 10,
+            max_chained_neighbor_updates: 1_000_000,
             require_signed_chat: false,
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
@@ -580,6 +583,11 @@ require_signed_chat = {require_signed_chat}
 # Operators are let off. 0 = no limit.
 chat_spam_seconds = {chat_spam_seconds}
 command_spam_seconds = {command_spam_seconds}
+
+# How many redstone parts one change may set off, one after another. Beyond that the
+# rest is skipped and the console says where, so a machine gone wild cannot hold the
+# server up for ever. -1 = no limit.
+max_chained_neighbor_updates = {max_chained_neighbor_updates}
 
 # Whether operators who are on are told, in grey, what commands typed in the
 # console did, and the same for the remote console.
@@ -864,6 +872,7 @@ experiments = {experiments}
             rate_limit = self.rate_limit,
             chat_spam_seconds = self.chat_spam_seconds,
             command_spam_seconds = self.command_spam_seconds,
+            max_chained_neighbor_updates = self.max_chained_neighbor_updates,
             require_signed_chat = self.require_signed_chat,
             broadcast_console_to_ops = self.broadcast_console_to_ops,
             broadcast_rcon_to_ops = self.broadcast_rcon_to_ops,
