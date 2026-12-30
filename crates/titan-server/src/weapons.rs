@@ -51,14 +51,14 @@ pub struct Weapons {
 
 /// When something carried does one thing to those it meets (`KineticWeapon.Condition`): for so
 /// many ticks, at such a speed, and closing on them so fast.
-struct When {
-    ticks: i32,
+pub struct When {
+    pub ticks: i32,
     speed: f64,
     closing: f64,
 }
 
 impl When {
-    fn holds(&self, ticks: i32, speed: f64, closing: f64) -> bool {
+    pub fn holds(&self, ticks: i32, speed: f64, closing: f64) -> bool {
         ticks <= self.ticks && speed >= self.speed && closing >= self.closing
     }
 }
@@ -66,13 +66,13 @@ impl When {
 /// What strikes whatever it is carried into, as spears do (`kinetic_weapon`): the ticks before
 /// it bites, how long one it struck is let be, when it unseats, throws back and hurts, and how
 /// speed turns to harm.
-struct Spear {
-    delay: i32,
-    rests: i32,
-    unseats: Option<When>,
-    throws: Option<When>,
-    hurts: Option<When>,
-    harm: f64,
+pub struct Spear {
+    pub delay: i32,
+    pub rests: i32,
+    pub unseats: Option<When>,
+    pub throws: Option<When>,
+    pub hurts: Option<When>,
+    pub harm: f64,
 }
 
 /// A trident is thrown once it has been drawn for ten ticks (`TridentItem.THROW_THRESHOLD_TIME`).
@@ -84,7 +84,7 @@ fn count(t: &Tag, key: &str, or: f64) -> f64 {
     t.get(key).and_then(number).unwrap_or(or)
 }
 
-fn spear(stack: &Stack) -> Option<Spear> {
+pub fn spear(stack: &Stack) -> Option<Spear> {
     let says = says(stack, "kinetic_weapon")?;
     let when = |key: &str| says.get(key).map(|t| When { ticks: count(t, "max_duration_ticks", 0.0) as i32, speed: count(t, "min_speed", 0.0), closing: count(t, "min_relative_speed", 0.0) });
     Some(Spear {
@@ -114,6 +114,13 @@ pub fn reach_of(stack: &Stack, creative: bool, reach: f64) -> Reach {
     let Some(says) = says(stack, "attack_range") else { return Reach { least: 0.0, most: reach, margin: 0.0 } };
     let (least, most) = if creative { (count(&says, "min_creative_reach", 0.0), count(&says, "max_creative_reach", 5.0)) } else { (count(&says, "min_reach", 0.0), count(&says, "max_reach", 3.0)) };
     Reach { least, most, margin: count(&says, "hitbox_margin", 0.3) }
+}
+
+/// How near, how far and how much wider something strikes in a creature's hand, if it says.
+pub fn mob_reach(stack: &Stack) -> Option<(f64, f64, f64)> {
+    let says = says(stack, "attack_range")?;
+    let much = count(&says, "mob_factor", 1.0);
+    Some((count(&says, "min_reach", 0.0) * much, count(&says, "max_reach", 3.0) * much, count(&says, "hitbox_margin", 0.3)))
 }
 
 /// Whether a weapon has recovered as far as it must before it can strike again

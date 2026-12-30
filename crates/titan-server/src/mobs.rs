@@ -34,6 +34,7 @@ mod breeding;
 mod breeze;
 mod camel;
 mod foes;
+mod lance;
 mod cube;
 mod dolphin;
 mod parrot;
@@ -1836,6 +1837,8 @@ struct View {
     strafe_cw: bool,
     strafe_back: bool,
     strafe: Option<(f64, f64, f64)>,
+    /// Its charge with a spear, while it is at one.
+    lance: Option<Box<lance::Lance>>,
     /// Which way a creeper's swelling goes: 1 up, -1 down.
     swell_dir: i8,
     /// A witch: ticks left drinking and what, until when it is swift and fireproof,
@@ -5635,6 +5638,9 @@ impl Mobs {
         let mut wither_born: Vec<((f64, f64, f64), i32)> = Vec::new();
         let mut turn: Option<(&'static str, (i32, i32, i32), std::time::Instant)> = None;
         let traders: Vec<(Uuid, u32)> = list.iter().filter(|m| m.kind == Kind::WanderingTrader && m.dead == 0).map(|m| (m.uuid, m.view.leaves)).collect();
+        // What those that carry others are told by them.
+        let led = lance::orders(list);
+        let mut lanced = lance::Hits::default();
         // Wandering traders somebody hurt: who did, and when.
         let laden: std::collections::HashSet<i32> = list.iter().filter_map(|m| m.mount).collect();
         let wronged: Vec<ways::Wronged> = list.iter().filter(|m| m.kind == Kind::WanderingTrader && m.dead == 0).filter_map(ways::wronged).collect();
@@ -6338,10 +6344,12 @@ impl Mobs {
                 }
                 _ => false,
             };
+            // (A ravager minds itself under a raider, and a hoglin under anyone.)
+            let orders = led.get(&m.id).filter(|_| m.rider.is_none() && !matches!(m.kind, Kind::Ravager | Kind::Hoglin));
             habits::beside(shared, m, (dark_sky, bright_sky), rng);
             let seen = ways::Seen { bodies: &bodies, targets: &targets, young: &young, tame: &tame, wronged: &wronged, bright: bright_sky, ticks };
             let busy = (m.dead == 0 && ways::mind(shared, m, &seen, &mut blows, &mut doses, rng)) || trading || (m.kind == Kind::Fox && m.dead == 0 && habits::fox(shared, m, &habits::Eyes { bodies: &bodies, targets: &targets, sneaking: &sneaking, bright: bright_sky }, rng)) || (m.dead == 0 && m.rider.is_none() && m.mount.is_none() && quirks::mind(shared, m, &bodies, &targets, &mut blows, ticks, rng)) || (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
-            if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
+            if !busy && !orders.is_some_and(Option::is_some) && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 if m.kind == Kind::Fox {
                     gear::fox_mouth(shared, m, !m.hunting && m.panic == 0 && m.view.flee.is_none() && !m.sitting, rng);
                 }
@@ -6376,7 +6384,7 @@ impl Mobs {
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
                 // A creature it is after: one that hurt it comes before any player, one it hunts after.
-                let cowed = (dread.is_some() && m.kind != Kind::Evoker) || m.view.ways.pacified > 0;
+                let cowed = (dread.is_some() && m.kind != Kind::Evoker) || m.view.ways.pacified > 0 || orders.is_some();
                 let mut quarry = if m.kind == Kind::Warden { warden::quarry(m, &bodies) } else { foes::kept(shared, m, &bodies, &young, ticks, rng) };
                 // (By day the drowned go only for what is in the water.)
                 let ashore = |m: &Mob, p: (f64, f64, f64)| m.kind != Kind::Drowned || !bright_sky || water_at(shared, cell(p.0), cell(p.1 + 0.1), cell(p.2));
@@ -6396,6 +6404,10 @@ impl Mobs {
                 }
                 if prey.is_none() && m.kind == Kind::Breeze {
                     breeze::rests(shared, m);
+                }
+                let lance = prey.and_then(|_| lance::held(m));
+                if lance.is_none() && m.view.lance.is_some() {
+                    lance::gives_up(shared, m);
                 }
                 if prey.is_none() && m.view.beam.is_some() {
                     guardian_beam_off(shared, m);
@@ -6448,6 +6460,13 @@ impl Mobs {
                     m.high = p.1;
                     m.panic = 0;
                     let style = m.style();
+                    if let Some(s) = &lance {
+                        // (The quarry as it is, before the aim is moved up it.)
+                        let mount = m.mount.and_then(|id| bodies.iter().find(|b| b.0 == id)).map(|b| b.2);
+                        lance::charges(shared, m, s, p, mount, rng);
+                        let whose = quarry.as_ref().map_or_else(|| shared.players.entity_id_of(id).unwrap_or(0), |q| q.id);
+                        lance::meets_with(shared, m, s, (whose, p, lance::eyes_of(quarry.as_ref())), &bodies, &targets, &mut lanced);
+                    }
                     // What follows aims at a player's height: at a creature, a third of the way up it.
                     let p = quarry.map_or(p, |q| (p.0, p.1 + q.kind.attr().height / 3.0 - 0.6, p.2));
                     // Guardians keep to their water; they only turn to look.
@@ -6457,6 +6476,8 @@ impl Mobs {
                     }
                     m.view.strafe = None;
                     match style {
+                        // (Busy with its spear.)
+                        _ if lance.is_some() => {}
                         // (An illusioner casting holds its fire.)
                         Style::Arrows(_) if m.kind == Kind::Illusioner && illusioner_casts(shared, m, id, ticks) => {}
                         Style::Arrows(sound_name) if bow_user(m.kind) => archer(shared, m, p, sound_name, rng),
@@ -6803,7 +6824,19 @@ impl Mobs {
                 None => {
                     let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && warden::holds(m)) || sniffing::still(m) || camel::still(shared, m), m.pos);
                     sniffing::hurries(m);
-                    step(shared, m, rng);
+                    if let Some(Some(o)) = orders {
+                        // It goes after whoever its rider is after, as the rider would.
+                        let own = m.hunting;
+                        (m.target, m.high, m.view.strafe, m.hunting) = (o.target, o.high, o.strafe, true);
+                        m.view.speed_mod = o.pace.or(Some(1.0));
+                        if o.target.is_none() {
+                            m.path.clear();
+                        }
+                        step(shared, m, rng);
+                        m.hunting = own;
+                    } else {
+                        step(shared, m, rng);
+                    }
                     if held {
                         (m.pos.0, m.pos.2, m.vel.0, m.vel.2) = (before.0, before.2, 0.0, 0.0);
                     }
@@ -6938,6 +6971,8 @@ impl Mobs {
         let mut later: Vec<Blow> = Vec::new();
         // Who was hurt, for their kind to come to their help.
         let mut calls: Vec<(i32, foes::By)> = Vec::new();
+        blows.append(&mut lanced.creatures);
+        foes.extend(lanced.players.iter().map(|(who, blow)| (*who, blow.by)));
         for (id, damage, from, cause) in blows {
             let striker = cause.1.and_then(|by| list.iter().find(|m| m.id == by));
             let armed = striker.is_some_and(|m| m.enchanted_weapon().is_some());
@@ -7143,6 +7178,19 @@ impl Mobs {
         part("traders, patrols and phantoms");
         drop(state);
         self.grant(shared);
+        for (who, blow) in lanced.players {
+            shared.players.strike(who, blow);
+        }
+        for (id, who) in lanced.unseated {
+            match who {
+                Some(who) => {
+                    let _ = shared.mobs.dismount(shared, who).is_some() || shared.vehicles.dismount(shared, who).is_some() || shared.props.dismount(shared, who).is_some();
+                }
+                None => {
+                    self.unseat(shared, id);
+                }
+            }
+        }
         let loosed = std::mem::take(&mut *self.shots());
         for shot in loosed {
             gear::loose(shared, shot);
@@ -8597,9 +8645,7 @@ fn guardian_beam_off(shared: &Shared, m: &mut Mob) {
 /// `isWithinMeleeAttackRange`): its box widened by √2.04 − 0.6 each way across
 /// touches the player's.
 fn within_melee(m: &Mob, p: &(f64, f64, f64)) -> bool {
-    let a = m.kind.attr();
-    let reach = a.width / 2.0 + (2.04f64).sqrt() - 0.6 + 0.3;
-    (p.0 - m.pos.0).abs() < reach && (p.2 - m.pos.2).abs() < reach && p.1 < m.pos.1 + a.height && m.pos.1 < p.1 + 1.8
+    lance::grasps(m, *p, (0.6, 1.8))
 }
 
 fn reach_of(m: &Mob) -> f64 {

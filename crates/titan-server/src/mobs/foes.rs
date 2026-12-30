@@ -325,9 +325,7 @@ fn rest(rng: &mut Rng) -> u32 {
 
 /// Whether a creature is near enough to another to strike it (`isWithinMeleeAttackRange`).
 pub(super) fn within(m: &Mob, at: Spot, kind: Kind) -> bool {
-    let (a, f) = (m.kind.attr(), kind.attr());
-    let reach = a.width / 2.0 + (2.04f64).sqrt() - 0.6 + f.width / 2.0;
-    (at.0 - m.pos.0).abs() < reach && (at.2 - m.pos.2).abs() < reach && at.1 < m.pos.1 + a.height && m.pos.1 < at.1 + f.height
+    super::lance::grasps(m, at, (kind.attr().width, kind.attr().height))
 }
 
 /// Whether the evoker's own fangs leave a creature be: its fellows.

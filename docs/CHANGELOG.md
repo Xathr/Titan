@@ -4,6 +4,8 @@
 
 - **Items do what their parts say.** Give any item the parts of another and it works like it: your own furnace and brewing fuel, compost, gliders, banner patterns, disguises, spears and lances, reach, how long a weapon takes to recover, the kind of harm it does, what a villager eats, and the sound of it breaking. An item with a part taken away stops doing it.
 - **Saddles and armour of your own for creatures.** Anything made for a creature's saddle, body or armour slot goes on by hand, dispenser or its window, and shears take off what may be shorn off.
+- **Monsters charge with spears.** Zombies, husks, zombie villagers, piglins and zombified piglins lower a spear, run at you, go by and turn for another. A hit can throw you off what you ride.
+- **Mounts go where their rider wants.** A spider goes where its skeleton steers it and does not bite for itself; chickens, camel husks, zombie horses and striders follow their riders too.
 - **Commands find everything.** The ender dragon, end crystals, thrown eyes of ender, leash knots, evoker fangs and fishing bobbers answer to `/kill`, `/tp`, `/data`, `/tag` and the rest. `/attribute` knows every attribute a creature has.
 - **Item tests and parts in commands work whole**: `*[damage]`, `|`, `!`, `~` and `count` in `/clear` and `/execute if items`, `!part` in `/give`, and slot sources in `/item`.
 - **Brewing stands and furnaces show their bars right**, whatever the fuel, and a stack of lava buckets gives its buckets back.
