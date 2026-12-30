@@ -1170,7 +1170,14 @@ mod tests {
         send(s, 0x89, b"hi").await;
         assert_eq!((s.read_u8().await.unwrap(), s.read_u8().await.unwrap(), s.read_u16().await.unwrap()), (0x8A, 2, u16::from_be_bytes(*b"hi")));
         send(s, 0x80, br#""serversettings/max_players"}"#).await;
-        assert_eq!(hear(s).await, json!({ "jsonrpc": "2.0", "id": "x", "result": 3 }));
+        // Notifications from earlier rule changes may arrive before this answer.
+        let reply = loop {
+            let said = hear(s).await;
+            if said.get("id") == Some(&json!("x")) {
+                break said;
+            }
+        };
+        assert_eq!(reply, json!({ "jsonrpc": "2.0", "id": "x", "result": 3 }));
         // Word of what happens comes by itself. (Other tests' too.)
         player("players/joined", "Zed", Uuid::from_u128(5));
         loop {

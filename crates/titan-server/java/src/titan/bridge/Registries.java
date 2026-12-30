@@ -327,7 +327,7 @@ public final class Registries implements RegistryAccess {
         }
 
         @SuppressWarnings("unchecked")
-        public io.papermc.paper.registry.tag.Tag<Object> getTag(io.papermc.paper.registry.tag.TagKey<?> tag) {
+        public io.papermc.paper.registry.tag.Tag<org.bukkit.Keyed> getTag(io.papermc.paper.registry.tag.TagKey<?> tag) {
             if (tag == null || !hasTag(tag)) {
                 return null;
             }
@@ -335,8 +335,8 @@ public final class Registries implements RegistryAccess {
             return Stub.of(io.papermc.paper.registry.tag.Tag.class, new TagOf(tag, which));
         }
 
-        public java.util.Collection<Object> getTagValues(io.papermc.paper.registry.tag.TagKey<?> tag) {
-            io.papermc.paper.registry.tag.Tag<Object> found = getTag(tag);
+        public java.util.Collection<org.bukkit.Keyed> getTagValues(io.papermc.paper.registry.tag.TagKey<?> tag) {
+            io.papermc.paper.registry.tag.Tag<org.bukkit.Keyed> found = getTag(tag);
             return found == null ? List.of() : found.resolve();
         }
 

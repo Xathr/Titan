@@ -48,7 +48,7 @@ public final class Bars {
             }
         }
 
-        private int bits() { return bits(flags); }
+        private int bits() { return Bars.bits(flags); }
         private void tell(TitanPlayer to, int action) { Host.backend.bossBar(to.name, id.toString(), action, title, (float) progress, colour.ordinal(), style.ordinal(), bits()); }
         private void all(int action) { if (visible) seen.forEach(p -> tell(p, action)); }
         public org.bukkit.NamespacedKey getKey() { return key; }

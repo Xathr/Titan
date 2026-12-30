@@ -72,7 +72,7 @@ public final class Plugins {
                 try (InputStream in = zip.getInputStream(entry)) {
                     description = new PluginDescriptionFile(in);
                 }
-                PluginLoader made = new PluginLoader(jar, description, new File(folder, description.getName()));
+                PluginLoader made = new PluginLoader(jar, description, new File(jar.getParentFile(), description.getName()));
                 // A Paper plugin may name a class that lists its libraries and one that runs before it is made.
                 if (entry.getName().equals("paper-plugin.yml")) {
                     try (InputStream in = zip.getInputStream(entry)) {
