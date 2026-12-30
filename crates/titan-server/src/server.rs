@@ -97,6 +97,7 @@ impl Server {
         let query = (config.query_port != 0).then(|| tokio::spawn(crate::remote::query(self.shared.clone(), config.query_port)));
         let manage = config.management_enabled.then(|| tokio::spawn(crate::manage::listen(self.shared.clone())));
         crate::manage::tell("server/started", || None);
+        let _ = RUNNING.set(Arc::downgrade(&self.shared));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -224,6 +225,47 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
         if saving() {
             save_world(&shared, false).await;
         }
+    }
+}
+
+/// The server that is running, for what is to be saved should it crash.
+static RUNNING: std::sync::OnceLock<std::sync::Weak<Shared>> = std::sync::OnceLock::new();
+
+/// Saves the land and the players when the server is about to die of a bug. The thread that
+/// found it may hold what the save needs, so it is given only so long: whether it was done.
+pub fn last_save(shared: Arc<Shared>, within: Duration) -> bool {
+    let (said, saved) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name(LAST_SAVE.to_owned()).spawn(move || {
+        for dim in shared.dimensions() {
+            if let Err(err) = dim.world.save() {
+                error!(%err, "could not save the land of {}", dim.dimension_name());
+            }
+        }
+        shared.players.save_all();
+        let _ = said.send(());
+    });
+    saved.recv_timeout(within).is_ok()
+}
+
+const LAST_SAVE: &str = "last save";
+
+/// Called as a panic ends the server, before it does: what can still be saved is.
+pub fn save_after_panic() {
+    static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(shared) = RUNNING.get().and_then(std::sync::Weak::upgrade) else { return };
+    // The save itself failing ends it at once.
+    if std::thread::current().name() == Some(LAST_SAVE) {
+        return;
+    }
+    if SAVING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // Another thread's panic is being seen to: this one must not end the server meanwhile.
+        std::thread::sleep(Duration::from_secs(20));
+        return;
+    }
+    if last_save(shared, Duration::from_secs(10)) {
+        info!("The land and the players were saved");
+    } else {
+        error!("The land could not be saved in time: what changed since the last save may be lost");
     }
 }
 

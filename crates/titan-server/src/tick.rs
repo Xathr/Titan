@@ -106,17 +106,7 @@ fn watch(shared: &Arc<Shared>, beat: &Arc<Beat>) {
             tracing::error!("Please report it at {}/new with logs/latest.log attached. (max_tick_seconds in titan.toml sets how long this waits.)", crate::config::ISSUES);
             // What can still be saved is, unless that hangs too.
             if let Some(shared) = shared.upgrade() {
-                let (said, saved) = std::sync::mpsc::channel();
-                let _ = std::thread::Builder::new().name("last save".to_owned()).spawn(move || {
-                    shared.players.save_all();
-                    for dim in shared.dimensions() {
-                        if let Err(err) = dim.world.save() {
-                            tracing::error!(%err, "could not save the land of {}", dim.dimension_name());
-                        }
-                    }
-                    let _ = said.send(());
-                });
-                if saved.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                if crate::server::last_save(shared, std::time::Duration::from_secs(10)) {
                     tracing::info!("The land and the players were saved");
                 }
             }

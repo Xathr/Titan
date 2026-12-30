@@ -223,6 +223,10 @@ pub fn log_panics() {
         tracing::error!("thread '{}' panicked{place}: {what}\n{stack}", thread.name().unwrap_or("worker"));
         tracing::error!("This is a bug in Titan. Please report it at {}/new with logs/latest.log attached.", crate::config::ISSUES);
         previous(info);
+        // (A build that ends at a panic: one that goes on needs no saving.)
+        if cfg!(panic = "abort") {
+            crate::server::save_after_panic();
+        }
     }));
 }
 

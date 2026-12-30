@@ -2683,13 +2683,15 @@ fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) 
             if base >= region.layers {
                 break;
             }
+            // (The region ends inside a section where the land round it is known by its heights only.)
+            let high = (region.layers - base).min(16);
             let first = section.get(0);
             if !section.may_hold_any(|st| st != first) {
                 // One block all through (most often air): no need to look at each.
                 if blocks.dampening(first) == 0 && blocks.emission(first) == 0 && light::shape_of(first) == 0 {
                     continue;
                 }
-                for ly in 0..16 {
+                for ly in 0..high {
                     for &lz in &zs {
                         for &lx in &xs {
                             let (rx, rz) = column(lx, lz);
@@ -2701,7 +2703,7 @@ fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) 
                 continue;
             }
             section.read_into(&mut states);
-            for ly in 0..16usize {
+            for ly in 0..high {
                 for &lz in &zs {
                     for &lx in &xs {
                         let (rx, rz) = column(lx, lz);
@@ -3214,6 +3216,20 @@ mod tests {
         assert_eq!(d.heights[0], 265);
         assert_eq!(d.heights[16 + 1], 6, "the column at (1,1) has a block at y=-59");
         assert_eq!(d.heights[5], 4, "an untouched column keeps the ground height");
+    }
+
+    /// A section of air of two kinds above everything else, where only the heights of the land
+    /// round it are known: the region to light ends in the middle of it.
+    #[test]
+    fn light_ends_inside_a_section_of_mixed_air() {
+        let w = World::new(5, WorldBlocks::load());
+        let cave_air = w.blocks.state_of("cave_air").unwrap();
+        let mut sections = vec![Section::from_states(&[0; SECTION_VOLUME]); section_count()];
+        sections[9].set(5, cave_air);
+        let around: [Near; 8] = std::array::from_fn(|_| Near::Heights(Box::new([129; 256])));
+        let region = light_region(&sections, &around, &w.blocks);
+        assert_eq!(region.layers, 129 + light::BELOW_WORLD + 16);
+        light::compute(&region);
     }
 
     #[test]
