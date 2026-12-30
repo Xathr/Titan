@@ -132,7 +132,14 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                 Some(tag) => {
                     out.push(tag);
                     out.write_i32(items.len() as i32);
-                    items.iter().for_each(|i| write_payload(out, i));
+                    for i in items {
+                        // A compound (or list) inside a list carries its tag and an empty name.
+                        if tag == 10 || tag == 9 {
+                            out.push(tag);
+                            write_nbt_string(out, "");
+                        }
+                        write_payload(out, i);
+                    }
                 }
                 None if items.is_empty() => {
                     out.push(0);
@@ -143,7 +150,11 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                     out.write_i32(items.len() as i32);
                     for item in items {
                         match item {
-                            Value::Object(_) => write_payload(out, item),
+                            Value::Object(_) => {
+                                out.push(10);
+                                write_nbt_string(out, "");
+                                write_payload(out, item);
+                            }
                             other => {
                                 out.push(tag_of(other));
                                 write_nbt_string(out, "text");
