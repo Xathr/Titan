@@ -17,6 +17,11 @@ use wasmi::{Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, St
 
 use crate::state::Shared;
 
+mod data;
+#[cfg(test)]
+#[path = "plugins/tests.rs"]
+mod data_tests;
+
 /// How much work one call into a plugin may do before it is stopped.
 const FUEL_PER_CALL: u64 = 20_000_000;
 /// The most bytes of text a plugin may hand the server at once.
@@ -32,6 +37,10 @@ pub enum Action {
     Kick { player: String, reason: String },
     SetBlock { pos: (i32, i32, i32), state: String },
     Register { name: String, help: String, op_only: bool },
+    /// A command for those with a permission (none: for everybody), with other names it goes by.
+    RegisterWith { name: String, help: String, node: String, aliases: Vec<String> },
+    /// What a player may do was changed: their game is told which commands they have now.
+    Permissions { uuid: uuid::Uuid },
     Teleport { player: String, to: (f64, f64, f64) },
     GameMode { player: String, mode: i32 },
     Give { player: String, item: String, count: i32 },
@@ -85,6 +94,10 @@ struct Host {
     net: Option<std::sync::Arc<crate::plugin_net::Net>>,
     /// Whether it has been told off once already for reaching for a network it may not use.
     warned_net: bool,
+    /// The databases, if the server's owner lets it use them, and where SQLite's files are kept.
+    sql: Option<std::sync::Arc<titan_plugins::sql::Hub>>,
+    sql_folder: PathBuf,
+    warned_sql: bool,
     /// What it listens for by name (see `happen.rs`), and whether that changed.
     hears: Vec<String>,
     hears_changed: bool,
@@ -151,6 +164,10 @@ pub struct PluginCommand {
     pub name: String,
     pub help: String,
     pub op_only: bool,
+    /// The permission it takes, for one added with `register_command_with` (empty: none).
+    pub node: Option<String>,
+    /// The command this is another name for.
+    pub stands_for: Option<String>,
     pub plugin: String,
     /// The plugin's name as it is shown (`/help <plugin>` lists its commands).
     pub owner: String,
@@ -178,13 +195,26 @@ pub struct Plugins {
     /// The network for plugins, and the plugins allowed to use it (`*` for all).
     net: std::sync::Arc<crate::plugin_net::Net>,
     network: Vec<String>,
+    /// Their databases, the plugins allowed them, and where SQLite's files are kept.
+    pub sql: std::sync::Arc<titan_plugins::sql::Hub>,
+    sql_for: Vec<String>,
+    sql_folder: PathBuf,
+    /// Logins the plugins are being asked about, and which plugins are.
+    pub logins: std::sync::Arc<titan_plugins::logins::Logins>,
+    at_the_door: Mutex<Vec<String>>,
+    /// What each player may do, as a plugin that manages permissions has it.
+    pub permissions: std::sync::Arc<titan_plugins::permissions::Permissions>,
 }
 
 /// Reads bytes a plugin points at in its memory (up to what one send may carry).
 fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+    read_upto(caller, ptr, len, crate::plugin_net::MOST_AT_ONCE as u32)
+}
+
+fn read_upto(caller: &Caller<'_, Host>, ptr: i32, len: i32, most: u32) -> Option<Vec<u8>> {
     let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
     let (ptr, len) = (u32::try_from(ptr).ok()?, u32::try_from(len).ok()?);
-    if len as usize > crate::plugin_net::MOST_AT_ONCE {
+    if len > most {
         return None;
     }
     let mut bytes = vec![0; len as usize];
@@ -353,6 +383,7 @@ fn linker(engine: &Engine) -> Linker<Host> {
     add_world_calls(&mut linker);
     add_effect_calls(&mut linker);
     add_network_calls(&mut linker);
+    data::add_data_calls(&mut linker);
     linker
 }
 
@@ -615,7 +646,8 @@ impl Plugin {
     fn call_raw(&mut self, export: &str, texts: &[&[u8]], numbers: &[i32], online: &[String]) -> Option<i32> {
         let func = self.instance.get_func(&self.store, export)?;
         self.store.data_mut().online = online.to_vec();
-        let _ = self.store.set_fuel(FUEL_PER_CALL);
+        // (What it is handed takes work to read: more of it, more leave.)
+        let _ = self.store.set_fuel(FUEL_PER_CALL + 64 * texts.iter().map(|t| t.len() as u64).sum::<u64>());
         let mut args = Vec::new();
         let mut handed = Vec::new();
         for text in texts {
@@ -662,15 +694,38 @@ thread_local! {
 impl Plugins {
     /// No plugins.
     pub fn none() -> Self {
-        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new(), net: crate::plugin_net::Net::new(), network: Vec::new() }
+        Self::on(Engine::new(&Config::default()), None)
     }
 
-    /// Loads every `.wasm` file in `dir` (making the folder if it is not there).
-    /// The plugins named in `network` (or all, with `*`) may use the network.
-    pub fn load(dir: &Path, network: &[String]) -> Self {
+    fn on(engine: Engine, dir: Option<PathBuf>) -> Self {
+        Self {
+            engine,
+            dir,
+            loaded: Mutex::default(),
+            exported: Mutex::default(),
+            timers: Mutex::default(),
+            now: std::sync::atomic::AtomicI64::new(0),
+            shared: OnceLock::new(),
+            net: crate::plugin_net::Net::new(),
+            network: Vec::new(),
+            sql: titan_plugins::sql::Hub::new(),
+            sql_for: Vec::new(),
+            sql_folder: PathBuf::new(),
+            logins: std::sync::Arc::default(),
+            at_the_door: Mutex::default(),
+            permissions: std::sync::Arc::default(),
+        }
+    }
+
+    /// Loads every `.wasm` file in `dir` (making the folder if it is not there). The settings
+    /// say which may use the network and databases (by name, or all with `*`).
+    pub fn load(dir: &Path, settings: &crate::config::Config) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
-        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new(), net: crate::plugin_net::Net::new(), network: network.to_vec() };
+        let mut plugins = Self::on(Engine::new(&config), Some(dir.to_owned()));
+        plugins.network.clone_from(&settings.plugin_network);
+        plugins.sql_for.clone_from(&settings.plugin_sql);
+        plugins.sql_folder = if settings.plugin_sql_folder.is_empty() { dir.to_owned() } else { PathBuf::from(&settings.plugin_sql_folder) };
         plugins.reload_files();
         plugins
     }
@@ -686,15 +741,24 @@ impl Plugins {
         let mut loaded = Vec::new();
         // Whatever the plugins had open is closed: they start again from nothing.
         self.net.close_all();
+        self.sql.close_all();
+        self.logins.clear();
+        self.permissions.clear();
         for path in files {
             let name = plugin_name(&path);
             let allowed = self.network.iter().any(|n| n == "*" || n.eq_ignore_ascii_case(&name));
             match Plugin::load(&self.engine, &linker, &path, allowed.then(|| self.net.clone())) {
-                Ok(plugin) => loaded.push(plugin),
+                Ok(mut plugin) => {
+                    let host = plugin.store.data_mut();
+                    host.sql = self.sql_for.iter().any(|n| n == "*" || n.eq_ignore_ascii_case(&name)).then(|| self.sql.clone());
+                    host.sql_folder.clone_from(&self.sql_folder);
+                    loaded.push(plugin);
+                }
                 Err(err) => warn!("could not load plugin {}: {err}", path.display()),
             }
         }
         *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
+        *self.at_the_door.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().filter(|p| p.exports().iter().any(|e| e == "on_login")).map(|p| p.name.clone()).collect();
         self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
         crate::happen::own_hears(Weak::new(), &[]);
@@ -739,6 +803,10 @@ impl Plugins {
         }
         self.reload_files();
         self.start_loaded(shared);
+        // (Their commands may be others now, and who may use what.)
+        for name in shared.players.names() {
+            crate::commands::send_permissions(shared, &name);
+        }
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -758,7 +826,7 @@ impl Plugins {
         // (While one runs they are held, and theirs are not to be had.)
         let mut all: Vec<PluginCommand> = if RUNNING.get() { Vec::new() } else { self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect() };
         // Those of Java plugins, which decide for themselves who may use them.
-        all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, plugin: JAVA.to_owned(), owner }));
+        all.extend(crate::java::commands().into_iter().map(|(name, help, owner)| PluginCommand { name, help, op_only: false, node: None, stands_for: None, plugin: JAVA.to_owned(), owner }));
         all
     }
 
@@ -914,6 +982,13 @@ impl Plugins {
     pub fn on_server_stop(&self, shared: &Shared) {
         self.each(shared, "on_server_stop", &[], &[]);
         crate::java::stop();
+    }
+
+    /// Waits a moment for what the plugins asked of their databases last.
+    pub fn finish(&self) {
+        if !self.sql.finish(std::time::Duration::from_secs(3)) {
+            warn!("Some of what plugins asked of their databases was not done in time");
+        }
         self.net.close_all();
     }
 
@@ -970,6 +1045,7 @@ impl Plugins {
     pub fn deliver_network(&self, shared: &Shared) {
         use crate::plugin_net::NetEvent;
         // A fair share a tick, so a busy connection cannot slow the game.
+        self.deliver_answers(shared);
         for event in self.net.take_events(512) {
             let plugin = event.plugin().to_owned();
             let only = Some(plugin.as_str());
@@ -992,7 +1068,16 @@ impl Plugins {
             match action {
                 Action::Register { name, help, op_only } => {
                     if !plugin.commands.iter().any(|c| c.name == name) {
-                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone(), owner: plugin.name.clone() });
+                        plugin.commands.push(PluginCommand { name, help, op_only, node: None, stands_for: None, plugin: plugin.name.clone(), owner: plugin.name.clone() });
+                    }
+                }
+                Action::RegisterWith { name, help, node, aliases } => {
+                    let own = name.clone();
+                    for name in std::iter::once(name).chain(aliases) {
+                        if !plugin.commands.iter().any(|c| c.name == name) {
+                            let stands_for = (name != own).then(|| own.clone());
+                            plugin.commands.push(PluginCommand { name, help: help.clone(), op_only: false, node: Some(node.clone()), stands_for, plugin: plugin.name.clone(), owner: plugin.name.clone() });
+                        }
                     }
                 }
                 Action::Schedule { id, delay, period } => {
@@ -1009,11 +1094,15 @@ impl Plugins {
         out
     }
 
-    /// Every tick: notes the time and sets off the timers that are due.
-    pub fn tick(&self, shared: &Shared, now: i64) {
-        self.now.store(now, std::sync::atomic::Ordering::Relaxed);
+    /// Every tick: sets off the timers that are due. (They go by a count of their own, as they
+    /// run on while the world does not.)
+    pub fn tick(&self, shared: &Shared) {
         crate::java::tick();
         crate::happen::tick(shared);
+        self.set_off(shared, self.now.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+    }
+
+    fn set_off(&self, shared: &Shared, now: i64) {
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
             if timers.is_empty() {
@@ -1035,6 +1124,13 @@ impl Plugins {
         }
     }
 
+    /// A twentieth of a second went by with nobody online and the world standing still: timers
+    /// and databases go on.
+    pub fn idle(&self, shared: &Shared) {
+        self.set_off(shared, self.now.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+        self.deliver_network(shared);
+    }
+
     /// Once a second, while players are online.
     pub fn on_second(&self, shared: &Shared) {
         self.each(shared, "on_second", &[], &[]);
@@ -1043,12 +1139,12 @@ impl Plugins {
     /// Runs a command a plugin added; `None` if no plugin has it.
     pub fn command(&self, shared: &Shared, player: &str, line: &str, op: bool) -> Option<Vec<String>> {
         let name = line.split_whitespace().next()?.to_ascii_lowercase();
-        let command = self.commands().into_iter().find(|c| c.name == name)?;
-        if command.plugin == JAVA {
+        let Some((command, line)) = (if RUNNING.get() { None } else { self.own_command(line) }) else {
             // (A player's was taken before it got here; this is the console's.)
+            crate::java::commands().iter().find(|c| c.0 == name)?;
             return crate::java::command(player, line).then(Vec::new);
-        }
-        if command.op_only && !op {
+        };
+        if !self.may_use(shared, &command, player, op) {
             return Some(vec![format!("! You may not use /{name}. Ask an operator.")]);
         }
         let online = shared.players.names();
@@ -1079,6 +1175,11 @@ pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
     use titan_protocol::packets::play::SystemChat;
     match action {
         Action::Log(text) => info!("[{plugin}] {text}"),
+        Action::Permissions { uuid } => {
+            if let Some(name) = shared.players.name_of_uuid(uuid) {
+                crate::commands::send_permissions(shared, &name);
+            }
+        }
         Action::Broadcast(text) => {
             // (What a Java plugin says to everybody is logged as said, as on Paper.)
             if plugin == JAVA {
@@ -1213,7 +1314,7 @@ pub(crate) fn apply(shared: &Shared, plugin: &str, action: Action) {
                 shared.players.send_to_dimension(uuid, dim, to);
             }
         }
-        Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
+        Action::RegisterWith { .. } | Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
     }
 }
 

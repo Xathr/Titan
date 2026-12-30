@@ -256,8 +256,7 @@ impl Shared {
         players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
         players.force_game_mode(config.force_gamemode);
         players.set_world_seed(world.seed() as i64);
-        let config_plugins = config.plugins;
-        let plugin_network = config.plugin_network.clone();
+        let plugins = Arc::new(if config.plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &config) } else { crate::plugins::Plugins::none() });
         let next_id = Arc::new(AtomicI32::new(1));
         let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
@@ -382,7 +381,7 @@ impl Shared {
             },
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
             scoreboard: Arc::new(crate::scoreboard::Scoreboard::load(world_folder.clone())),
-            plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
+            plugins,
             script: Arc::new(crate::script::Script::load(world_folder.clone(), &|| next_id.fetch_add(1, Ordering::Relaxed))),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),

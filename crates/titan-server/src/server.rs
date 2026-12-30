@@ -145,6 +145,7 @@ impl Server {
         }
         info!("Saving players and worlds");
         save_world(&self.shared, true).await;
+        self.shared.plugins.finish();
         info!("Shutting down...");
     }
 }

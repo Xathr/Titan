@@ -179,6 +179,14 @@ pub struct Config {
     pub plugins: bool,
     /// The plugins that may use the network (TCP, UDP and HTTP), by name; `*` for all.
     pub plugin_network: Vec<String>,
+    /// The plugins that may use databases, by name; `*` for all.
+    pub plugin_sql: Vec<String>,
+    /// Where the plugins' SQLite files are; "" for the `plugins` folder.
+    pub plugin_sql_folder: String,
+    /// How many seconds plugins have to say whether a player may join.
+    pub plugin_login_timeout: u8,
+    /// Whether a player is let in when a plugin has not said so in time.
+    pub plugin_login_timeout_lets_in: bool,
     /// Say in the console when a newer Titan release is out.
     pub update_check: bool,
     /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
@@ -325,6 +333,10 @@ impl Default for Config {
             bug_report_link: ISSUES.to_owned(),
             code_of_conduct: false,
             plugin_network: Vec::new(),
+            plugin_sql: Vec::new(),
+            plugin_sql_folder: String::new(),
+            plugin_login_timeout: 5,
+            plugin_login_timeout_lets_in: false,
             accept_transfers: true,
             server_list: true,
             old_server_list: true,
@@ -810,6 +822,22 @@ plugins = {plugins}
 # can send what it sees anywhere.
 plugin_network = {plugin_network}
 
+# The plugins allowed to use databases: SQLite files, MySQL, MariaDB and
+# PostgreSQL. By name as above, for example ["punishments", "permissions"].
+plugin_sql = {plugin_sql}
+
+# The folder the plugins' SQLite files are kept in. "" = the plugins folder. Give
+# a server and Titan Proxy on the same computer the same folder to share them.
+plugin_sql_folder = {plugin_sql_folder}
+
+# How many seconds (1 to 20) a plugin that checks players as they join, such as
+# one for bans, has to answer.
+plugin_login_timeout = {plugin_login_timeout}
+
+# What happens to a player when it has not: false = they are turned away and
+# asked to try again, true = they are let in.
+plugin_login_timeout_lets_in = {plugin_login_timeout_lets_in}
+
 # true = at start-up, ask Titan's website whether a newer release is out, and say
 # so in the console. Nothing about the server is sent.
 update_check = {update_check}
@@ -972,6 +1000,10 @@ experiments = {experiments}
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
+            plugin_sql = toml::Value::Array(self.plugin_sql.iter().cloned().map(toml::Value::String).collect()),
+            plugin_sql_folder = toml::Value::String(self.plugin_sql_folder.clone()),
+            plugin_login_timeout = self.plugin_login_timeout,
+            plugin_login_timeout_lets_in = self.plugin_login_timeout_lets_in,
             update_check = self.update_check,
             bug_report_link = toml::Value::String(self.bug_report_link.clone()),
             code_of_conduct = self.code_of_conduct,
@@ -1057,6 +1089,9 @@ experiments = {experiments}
         }
         if !(10..=1000).contains(&self.entity_broadcast_range_percentage) {
             return Err(ConfigError::Invalid("entity_broadcast_range_percentage must be from 10 to 1000".into()));
+        }
+        if !(1..=20).contains(&self.plugin_login_timeout) {
+            return Err(ConfigError::Invalid("plugin_login_timeout must be between 1 and 20".into()));
         }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));

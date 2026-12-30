@@ -76,13 +76,16 @@ fn asking(out: &mut Vec<u8>, name: &str, how: Typed, runs: bool, children: std::
 /// commands still work, they just are not suggested.
 #[cfg(test)]
 pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool, protocol: i32) -> Option<Vec<u8>> {
-    with_commands(body, config, admin, protocol, &[])
+    with_commands(body, config, admin, &|name| admin || !ADMIN.contains(&name), protocol, &[])
 }
 
-/// As [`with_proxy_commands`], with the commands plugins added (each taking
-/// whatever is typed after it) as well.
-pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, plugin_commands: &[String]) -> Option<Vec<u8>> {
+/// The proxy's own commands that are for admins, where no plugin has said otherwise.
+pub const ADMIN: [&str; 4] = ["glist", "find", "alert", "send"];
 
+/// The body of a command tree packet with the proxy's commands added, those `may` says the
+/// player may use, and those plugins added (each taking whatever is typed after it, and
+/// whether the plugin says what that may be). `None` as above.
+pub fn with_commands(body: &[u8], config: &Config, admin: bool, may: &dyn Fn(&str) -> bool, protocol: i32, plugin_commands: &[(String, bool)]) -> Option<Vec<u8>> {
     let (count, mut at) = varint_whole(body).ok()?;
     // The first node must be the root, and the packet must end by saying so.
     if body.get(at)? & 0b11 != 0 || *body.last()? != 0 || count < 1 {
@@ -102,7 +105,7 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
     let mut added = Vec::new();
     let mut top = Vec::new();
     let mut next = count;
-    if config.command_on("server") {
+    if config.command_on("server") && may("server") {
         let names = config.servers.keys().chain(config.groups.keys()).filter(|name| !name.contains(' ') && config.may_choose(name, admin));
         let first = next + 1;
         let last = first + names.clone().count() as i32;
@@ -115,7 +118,7 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
         next = last + 1;
     }
     for name in ["hub", "lobby", "glist"] {
-        if config.command_on(name) && (admin || name != "glist") {
+        if config.command_on(name) && may(name) {
             top.push(next);
             literal(&mut added, name, 0..0);
             next += 1;
@@ -123,7 +126,7 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
     }
     // A word that must be followed by one thing typed freely: /find <player>, /alert <message>.
     for (name, what, how) in [("find", "player", Typed::OneWord), ("alert", "message", Typed::RestOfLine)] {
-        if admin && config.command_on(name) {
+        if may(name) && config.command_on(name) {
             top.push(next);
             added.push(LITERAL);
             added.push(1);
@@ -133,7 +136,7 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
             next += 2;
         }
     }
-    if admin && config.command_on("send") {
+    if may("send") && config.command_on("send") {
         // /send <player|all> <server>
         top.push(next);
         added.push(LITERAL);
@@ -148,10 +151,10 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
         next = last;
     }
     // The plugins' commands: /name, and /name with anything after it.
-    for name in plugin_commands.iter().filter(|name| !name.is_empty() && !name.contains(' ')) {
+    for (name, asks) in plugin_commands.iter().filter(|(name, _)| !name.is_empty() && !name.contains(' ')) {
         top.push(next);
         literal(&mut added, name, next + 1..next + 2);
-        asking(&mut added, "arguments", Typed::RestOfLine, true, 0..0, protocol, crate::java::owns(name));
+        asking(&mut added, "arguments", Typed::RestOfLine, true, 0..0, protocol, *asks);
         next += 2;
     }
     if top.is_empty() {

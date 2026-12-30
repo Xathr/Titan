@@ -31,6 +31,10 @@ use crate::{debug, info};
 /// In the newest version of the game: the question of what may be typed next, and its answer.
 const S_SUGGEST: i32 = 0x0F;
 const C_SUGGEST: i32 = 0x10;
+/// And there: the packet that puts the game in a world, whose first number is the player's
+/// entity id, and that of a sound that follows an entity.
+const PLAY_LOGIN: i32 = 0x33;
+const PLAY_ENTITY_SOUND: i32 = 0x77;
 
 /// Tab-list and resource-pack packet numbers of the newest game (26.4.1), which
 /// `Ids` does not carry. Only used when the player speaks that version.
@@ -108,6 +112,11 @@ struct Session {
     previous: String,
     /// What the player was told before they could be shown it.
     held_chat: Vec<String>,
+    /// The server's list of commands as it came, where plugins say who may use what: the
+    /// proxy's are put in again when that changes.
+    tree: Option<Vec<u8>>,
+    /// The player's entity id on their server (newest games).
+    entity: Option<i32>,
 }
 
 /// Serves a player who is through login until they leave.
@@ -125,6 +134,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     info!("§a+ §f{}§r joined from {}§7 (Minecraft {version}, {} online)", who.name, who.addr.ip(), proxy.online());
     proxy.plugins.on_join(&proxy, &who.name);
     let _slot = client.slot;
+    let _here = client.here;
     let mut session = Session {
         proxy: proxy.clone(),
         player: player.clone(),
@@ -151,6 +161,8 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         last_ping: None,
         previous: String::new(),
         held_chat: Vec::new(),
+        tree: None,
+        entity: None,
     };
     session.serve().await;
     if let Some((_, connecting)) = session.pending.take() {
@@ -269,7 +281,7 @@ impl Session {
         let ids = self.ids;
         match self.phase {
             // (And, from the newest games, a question of what may be typed after a Velocity plugin's command.)
-            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id) || (id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && crate::java::running()) || is_pack_response(self.who.protocol, Phase::Play, id),
+            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id) || (id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && (crate::java::running() || self.proxy.plugins.completes())) || is_pack_response(self.who.protocol, Phase::Play, id),
             Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id) || is_pack_response(self.who.protocol, Phase::Configuration, id),
         }
     }
@@ -377,11 +389,13 @@ impl Session {
                     let mut r = Reader::new(body);
                     let (Ok(asked), Ok(typed)) = (r.read_varint(), r.read_string(32500)) else { return Ok(true) };
                     let line = typed.strip_prefix('/').unwrap_or(&typed);
-                    if !line.contains(' ') || !crate::java::owns(line.split(' ').next().unwrap_or("")) {
+                    if !line.contains(' ') {
                         return Ok(true);
                     }
                     let proxy = self.proxy.clone();
-                    let mut fit = tokio::task::block_in_place(|| crate::java::complete(&proxy, &self.who.name, line));
+                    let java = crate::java::owns(line.split(' ').next().unwrap_or(""));
+                    let admin = self.is_admin();
+                    let Some(mut fit) = tokio::task::block_in_place(|| if java { Some(crate::java::complete(&proxy, &self.who.name, line)) } else { proxy.plugins.complete(&proxy, &self.who, line, admin) }) else { return Ok(true) };
                     fit.truncate(200);
                     let partial = line.rsplit(' ').next().unwrap_or("").len();
                     let mut out = Vec::new();
@@ -403,7 +417,7 @@ impl Session {
                         self.brand = Some(body.to_vec());
                     }
                     // A game must not be able to speak to servers in the proxy's name.
-                    return Ok(!is_bungee_channel(&channel));
+                    return Ok(!is_bungee_channel(&channel) && channel != titan_plugins::relay::CHANNEL);
                 }
                 // A command: up to 1.18.2, a chat message starting with a slash.
                 let mut r = Reader::new(body);
@@ -446,10 +460,11 @@ impl Session {
                 }
                 if id == ids.sc_finish {
                     self.phase = Phase::Play;
+                    self.player.settle(true);
                 } else if id == ids.sc_client_information {
                     self.settings = Some(body.to_vec());
                 } else if let Ok(channel) = Reader::new(body).read_string(32767) {
-                    if is_bungee_channel(&channel) {
+                    if is_bungee_channel(&channel) || channel == titan_plugins::relay::CHANNEL {
                         return Ok(false);
                     }
                     if channel == "minecraft:brand" {
@@ -485,7 +500,7 @@ impl Session {
                 self.commands_watch -= 1;
             }
             let matters = peek.id.is_some_and(|id| match phase {
-                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands, ids.c_join, ids.c_keep_alive], id) || is_tab_list(protocol, ids, id) || is_pack_push(protocol, phase, id),
+                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands, ids.c_join, ids.c_keep_alive], id) || (id == PLAY_LOGIN && protocol == crate::ids::NEWEST) || is_tab_list(protocol, ids, id) || is_pack_push(protocol, phase, id),
                 Phase::Configuration => id == ids.cc_disconnect || is_pack_push(protocol, phase, id),
             });
             if matters {
@@ -560,16 +575,17 @@ impl Session {
             }
             // The proxy's own commands go into the list, so the game completes them too.
             self.commands_watch = 0;
-            let config = self.proxy.config();
-            let admin = self.is_admin();
-            let plugin_commands: Vec<String> = self.proxy.plugins.commands().into_iter().filter(|c| admin || !c.op_only).map(|c| c.name).collect();
-            return Ok(match crate::commands::with_commands(&body, &config, admin, self.who.protocol, &plugin_commands) {
-                Some(tree) => {
-                    self.client_out.queue(id, &tree);
-                    false
-                }
-                None => true,
-            });
+            let merged = self.commands_with(&body);
+            let passed_on = merged.is_none();
+            if let Some(tree) = merged {
+                self.client_out.queue(id, &tree);
+            }
+            self.tree = self.proxy.plugins.commands_change().then_some(body);
+            return Ok(passed_on);
+        }
+        if id == PLAY_LOGIN && self.who.protocol == crate::ids::NEWEST {
+            self.entity = Reader::new(&body).read_i32().ok();
+            return Ok(true);
         }
         if id == ids.c_join {
             return Ok(self.joined(body));
@@ -595,6 +611,7 @@ impl Session {
         }
         if id == ids.c_start_configuration {
             self.reconfiguring = true;
+            self.player.settle(false);
         } else if id == ids.c_boss_event {
             if let Some((bar, rest)) = body.split_first_chunk::<16>() {
                 match rest.first() {
@@ -607,6 +624,11 @@ impl Session {
             let mut r = Reader::new(&body);
             if let Ok(channel) = r.read_string(32767) {
                 let data = r.read_bytes(r.remaining()).unwrap_or_default();
+                if channel == titan_plugins::relay::CHANNEL {
+                    let server = self.backend.as_ref().map_or_else(String::new, |b| b.name.clone());
+                    self.proxy.plugins.on_network_message(&self.proxy, &server, data);
+                    return Ok(false);
+                }
                 if is_bungee_channel(&channel) {
                     self.plugin_request(&channel, data).await?;
                     return Ok(false);
@@ -718,6 +740,29 @@ impl Session {
         self.proxy.config().is_admin(&self.who.name, self.who.uuid)
     }
 
+    /// Whether the player may use one of the proxy's own commands: as a plugin that manages
+    /// permissions says of `titanproxy.command.<name>`, and otherwise by whether it is for admins.
+    fn may_run(&self, name: &str) -> bool {
+        self.said_of(name).unwrap_or_else(|| !crate::commands::ADMIN.contains(&name) || self.is_admin())
+    }
+
+    fn said_of(&self, name: &str) -> Option<bool> {
+        self.proxy.plugins.permissions.has(self.who.uuid, &format!("titanproxy.command.{}", match name {
+            "servers" => "server",
+            "lobby" => "hub",
+            _ => name,
+        }))
+    }
+
+    /// The server's list of commands with the proxy's and its plugins' put in, if there are any.
+    fn commands_with(&self, tree: &[u8]) -> Option<Vec<u8>> {
+        let plugins = &self.proxy.plugins;
+        let admin = self.is_admin();
+        let asks = plugins.completes();
+        let mine: Vec<(String, bool)> = plugins.commands().into_iter().filter(|c| plugins.may_use(c, self.who.uuid, admin)).map(|c| (crate::java::owns(&c.name) || asks, c.name)).map(|(asks, name)| (name, asks)).collect();
+        crate::commands::with_commands(tree, &self.proxy.config(), admin, &|name| self.may_run(name), self.who.protocol, &mine)
+    }
+
     /// Asks for a move to a server, by name as a person would type it.
     /// `chosen` is for a move the player asked for themselves, which servers
     /// kept for admins refuse; the console and plugins may send anyone anywhere.
@@ -748,6 +793,7 @@ impl Session {
             Ok(new) => {
                 // The old server sees the player leave.
                 self.backend = None;
+                self.player.settle(false);
                 self.broken = false;
                 if self.phase == Phase::Configuration || self.legacy {
                     // An older game goes over at once: the new server's join packet moves it.
@@ -808,6 +854,8 @@ impl Session {
         self.limbo = None;
         self.commands_watch = 64;
         self.last_ping = None;
+        self.tree = None;
+        self.player.settle(self.legacy);
         if self.legacy {
             // The old server's boss bars and player list are taken down when the
             // new server's join packet comes, and its settings and brand go then.
@@ -840,6 +888,7 @@ impl Session {
         let name = old.name.clone();
         drop(old);
         self.player.set_server("");
+        self.player.settle(false);
         self.limbo = Some(Instant::now());
         info!("§c! §f{}§r {} §b{name}", self.who.name, if reason.is_some() { "was turned out of" } else { "lost the connection to" });
         if self.pending.is_some() {
@@ -884,6 +933,41 @@ impl Session {
                 }
             }
             Control::Chat(message) => self.chat(&message),
+            Control::ActionBar(message) => {
+                if self.can_chat() {
+                    let body = crate::legacy::action_bar(self.who.protocol, &text::component(self.who.protocol, &message));
+                    self.client_out.queue(self.ids.c_system_chat, &body);
+                }
+            }
+            Control::Title { title, subtitle, times } => {
+                if self.can_chat() {
+                    let protocol = self.who.protocol;
+                    let subtitle = (!subtitle.is_empty()).then(|| text::component(protocol, &subtitle));
+                    for (id, body) in crate::legacy::title(self.ids, protocol, &text::component(protocol, &title), subtitle.as_deref(), times) {
+                        self.client_out.queue(id, &body);
+                    }
+                }
+            }
+            Control::Sound { sound, volume, pitch } => {
+                if let (true, Some(entity)) = (self.can_chat() && self.who.protocol == crate::ids::NEWEST, self.entity) {
+                    // (By name, with no reach of its own, among the sounds the master volume is for.)
+                    let mut out = vec![0];
+                    out.write_string(&if sound.contains(':') { sound } else { format!("minecraft:{sound}") });
+                    out.extend([0, 0]);
+                    out.write_varint(entity);
+                    out.write_f32(volume);
+                    out.write_f32(pitch);
+                    out.write_i64(0);
+                    self.client_out.queue(PLAY_ENTITY_SOUND, &out);
+                }
+            }
+            Control::Commands => {
+                if let (true, Some(tree)) = (self.can_chat() && self.next.is_none(), &self.tree) {
+                    let merged = self.commands_with(tree);
+                    let tree = merged.as_deref().unwrap_or(tree);
+                    self.client_out.queue(self.ids.c_commands, tree);
+                }
+            }
             Control::Kick(message) => {
                 let reason = text::component(self.who.protocol, &message);
                 self.disconnect(&reason).await;
@@ -908,7 +992,7 @@ impl Session {
         // Plugins hear it first; one may stop it, or it may be a plugin's own command.
         let proxy = self.proxy.clone();
         let mut said = Vec::new();
-        let taken = proxy.plugins.command(&proxy, &self.who.name, line, self.is_admin(), &mut |text| said.push(text));
+        let taken = proxy.plugins.command(&proxy, self.who.uuid, &self.who.name, line, self.is_admin(), &mut |text| said.push(text));
         for text in said {
             self.chat(&text);
         }
@@ -918,6 +1002,11 @@ impl Session {
         let mut words = line.split_ascii_whitespace();
         let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {
+            // One of the proxy's own a plugin has said they may not use.
+            Some(own) if (own == "servers" || crate::config::COMMANDS.contains(&own)) && config.command_on(if own == "servers" { "server" } else { own }) && self.said_of(own) == Some(false) => {
+                let message = format!("§cYou may not use /{own}.");
+                self.chat(&message);
+            }
             Some("server" | "servers") if config.command_on("server") => match words.next() {
                 Some(wanted) => {
                     let wanted = wanted.to_owned();
@@ -946,7 +1035,7 @@ impl Session {
                 let first = config.servers_for(&self.who.host).first().cloned().unwrap_or_default();
                 self.move_to(&first, false);
             }
-            Some(admin @ ("glist" | "find" | "alert" | "send")) if config.command_on(admin) && self.is_admin() => self.admin_command(admin, words.collect()),
+            Some(admin @ ("glist" | "find" | "alert" | "send")) if config.command_on(admin) && self.may_run(admin) => self.admin_command(admin, words.collect()),
             _ => return Ok(false),
         }
         Ok(true)
@@ -1177,6 +1266,8 @@ mod tests {
             last_ping: None,
             previous: String::new(),
             held_chat: Vec::new(),
+            tree: None,
+            entity: None,
         }
     }
 

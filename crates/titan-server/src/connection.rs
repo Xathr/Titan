@@ -296,6 +296,13 @@ where
         write_typed(w, &LoginDisconnect::plain(&reason)).await?;
         return finish(r, w).await;
     }
+    // From here on what a plugin says they may do is kept, until they are gone again.
+    let _here = shared.plugins.permissions.arrives(uuid);
+    if let Some(reason) = shared.plugins.ask_login(shared, uuid, &name, peer.ip()).await {
+        tracing::info!("§c! §f{name}§r ({}) was turned away by a plugin: {}", peer.ip(), titan_protocol::text::strip_codes(&reason).replace('\n', " "));
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
     let slot = match shared.players.reserve(uuid, &name, shared.next_entity_id()) {
         Ok(slot) => slot,
         Err(err) => {

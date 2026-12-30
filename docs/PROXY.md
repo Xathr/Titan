@@ -391,6 +391,17 @@ plugins. They can greet players, add commands that work across the network,
 send players between servers and keep track of who is where. See
 [Plugins for Titan Proxy](PLUGINS.md#plugins-for-titan-proxy).
 
+They can also check players before they join (bans), decide who may use which command, and
+talk to the plugins on the servers. Those that keep their data in a database need your leave,
+by name:
+
+```toml
+plugin_sql = ["punishments"]
+```
+
+A plugin that checks logins has `plugin_login_timeout` seconds (5) to answer. After that the
+player is turned away and asked to try again, or let in with `plugin_login_timeout_lets_in = true`.
+
 ### Velocity plugins
 
 With `java_plugins = true` in `titan-proxy.toml`, `.jar` files made for Velocity in the

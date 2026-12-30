@@ -404,12 +404,16 @@ fn plugin_hover(plugin: &crate::java::About, commands: usize) -> String {
     lines.join("\n").replace("§<", "").replace("§>", "")
 }
 
+fn may_use(ctx: &Context<'_>, command: &crate::plugins::PluginCommand) -> bool {
+    ctx.server.is_some_and(|s| s.plugins.may_use(s, command, ctx.name, ctx.op))
+}
+
 /// The commands of one plugin, by its name (whatever the case), a page at a time for a player.
 /// `None` if no plugin of that name has added any.
 fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Option<Vec<String>> {
     let all = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default();
     let name = all.iter().find(|c| c.owner.eq_ignore_ascii_case(plugin)).map(|c| c.owner.clone())?;
-    let mut mine: Vec<&crate::plugins::PluginCommand> = all.iter().filter(|c| c.owner == name && (ctx.op || !c.op_only)).collect();
+    let mut mine: Vec<&crate::plugins::PluginCommand> = all.iter().filter(|c| c.owner == name && c.stands_for.is_none() && may_use(ctx, c)).collect();
     mine.sort_by(|a, b| a.name.cmp(&b.name));
     let per_page = if ctx.name == CONSOLE { mine.len().max(1) } else { HELP_PAGE };
     let pages = mine.len().div_ceil(per_page).max(1);
@@ -429,7 +433,7 @@ fn plugin_commands(ctx: &Context<'_>, plugin: &str, page: Option<&str>) -> Optio
 /// `/help [page | topic | command | plugin]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // The commands plugins added come last, under their own topic.
-    let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| ctx.op || !c.op_only).map(|c| (format!("/{}", c.name), c.help)).collect();
+    let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| c.stands_for.is_none() && may_use(ctx, c)).map(|c| (format!("/{}", c.name), c.help)).collect();
     let mut shown: Vec<(&str, &str, &str, &str)> = HELP.iter().copied().filter(|e| allowed(help_name(e.1), ctx)).collect();
     shown.extend(added.iter().map(|(usage, what)| ("Plugins", usage.as_str(), what.as_str(), "")));
     let line = |e: &(&str, &str, &str, &str)| format!("§b{} §8- §7{}", e.1, e.2);
@@ -553,7 +557,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         None => (command, name),
     };
     match name.as_str() {
-        _ if !allowed(&name, ctx) && !name.is_empty() && NAMES.contains(&name.as_str()) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
+        // (`/?`, `/mem` and `/ver` go by the name they are short for.)
+        _ if [name.as_str(), permission_name(&name)].into_iter().find(|n| NAMES.contains(n)).is_some_and(|own| !allowed(own, ctx)) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
         // Those that work with one another, for whatever runs them.
         used if ctx.source.is_none() && (crate::script::NAMES.contains(&crate::script::bare(used)) || used == "scoreboard") => match crate::script::Source::of(ctx) {
             Some(src) => crate::script::run(&src, command).lines,
@@ -806,18 +811,52 @@ pub fn level(ctx: &Context<'_>) -> u8 {
 
 /// Whether whoever ran a command may use it.
 fn allowed(name: &str, ctx: &Context<'_>) -> bool {
-    level(ctx) >= needs(name)
-        || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
-        // A Java plugin that manages permissions may give a command to somebody who is no operator,
-        // by the name Paper knows it by (`minecraft.command.gamemode`).
-        || (ctx.name != CONSOLE && crate::java::permitted(ctx.name, &format!("minecraft.command.{name}")))
+    let level = level(ctx);
+    match ctx.server {
+        // (A function or a command block has the leave it has, whoever it goes by the name of.)
+        Some(server) if ctx.name != CONSOLE && ctx.source.is_none_or(|s| s.typed_by.is_some()) => may(server, ctx.source.and_then(|s| s.typed_by.as_deref()).unwrap_or(ctx.name), level, name),
+        Some(server) => level >= needs(name) || server.config.is_public(name),
+        None => level >= needs(name) || crate::config::PUBLIC_COMMANDS.contains(&name),
+    }
+}
+
+/// The one name a command has for permissions, whichever of its names is typed: what is denied
+/// by one is denied by all.
+fn permission_name(name: &str) -> &str {
+    match name {
+        "tp" => "teleport",
+        "tell" | "w" | "r" => "msg",
+        "xp" => "experience",
+        "tm" => "teammsg",
+        "unban" => "pardon",
+        "bc" => "broadcast",
+        "pl" => "plugins",
+        "?" => "help",
+        "mem" => "memory",
+        "about" | "ver" => "version",
+        "gm" | "gmc" | "gms" | "gmsp" | "gma" => "gamemode",
+        "day" | "night" | "noon" | "midnight" => "time",
+        "sun" | "rain" | "thunder" => "weather",
+        "save-on" => "save-off",
+        _ => name,
+    }
+}
+
+/// Whether a player of an operator level may use a command. What a plugin that manages
+/// permissions says of `minecraft.command.<name>` counts first, for operators as well.
+pub fn may(server: &crate::state::Shared, who: &str, level: u8, name: &str) -> bool {
+    if let Some(said) = server.plugins.permitted(server, who, &format!("minecraft.command.{}", permission_name(name))) {
+        return said;
+    }
+    // (A Java plugin may give a command to somebody who is no operator, by the name Paper knows it by.)
+    level >= needs(name) || server.config.is_public(name) || crate::java::permitted(who, &format!("minecraft.command.{name}"))
 }
 
 /// The commands a player may use, the plugins' among them.
 /// `name` is who they are for: a Java plugin that manages permissions may have given them more.
 pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spec> {
     let op = level >= 2;
-    let mut specs = tree(&|command| if command == crate::gamerules::CARTS { server.rules.new_carts() } else { level >= needs(command) || server.config.is_public(command) || crate::java::permitted(name, &format!("minecraft.command.{command}")) });
+    let mut specs = tree(&|command| if command == crate::gamerules::CARTS { server.rules.new_carts() } else { may(server, name, level, command) });
     // Timeline markers (from enabled data packs) are names `/time set` accepts.
     let markers: Vec<String> = server.script.packs().timelines().into_iter().flat_map(|timeline| timeline.3).map(|(name, _)| name).collect();
     if !markers.is_empty() {
@@ -827,7 +866,7 @@ pub fn tree_for(server: &crate::state::Shared, level: u8, name: &str) -> Vec<Spe
             }
         }
     }
-    for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
+    for command in server.plugins.commands().into_iter().filter(|c| server.plugins.may_use(server, c, name, op)) {
         specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
     }
     // With signed chat, what is said to somebody by a command is a message the game signs.

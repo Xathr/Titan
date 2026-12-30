@@ -20,6 +20,8 @@ use wasmi::{Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, St
 use crate::state::{Control, Proxy};
 use crate::{info, warn};
 
+mod data;
+
 /// How much work one call into a plugin may do before it is stopped.
 const FUEL_PER_CALL: u64 = 20_000_000;
 /// The most bytes of text a plugin may hand the proxy at once.
@@ -38,7 +40,11 @@ pub enum Action {
     SendAll { server: String },
     /// Send a plugin message on `channel` to the server the player is on.
     PluginMessage { player: String, channel: String, data: Vec<u8> },
+    /// Something put before a player: a title, a sound, words above the hotbar.
+    Show { player: String, what: Control },
     Register { name: String, help: String, op_only: bool },
+    /// A command for those with a permission (none: for everybody), with other names it goes by.
+    RegisterWith { name: String, help: String, node: String, aliases: Vec<String> },
     /// Call the plugin's `on_timer(id)` after `delay` ticks (twentieths of a second), then every `period` if above 0.
     Schedule { id: i32, delay: i32, period: i32 },
     Cancel { id: i32 },
@@ -50,6 +56,10 @@ pub struct PluginCommand {
     pub name: String,
     pub help: String,
     pub op_only: bool,
+    /// The permission it takes, for one added with `register_command_with` (empty: none).
+    pub node: Option<String>,
+    /// The command this is another name for.
+    pub stands_for: Option<String>,
     pub plugin: String,
 }
 
@@ -63,6 +73,13 @@ struct Timer {
 /// What a plugin's calls see while it runs.
 #[derive(Default)]
 struct Host {
+    name: String,
+    /// The databases, if the owner lets it use them, and where SQLite's files are kept.
+    sql: Option<std::sync::Arc<titan_plugins::sql::Hub>>,
+    sql_folder: PathBuf,
+    warned_sql: bool,
+    /// What it answered, where it was asked something.
+    answer: Option<String>,
     actions: Vec<Action>,
     proxy: Weak<Proxy>,
     storage: BTreeMap<String, String>,
@@ -102,9 +119,13 @@ fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
 
 /// Reads bytes a plugin points at in its memory.
 fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+    read_upto(caller, ptr, len, MAX_TEXT)
+}
+
+fn read_upto(caller: &Caller<'_, Host>, ptr: i32, len: i32, most: u32) -> Option<Vec<u8>> {
     let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
     let (ptr, len) = (u32::try_from(ptr).ok()?, u32::try_from(len).ok()?);
-    if len > MAX_TEXT {
+    if len > most {
         return None;
     }
     let mut bytes = vec![0; len as usize];
@@ -299,6 +320,7 @@ fn linker(engine: &Engine) -> Linker<Host> {
             act(&mut c, Action::SendAll { server });
         }
     });
+    data::add_data_calls(&mut linker);
     linker
 }
 
@@ -323,7 +345,7 @@ impl Plugin {
 
     fn from_bytes(engine: &Engine, linker: &Linker<Host>, name: &str, bytes: &[u8]) -> Result<Self, String> {
         let module = Module::new(engine, bytes).map_err(|e| format!("it is not a WebAssembly module: {e}"))?;
-        let mut store = Store::new(engine, Host::default());
+        let mut store = Store::new(engine, Host { name: name.to_owned(), ..Host::default() });
         let _ = store.set_fuel(FUEL_PER_CALL);
         let instance = linker.instantiate(&mut store, &module).and_then(|pre| pre.start(&mut store)).map_err(|e| format!("it could not start (it may use a call only Titan's server has): {e}"))?;
         let memory = instance.get_memory(&store, "memory");
@@ -346,7 +368,8 @@ impl Plugin {
     /// Returns what it returned (0 when it returns nothing), or `None` if missing or failed.
     fn call(&mut self, export: &str, texts: &[&[u8]], numbers: &[i32]) -> Option<i32> {
         let func = self.instance.get_func(&self.store, export)?;
-        let _ = self.store.set_fuel(FUEL_PER_CALL);
+        // (What it is handed takes work to read: more of it, more leave.)
+        let _ = self.store.set_fuel(FUEL_PER_CALL + 64 * texts.iter().map(|t| t.len() as u64).sum::<u64>());
         let mut args = Vec::new();
         let mut handed = Vec::new();
         for text in texts {
@@ -400,34 +423,53 @@ pub struct Plugins {
     timers: Mutex<Vec<Timer>>,
     now: std::sync::atomic::AtomicI64,
     proxy: OnceLock<Weak<Proxy>>,
+    /// Their databases.
+    sql: std::sync::Arc<titan_plugins::sql::Hub>,
+    /// Logins the plugins are being asked about, and which plugins are.
+    logins: std::sync::Arc<titan_plugins::logins::Logins>,
+    at_the_door: Mutex<Vec<String>>,
+    /// What each player may do, as a plugin that manages permissions has it.
+    pub permissions: std::sync::Arc<titan_plugins::permissions::Permissions>,
 }
 
 impl Plugins {
     /// Loads every `.wasm` file in `dir` (making the folder if it is not there); none for `None`.
-    pub fn load(dir: Option<PathBuf>) -> Self {
+    pub fn load(dir: Option<PathBuf>, settings: &crate::config::Config) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
-        let plugins = Self { engine: Engine::new(&config), dir, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), proxy: OnceLock::new() };
-        plugins.reload_files();
+        let plugins = Self { engine: Engine::new(&config), dir, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), proxy: OnceLock::new(), sql: titan_plugins::sql::Hub::new(), logins: std::sync::Arc::default(), at_the_door: Mutex::default(), permissions: std::sync::Arc::default() };
+        plugins.reload_files(settings);
         plugins
     }
 
-    fn reload_files(&self) {
+    fn reload_files(&self, settings: &crate::config::Config) {
         let Some(dir) = &self.dir else { return };
         if !dir.exists() {
             let _ = std::fs::create_dir_all(dir);
         }
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wasm")).collect();
         files.sort();
+        self.sql.close_all();
+        self.logins.clear();
+        self.permissions.clear();
+        // (A folder given without the whole way to it is beside the settings.)
+        let sql_folder = if settings.plugin_sql_folder.is_empty() { dir.clone() } else { dir.parent().unwrap_or(dir).join(&settings.plugin_sql_folder) };
         let linker = linker(&self.engine);
         let mut loaded = Vec::new();
         for path in files {
             match Plugin::load(&self.engine, &linker, &path) {
-                Ok(plugin) => loaded.push(plugin),
+                Ok(mut plugin) => {
+                    let allowed = settings.plugin_sql.iter().any(|n| n == "*" || n.eq_ignore_ascii_case(&plugin.name));
+                    let host = plugin.store.data_mut();
+                    host.sql = allowed.then(|| self.sql.clone());
+                    host.sql_folder.clone_from(&sql_folder);
+                    loaded.push(plugin);
+                }
                 Err(err) => warn!("could not load plugin {}: {err}", path.display()),
             }
         }
         *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
+        *self.at_the_door.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().filter(|p| p.exports().iter().any(|e| e == "on_login")).map(|p| p.name.clone()).collect();
         self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
@@ -459,8 +501,10 @@ impl Plugins {
 
     /// Reads the folder again and starts what is there (`plugins reload`).
     pub fn reload(&self, proxy: &Proxy) {
-        self.reload_files();
+        self.reload_files(&proxy.config());
         self.start_loaded(proxy);
+        // (Their commands may be others now, and who may use what.)
+        proxy.refresh_commands(None);
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -471,7 +515,7 @@ impl Plugins {
     pub fn commands(&self) -> Vec<PluginCommand> {
         let mut all: Vec<PluginCommand> = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect();
         // (Those Velocity plugins added: who may use each is the plugin's own to say.)
-        all.extend(crate::java::commands().into_iter().map(|(name, plugin)| PluginCommand { name, help: String::new(), op_only: false, plugin }));
+        all.extend(crate::java::commands().into_iter().map(|(name, plugin)| PluginCommand { name, help: String::new(), op_only: false, node: None, stands_for: None, plugin }));
         all
     }
 
@@ -517,7 +561,16 @@ impl Plugins {
             match action {
                 Action::Register { name, help, op_only } => {
                     if !plugin.commands.iter().any(|c| c.name == name) {
-                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                        plugin.commands.push(PluginCommand { name, help, op_only, node: None, stands_for: None, plugin: plugin.name.clone() });
+                    }
+                }
+                Action::RegisterWith { name, help, node, aliases } => {
+                    let own = name.clone();
+                    for name in std::iter::once(name).chain(aliases) {
+                        if !plugin.commands.iter().any(|c| c.name == name) {
+                            let stands_for = (name != own).then(|| own.clone());
+                            plugin.commands.push(PluginCommand { name, help: help.clone(), op_only: false, node: Some(node.clone()), stands_for, plugin: plugin.name.clone() });
+                        }
                     }
                 }
                 Action::Schedule { id, delay, period } => {
@@ -534,13 +587,15 @@ impl Plugins {
         out
     }
 
-    /// Twenty times a second: the timers that are due go off, and once a second `on_second`.
-    /// Whether any plugin has timers or counts seconds, which [`tick`](Self::tick) is for.
+    /// Whether any plugin has timers, counts seconds or waits for a database, which [`tick`](Self::tick) is for.
     pub fn keeps_time(&self) -> bool {
-        self.wants("on_timer") || self.wants("on_second")
+        self.wants("on_timer") || self.wants("on_second") || self.wants("on_sql")
     }
 
+    /// Twenty times a second: databases' answers are handed over, the timers that are due go
+    /// off, and once a second `on_second`.
     pub fn tick(&self, proxy: &Proxy) {
+        self.deliver_answers(proxy);
         let now = self.now.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let due: Vec<(String, i32)> = {
             let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
@@ -597,21 +652,20 @@ impl Plugins {
     /// A command a player typed, seen by every plugin with `on_command_any`;
     /// then, if a plugin added it, run by that plugin. True if it was taken
     /// (stopped by a plugin, or a plugin's own) and goes no further.
-    pub fn command(&self, proxy: &Proxy, player: &str, line: &str, admin: bool, tell: &mut dyn FnMut(String)) -> bool {
+    pub fn command(&self, proxy: &Proxy, who: uuid::Uuid, player: &str, line: &str, admin: bool, tell: &mut dyn FnMut(String)) -> bool {
         if self.each(proxy, None, "on_command_any", &[player, line], &[]) {
             return true;
         }
-        let Some(name) = line.split_whitespace().next().map(str::to_ascii_lowercase) else { return false };
         // A Velocity plugin's command is run by the plugin (which hears of every command first, and may stop it).
         if crate::java::command(proxy, player, line) {
             return true;
         }
-        let Some(command) = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).find(|c| c.name == name) else { return false };
-        if command.op_only && !admin {
-            tell(format!("§cYou may not use /{name}."));
+        let Some((command, line)) = self.own_command(line) else { return false };
+        if !self.may_use(&command, who, admin) {
+            tell(format!("§cYou may not use /{}.", command.name));
             return true;
         }
-        self.each(proxy, Some(&command.plugin), "on_command", &[player, line], &[]);
+        self.each(proxy, Some(&command.plugin), "on_command", &[player, &line], &[]);
         true
     }
 }
@@ -661,7 +715,12 @@ fn apply(proxy: &Proxy, plugin: &str, action: Action) {
                 player.ask(Control::ToServer(channel, data));
             }
         }
-        Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
+        Action::Show { player, what } => {
+            if let Some(player) = proxy.find(&player) {
+                player.ask(what);
+            }
+        }
+        Action::Register { .. } | Action::RegisterWith { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
     }
 }
 
@@ -857,8 +916,8 @@ mod tests {
         assert_eq!(proxy.plugins.names(), vec!["lobby".to_owned()]);
         assert_eq!(proxy.plugins.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["lobbyme"]);
         let mut said = Vec::new();
-        assert!(proxy.plugins.command(&proxy, "Amy", "lobbyme", false, &mut |t| said.push(t)), "the plugin's command is taken");
-        assert!(!proxy.plugins.command(&proxy, "Amy", "server lobby", false, &mut |t| said.push(t)), "others go on as before");
+        assert!(proxy.plugins.command(&proxy, uuid::Uuid::nil(), "Amy", "lobbyme", false, &mut |t| said.push(t)), "the plugin's command is taken");
+        assert!(!proxy.plugins.command(&proxy, uuid::Uuid::nil(), "Amy", "server lobby", false, &mut |t| said.push(t)), "others go on as before");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

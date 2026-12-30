@@ -845,6 +845,11 @@ where
                         // Plugin channels: a plugin may take them. Anything it
                         // does not know is dropped, as a server would.
                         if let Ok(message) = packet.decode::<ServerboundPluginMessage>() {
+                            // What the plugins on the proxy say to those here is nobody else's.
+                            if message.0.channel == titan_plugins::relay::CHANNEL {
+                                shared.plugins.on_network_message(&shared, name, &message.0.data);
+                                continue;
+                            }
                             // (Java plugins that listen on the channel hear it too.)
                             crate::java::plugin_message(name, &message.0.channel, &message.0.data);
                             if shared.plugins.wants("on_plugin_message") {
@@ -1887,9 +1892,14 @@ where
                         let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
                         // (Only for commands they may use: the rest tell them nothing.)
                         let first = asked.typed.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                        let line = asked.typed.strip_prefix('/').unwrap_or(&asked.typed);
+                        if line.contains(' ') && let Some(fit) = tokio::task::block_in_place(|| shared.plugins.complete(&shared, name, line, crate::access::is_op(name))) {
+                            let partial = line.rsplit(' ').next().unwrap_or("").len();
+                            write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: (asked.typed.len() - partial) as i32, length: partial as i32, fit }).await?;
+                            continue;
+                        }
                         // A Java plugin's command is completed by the plugin, which knows what it takes
                         // (and what whoever asks may see of it).
-                        let line = asked.typed.strip_prefix('/').unwrap_or(&asked.typed);
                         if line.contains(' ') && crate::java::owns(line.split(' ').next().unwrap_or("")) {
                             let mut fit = tokio::task::block_in_place(|| crate::java::complete(name, line));
                             fit.truncate(200);
@@ -1910,7 +1920,7 @@ where
                                 continue;
                             }
                         }
-                        let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first) || crate::java::permitted(name, &format!("minecraft.command.{first}"));
+                        let may = commands::may(&shared, name, crate::access::op_level(name), crate::script::bare(&first));
                         // Answer even with no matches: silence leaves the previous
                         // game's suggestions on screen when the player is not allowed.
                         let (start, length, fit) = if may {

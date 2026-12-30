@@ -54,7 +54,7 @@ pub fn call(src: &Source, name: &str, with: Option<&Tag>) -> Res<Out> {
 
 fn all(src: &Source, list: &[(String, Arc<Vec<String>>)], with: Option<&Tag>) -> Res<Out> {
     // As the game has it, a function runs with an operator's leave (`function-permission-level`) but no more.
-    let src = Source { level: src.shared.config.function_permission_level, ..src.clone() };
+    let src = Source { level: src.shared.config.function_permission_level, typed_by: None, ..src.clone() };
     let mut sum = Out::default();
     let mut returned: Option<(bool, i32)> = None;
     for (id, lines) in list {
