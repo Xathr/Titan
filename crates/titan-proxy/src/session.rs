@@ -168,9 +168,18 @@ fn in_list(wanted: &[i32], id: i32) -> bool {
 
 impl Session {
     async fn serve(&mut self) {
-        match self.candidate() {
-            Some(first) => self.begin(first),
-            None => return,
+        // A plugin (or the console) may have chosen the first server while the
+        // player was still joining: honour that before picking one by the route.
+        while let Ok(what) = self.control.try_recv() {
+            if self.asked(what).await.is_err() {
+                return;
+            }
+        }
+        if self.pending.is_none() {
+            match self.candidate() {
+                Some(first) => self.begin(first),
+                None => return,
+            }
         }
         let mut clock = tokio::time::interval(Duration::from_secs(5));
         loop {
@@ -529,9 +538,14 @@ impl Session {
         } else if id == ids.c_payload {
             let mut r = Reader::new(&body);
             if let Ok(channel) = r.read_string(32767) {
+                let data = r.read_bytes(r.remaining()).unwrap_or_default();
                 if is_bungee_channel(&channel) {
-                    let data = r.read_bytes(r.remaining()).unwrap_or_default();
                     self.plugin_request(&channel, data).await?;
+                    return Ok(false);
+                }
+                // Velocity's PluginMessageEvent: a proxy plugin may read or stop
+                // a plugin message coming from the server before the game sees it.
+                if self.proxy.plugins.plugin_message(&self.proxy, &self.who.name, &channel, data) {
                     return Ok(false);
                 }
             }

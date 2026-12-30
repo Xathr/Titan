@@ -172,6 +172,8 @@ pub struct Proxy {
     pub connections: AtomicUsize,
     /// The last server list entry fetched from a server, and when (for `ping_passthrough`).
     pub status_cache: Mutex<HashMap<i32, (std::time::Instant, String)>>,
+    /// The last server list entry each backend answered with, by address (for `server_ping`).
+    pub server_pings: Mutex<HashMap<String, String>>,
     /// The plugins in the `plugins` folder beside the settings.
     pub plugins: crate::plugins::Plugins,
 }
@@ -183,7 +185,7 @@ impl Proxy {
         let maintenance = AtomicBool::new(config.maintenance);
         let icon = RwLock::new(if path.as_os_str().is_empty() { None } else { read_icon(&dir) });
         let plugins = crate::plugins::Plugins::load((!path.as_os_str().is_empty()).then(|| dir.join("plugins")));
-        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()), plugins }
+        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()), server_pings: Mutex::new(HashMap::new()), plugins }
     }
 
     /// The settings as they are now.
@@ -213,6 +215,7 @@ impl Proxy {
         }
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
         self.status_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.server_pings.lock().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(needs_restart)
     }
 

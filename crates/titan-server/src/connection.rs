@@ -9,8 +9,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
-    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
+    ClientInformation, CookieResponse, FeatureFlags, FinishConfiguration, FinishConfigurationAck,
+    IGNORABLE_SERVERBOUND, KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage, StoreCookie,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, SetCompression};
@@ -466,7 +466,7 @@ where
 ///
 /// The client's settings may arrive at any point in between; they are kept in
 /// `info`, since they say which skin layers to show.
-async fn expect<R: AsyncRead + Unpin>(
+pub(crate) async fn expect<R: AsyncRead + Unpin>(
     r: &mut FrameReader<R>,
     wanted: i32,
     info: &mut Option<ClientInformation>,
@@ -480,18 +480,43 @@ async fn expect<R: AsyncRead + Unpin>(
             *info = Some(packet.decode()?);
             continue;
         }
+        if packet.id == CookieResponse::ID {
+            let answer: CookieResponse = packet.decode()?;
+            trace!(key = %answer.key, size = answer.data.as_ref().map_or(0, |d| d.len()), "cookie answer");
+            continue;
+        }
         if !IGNORABLE_SERVERBOUND.contains(&packet.id) {
             return Err(ConnectionError::UnexpectedPacket(packet.id));
         }
     }
 }
 
-async fn serve_configuration<R, W>(
+/// Body of Custom Report Details (Configuration 0x10, Play 0x8C): a counted list
+/// of title/description pairs that go into a bug report made from the game.
+pub(crate) fn report_details(details: &[(&str, &str)]) -> Vec<u8> {
+    use titan_protocol::WriteExt;
+    let mut out = Vec::new();
+    out.write_varint(details.len() as i32);
+    for (title, description) in details {
+        out.write_string(title);
+        out.write_string(description);
+    }
+    out
+}
+
+/// How the configuration phase ended: ready for play, or sent away for refusing
+/// a required resource pack.
+pub(crate) enum ConfigOutcome {
+    Play(Option<ClientInformation>),
+    Refused,
+}
+
+pub(crate) async fn configuration_phase<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
     shared: &Arc<Shared>,
     slot: &PlayerSlot<'_>,
-) -> Result<(), ConnectionError>
+) -> Result<ConfigOutcome, ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -508,6 +533,10 @@ where
         let links = titan_protocol::packets::configuration::ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, report.clone())] };
         encode_typed(&mut out, &links)?;
     }
+    // What the game puts in a bug report, and a cookie that goes with the player
+    // if they are transferred to another server.
+    titan_protocol::encode_frame(&mut out, 0x10, &report_details(&[("Server", "Titan"), ("Version", GAME_VERSION)]))?;
+    encode_typed(&mut out, &StoreCookie { key: "titan:server".to_owned(), data: GAME_VERSION.as_bytes().to_vec() })?;
     encode_typed(&mut out, &KnownPacksRequest { packs: vec![core.clone()] })?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
 
@@ -572,12 +601,29 @@ where
         if answer.action != 0 && config.resource_pack_required {
             tracing::info!("§c! §f{}§r did not take the resource pack and was sent away", slot.name());
             write_typed(w, &ConfigDisconnect { reason: "This server requires its resource pack.".to_owned() }).await?;
-            return Ok(());
+            return Ok(ConfigOutcome::Refused);
         }
         w.write_all(&finish_frame).await.map_err(ProtocolError::from)?;
     }
 
     expect(r, FinishConfigurationAck::ID, &mut info).await?.decode::<FinishConfigurationAck>()?;
+    Ok(ConfigOutcome::Play(info))
+}
+
+async fn serve_configuration<R, W>(
+    r: &mut FrameReader<R>,
+    w: &mut W,
+    shared: &Arc<Shared>,
+    slot: &PlayerSlot<'_>,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let info = match configuration_phase(r, w, shared, slot).await? {
+        ConfigOutcome::Play(info) => info,
+        ConfigOutcome::Refused => return Ok(()),
+    };
 
     // Now in the play state. When it ends, close without losing a final kick.
     let result = serve_play(r, w, shared, slot, info).await;
@@ -599,6 +645,35 @@ where
     // Close gracefully so a final kick message is not lost to a TCP reset.
     let _ = finish(r, w).await;
     result
+}
+
+/// Moves a player from play back into the configuration phase — the game shows
+/// its loading screen again — and returns them to play when their game has
+/// acknowledged the configuration. Returns false if they were sent away.
+pub(crate) async fn reconfigure<R, W>(
+    r: &mut FrameReader<R>,
+    w: &mut W,
+    shared: &Arc<Shared>,
+    slot: &PlayerSlot<'_>,
+) -> Result<bool, ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    // Take the resource packs off before the configuration phase offers them again.
+    titan_protocol::write_packet(w, crate::play::play_id::RESOURCE_PACK_POP, &crate::play::resource_pack_pop(None)).await?;
+    titan_protocol::write_packet(w, crate::play::play_id::START_CONFIGURATION, &[]).await?;
+    let mut info = None;
+    expect(r, crate::play::play_id::CONFIGURATION_ACKNOWLEDGED, &mut info).await?;
+    match configuration_phase(r, w, shared, slot).await? {
+        ConfigOutcome::Play(info) => {
+            if let Some(info) = info {
+                slot.set_client_info(info.skin_parts, info.main_hand);
+            }
+            Ok(true)
+        }
+        ConfigOutcome::Refused => Ok(false),
+    }
 }
 
 /// Closes the connection without losing the final packet.
@@ -645,5 +720,21 @@ mod compression_tests {
         let check = |n: &str| whitelist.refusal(n);
         assert!(settled_refusal("Typed", "Notch", check).is_some());
         assert!(settled_refusal("Typed", "Typed", check).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_configuration_cookie_answer_is_decoded_and_does_not_break_the_handshake() {
+        use titan_protocol::packets::configuration::{CookieResponse, FinishConfigurationAck};
+        use titan_protocol::{Encode, FrameReader, encode_frame};
+        let mut wire = Vec::new();
+        let mut body = Vec::new();
+        CookieResponse { key: "titan:server".into(), data: Some(b"26.4.1".to_vec()) }.encode(&mut body);
+        encode_frame(&mut wire, CookieResponse::ID, &body).unwrap();
+        encode_frame(&mut wire, FinishConfigurationAck::ID, &[]).unwrap();
+        let mut r = FrameReader::new(wire.as_slice());
+        let mut info = None;
+        let ack = super::expect(&mut r, FinishConfigurationAck::ID, &mut info).await.unwrap();
+        assert_eq!(ack.id, FinishConfigurationAck::ID);
+        assert!(ack.body.is_empty());
     }
 }

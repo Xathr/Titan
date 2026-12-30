@@ -34,6 +34,8 @@ pub enum Action {
     Command(String),
     Kick { player: String, reason: String },
     Send { player: String, server: String },
+    /// Send a plugin message on `channel` to the server the player is on.
+    PluginMessage { player: String, channel: String, data: Vec<u8> },
     Register { name: String, help: String, op_only: bool },
     /// Call the plugin's `on_timer(id)` after `delay` ticks (twentieths of a second), then every `period` if above 0.
     Schedule { id: i32, delay: i32, period: i32 },
@@ -96,8 +98,8 @@ fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
     }
 }
 
-/// Reads text a plugin points at in its memory.
-fn read_text(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<String> {
+/// Reads bytes a plugin points at in its memory.
+fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<Vec<u8>> {
     let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
     let (ptr, len) = (u32::try_from(ptr).ok()?, u32::try_from(len).ok()?);
     if len > MAX_TEXT {
@@ -105,7 +107,12 @@ fn read_text(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<String> {
     }
     let mut bytes = vec![0; len as usize];
     memory.read(caller, ptr as usize, &mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
+    Some(bytes)
+}
+
+/// Reads text a plugin points at in its memory.
+fn read_text(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<String> {
+    String::from_utf8(read_bytes(caller, ptr, len)?).ok()
 }
 
 /// Writes bytes into a plugin's memory if they fit in `capacity`; returns how many it needs.
@@ -238,6 +245,13 @@ fn linker(engine: &Engine) -> Linker<Host> {
             None => -1,
         }
     });
+    // Sends a plugin message on `channel` to the server the player is on (Velocity's
+    // `PluginManager` and `RegisteredServer.sendPluginMessage`).
+    let _ = linker.func_wrap("titan", "plugin_message", |mut c: Caller<'_, Host>, np: i32, nl: i32, cp: i32, cl: i32, dp: i32, dl: i32| {
+        if let (Some(player), Some(channel), Some(data)) = (read_text(&c, np, nl), (cl <= 32767).then(|| read_text(&c, cp, cl)).flatten(), read_bytes(&c, dp, dl)) {
+            act(&mut c, Action::PluginMessage { player, channel, data });
+        }
+    });
     // The servers in the settings, one name a line.
     let _ = linker.func_wrap("titan", "server_names", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
         let names = proxy_of(&c).map(|p| p.config().servers.keys().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default();
@@ -250,6 +264,15 @@ fn linker(engine: &Engine) -> Linker<Host> {
             return -1;
         }
         proxy.names_on(&server).len() as i32
+    });
+    // The server list JSON a named server last answered with (Velocity's
+    // `RegisteredServer.ping()`); -1 if it is unknown, down or has not answered.
+    let _ = linker.func_wrap("titan", "server_ping", |mut c: Caller<'_, Host>, sp: i32, sl: i32, out: i32, capacity: i32| -> i32 {
+        let json = read_text(&c, sp, sl).and_then(|server| proxy_of(&c).and_then(|p| crate::backend::cached_ping(&p, &server)));
+        match json {
+            Some(json) => give_back(&mut c, out, capacity, json.as_bytes()),
+            None => -1,
+        }
     });
     linker
 }
@@ -286,23 +309,23 @@ impl Plugin {
         self.instance.exports(&self.store).map(|e| e.name().to_owned()).collect()
     }
 
-    fn put_text(&mut self, text: &[u8]) -> Option<(i32, i32)> {
+    fn put_bytes(&mut self, bytes: &[u8]) -> Option<(i32, i32)> {
         let alloc = self.instance.get_typed_func::<i32, i32>(&self.store, "titan_alloc").ok()?;
-        let len = text.len() as i32;
+        let len = bytes.len() as i32;
         let ptr = alloc.call(&mut self.store, len).ok()?;
-        self.memory?.write(&mut self.store, ptr as usize, text).ok()?;
+        self.memory?.write(&mut self.store, ptr as usize, bytes).ok()?;
         Some((ptr, len))
     }
 
-    /// Calls an exported function, if the plugin has it, with text and number arguments.
+    /// Calls an exported function, if the plugin has it, with text or byte and number arguments.
     /// Returns what it returned (0 when it returns nothing), or `None` if missing or failed.
-    fn call(&mut self, export: &str, texts: &[&str], numbers: &[i32]) -> Option<i32> {
+    fn call(&mut self, export: &str, texts: &[&[u8]], numbers: &[i32]) -> Option<i32> {
         let func = self.instance.get_func(&self.store, export)?;
         let _ = self.store.set_fuel(FUEL_PER_CALL);
         let mut args = Vec::new();
         let mut handed = Vec::new();
         for text in texts {
-            let Some((ptr, len)) = self.put_text(text.as_bytes()) else {
+            let Some((ptr, len)) = self.put_bytes(text) else {
                 warn!("plugin {} has {export} but no titan_alloc to take text with", self.name);
                 return None;
             };
@@ -433,10 +456,17 @@ impl Plugins {
 
     /// Calls every plugin with `export` (or the one named); true if any returned non-zero.
     fn each(&self, proxy: &Proxy, only: Option<&str>, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
+        self.each_bytes(proxy, only, export, texts, &[], numbers)
+    }
+
+    /// As [`each`](Self::each), with extra binary arguments (plugin message data).
+    fn each_bytes(&self, proxy: &Proxy, only: Option<&str>, export: &str, texts: &[&str], bytes: &[&[u8]], numbers: &[i32]) -> bool {
         if DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
         let weak = self.proxy.get().cloned().unwrap_or_default();
+        let mut args: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
+        args.extend_from_slice(bytes);
         let mut cancelled = false;
         let mut actions = Vec::new();
         {
@@ -444,7 +474,7 @@ impl Plugins {
             let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
             for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
                 plugin.store.data_mut().proxy = weak.clone();
-                cancelled |= plugin.call(export, texts, numbers).is_some_and(|r| r != 0);
+                cancelled |= plugin.call(export, &args, numbers).is_some_and(|r| r != 0);
                 actions.extend(self.take_actions(plugin, now));
             }
         }
@@ -528,6 +558,12 @@ impl Plugins {
         crate::java::switched(proxy, player, from, to);
     }
 
+    /// A plugin message on `channel` came from the server the player is on. True
+    /// if a plugin saw it and does not want it passed on to the game.
+    pub fn plugin_message(&self, proxy: &Proxy, player: &str, channel: &str, data: &[u8]) -> bool {
+        self.each_bytes(proxy, None, "on_plugin_message", &[player, channel], &[data], &[])
+    }
+
     pub fn on_stop(&self, proxy: &Proxy) {
         self.each(proxy, None, "on_server_stop", &[], &[]);
         crate::java::stop();
@@ -587,6 +623,11 @@ fn apply(proxy: &Proxy, plugin: &str, action: Action) {
             (_, None) => warn!("plugin {plugin} asked to send {player} to {server}, which is not a server"),
             _ => {}
         },
+        Action::PluginMessage { player, channel, data } => {
+            if let Some(player) = proxy.find(&player) {
+                player.ask(Control::ToServer(channel, data));
+            }
+        }
         Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
     }
 }
@@ -631,12 +672,59 @@ mod tests {
         let mut p = plugin(PLUGIN).unwrap();
         p.call("on_load", &[], &[]);
         assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Register { name: "lobbyme".into(), help: "go to the lobby".into(), op_only: false }]);
-        p.call("on_join", &["Amy"], &[]);
+        p.call("on_join", &[b"Amy"], &[]);
         assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Message { player: "Amy".into(), text: "Welcome to the network".into() }]);
-        p.call("on_command", &["Amy", "lobbyme"], &[]);
+        p.call("on_command", &[b"Amy", b"lobbyme"], &[]);
         assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Send { player: "Amy".into(), server: "lobby".into() }]);
-        p.call("on_switch", &["Amy", "lobby", "survival"], &[]);
+        p.call("on_switch", &[b"Amy", b"lobby", b"survival"], &[]);
         assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Log("survival".into())]);
+    }
+
+    #[test]
+    fn a_plugin_can_read_stop_and_send_plugin_messages_with_binary_data() {
+        let wat = r#"
+            (module
+              (import "titan" "plugin_message" (func $send (param i32 i32 i32 i32 i32 i32)))
+              (memory (export "memory") 1)
+              (global $next (mut i32) (i32.const 1024))
+              (data (i32.const 0) "Amy")
+              (data (i32.const 8) "example:channel")
+              (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+                (local.set $p (global.get $next))
+                (global.set $next (i32.add (global.get $next) (local.get 0)))
+                (local.get $p))
+              (func (export "on_plugin_message") (param i32 i32 i32 i32 i32 i32) (result i32)
+                (call $send (i32.const 0) (i32.const 3) (i32.const 8) (i32.const 15) (local.get 4) (local.get 5))
+                (i32.const 1)))
+        "#;
+        let mut p = plugin(wat).unwrap();
+        let input: &[&[u8]] = &[b"Amy", b"example:channel", &[0, 1, 255]];
+        assert_eq!(p.call("on_plugin_message", input, &[]), Some(1));
+        assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::PluginMessage { player: "Amy".into(), channel: "example:channel".into(), data: vec![0, 1, 255] }]);
+    }
+
+    #[test]
+    fn a_proxy_plugin_can_read_the_last_ping_of_a_registered_server() {
+        let wat = r#"
+            (module
+              (import "titan" "server_ping" (func $ping (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "lobby")
+              (func (export "get") (param i32 i32) (result i32)
+                (call $ping (i32.const 0) (i32.const 5) (local.get 0) (local.get 1))))
+        "#;
+        let mut config = crate::config::Config::default();
+        config.servers.insert("lobby".into(), "127.0.0.1:25566".into());
+        let proxy = std::sync::Arc::new(Proxy::new(config, std::path::PathBuf::new()));
+        proxy.server_pings.lock().unwrap().insert("127.0.0.1:25566".into(), "{\"online\":3}".into());
+        let mut p = plugin(wat).unwrap();
+        p.store.data_mut().proxy = std::sync::Arc::downgrade(&proxy);
+        let len = p.call("get", &[], &[1024, 256]).unwrap();
+        let mut buf = vec![0; len as usize];
+        p.memory.unwrap().read(&mut p.store, 1024, &mut buf).unwrap();
+        assert_eq!(buf, br#"{"online":3}"#.to_vec());
+        proxy.set_down("lobby", true);
+        assert_eq!(p.call("get", &[], &[1024, 256]), Some(-1));
     }
 
     #[test]

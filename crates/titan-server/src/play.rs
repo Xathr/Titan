@@ -9,7 +9,7 @@ use titan_protocol::packets::play::{
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     ForgetLevelChunk, SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
-use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
+use titan_protocol::{FrameReader, ProtocolError, encode_frame, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{MissedTickBehavior, interval_at};
@@ -23,6 +23,43 @@ use crate::players::{Blow, PlayerSlot, frame};
 use crate::state::Shared;
 use crate::building::{self, Hotbar};
 use crate::world::{World, frame_header};
+
+/// Play-state IDs for messages whose body is shared with the Configuration
+/// state or that carry no body at all.
+pub(crate) mod play_id {
+    pub const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
+    pub const COOKIE_RESPONSE: i32 = 0x15;
+    pub const COOKIE_REQUEST: i32 = 0x16;
+    pub const RESOURCE_PACK_RESPONSE: i32 = 0x32;
+    pub const CUSTOM_CLICK_ACTION: i32 = 0x44;
+    pub const RESOURCE_PACK_POP: i32 = 0x52;
+    pub const START_CONFIGURATION: i32 = 0x79;
+    pub const STORE_COOKIE: i32 = 0x7B;
+}
+
+/// Body of Resource Pack Pop (Play 0x52, Configuration 0x08): an optional pack
+/// UUID; without one the game drops every pack it holds.
+pub(crate) fn resource_pack_pop(id: Option<u128>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(u8::from(id.is_some()));
+    if let Some(id) = id {
+        out.extend_from_slice(&id.to_be_bytes());
+    }
+    out
+}
+
+/// Body of Custom Click Action (Play 0x44): an action identifier and its NBT payload.
+fn custom_click_action(body: &[u8]) -> Result<(String, &[u8]), ProtocolError> {
+    let mut r = titan_protocol::Reader::new(body);
+    let id = r.read_string(32767)?;
+    let size = r.read_varint()?;
+    if !(0..=65536).contains(&size) {
+        return Err(ProtocolError::InvalidValue { what: "click action payload", value: size });
+    }
+    let payload = r.read_bytes(size as usize)?;
+    r.finish()?;
+    Ok((id, payload))
+}
 
 /// Largest coordinate vanilla accepts from a client.
 const MAX_COORDINATE: f64 = 3.0e7;
@@ -463,6 +500,17 @@ where
     slot.set_veiled(vitals.effects.list());
     crate::attributes::refresh(&shared, slot.uuid());
     vitals.set_most(slot.attribute("max_health") as f32);
+    // Cookies go with the player across server transfers; ask back the one this
+    // server stored so plugins can read it from the Cookie Response.
+    {
+        use titan_protocol::Encode;
+        let mut body = Vec::new();
+        titan_protocol::packets::configuration::StoreCookie { key: "titan:server".to_owned(), data: titan_protocol::GAME_VERSION.as_bytes().to_vec() }.encode(&mut body);
+        titan_protocol::encode_frame(&mut out, play_id::STORE_COOKIE, &body)?;
+        body.clear();
+        titan_protocol::packets::configuration::CookieRequest { key: "titan:server".to_owned() }.encode(&mut body);
+        titan_protocol::encode_frame(&mut out, play_id::COOKIE_REQUEST, &body)?;
+    }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     if vitals.absorption() > 0.0 {
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
@@ -748,6 +796,15 @@ where
                             crate::java::plugin_message(name, &message.0.channel, &message.0.data);
                             if shared.plugins.wants("on_plugin_message") {
                                 shared.plugins.on_plugin_message(&shared, name, &message.0.channel, &message.0.data);
+                            }
+                            // An operator can ask to go through the configuration
+                            // phase again (the loading screen) to take in fresh data.
+                            if message.0.channel == "titan:reconfigure" && crate::access::is_op(name) {
+                                if !crate::connection::reconfigure(r, w, home, slot).await? {
+                                    return kick(w, name, "This server requires its resource pack.").await;
+                                }
+                                shared = home.dimension(slot.dim());
+                                continue;
                             }
                         }
                     }
@@ -1898,6 +1955,24 @@ where
                         let info: ClientInformation = packet.decode()?;
                         slot.set_client_info(info.skin_parts, info.main_hand);
                         crate::happen::tell(crate::happen::Of::Settings, || about![slot.uuid(), info.language, info.view_distance]);
+                    }
+                    play_id::COOKIE_RESPONSE => {
+                        let answer: titan_protocol::packets::configuration::CookieResponse = packet.decode()?;
+                        trace!(%name, key = %answer.key, size = answer.data.as_ref().map_or(0, |d| d.len()), "cookie answer");
+                    }
+                    play_id::CONFIGURATION_ACKNOWLEDGED => {
+                        packet.decode::<titan_protocol::packets::configuration::FinishConfigurationAck>()?;
+                        trace!(%name, "configuration acknowledged");
+                    }
+                    play_id::RESOURCE_PACK_RESPONSE => {
+                        let answer: titan_protocol::packets::configuration::ResourcePackResponse = packet.decode()?;
+                        if answer.action != 0 && shared.config.resource_pack_required {
+                            return kick(w, name, "This server requires its resource pack.").await;
+                        }
+                    }
+                    play_id::CUSTOM_CLICK_ACTION => {
+                        let (id, payload) = custom_click_action(&packet.body)?;
+                        trace!(%name, %id, size = payload.len(), "custom click action");
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
@@ -4104,5 +4179,67 @@ mod death_messages {
         assert_eq!(death_message_after(&shared, "Steve", "mob_attack", Some(zombie), Some(zombie), None), ("death.attack.mob".into(), vec![steve.clone(), it]));
         // Someone long gone is not named.
         assert_eq!(death_message_after(&shared, "Steve", "lava", None, Some(-5), None), ("death.attack.lava".into(), vec![steve]));
+    }
+}
+
+#[cfg(test)]
+mod play_messages {
+    use super::*;
+    use titan_protocol::Encode;
+
+    #[test]
+    fn cookie_store_request_and_pack_pop_use_the_play_protocol() {
+        let mut body = Vec::new();
+        titan_protocol::packets::configuration::StoreCookie { key: "titan:server".into(), data: titan_protocol::GAME_VERSION.as_bytes().to_vec() }.encode(&mut body);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::STORE_COOKIE, &body).unwrap();
+        let mut expected = vec![(1 + body.len() as u8), play_id::STORE_COOKIE as u8, 12];
+        expected.extend_from_slice(b"titan:server");
+        expected.push(titan_protocol::GAME_VERSION.len() as u8);
+        expected.extend_from_slice(titan_protocol::GAME_VERSION.as_bytes());
+        assert_eq!(frame, expected);
+        assert_eq!(frame[0] as usize, frame.len() - 1, "frame length is the id plus the body");
+
+        body.clear();
+        titan_protocol::packets::configuration::CookieRequest { key: "titan:server".into() }.encode(&mut body);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::COOKIE_REQUEST, &body).unwrap();
+        assert_eq!(frame, [14, 0x16, 12, b't', b'i', b't', b'a', b'n', b':', b's', b'e', b'r', b'v', b'e', b'r']);
+
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::RESOURCE_PACK_POP, &resource_pack_pop(None)).unwrap();
+        assert_eq!(frame, [2, 0x52, 0]);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::RESOURCE_PACK_POP, &resource_pack_pop(Some(7))).unwrap();
+        assert_eq!(&frame[..3], &[18, 0x52, 1]);
+        assert_eq!(&frame[3..], &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]);
+    }
+
+    #[test]
+    fn report_details_and_serverbound_answers_decode_as_in_the_game() {
+        use titan_protocol::packets::configuration::{CookieResponse, ResourcePackResponse};
+        use titan_protocol::Decode;
+        let body = crate::connection::report_details(&[("Server", "Titan")]);
+        assert_eq!(body, [1, 6, b'S', b'e', b'r', b'v', b'e', b'r', 5, b'T', b'i', b't', b'a', b'n']);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, 0x10, &body).unwrap();
+        assert_eq!(frame[0] as usize, frame.len() - 1);
+        assert_eq!(frame[1], 0x10, "configuration custom report details");
+
+        let mut answer = vec![12];
+        answer.extend_from_slice(b"titan:server");
+        answer.extend_from_slice(&[1, 3, b'a', b'b', b'c']);
+        let cookie = CookieResponse::decode(&mut titan_protocol::Reader::new(&answer)).unwrap();
+        assert_eq!(cookie.key, "titan:server");
+        assert_eq!(cookie.data, Some(b"abc".to_vec()));
+
+        let mut answer = vec![0; 16];
+        answer.extend_from_slice(&[3]);
+        let pack = ResourcePackResponse::decode(&mut titan_protocol::Reader::new(&answer)).unwrap();
+        assert_eq!(pack.action, 3);
+        assert!(pack.under_way());
+
+        assert_eq!(custom_click_action(&[4, b'b', b'o', b'o', b'm', 2, 9, 0]).unwrap(), ("boom".to_owned(), &[9, 0][..]));
+        assert!(custom_click_action(&[1, b'x', 0x81, 0x80, 0x04]).is_err(), "an overlarge payload is refused");
     }
 }

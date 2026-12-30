@@ -236,7 +236,24 @@ pub async fn ping(proxy: &Proxy, address: &str, protocol: i32) -> Option<String>
         }
         Reader::new(&body).read_string(262_144).ok()
     };
-    tokio::time::timeout(Duration::from_secs(3), fetch).await.ok().flatten()
+    let json = tokio::time::timeout(Duration::from_secs(3), fetch).await.ok().flatten();
+    let mut pings = proxy.server_pings.lock().unwrap_or_else(|e| e.into_inner());
+    match &json {
+        Some(json) => { pings.insert(address.to_owned(), json.to_owned()); }
+        None => { pings.remove(address); }
+    }
+    json
+}
+
+/// The last server list entry a named server answered with, as Velocity's
+/// `RegisteredServer.ping()` gives plugins (`None` if it has not answered or
+/// is known to be down).
+pub fn cached_ping(proxy: &Proxy, server: &str) -> Option<String> {
+    let address = proxy.config().servers.get(server)?.clone();
+    if proxy.is_down(server) {
+        return None;
+    }
+    proxy.server_pings.lock().unwrap_or_else(|e| e.into_inner()).get(&address).cloned()
 }
 
 /// Asks every server whether it is up, now and then, for as long as the proxy
@@ -277,5 +294,33 @@ mod tests {
         assert_eq!(split_address("127.0.0.1:25566"), ("127.0.0.1", 25566));
         assert_eq!(split_address("mc.example.com"), ("mc.example.com", 25565));
         assert_eq!(split_address("[::1]:25570"), ("::1", 25570));
+    }
+
+    #[tokio::test]
+    async fn pinging_a_server_caches_its_status_for_plugins() {
+        use crate::config::Config;
+
+        let json = r#"{"version":{"name":"1.21"},"players":{"max":20,"online":3}}"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let answer = json.to_owned();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, write) = stream.into_split();
+            let mut inbound = Inbound::new(read);
+            assert_eq!(inbound.next_packet().await.unwrap().0, 0);
+            assert_eq!(inbound.next_packet().await.unwrap().0, 0);
+            let mut body = Vec::new();
+            body.write_string(&answer);
+            let mut outbound = Outbound::new(write, 4);
+            outbound.queue(0, &body);
+            outbound.flush().await.unwrap();
+        });
+        let mut config = Config::default();
+        config.servers.insert("lobby".into(), addr.to_string());
+        let proxy = std::sync::Arc::new(Proxy::new(config, std::path::PathBuf::new()));
+        assert_eq!(ping(&proxy, &addr.to_string(), crate::ids::NEWEST).await.as_deref(), Some(json));
+        assert_eq!(cached_ping(&proxy, "lobby").as_deref(), Some(json));
+        server.await.unwrap();
     }
 }

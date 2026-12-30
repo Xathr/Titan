@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **More of the game's messages and settings.** Cookies, resource packs, custom report details and custom click actions now work in play and configuration, and an operator can send a player back through the loading screen with `titan:reconfigure`. `initial-enabled-packs` is read as the game's own experiment list, and the server's "Done" line waits until the ports really accept connections while reporting vanilla's world-upgrade lines.
+- **More for Java and Velocity plugins.** Java plugins can create, find and unload extra named worlds, and ten more Paper event kinds have emitters. Proxy plugins can choose a player's first server, stop or answer plugin messages with binary data, and read a registered server's last ping.
 - **The multiversion update checker is gone.** The Pumpkin Market `[updates]` setting and its language strings and commands are no longer part of Multiversion.
 - **Older games get their packet IDs and fields right.** A kick while waiting for the login answer now tells the client why; long numeric command arguments no longer desynchronise tab completion in 1.12/1.13; a large potion amplifier no longer wraps into a negative byte for 1.20.3; entity position sync keeps its trailing fields.
 - **Cauldrons only fill in the open.** A flower or other block right above a cauldron no longer let rain or snow fill it, matching the game.
