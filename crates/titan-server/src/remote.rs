@@ -217,25 +217,34 @@ pub fn announce_world_upgrade() {
 #[derive(Debug, Clone)]
 pub struct Readiness {
     status: bool,
-    rcon: Option<SocketAddr>,
-    query: Option<SocketAddr>,
+    rcon: Vec<SocketAddr>,
+    query: Vec<SocketAddr>,
 }
 
-fn local(address: IpAddr, port: u16) -> SocketAddr {
-    let ip = if address.is_unspecified() {
-        if address.is_ipv4() { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }
-    } else {
-        address
-    };
-    SocketAddr::new(ip, port)
+/// The loopback addresses to probe for a listener on `address`. An unspecified IPv6 listener
+/// answers on `::1` and, where the system allows IPv4 on the same socket, on `127.0.0.1` too.
+fn loopbacks(address: IpAddr) -> Vec<IpAddr> {
+    match address {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED) => vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED) => vec![IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => vec![IpAddr::V4(v4)],
+            None => vec![IpAddr::V6(v6)],
+        },
+        ip => vec![ip],
+    }
+}
+
+fn endpoints(address: IpAddr, port: u16) -> Vec<SocketAddr> {
+    loopbacks(address).into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
 }
 
 impl Readiness {
     pub fn new(config: &Config) -> Self {
         Self {
             status: config.server_list && config.allowed_connection_ids.is_empty(),
-            rcon: (config.rcon_port != 0 && !config.rcon_password.is_empty()).then(|| local(config.address, config.rcon_port)),
-            query: (config.query_port != 0).then(|| local(config.address, config.query_port)),
+            rcon: (config.rcon_port != 0 && !config.rcon_password.is_empty()).then(|| endpoints(config.address, config.rcon_port)).unwrap_or_default(),
+            query: (config.query_port != 0).then(|| endpoints(config.address, config.query_port)).unwrap_or_default(),
         }
     }
 
@@ -243,25 +252,43 @@ impl Readiness {
     /// panels that connect as soon as the server says it has started are not refused.
     pub async fn wait(&self, addr: Option<SocketAddr>) {
         if tokio::time::timeout(Duration::from_secs(8), async {
+            // Give `run_with_console` a turn first: its start-up line must be
+            // suppressed before readiness is announced here.
+            let mut wait = Duration::from_millis(20);
             loop {
-                // Give `run_with_console` a turn first: its start-up line must be
-                // suppressed before readiness is announced here.
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(wait).await;
                 let status_ok = match (self.status, addr) {
-                    (true, Some(addr)) => status_responds(local(addr.ip(), addr.port())).await,
+                    (true, Some(addr)) => {
+                        let mut ok = false;
+                        for peer in endpoints(addr.ip(), addr.port()) {
+                            if status_responds(peer).await {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        ok
+                    }
                     _ => true,
                 };
-                let rcon_ok = match self.rcon {
-                    Some(peer) => TcpStream::connect(peer).await.is_ok(),
-                    None => true,
-                };
-                let query_ok = match self.query {
-                    Some(peer) => query_responds(peer).await,
-                    None => true,
-                };
+                let mut rcon_ok = self.rcon.is_empty();
+                for peer in &self.rcon {
+                    if rcon_responds(*peer).await {
+                        rcon_ok = true;
+                        break;
+                    }
+                }
+                let mut query_ok = self.query.is_empty();
+                for peer in &self.query {
+                    if query_responds(*peer).await {
+                        query_ok = true;
+                        break;
+                    }
+                }
                 if status_ok && rcon_ok && query_ok {
                     return;
                 }
+                // (Back off so probes do not fill the console while the ports are coming up.)
+                wait = (wait * 2).min(Duration::from_millis(200));
             }
         }).await.is_ok() {
             return;
@@ -280,7 +307,7 @@ async fn status_responds(addr: SocketAddr) -> bool {
         use titan_protocol::packets::status::{StatusRequest, StatusResponse};
         let handshake = Handshake {
             protocol_version: titan_protocol::PROTOCOL_VERSION,
-            server_address: "127.0.0.1".into(),
+            server_address: if addr.is_ipv6() { "::1".into() } else { "127.0.0.1".into() },
             server_port: addr.port(),
             intent: Intent::Status,
         };
@@ -294,9 +321,32 @@ async fn status_responds(addr: SocketAddr) -> bool {
     replied
 }
 
+/// Sends an empty login to the remote console and checks that it refuses it with an RCON
+/// packet, so another service on the port cannot make start-up look ready.
+async fn rcon_responds(addr: SocketAddr) -> bool {
+    let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(250), TcpStream::connect(addr)).await else { return false };
+    let Ok(replied) = tokio::time::timeout(Duration::from_millis(250), async {
+        if stream.write_all(&packet(-1, LOGIN, &[])).await.is_err() {
+            return false;
+        }
+        let Ok(length) = stream.read_i32_le().await else { return false };
+        if !(10..=4110).contains(&length) {
+            return false;
+        }
+        let mut rest = vec![0u8; length as usize];
+        if stream.read_exact(&mut rest).await.is_err() {
+            return false;
+        }
+        let id = i32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+        let kind = i32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]);
+        id == -1 && kind == COMMAND
+    }).await else { return false };
+    replied
+}
+
 /// Asks the query port for a token, which only succeeds once it has bound and started serving.
 async fn query_responds(addr: SocketAddr) -> bool {
-    let Ok(socket) = UdpSocket::bind(local(addr.ip(), 0)).await else { return false };
+    let Ok(socket) = UdpSocket::bind(SocketAddr::new(addr.ip(), 0)).await else { return false };
     let hello = [0xFE, 0xFD, 9, 0, 0, 0, 5];
     if socket.send_to(&hello, addr).await.is_err() {
         return false;
@@ -346,7 +396,7 @@ mod tests {
         use titan_protocol::packets::status::StatusResponse;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let readiness = Readiness { status: true, rcon: None, query: None };
+        let readiness = Readiness { status: true, rcon: Vec::new(), query: Vec::new() };
         let served = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 256];
@@ -364,5 +414,53 @@ mod tests {
         let unused_addr = unused.local_addr().unwrap();
         drop(unused);
         assert!(!status_responds(unused_addr).await);
+
+        // An IPv6-bound listener is probed over loopback IPv6, not only IPv4.
+        if let Ok(listener) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await {
+            let addr = listener.local_addr().unwrap();
+            let served = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 256];
+                assert!(stream.read(&mut buf).await.unwrap() > 0);
+                let mut out = Vec::new();
+                titan_protocol::frame::encode_typed(&mut out, &StatusResponse { json: "{}".into() }).unwrap();
+                stream.write_all(&out).await.unwrap();
+            });
+            assert!(status_responds(addr).await);
+            served.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn loopback_probes_cover_ipv4_ipv6_and_mapped_addresses() {
+        assert_eq!(loopbacks(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert_eq!(loopbacks(IpAddr::V6(Ipv6Addr::UNSPECIFIED)), vec![IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert_eq!(loopbacks(IpAddr::V6(Ipv6Addr::LOCALHOST)), vec![IpAddr::V6(Ipv6Addr::LOCALHOST)]);
+        assert_eq!(loopbacks(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped())), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert_eq!(loopbacks(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))), vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))]);
+    }
+
+    #[tokio::test]
+    async fn readiness_checks_that_rcon_refuses_a_wrong_password() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let len = stream.read_i32_le().await.unwrap();
+            let mut rest = vec![0u8; len as usize];
+            stream.read_exact(&mut rest).await.unwrap();
+            assert_eq!(i32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]), LOGIN);
+            stream.write_all(&packet(-1, COMMAND, &[])).await.unwrap();
+        });
+        assert!(rcon_responds(addr).await);
+        served.await.unwrap();
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _idle = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        });
+        assert!(!rcon_responds(addr).await);
     }
 }

@@ -294,7 +294,11 @@ fn statue_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
         }
         return true;
     }
-    if held == "honeycomb" && !name.starts_with("waxed_") {
+    // Waxing locks the pose; honeycomb on an unwaxed statue is left to `use_on`.
+    if name.starts_with("waxed_") {
+        return true;
+    }
+    if held == "honeycomb" {
         return false;
     }
     let next = match blocks.property(state, "copper_golem_pose") {
@@ -414,5 +418,32 @@ pub fn knowledge_book(shared: &Shared, slot: &PlayerSlot<'_>) {
     if !recipes.is_empty() {
         crate::recipebook::learn_named(shared, slot.uuid(), &recipes);
         used(shared, slot, "knowledge_book");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waxed_copper_golem_statue_keeps_its_pose_when_clicked() {
+        let shared = crate::script::tests::flat(None);
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(2), "Amy", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        let at: Pos = (2, -60, 0);
+        let click = UseItemOn { off_hand: false, pos: at, face: 1, cursor: [0.5, 1.0, 0.5], inside: false, sequence: 0 };
+        let put = |name: &str| {
+            let state = shared.world.blocks().parse_state(name).unwrap();
+            shared.edit_block(at, state).unwrap();
+            state
+        };
+        let pose = || shared.world.blocks().property(shared.world.block_at(at.0, at.1, at.2).unwrap(), "copper_golem_pose");
+        let waxed = put("waxed_copper_golem_statue[copper_golem_pose=standing]");
+        assert!(use_block(&shared, &slot, &click, waxed));
+        assert_eq!(pose(), Some("standing"), "waxing locks the statue's pose");
+        let plain = put("copper_golem_statue[copper_golem_pose=standing]");
+        assert!(use_block(&shared, &slot, &click, plain));
+        assert_eq!(pose(), Some("sitting"), "an unwaxed statue still changes pose");
     }
 }

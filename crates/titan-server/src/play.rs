@@ -33,6 +33,7 @@ pub(crate) mod play_id {
     pub const RESOURCE_PACK_RESPONSE: i32 = 0x32;
     pub const CUSTOM_CLICK_ACTION: i32 = 0x44;
     pub const RESOURCE_PACK_POP: i32 = 0x52;
+    pub const CUSTOM_REPORT_DETAILS: i32 = 0x8C;
     pub const START_CONFIGURATION: i32 = 0x79;
     pub const STORE_COOKIE: i32 = 0x7B;
 }
@@ -59,6 +60,33 @@ fn custom_click_action(body: &[u8]) -> Result<(String, &[u8]), ProtocolError> {
     let payload = r.read_bytes(size as usize)?;
     r.finish()?;
     Ok((id, payload))
+}
+
+/// The cookies stored/asked for when the game joins, plus the details it puts in
+/// a bug report (Play 0x8C). Native games get them inside a bundle (Play 0x00)
+/// so all three take effect at once; older games get the cookies on their own.
+fn join_details_frame(native: bool) -> Vec<u8> {
+    use titan_protocol::Encode;
+    let write = |out: &mut Vec<u8>| -> titan_protocol::Result<()> {
+        let mut body = Vec::new();
+        titan_protocol::packets::configuration::StoreCookie { key: "titan:server".to_owned(), data: titan_protocol::GAME_VERSION.as_bytes().to_vec() }.encode(&mut body);
+        titan_protocol::encode_frame(out, play_id::STORE_COOKIE, &body)?;
+        body.clear();
+        titan_protocol::packets::configuration::CookieRequest { key: "titan:server".to_owned() }.encode(&mut body);
+        titan_protocol::encode_frame(out, play_id::COOKIE_REQUEST, &body)?;
+        if native {
+            let details = crate::connection::report_details(&[("Server", "Titan"), ("Version", titan_protocol::GAME_VERSION)]);
+            titan_protocol::encode_frame(out, play_id::CUSTOM_REPORT_DETAILS, &details)?;
+        }
+        Ok(())
+    };
+    let mut out = Vec::new();
+    if native {
+        titan_protocol::packets::play::bundled(&mut out, write).expect("a small bundle of join details");
+    } else {
+        write(&mut out).expect("a small cookie frame");
+    }
+    out
 }
 
 /// Largest coordinate vanilla accepts from a client.
@@ -498,16 +526,9 @@ where
     crate::attributes::refresh(&shared, slot.uuid());
     vitals.set_most(slot.attribute("max_health") as f32);
     // Cookies go with the player across server transfers; ask back the one this
-    // server stored so plugins can read it from the Cookie Response.
-    {
-        use titan_protocol::Encode;
-        let mut body = Vec::new();
-        titan_protocol::packets::configuration::StoreCookie { key: "titan:server".to_owned(), data: titan_protocol::GAME_VERSION.as_bytes().to_vec() }.encode(&mut body);
-        titan_protocol::encode_frame(&mut out, play_id::STORE_COOKIE, &body)?;
-        body.clear();
-        titan_protocol::packets::configuration::CookieRequest { key: "titan:server".to_owned() }.encode(&mut body);
-        titan_protocol::encode_frame(&mut out, play_id::COOKIE_REQUEST, &body)?;
-    }
+    // server stored so plugins can read it from the Cookie Response, and tell
+    // this game what to put in a bug report.
+    out.extend_from_slice(&join_details_frame(slot.game_protocol() == titan_protocol::PROTOCOL_VERSION));
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     if vitals.absorption() > 0.0 {
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
@@ -1890,9 +1911,14 @@ where
                             }
                         }
                         let may = crate::access::op_level(name) >= commands::needs(&first) || shared.config.is_public(&first) || crate::java::permitted(name, &format!("minecraft.command.{first}"));
-                        if let Some((start, length, fit)) = Some(()).filter(|()| may).and_then(|()| crate::suggest::of(&shared, &asked.typed)) {
-                            write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
-                        }
+                        // Answer even with no matches: silence leaves the previous
+                        // game's suggestions on screen when the player is not allowed.
+                        let (start, length, fit) = if may {
+                            crate::suggest::of(&shared, &asked.typed).unwrap_or((0, 0, Vec::new()))
+                        } else {
+                            (0, 0, Vec::new())
+                        };
+                        write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
                     }
                     serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode()?),
                     serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
@@ -4464,5 +4490,40 @@ mod play_messages {
 
         assert_eq!(custom_click_action(&[4, b'b', b'o', b'o', b'm', 2, 9, 0]).unwrap(), ("boom".to_owned(), &[9, 0][..]));
         assert!(custom_click_action(&[1, b'x', 0x81, 0x80, 0x04]).is_err(), "an overlarge payload is refused");
+    }
+
+    #[test]
+    fn join_details_bundle_has_cookies_and_report_details() {
+        use titan_protocol::packets::configuration::{CookieRequest, StoreCookie};
+        use titan_protocol::packets::play::BundleDelimiter;
+        use titan_protocol::{Decode, Packet, Reader};
+        let split = |wire: &[u8]| {
+            let mut r = Reader::new(wire);
+            let mut frames = Vec::new();
+            while r.remaining() > 0 {
+                let len = r.read_varint().unwrap() as usize;
+                let mut body = Reader::new(r.read_bytes(len).unwrap());
+                let id = body.read_varint().unwrap();
+                frames.push((id, body.read_bytes(body.remaining()).unwrap().to_vec()));
+            }
+            frames
+        };
+
+        let frames = split(&join_details_frame(true));
+        assert_eq!(frames.len(), 5, "open, store, request, report, close");
+        assert_eq!(frames[0].0, BundleDelimiter::ID);
+        assert_eq!(frames[1].0, play_id::STORE_COOKIE);
+        let cookie = StoreCookie::decode(&mut Reader::new(&frames[1].1)).unwrap();
+        assert_eq!(cookie.key, "titan:server");
+        assert_eq!(cookie.data, titan_protocol::GAME_VERSION.as_bytes());
+        assert_eq!(frames[2].0, play_id::COOKIE_REQUEST);
+        let asked = CookieRequest::decode(&mut Reader::new(&frames[2].1)).unwrap();
+        assert_eq!(asked.key, "titan:server");
+        assert_eq!(frames[3].0, play_id::CUSTOM_REPORT_DETAILS);
+        assert_eq!(frames[3].1, crate::connection::report_details(&[("Server", "Titan"), ("Version", titan_protocol::GAME_VERSION)]));
+        assert_eq!(frames[4].0, BundleDelimiter::ID);
+
+        let plain = split(&join_details_frame(false));
+        assert_eq!(plain.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [play_id::STORE_COOKIE, play_id::COOKIE_REQUEST], "older games only get the cookies");
     }
 }
