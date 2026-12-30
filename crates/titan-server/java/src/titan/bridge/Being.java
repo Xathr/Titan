@@ -95,6 +95,14 @@ public abstract class Being {
     public Vector getVelocity() { return look("Motion") instanceof List<?> m && m.size() == 3 ? new Vector(Nbt.number(m.get(0), 0), Nbt.number(m.get(1), 0), Nbt.number(m.get(2), 0)) : new Vector(); }
     public void setVelocity(Vector to) { put("Motion", new ArrayList<Object>(List.of(to.getX(), to.getY(), to.getZ()))); }
     public void setRotation(float yaw, float pitch) { run("rotate " + who() + " " + Game.n(yaw) + " " + Game.n(pitch)); }
+    public void lookAt(double x, double y, double z, io.papermc.paper.entity.LookAnchor anchor) {
+        Location from = anchor == io.papermc.paper.entity.LookAnchor.EYES ? getEyeLocation() : getLocation();
+        if (from == null) return;
+        double dx = x - from.getX(), dy = y - from.getY(), dz = z - from.getZ();
+        double flat = Math.hypot(dx, dz);
+        if (flat < 1.0e-6 && Math.abs(dy) < 1.0e-6) return;
+        setRotation((float) Math.toDegrees(Math.atan2(-dx, dz)), (float) -Math.toDegrees(Math.atan2(dy, flat)));
+    }
     public boolean isOnGround() { return flag("OnGround"); }
 
     private Material inside(double up) { Location at = getLocation(); return at == null ? Material.AIR : at.add(0, up, 0).getBlock().getType(); }
@@ -158,6 +166,9 @@ public abstract class Being {
     public int getMaxFireTicks() { return 1; }
     public void setFireTicks(int to) { put("Fire", (short) to); }
     public boolean isVisualFire() { return flag("HasVisualFire"); }
+    public net.kyori.adventure.util.TriState getVisualFire() { return look("HasVisualFire") == null ? net.kyori.adventure.util.TriState.NOT_SET : net.kyori.adventure.util.TriState.byBoolean(flag("HasVisualFire")); }
+    public void setVisualFire(boolean to) { flag("HasVisualFire", to); }
+    public void setVisualFire(net.kyori.adventure.util.TriState to) { if (to == null || to == net.kyori.adventure.util.TriState.NOT_SET) Game.drop(who(), "HasVisualFire"); else flag("HasVisualFire", to.toBoolean()); }
     public int getFreezeTicks() { return (int) number("TicksFrozen", 0); }
     public int getMaxFreezeTicks() { return 140; }
     public void setFreezeTicks(int to) { put("TicksFrozen", to); }
@@ -166,6 +177,8 @@ public abstract class Being {
     public void setFallDistance(float to) { put("fall_distance", (double) to); }
     public int getPortalCooldown() { return (int) number("PortalCooldown", 0); }
     public void setPortalCooldown(int to) { put("PortalCooldown", to); }
+    public int getTicksLived() { return (int) number("Age", 0); }
+    public void setTicksLived(int to) { put("Age", to); }
     public int getRemainingAir() { return (int) number("Air", 300); }
     public void setRemainingAir(int to) { put("Air", (short) to); }
     public int getMaximumAir() { return 300; }
@@ -173,6 +186,7 @@ public abstract class Being {
     public boolean addScoreboardTag(String tag) { return run("tag " + who() + " add " + tag).worked(); }
     public boolean removeScoreboardTag(String tag) { return run("tag " + who() + " remove " + tag).worked(); }
     public boolean isPersistent() { return true; }
+    public void setPersistent(boolean to) { flag("PersistenceRequired", to); }
     public String getScoreboardEntryName() { return who(); }
     public String getAsString() { return Nbt.write(look("")); }
     public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
@@ -180,7 +194,9 @@ public abstract class Being {
     public boolean isInWorld() { return told() != null; }
     public boolean isTicking() { return isInWorld(); }
     public Set<Player> getTrackedBy() { Location at = getLocation(); Set<Player> out = new LinkedHashSet<>(); if (at != null) for (Player p : at.getWorld().getPlayers()) if (!p.equals(self()) && p.getLocation().distanceSquared(at) < 128 * 128) out.add(p); return out; }
+    public boolean isTrackedBy(Player one) { return getTrackedBy().contains(one); }
     public Set<Player> getTrackedPlayers() { return getTrackedBy(); }
+    public org.bukkit.Sound getSwimSound() { return org.bukkit.Sound.ENTITY_GENERIC_SWIM; }
 
     // (The last thing that hurt it, as a plugin last said.)
     private org.bukkit.event.entity.EntityDamageEvent hurt;
@@ -204,6 +220,7 @@ public abstract class Being {
     public void heal(double more) { heal(more, org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason.CUSTOM); }
     public void heal(double more, org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason why) { setHealth(Math.min(getMaxHealth(), getHealth() + more)); }
     public void kill() { run("kill " + who()); }
+    public void remove() { kill(); }
     public void damage(double much) { run("damage " + who() + " " + Game.n(Math.max(0, much))); }
     public void damage(double much, Entity by) { run("damage " + who() + " " + Game.n(Math.max(0, much)) + (by == null ? "" : " minecraft:" + (by instanceof Player ? "player_attack" : "mob_attack") + " by " + who(by))); }
     public void damage(double much, org.bukkit.damage.DamageSource source) {

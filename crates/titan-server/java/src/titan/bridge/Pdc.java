@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import io.papermc.paper.persistence.PersistentDataKey;
 import org.bukkit.NamespacedKey;
 import org.bukkit.persistence.ListPersistentDataType;
 import org.bukkit.persistence.PersistentDataAdapterContext;
@@ -85,7 +87,24 @@ public final class Pdc {
             }
             return many.stream().map(one -> new Pdc(Nbt.map(Nbt.copy(one)), null).api).toArray(PersistentDataContainer[]::new);
         }
+        if (wanted == Set.class && value instanceof List<?> many) {
+            return new LinkedHashSet<>(many);
+        }
+        if (wanted == Map.class && value instanceof Map<?, ?>) {
+            return value;
+        }
         return wanted.isInstance(value) ? value : null;
+    }
+
+    /** A custom type for primitives, arrays, lists, maps and sets kept by their primitive shape. */
+    public static <P, C> PersistentDataType<P, C> type(Class<P> primitive, Class<C> complex,
+            Function<C, P> to, Function<P, C> from) {
+        return new PersistentDataType<>() {
+            @Override public Class<P> getPrimitiveType() { return primitive; }
+            @Override public Class<C> getComplexType() { return complex; }
+            @Override public P toPrimitive(C value, PersistentDataAdapterContext context) { return to.apply(value); }
+            @Override public C fromPrimitive(P value, PersistentDataAdapterContext context) { return from.apply(value); }
+        };
     }
 
     public <P, C> void set(NamespacedKey key, PersistentDataType<P, C> type, C value) {
@@ -136,8 +155,59 @@ public final class Pdc {
         }
     }
 
+    public <C> void set(PersistentDataKey<C> key, C value) {
+        if (key != null) set(key.key(), key.dataType(), value);
+    }
+
+    public void remove(PersistentDataKey<?> key) {
+        if (key != null) remove(key.key());
+    }
+
+    public boolean has(PersistentDataKey<?> key) {
+        return key != null && has(key.key(), key.dataType());
+    }
+
+    public <C> C get(PersistentDataKey<C> key) {
+        return key == null ? null : get(key.key(), key.dataType());
+    }
+
+    public <C> C getOrDefault(PersistentDataKey<C> key, C otherwise) {
+        C found = key == null ? null : get(key.key(), key.dataType());
+        return found == null ? otherwise : found;
+    }
+
+    /** How the value at a key is kept in the game's data, or null when there is none. */
+    public PersistentDataType<?, ?> getPrimitiveStorageType(net.kyori.adventure.key.Key key) {
+        Object value = key == null ? null : kept.get(key.asString());
+        return value == null ? null : primitiveTypeOf(value);
+    }
+
+    private static PersistentDataType<?, ?> primitiveTypeOf(Object value) {
+        return switch (value) {
+            case Byte b -> PersistentDataType.BYTE;
+            case Short s -> PersistentDataType.SHORT;
+            case Integer i -> PersistentDataType.INTEGER;
+            case Long l -> PersistentDataType.LONG;
+            case Float f -> PersistentDataType.FLOAT;
+            case Double d -> PersistentDataType.DOUBLE;
+            case String s -> PersistentDataType.STRING;
+            case byte[] a -> PersistentDataType.BYTE_ARRAY;
+            case int[] a -> PersistentDataType.INTEGER_ARRAY;
+            case long[] a -> PersistentDataType.LONG_ARRAY;
+            case Map<?, ?> m -> PersistentDataType.TAG_CONTAINER;
+            case List<?> l -> {
+                if (l.isEmpty()) yield PersistentDataType.TAG_CONTAINER_ARRAY;
+                PersistentDataType<?, ?> element = primitiveTypeOf(l.get(0));
+                yield element == null ? null : PersistentDataType.LIST.listTypeFrom(element);
+            }
+            case null, default -> null;
+        };
+    }
+
     public PersistentDataAdapterContext getAdapterContext() { return MAKER; }
+    public PersistentDataAdapterContext getAdapter() { return MAKER; }
     public byte[] serializeToBytes() throws IOException { return Nbt.pack(kept); }
+    public void readFromBytes(byte[] bytes) throws IOException { readFromBytes(bytes, true); }
     public void readFromBytes(byte[] bytes, boolean clear) throws IOException {
         if (clear) kept.clear();
         kept.putAll(Nbt.unpack(bytes));

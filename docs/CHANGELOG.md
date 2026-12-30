@@ -64,6 +64,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **A great deal more of the Paper, Bukkit and Velocity plugin APIs.** Events, living-entity and item-meta methods, scoreboards, recipes, registries and tags, persistent data, boss bars, schedulers, inventories, windows, plugin lifecycle, console and statistics are filled in on the server; channel registration, resource packs, player profiles and more events are filled in on the proxy.
 - **More of the Velocity plugin API.** Proxy plugins can look up players and server rosters, send everyone to a server, read a registered server's last ping, send plugin messages, and see or suppress tab-list and resource-pack packets; tab lists, scheduler durations, commands, events and plugin descriptions are exposed to Velocity plugins too.
 - **More of the Paper and Bukkit API.** Plugins now get 14 more events (waxing, projectiles, movement failures, knockback, air, broadcasts, plugin messages, commands and server load) wired through to the game's own event classes, extra named worlds, and more `Server`, `Player`, `Block`, `World`, `ItemStack` and inventory methods.
 - **The last game details checked.** End portals break what stood inside them and end gateways cool down for forty ticks; wool between a sculk sensor and a shrieker stops the shriek; waxed copper golem statues keep their pose; cat and wolf variant advancements only accept their own creature; command suggestions clear when denied; startup probes check IPv4/IPv6 loopbacks and that RCON really serves; `initial-disabled-packs` is read too.

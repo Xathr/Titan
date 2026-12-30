@@ -1,13 +1,20 @@
 package titan.proxy;
 
+import com.google.common.io.ByteStreams;
 import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.event.player.PlayerResourcePackStatusEvent;
+import com.velocitypowered.api.network.HandshakeIntent;
+import com.velocitypowered.api.network.ProtocolState;
+import com.velocitypowered.api.network.ProtocolVersion;
 import com.velocitypowered.api.permission.PermissionFunction;
 import com.velocitypowered.api.permission.Tristate;
 import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ServerConnection;
+import com.velocitypowered.api.proxy.messages.PluginMessageEncoder;
 import com.velocitypowered.api.proxy.player.ChatSession;
+import com.velocitypowered.api.proxy.player.ResourcePackInfo;
 import com.velocitypowered.api.proxy.player.TabList;
 import com.velocitypowered.api.proxy.player.TabListEntry;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -106,6 +113,10 @@ public final class People {
         /** The tab list header and footer a plugin set, and the entries it added. */
         private volatile Component header = Component.empty();
         private volatile Component footer = Component.empty();
+        private volatile Locale locale = Locale.ENGLISH;
+        /** Resource packs a plugin offered and the last one the player accepted. */
+        private volatile ResourcePackInfo pending;
+        private volatile ResourcePackInfo applied;
         final TabEntries tabs = new TabEntries(this);
         final Player api = Stub.of(Player.class, this);
 
@@ -131,7 +142,11 @@ public final class People {
             }
             return made;
         }
-        public Locale getEffectiveLocale() { return Locale.ENGLISH; }
+        public void setGameProfileProperties(List<GameProfile.Property> properties) {
+            known = properties == null ? List.of() : List.copyOf(properties);
+        }
+        public Locale getEffectiveLocale() { return locale; }
+        public void setEffectiveLocale(Locale value) { locale = value == null ? Locale.ENGLISH : value; }
         public boolean isActive() { return line(name) != null; }
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
         public long getPing() { return -1; }
@@ -143,12 +158,34 @@ public final class People {
             Host.backend.message(name, channel.getId(), data);
             return true;
         }
+        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, PluginMessageEncoder encoder) {
+            com.google.common.io.ByteArrayDataOutput data = ByteStreams.newDataOutput();
+            if (encoder != null) {
+                encoder.encode(data);
+            }
+            return sendPluginMessage(channel, data.toByteArray());
+        }
         public TabList getTabList() { return tabs.api; }
         public Component getPlayerListHeader() { return header; }
         public Component getPlayerListFooter() { return footer; }
         public void clearPlayerListHeaderAndFooter() { tabs.clearHeaderAndFooter(); }
         public InetSocketAddress getRemoteAddress() { String[] w = line(name); return address(w == null ? "0.0.0.0:0" : w[3]); }
         public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
+        public Optional<String> getRawVirtualHost() { return Optional.empty(); }
+        public ProtocolVersion getProtocolVersion() {
+            String[] w = line(name);
+            if (w != null && w.length > 4) {
+                try {
+                    return ProtocolVersion.getProtocolVersion(Integer.parseInt(w[4]));
+                } catch (NumberFormatException e) {
+                    return ProtocolVersion.UNKNOWN;
+                }
+            }
+            return ProtocolVersion.MAXIMUM_VERSION;
+        }
+        public ProtocolState getProtocolState() { return ProtocolState.PLAY; }
+        public HandshakeIntent getHandshakeIntent() { return HandshakeIntent.LOGIN; }
+        public UUID getSessionId() { return uuid; }
         public Tristate getPermissionValue(String permission) { return permissions.getPermissionValue(permission); }
         public boolean hasPermission(String permission) { return getPermissionValue(permission).asBoolean(); }
         public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
@@ -156,6 +193,32 @@ public final class People {
         public void sendRichMessage(String text) { sendMessage(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(text)); }
         public void sendActionBar(Component text) { Host.backend.tell(name, plain(text)); }
         public void disconnect(Component why) { Host.backend.kick(name, plain(why)); }
+
+        public void sendResourcePack(String url) { sendResourcePack(url, null); }
+        public void sendResourcePack(String url, byte[] hash) {
+            sendResourcePackOffer(Stub.of(ResourcePackInfo.class, new Pack(url, hash)));
+        }
+        public void sendResourcePackOffer(ResourcePackInfo offer) { pending = offer; }
+        public ResourcePackInfo getPendingResourcePack() { return pending; }
+        public ResourcePackInfo getAppliedResourcePack() { return applied; }
+        public Collection<ResourcePackInfo> getAppliedResourcePacks() {
+            return applied == null ? List.of() : List.of(applied);
+        }
+        public Collection<ResourcePackInfo> getPendingResourcePacks() {
+            return pending == null ? List.of() : List.of(pending);
+        }
+        /** What the player answered a resource pack offer, so applied and pending packs stay in step. */
+        void answered(PlayerResourcePackStatusEvent.Status status, ResourcePackInfo pack) {
+            if (status == PlayerResourcePackStatusEvent.Status.SUCCESSFUL) {
+                applied = pack == null ? pending : pack;
+                pending = null;
+            } else if (status == PlayerResourcePackStatusEvent.Status.DECLINED
+                    || status == PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD
+                    || status == PlayerResourcePackStatusEvent.Status.INVALID_URL
+                    || status == PlayerResourcePackStatusEvent.Status.DISCARDED) {
+                pending = null;
+            }
+        }
 
         public Optional<ServerConnection> getCurrentServer() {
             String[] w = line(name);
@@ -179,6 +242,25 @@ public final class People {
         public boolean hasChatColors() { return true; }
         public boolean isClientListingAllowed() { return true; }
         public boolean isTextFilteringEnabled() { return false; }
+    }
+
+    /** A resource pack a plugin offered, as Velocity tells plugins about it. */
+    public static final class Pack {
+        final String url;
+        final byte[] hash;
+
+        Pack(String url, byte[] hash) {
+            this.url = url == null ? "" : url;
+            this.hash = hash;
+        }
+
+        public UUID getId() { return UUID.nameUUIDFromBytes(url.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+        public String getUrl() { return url; }
+        public Component getPrompt() { return Component.empty(); }
+        public boolean getShouldForce() { return false; }
+        public byte[] getHash() { return hash; }
+        public ResourcePackInfo.Origin getOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
+        public ResourcePackInfo.Origin getOriginalOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
     }
 
     /** A player's tab list: the header and footer plugins set and the entries they add, as far as the proxy keeps them. */

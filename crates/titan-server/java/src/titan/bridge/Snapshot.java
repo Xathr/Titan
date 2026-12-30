@@ -139,7 +139,16 @@ public final class Snapshot {
     public boolean isSnapshot() { return true; }
     public byte getRawData() { return 0; }
     public org.bukkit.material.MaterialData getData() { return new org.bukkit.material.MaterialData(getType()); }
+    public void setData(org.bukkit.material.MaterialData to) { setType(to == null ? Material.AIR : to.getItemType()); }
+    public void setRawData(byte to) { /* Legacy block data has no separate raw byte here. */ }
+    public boolean isCollidable() { return getType().isCollidable(); }
+    public boolean isSuffocating() { return getType().isOccluding(); }
     public java.util.Collection<ItemStack> getDrops() { return getBlock().getDrops(); }
+    public java.util.Collection<ItemStack> getDrops(ItemStack tool) { return getDrops(tool, null); }
+    public java.util.Collection<ItemStack> getDrops(ItemStack tool, org.bukkit.entity.Entity by) { return block == null ? java.util.List.of() : block.getDrops(tool, by); }
+    public boolean isBlockPowered() { return block != null && "1".equals(Game.ask("powered", place(), "")); }
+    public boolean isBlockIndirectlyPowered() { return isBlockPowered(); }
+    public int getBlockPower() { return isBlockPowered() ? 15 : 0; }
 
     private Snapshot again(TitanBlock at) { Snapshot other = new Snapshot(at, data.clone()); other.kept = Nbt.map(Nbt.copy(kept())); other.changed.addAll(at == block ? changed : kept.keySet()); other.item = item; return other; }
     public BlockState copy() { return again(block).api; }
@@ -176,6 +185,13 @@ public final class Snapshot {
     }
 
     // ---- What plugins keep on it ----
+
+    private Kept meta;
+    private Kept meta() { if (meta == null) meta = new Kept(); return meta; }
+    public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) { if (block != null) getBlock().setMetadata(key, value); else meta().set(key, value); }
+    public java.util.List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { return block == null ? meta().get(key) : getBlock().getMetadata(key); }
+    public boolean hasMetadata(String key) { return block == null ? meta().has(key) : getBlock().hasMetadata(key); }
+    public void removeMetadata(String key, org.bukkit.plugin.Plugin plugin) { if (block != null) getBlock().removeMetadata(key, plugin); else meta().remove(key, plugin); }
 
     private Map<String, Object> plugins;
     private String pinned() { return "\"block " + place() + "\""; }

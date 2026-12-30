@@ -20,5 +20,8 @@ public final class BuildInfo implements ServerBuildInfo {
     @Override public Instant buildTime() { return Instant.EPOCH; }
     @Override public Optional<String> gitBranch() { return Optional.empty(); }
     @Override public Optional<String> gitCommit() { return Optional.empty(); }
-    @Override public String asString(StringRepresentation how) { return Host.backend.setting("version"); }
+    @Override public String asString(StringRepresentation how) {
+        return how == StringRepresentation.VERSION_SIMPLE ? minecraftVersionName() : "Titan " + Host.backend.setting("version") + " (Minecraft " + minecraftVersionName() + ")";
+    }
+    @Override public String toString() { return asString(StringRepresentation.VERSION_FULL); }
 }

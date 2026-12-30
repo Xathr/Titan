@@ -98,10 +98,13 @@ public final class Board {
     public Set<Objective> getObjectivesByCriteria(String criteria) { return getObjectives(); }
     public Set<Objective> getObjectivesByCriteria(Criteria criteria) { return getObjectives(); }
     public Set<String> getEntries() { Set<String> out = new LinkedHashSet<>(); objectives.values().forEach(o -> out.addAll(o.scores.keySet())); return out; }
+    public Set<OfflinePlayer> getPlayers() { Set<OfflinePlayer> out = new LinkedHashSet<>(); teams.values().forEach(t -> out.addAll(t.getPlayers())); return out; }
     public Set<Score> getScores(String entry) { Set<Score> out = new LinkedHashSet<>(); objectives.values().forEach(o -> out.add(o.getScore(entry))); return out; }
     public Set<Score> getScores(OfflinePlayer of) { return getScores(of.getName()); }
+    public Set<Score> getScoresFor(org.bukkit.entity.Entity of) { return getScores(of instanceof org.bukkit.entity.Player p ? p.getName() : of.getUniqueId().toString()); }
     public void resetScores(String entry) { objectives.values().forEach(o -> o.reset(entry)); }
     public void resetScores(OfflinePlayer of) { resetScores(of.getName()); }
+    public void resetScoresFor(org.bukkit.entity.Entity of) { resetScores(of instanceof org.bukkit.entity.Player p ? p.getName() : of.getUniqueId().toString()); }
 
     public void clearSlot(DisplaySlot slot) {
         if (shown.remove(slot) != null) {
@@ -223,6 +226,7 @@ public final class Board {
     public final class Scr {
         final Obj in;
         final String entry;
+        boolean triggerable;
 
         Scr(Obj in, String entry) {
             this.in = in;
@@ -237,6 +241,8 @@ public final class Board {
         public void setScore(int to) { in.set(entry, to); }
         public boolean isScoreSet() { return in.scores.containsKey(entry); }
         public void resetScore() { in.reset(entry); }
+        public boolean isTriggerable() { return triggerable; }
+        public void setTriggerable(boolean on) { triggerable = on; }
         public Component customName() { return in.names.get(entry); }
         public void customName(Component to) { if (to == null) in.names.remove(entry); else in.names.put(entry, to); resend(); }
         public io.papermc.paper.scoreboard.numbers.NumberFormat numberFormat() { return in.formats.get(entry); }
@@ -292,6 +298,26 @@ public final class Board {
         public boolean canSeeFriendlyInvisibles() { return (options & 2) != 0; }
         public void setCanSeeFriendlyInvisibles(boolean on) { options = on ? options | 2 : options & ~2; changed(); }
 
+        public org.bukkit.scoreboard.NameTagVisibility getNameTagVisibility() {
+            return switch (status(nametag)) {
+                case NEVER -> org.bukkit.scoreboard.NameTagVisibility.NEVER;
+                case FOR_OWN_TEAM -> org.bukkit.scoreboard.NameTagVisibility.HIDE_FOR_OTHER_TEAMS;
+                case FOR_OTHER_TEAMS -> org.bukkit.scoreboard.NameTagVisibility.HIDE_FOR_OWN_TEAM;
+                default -> org.bukkit.scoreboard.NameTagVisibility.ALWAYS;
+            };
+        }
+
+        public void setNameTagVisibility(org.bukkit.scoreboard.NameTagVisibility how) {
+            Team.OptionStatus shownTo = switch (how) {
+                case NEVER -> Team.OptionStatus.NEVER;
+                case HIDE_FOR_OTHER_TEAMS -> Team.OptionStatus.FOR_OWN_TEAM;
+                case HIDE_FOR_OWN_TEAM -> Team.OptionStatus.FOR_OTHER_TEAMS;
+                default -> Team.OptionStatus.ALWAYS;
+            };
+            nametag = number(shownTo);
+            changed();
+        }
+
         // (Bukkit says who a thing is for; the game says who it is hidden from.)
         private static int number(Team.OptionStatus how) {
             return switch (how) {
@@ -336,6 +362,7 @@ public final class Board {
 
         public void addEntries(java.util.Collection<String> all) { all.forEach(this::addEntry); }
         public void addEntries(String... all) { for (String one : all) addEntry(one); }
+        public void addEntities(java.util.Collection<org.bukkit.entity.Entity> all) { all.forEach(this::addEntity); }
 
         public boolean removeEntry(String entry) {
             if (!entries.remove(entry)) {
@@ -348,6 +375,8 @@ public final class Board {
         }
 
         public boolean removeEntries(java.util.Collection<String> all) { boolean any = false; for (String one : new ArrayList<>(all)) any |= removeEntry(one); return any; }
+        public boolean removeEntries(String... all) { return removeEntries(List.of(all)); }
+        public boolean removeEntities(java.util.Collection<org.bukkit.entity.Entity> all) { boolean any = false; for (org.bukkit.entity.Entity one : new ArrayList<>(all)) any |= removeEntity(one); return any; }
         public boolean hasEntry(String entry) { return entries.contains(entry); }
         public Set<String> getEntries() { return new LinkedHashSet<>(entries); }
         public int getSize() { return entries.size(); }

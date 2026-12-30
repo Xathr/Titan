@@ -85,6 +85,8 @@ public final class Meta {
     public void displayName(Component to) { customName(to); }
     public String getDisplayName() { return legacy(customName()); }
     public void setDisplayName(String to) { customName(words(to)); }
+    public net.md_5.bungee.api.chat.BaseComponent[] getDisplayNameComponent() { Component c = customName(); return c == null ? new net.md_5.bungee.api.chat.BaseComponent[0] : new Both().serialize(c); }
+    public void setDisplayNameComponent(net.md_5.bungee.api.chat.BaseComponent[] to) { customName(to == null || to.length == 0 ? null : new Both().deserialize(to)); }
     public boolean hasItemName() { return has("item_name"); }
     public Component itemName() { return text("item_name"); }
     public void itemName(Component to) { text("item_name", to); }
@@ -106,6 +108,8 @@ public final class Meta {
     }
     public List<String> getLore() { List<Component> all = lore(); if (all == null) return null; List<String> out = new ArrayList<>(); all.forEach(l -> out.add(legacy(l))); return out; }
     public void setLore(List<String> to) { if (to == null) { lore(null); return; } List<Component> out = new ArrayList<>(); to.forEach(l -> out.add(words(l == null ? "" : l))); lore(out); }
+    public List<net.md_5.bungee.api.chat.BaseComponent[]> getLoreComponents() { List<Component> all = lore(); if (all == null) return List.of(); Both both = new Both(); List<net.md_5.bungee.api.chat.BaseComponent[]> out = new ArrayList<>(); for (Component line : all) out.add(both.serialize(line == null ? Component.empty() : line)); return out; }
+    public void setLoreComponents(List<net.md_5.bungee.api.chat.BaseComponent[]> to) { if (to == null || to.isEmpty()) { lore(null); return; } Both both = new Both(); List<Component> out = new ArrayList<>(); for (net.md_5.bungee.api.chat.BaseComponent[] line : to) out.add(line == null ? Component.empty() : both.deserialize(line)); lore(out); }
 
     // ---- Enchantments ----
 
@@ -208,6 +212,38 @@ public final class Meta {
     public boolean hasUseRemainder() { return has("use_remainder"); }
     public ItemStack getUseRemainder() { return Items.api(Items.read(part("use_remainder"))); }
     public void setUseRemainder(ItemStack to) { part("use_remainder", to == null ? null : Nbt.read(Items.of(to).text())); }
+
+    public boolean hasFood() { return has("food"); }
+    public org.bukkit.inventory.meta.components.FoodComponent getFood() { return hasFood() ? new Food(Nbt.map(Nbt.copy(part("food")))).api : null; }
+    public void setFood(org.bukkit.inventory.meta.components.FoodComponent to) { part("food", to != null && Stub.behind(to) instanceof Food f ? Nbt.copy(f.parts) : null); }
+
+    /** How much an item feeds, and whether it can be eaten at full hunger. */
+    public static final class Food {
+        final Map<String, Object> parts;
+        final org.bukkit.inventory.meta.components.FoodComponent api = Stub.of(org.bukkit.inventory.meta.components.FoodComponent.class, this);
+        Food(Map<String, Object> parts) { this.parts = parts; }
+        public int getNutrition() { return (int) Nbt.number(parts.get("nutrition"), 0); }
+        public void setNutrition(int to) { parts.put("nutrition", to); }
+        public float getSaturation() { return (float) Nbt.number(parts.get("saturation"), 0); }
+        public void setSaturation(float to) { parts.put("saturation", to); }
+        public boolean canAlwaysEat() { return Nbt.number(parts.get("can_always_eat"), 0) != 0; }
+        public void setCanAlwaysEat(boolean to) { parts.put("can_always_eat", (byte) (to ? 1 : 0)); }
+    }
+
+    public boolean hasUseCooldown() { return has("use_cooldown"); }
+    public org.bukkit.inventory.meta.components.UseCooldownComponent getUseCooldown() { return hasUseCooldown() ? new Cooldown(Nbt.map(Nbt.copy(part("use_cooldown")))).api : null; }
+    public void setUseCooldown(org.bukkit.inventory.meta.components.UseCooldownComponent to) { part("use_cooldown", to != null && Stub.behind(to) instanceof Cooldown c ? Nbt.copy(c.parts) : null); }
+
+    /** How long an item waits before it can be used again. */
+    public static final class Cooldown {
+        final Map<String, Object> parts;
+        final org.bukkit.inventory.meta.components.UseCooldownComponent api = Stub.of(org.bukkit.inventory.meta.components.UseCooldownComponent.class, this);
+        Cooldown(Map<String, Object> parts) { this.parts = parts; }
+        public float getCooldownSeconds() { return (float) Nbt.number(parts.get("seconds"), 0); }
+        public void setCooldownSeconds(float to) { parts.put("seconds", to); }
+        public NamespacedKey getCooldownGroup() { Object group = parts.get("cooldown_group"); return group == null ? null : NamespacedKey.fromString(String.valueOf(group)); }
+        public void setCooldownGroup(NamespacedKey to) { if (to == null) parts.remove("cooldown_group"); else parts.put("cooldown_group", to.toString()); }
+    }
 
     // A number from before 1.21.4 is the first of the floats.
     public boolean hasCustomModelData() { return !list(inside("custom_model_data").get("floats")).isEmpty(); }
