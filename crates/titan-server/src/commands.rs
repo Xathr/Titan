@@ -1108,7 +1108,7 @@ fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
         if let Some((id, _)) = ctx.players.entity_of(member) {
             match &signed {
                 Some(line) => ctx.players.send_signed(Some(id), plain.clone(), line.clone()),
-                None => ctx.players.send_to(id, plain.clone()),
+                None => ctx.players.say(Some(id), plain.clone()),
             }
         }
     }
@@ -1243,7 +1243,7 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 ctx.players.send_signed(Some(me), mine, crate::signed::Line { kind: "msg_command_outgoing", target: Some(spelt.clone()), ..line });
                 signed = true;
             }
-            _ => ctx.players.send_to(entity_id, plain),
+            _ => ctx.players.say(Some(entity_id), plain),
         }
         spelt
     };

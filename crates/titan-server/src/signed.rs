@@ -292,6 +292,8 @@ pub fn message_in(command: &str) -> Option<&str> {
 
 /// Something sent to everyone that only games that check signatures can take as it is.
 pub enum Said {
+    /// Something a player said, unsigned: for all who want to see chat.
+    Plain,
     /// A player's key (the frame holds it): other games are not sent it.
     Key,
     /// A signed message: each game is sent its own packing of it, and other games the

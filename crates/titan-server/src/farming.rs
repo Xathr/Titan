@@ -796,7 +796,7 @@ mod tests {
                 "hurt" => shared.players.wake(slot.uuid()).then_some(slot),
                 "moved" => shared.players.teleport("Sleeper", (9.0, -60.0, 9.0)).map(|_| slot),
                 "elsewhere" => {
-                    slot.change_dim(1, (0.0, 70.0, 0.0));
+                    slot.change_dim(1, (0.0, 70.0, 0.0), (0.0, 0.0));
                     Some(slot)
                 }
                 _ => {

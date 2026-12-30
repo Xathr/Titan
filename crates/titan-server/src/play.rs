@@ -279,7 +279,11 @@ where
     }
     let _out_of_vehicles = OutOfVehicles(home.dimension(0), slot.uuid());
     let mut wanted_sight = info.as_ref().map(|i| i.view_distance);
+    // Whose chat they want to see: everybody's (0), only commands' (1), or none (2).
+    let mut hears = 0;
     if let Some(info) = info {
+        hears = info.chat_visibility;
+        slot.set_listed(info.allow_listing);
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
     let mut radius = sight_of(&shared, wanted_sight);
@@ -579,12 +583,12 @@ where
     let mut clear_since: Option<Instant> = None;
     // After a trip, the client's moves are from where it was until it has
     // taken in the new place, and are passed over as the game does.
-    let mut awaiting_teleport = false;
+    // (The number of the move they are to say they have taken in, and when it was last sent.)
+    let mut awaiting_teleport: Option<(i32, Instant)> = None;
     // How high a player in creative mode was before coming down (one who can be hurt has `vitals` for it).
     let mut dropped_from: Option<f64> = None;
     // The game's checks on how the player moves, and the number for the next time they are put back.
     let mut moves = crate::movement::MoveCheck::default();
-    let mut put_back_id = 100;
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
@@ -592,6 +596,8 @@ where
     let mut won = false;
     // When they last did anything, and where they stood and looked when that was last asked.
     let mut last_active = Instant::now();
+    // How much they threw out of the creative inventory of late.
+    let mut thrown = (0.0f32, Instant::now());
     let mut idle_at = (slot.position(), slot.rotation());
 
     loop {
@@ -649,6 +655,8 @@ where
                                 };
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 match message.chat.as_deref() {
+                                    // (They want no chat, or only what the server and commands say.)
+                                    Some(crate::signed::Said::Plain | crate::signed::Said::Line(_)) if hears != 0 => {}
                                     None => scratch.extend_from_slice(&message.frame),
                                     // A key, or signed words: for games that check them.
                                     Some(crate::signed::Said::Key) if !signs => {}
@@ -684,9 +692,23 @@ where
                     info!("{name}'s game sent {seen:.0} packets a second, more than rate_limit allows");
                     return kick(w, name, &crate::lang::tr("kick_too_many_packets")).await;
                 }
-                // (Moves are judged by where they lead, below; the rest of these the game sends by itself.)
-                if !matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY | serverbound::KEEP_ALIVE | serverbound::CHUNK_BATCH_RECEIVED | 0x0D | 0x26 | serverbound::PLAYER_LOADED | 0x2D) {
+                // What shows somebody is there. (Moves are judged by where they lead, below; the
+                // rest a game, or a mod in it, sends by itself.)
+                if matches!(
+                    packet.id,
+                    serverbound::PLAYER_INPUT | serverbound::PLAYER_ACTION | serverbound::PLAYER_COMMAND | serverbound::USE_ITEM | serverbound::USE_ITEM_ON | serverbound::SET_CARRIED_ITEM | serverbound::PUNCH | serverbound::ATTACK | serverbound::INTERACT
+                        | serverbound::SPECTATOR_ACTION | serverbound::CLIENT_COMMAND | serverbound::CHAT | serverbound::CHAT_COMMAND | serverbound::CHAT_COMMAND_SIGNED | serverbound::CONTAINER_CLICK | serverbound::CONTAINER_BUTTON_CLICK | serverbound::PLACE_RECIPE | serverbound::SIGN_UPDATE
+                ) {
                     last_active = Instant::now();
+                }
+                // The dead do nothing but come back.
+                if vitals.is_dead()
+                    && matches!(
+                        packet.id,
+                        serverbound::PLAYER_ACTION | serverbound::PLAYER_COMMAND | serverbound::USE_ITEM | serverbound::USE_ITEM_ON | serverbound::ATTACK | serverbound::INTERACT | serverbound::SPECTATOR_ACTION | serverbound::CONTAINER_CLICK | serverbound::CONTAINER_BUTTON_CLICK | serverbound::PLACE_RECIPE
+                    )
+                {
+                    continue;
                 }
                 let mut steered: Option<&str> = None;
                 // A boat steered by its rider moves the rider too: from here on it
@@ -695,6 +717,9 @@ where
                     let mut r = titan_protocol::Reader::new(&packet.body);
                     let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
                     let yaw = r.read_f32()?;
+                    if !is_sane(&PlayerMove { position: Some((x, y, z)), rotation: Some((yaw, 0.0)), on_ground: true }) {
+                        return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
+                    }
                     let ridden = if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) { Some("boat_one_cm") } else { shared.mobs.steer(&shared, slot.uuid(), (x, y, z), yaw) };
                     if ridden.is_some() {
                         let mut body = Vec::with_capacity(25);
@@ -707,12 +732,12 @@ where
                     }
                 }
                 // Moved by the server (`/tp`): their moves are from where they were until the game takes that in.
-                if matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY) && slot.take_put() {
-                    awaiting_teleport = true;
+                if matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY) && let Some(id) = slot.take_put() {
+                    awaiting_teleport = Some((id, Instant::now()));
                 }
                 // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
                 let verdict = match packet.id {
-                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if !awaiting_teleport && steered.is_none() => match PlayerMove::decode(packet.id, &packet.body) {
+                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if awaiting_teleport.is_none() && steered.is_none() => match PlayerMove::decode(packet.id, &packet.body) {
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
@@ -807,22 +832,42 @@ where
                             _ => tracing::debug!("{name} moved into a block"),
                         }
                         // Put back where the server has them, and their moves passed over until the game has taken that in.
-                        put_back_id += 1;
-                        write_typed(w, &SyncPlayerPosition { teleport_id: put_back_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }).await?;
-                        awaiting_teleport = true;
+                        let teleport_id = crate::players::next_teleport();
+                        write_typed(w, &SyncPlayerPosition { teleport_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }).await?;
+                        awaiting_teleport = Some((teleport_id, Instant::now()));
                     }
                     serverbound::MOVE_PLAYER_POS
                     | serverbound::MOVE_PLAYER_POS_ROT
                     | serverbound::MOVE_PLAYER_ROT
                     | serverbound::MOVE_PLAYER_STATUS_ONLY
-                        if awaiting_teleport => {}
+                        if awaiting_teleport.is_some() =>
+                    {
+                        // They may look round meanwhile. A game that has gone on for a second as if nothing
+                        // had happened is told again.
+                        let mv = PlayerMove::decode(packet.id, &packet.body)?;
+                        if !is_sane(&mv) {
+                            return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
+                        }
+                        if mv.rotation.is_some() {
+                            slot.apply_move(&PlayerMove { position: None, rotation: mv.rotation, on_ground: slot.on_ground() });
+                        }
+                        if let Some((teleport_id, sent)) = awaiting_teleport.as_mut().filter(|(_, sent)| sent.elapsed() >= std::time::Duration::from_secs(1)) {
+                            *sent = Instant::now();
+                            let (x, y, z) = slot.position();
+                            write_typed(w, &SyncPlayerPosition { teleport_id: *teleport_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }).await?;
+                        }
+                    }
                     serverbound::MOVE_PLAYER_POS
                     | serverbound::MOVE_PLAYER_POS_ROT
                     | serverbound::MOVE_PLAYER_ROT
                     | serverbound::MOVE_PLAYER_STATUS_ONLY => {
-                        let mv = PlayerMove::decode(packet.id, &packet.body)?;
+                        let mut mv = PlayerMove::decode(packet.id, &packet.body)?;
                         if !is_sane(&mv) {
                             return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
+                        }
+                        // Who rides goes where that goes, whatever their game says.
+                        if steered.is_none() && mv.position.is_some() && shared.mount_of(slot.uuid()).is_some() {
+                            mv.position = None;
                         }
                         slot.apply_move(&mv);
                         if let Some(at) = mv.position {
@@ -1110,6 +1155,10 @@ where
                     }
                     serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
+                        // (They use it the way they look now, which their last move need not have told.)
+                        if used.yaw.is_finite() && used.pitch.is_finite() {
+                            slot.apply_move(&PlayerMove { position: None, rotation: Some((crate::script::wrap(used.yaw), used.pitch.clamp(-90.0, 90.0))), on_ground: slot.on_ground() });
+                        }
                         // The player's game is told its guess was heard, as after a click on a block (`ackBlockChangesUpTo`).
                         write_typed(w, &titan_protocol::packets::play::BlockChangedAck { sequence: used.sequence }).await?;
                         // From here on what they hold is what the hand they use holds.
@@ -1409,8 +1458,8 @@ where
                         let question = r.read_varint()?;
                         let block = packet.id == serverbound::BLOCK_ENTITY_TAG_QUERY;
                         let (pos, entity) = if block { (titan_protocol::packets::play::unpack_position(r.read_i64()?), 0) } else { ((0, 0, 0), r.read_varint()?) };
-                        if crate::script::blocks::may(slot) {
-                            let tag = if block { slot.reaches(pos).then(|| crate::script::data::block_nbt(&shared, pos)).flatten() } else { crate::script::data::entity_nbt(&shared, entity) };
+                        if crate::access::op_level(name) >= 2 {
+                            let tag = if block { shared.world.block_at_resident(pos.0, pos.1, pos.2).and_then(|_| crate::script::data::block_nbt(&shared, pos)) } else { crate::script::data::entity_nbt(&shared, entity) };
                             if block || tag.is_some() {
                                 let nbt = tag.map_or_else(|| vec![0], |t| crate::nbt::write_network(&t));
                                 write_typed(w, &titan_protocol::packets::play::TagQueryAnswer { question, nbt }).await?;
@@ -1441,7 +1490,7 @@ where
                         } else {
                             let entity = r.read_varint()?;
                             let all = r.read_bool().unwrap_or(false);
-                            let picks = !crate::happen::tell(crate::happen::Of::PickEntity, || about![slot.uuid(), entity, all]).no();
+                            let picks = touches(&shared, slot, entity) && !crate::happen::tell(crate::happen::Of::PickEntity, || about![slot.uuid(), entity, all]).no();
                             picks.then(|| crate::pick::entity(&shared, entity)).flatten()
                         };
                         if let Some(item) = wanted {
@@ -1472,14 +1521,22 @@ where
                         }
                     }
                     serverbound::ACCEPT_TELEPORTATION => {
+                        // (Only the last one counts, and only if there was one: a game that makes them up
+                        // would never fall.)
+                        let id = titan_protocol::Reader::new(&packet.body).read_varint()?;
+                        if let Some(put) = slot.take_put() {
+                            awaiting_teleport = Some((put, Instant::now()));
+                        }
+                        if awaiting_teleport.is_none_or(|(awaited, _)| awaited != id) {
+                            continue;
+                        }
                         // A teleport is not a fall, whatever height it started from.
                         dropped_from = None;
                         vitals.forget_fall();
                         last_move = None;
                         entered_lava_on_vehicle = None;
                         starting_fall = None;
-                        awaiting_teleport = false;
-                        slot.take_put();
+                        awaiting_teleport = None;
                         moves.reset();
                     }
                     serverbound::CLIENT_COMMAND => {
@@ -1489,7 +1546,7 @@ where
                             write_typed(w, &titan_protocol::packets::play::AwardStats { entries: shared.statistics.all(slot.uuid()) }).await?;
                         }
                         // And an operator's screen of game rules for those.
-                        if command.action == 2 && crate::access::is_op(name) {
+                        if command.action == 2 && crate::access::op_level(name) >= 2 {
                             let rules = shared.rules.names().filter_map(|rule| Some((format!("minecraft:{rule}"), shared.rules.get(rule)?))).collect();
                             write_typed(w, &titan_protocol::packets::play::GameRuleValues { rules }).await?;
                         }
@@ -1529,6 +1586,9 @@ where
                         // Getting into a vehicle, holding food out to an animal, or trading with a villager.
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
+                        if !touches(&shared, slot, entity) {
+                            continue;
+                        }
                         if slot.game_mode() != 3 && crate::java::touched(&shared, slot.uuid(), entity, false, hand != 0) {
                             // (Their game may have taken one from the stack: it is shown again as it is.)
                             crate::books::show_hand(&shared, slot);
@@ -1782,7 +1842,9 @@ where
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
                         // Only creative players may conjure items.
-                        if slot.game_mode() == 1 {
+                        let stack = crate::menu::Stack::from_raw(&set.stack);
+                        // (Nor more of them than a slot holds.)
+                        if slot.game_mode() == 1 && (stack.is_empty() || stack.count <= stack.max()) {
                             if crate::happen::tell(crate::happen::Of::Creative, || about![slot.uuid(), set.slot, crate::java::looks::item(&set.stack)]).no() {
                                 // (Their game has it there already: it is shown what is.)
                                 if let Some(stack) = u8::try_from(set.slot).ok().and_then(|key| shared.players.slot_of(slot.uuid(), key)) {
@@ -1790,7 +1852,18 @@ where
                                 }
                                 continue;
                             }
-                            slot.record_stack(set.slot, &set.stack);
+                            if set.slot >= 1 {
+                                slot.record_stack(set.slot, &set.stack);
+                            } else if set.slot < 0 && !stack.is_empty() {
+                                // Thrown out of the window: it lies on the ground, unless they throw a flood.
+                                let (heat, since) = &mut thrown;
+                                *heat = (*heat - since.elapsed().as_secs_f32() * 20.0).max(0.0);
+                                *since = Instant::now();
+                                if *heat < 1480.0 {
+                                    *heat += 20.0;
+                                    shared.drops.throw(&shared, slot, set.stack);
+                                }
+                            }
                         }
                     }
                     serverbound::PLAYER_ABILITIES => {
@@ -1799,7 +1872,8 @@ where
                             write_typed(w, &PlayerAbilities { flying: !abilities.flying, ..PlayerAbilities::for_game_mode(slot.game_mode()) }).await?;
                             continue;
                         }
-                        slot.set_flying(abilities.flying);
+                        // (Only who may.)
+                        slot.set_flying(abilities.flying && slot.may_fly());
                     }
                     serverbound::PLAYER_INPUT => {
                         let input: PlayerInput = packet.decode()?;
@@ -1834,7 +1908,7 @@ where
                         }
                     }
                     // An operator changed game rules on the game's own screen.
-                    serverbound::SET_GAME_RULE if crate::access::is_op(name) => {
+                    serverbound::SET_GAME_RULE if crate::access::op_level(name) >= 2 => {
                         for (rule, value) in packet.decode::<titan_protocol::packets::play::SetGameRule>()?.rules {
                             commands::rule_chosen(&shared, name, &rule, &value);
                         }
@@ -1845,7 +1919,7 @@ where
                         }
                     }
                     // An operator chose the difficulty, or locked it, on the game's options screen.
-                    serverbound::CHANGE_DIFFICULTY | serverbound::LOCK_DIFFICULTY if crate::access::is_op(name) => {
+                    serverbound::CHANGE_DIFFICULTY | serverbound::LOCK_DIFFICULTY if crate::access::op_level(name) >= 2 => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         if packet.id == serverbound::LOCK_DIFFICULTY {
                             shared.rules.set_locked(r.read_bool()?);
@@ -1883,7 +1957,11 @@ where
                                 CommandAction::Other(3) => shared.mobs.leaps(&shared, slot.uuid()),
                                 // Starting to glide: only with an elytra (or another glider) on, not worn out, and in the air.
                                 CommandAction::Other(6) => {
-                                    if !crate::uses::gliders(&shared, slot).is_empty() && !last_move.is_some_and(|(_, on_ground)| on_ground) && !crate::happen::tell(crate::happen::Of::Glide, || about![slot.uuid(), true]).no() {
+                                    let wet = || {
+                                        let (x, y, z) = slot.position();
+                                        shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some())
+                                    };
+                                    if !crate::uses::gliders(&shared, slot).is_empty() && !last_move.is_some_and(|(_, on_ground)| on_ground) && !slot.is_flying() && !wet() && !vitals.effects.has(crate::effects::id::LEVITATION) && shared.mount_of(slot.uuid()).is_none() && !crate::happen::tell(crate::happen::Of::Glide, || about![slot.uuid(), true]).no() {
                                         slot.set_gliding(true);
                                     }
                                 }
@@ -1916,6 +1994,8 @@ where
                         let info: ClientInformation = packet.decode()?;
                         slot.set_client_info(info.skin_parts, info.main_hand);
                         wanted_sight = Some(info.view_distance);
+                        hears = info.chat_visibility;
+                        slot.set_listed(info.allow_listing);
                         crate::happen::tell(crate::happen::Of::Settings, || about![slot.uuid(), info.language, info.view_distance]);
                     }
                     serverbound::CHAT => {
@@ -1959,6 +2039,10 @@ where
                             send_notice(w, "§cChat disabled due to missing profile public key. Please try reconnecting.").await?;
                             continue;
                         }
+                        if hears == 2 {
+                            send_notice(w, "§cChat disabled in client options.").await?;
+                            continue;
+                        }
                         let text = clean_chat(&chat.message);
                         // (A Java plugin may stop what was said, or change it.)
                         let heard = if text.is_empty() || shared.plugins.on_chat(&shared, name, &text) { None } else { crate::java::chat(name, &text) };
@@ -1987,7 +2071,7 @@ where
                                         target: None,
                                     },
                                 ),
-                                _ => shared.players.broadcast_everywhere(plain),
+                                _ => shared.players.say(None, plain),
                             }
                         }
                     }
@@ -2542,6 +2626,9 @@ where
                     write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(1, shown_air)] }).await?;
                 }
                 // Gliding wears the elytra a point a second; it stops one short of breaking.
+                if slot.is_gliding() && (vitals.effects.has(crate::effects::id::LEVITATION) || slot.is_flying() || rides(&shared, slot.uuid())) {
+                    slot.set_gliding(false);
+                }
                 if slot.is_gliding() {
                     glide_ticks += 5;
                     if glide_ticks >= 20 {
@@ -2666,7 +2753,7 @@ where
                 if !in_any {
                     in_portal_since = None;
                     // Out of the portal they came by once clear of it for half a second.
-                    if !out_of_portal && !awaiting_teleport {
+                    if !out_of_portal && awaiting_teleport.is_none() {
                         let since = *clear_since.get_or_insert(now);
                         out_of_portal = now.duration_since(since) >= std::time::Duration::from_millis(500);
                     }
@@ -2730,10 +2817,17 @@ where
         }
         if let Some((mut dim, mut place, keep)) = travel.take() {
             let by_portal = place.is_none();
+            // They go on looking the way they did, except where the game turns them.
+            let mut look = slot.rotation();
+            // (Coming back to life, they look at their bed or anchor.)
+            if keep == 0 {
+                look = (place.zip(slot.bed().filter(|_| !slot.spawn_forced())).map_or(0.0, |(to, bed)| facing(to, bed)), 0.0);
+            }
             // Out of the end: to where they come back to after dying.
             if by_portal && dim == 0 && shared.dim == 2 {
                 let (home_dim, to) = come_back(home, slot, false).await;
                 (dim, place) = (home_dim, Some(to));
+                look = (slot.bed().filter(|_| !slot.spawn_forced()).map_or(0.0, |bed| facing(to, bed)), 0.0);
             }
             let there = home.dimension(dim);
             let to = match place {
@@ -2749,6 +2843,7 @@ where
                 // Into the end: onto its platform.
                 None if there.dim == 2 => {
                     let end = there.clone();
+                    look.0 = 90.0;
                     match tokio::task::spawn_blocking(move || crate::portal::end_arrival(&end)).await {
                         Ok(to) => to,
                         Err(_) => continue,
@@ -2757,7 +2852,13 @@ where
                 None => {
                     let (from_dim, to_dim, from) = (shared.clone(), there.clone(), slot.position());
                     match tokio::task::spawn_blocking(move || crate::portal::destination(&from_dim, &to_dim, from)).await {
-                        Ok(to) => to,
+                        Ok(to) => {
+                            // (A portal that stands the other way turns them with it.)
+                            if crate::portal::nearby_axis(&shared, from) != crate::portal::nearby_axis(&there, to) {
+                                look.0 = crate::script::wrap(look.0 + 90.0);
+                            }
+                            to
+                        }
                         Err(_) => continue,
                     }
                 }
@@ -2775,17 +2876,19 @@ where
             if std::mem::take(&mut shown_burning) {
                 slot.set_burning(false);
             }
-            let peers = slot.change_dim(shared.dim, to);
+            let peers = slot.change_dim(shared.dim, to, look);
             if !changed {
-                slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });
+                slot.apply_move(&PlayerMove { position: Some(to), rotation: Some(look), on_ground: true });
             }
             in_portal_since = None;
             // (On what they ride they come out in the portal too.)
             out_of_portal = !by_portal && !crate::portal::inside(&shared, to);
             clear_since = None;
-            awaiting_teleport = true;
+            slot.take_put();
+            let teleport_id = crate::players::next_teleport();
+            awaiting_teleport = Some((teleport_id, Instant::now()));
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
-            let out = arrival(home, &shared, slot, &vitals, to, keep, center, &peers)?;
+            let out = arrival(home, &shared, slot, &vitals, (to, look, teleport_id), keep, center, &peers)?;
             w.write_all(&out).await.map_err(ProtocolError::from)?;
             // Their game made its player anew: their effects and attributes are told again.
             slot.forget_attributes();
@@ -2828,6 +2931,18 @@ where
 }
 
 /// Whether a player rides anything.
+/// Whether an entity is near enough for the player's hands: three blocks further than they
+/// reach by themselves, as the game allows for a slow connection. (What is not known of is
+/// left to whoever knows it.)
+fn touches(shared: &Shared, slot: &PlayerSlot<'_>, entity: i32) -> bool {
+    use crate::script::select;
+    let Some(b) = crate::powers::being(shared, entity).or_else(|| select::others(shared, None).into_iter().find(|b| b.id == entity)) else { return true };
+    let (at, half) = (slot.position(), b.size.0 / 2.0);
+    let off = |a: f64, lo: f64, hi: f64| (lo - a).max(a - hi).max(0.0);
+    let d = (off(at.0, b.pos.0 - half, b.pos.0 + half), off(at.1 + slot.eye_height(), b.pos.1, b.pos.1 + b.size.1), off(at.2, b.pos.2 - half, b.pos.2 + half));
+    b.dim == shared.dim && d.0 * d.0 + d.1 * d.1 + d.2 * d.2 < (slot.attribute("entity_interaction_range") + 3.0).powi(2)
+}
+
 fn rides(shared: &Shared, who: uuid::Uuid) -> bool {
     shared.vehicles.mount_id(who).is_some() || shared.mobs.mount_id(who).is_some()
 }
@@ -2881,10 +2996,15 @@ fn look_for_advancements(shared: &Shared, slot: &PlayerSlot<'_>, carried: &mut V
     }
 }
 
+/// The way somebody at `from` looks who looks at `to`, up and down aside.
+fn facing(from: (f64, f64, f64), to: (f64, f64, f64)) -> f32 {
+    crate::script::wrap(((to.2 - from.2).atan2(to.0 - from.0).to_degrees() - 90.0) as f32)
+}
+
 /// What a player arriving in `shared` at `to` is sent (after death, or through
 /// a portal): the client starts the world afresh, so it is told everything.
 #[allow(clippy::too_many_arguments)]
-fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals, to: (f64, f64, f64), keep: u8, center: (i32, i32), peers: &[crate::players::Peer]) -> Result<Vec<u8>, ConnectionError> {
+fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals, (to, look, teleport_id): ((f64, f64, f64), (f32, f32), i32), keep: u8, center: (i32, i32), peers: &[crate::players::Peer]) -> Result<Vec<u8>, ConnectionError> {
     let mut out = Vec::new();
     encode_typed(&mut out, &titan_protocol::packets::play::Respawn {
         dimension_type: shared.dimension_type(),
@@ -2895,10 +3015,10 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         last_death: slot.last_death(),
         keep,
     })?;
-    encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
+    out.extend_from_slice(&slot.abilities());
     let spawn = home.world.spawn();
     encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: spawn.0.floor() as i32, y: spawn.1 as i32, z: spawn.2.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
-    encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: to.0, y: to.1, z: to.2, yaw: 0.0, pitch: 0.0, keep_look: false })?;
+    encode_typed(&mut out, &SyncPlayerPosition { teleport_id, x: to.0, y: to.1, z: to.2, yaw: look.0, pitch: look.1, keep_look: false })?;
     encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() })?;
     if let Some(stacks) = slot.inventory() {
         encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;

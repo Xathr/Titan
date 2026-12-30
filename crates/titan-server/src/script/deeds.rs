@@ -934,7 +934,7 @@ pub fn say(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
     // Signed by the game, and nothing in it changed: it goes on signed.
     match crate::signed::carried(text, &src.name, kind, None).filter(|_| said == text) {
         Some(signed) => src.shared.players.broadcast_signed(plain, signed),
-        None => src.shared.players.broadcast_everywhere(plain),
+        None => src.shared.players.say(None, plain),
     }
     Ok((1, String::new()))
 }

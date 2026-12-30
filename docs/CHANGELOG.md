@@ -2,6 +2,13 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **Items thrown out of the creative inventory land on the ground.** They were simply gone.
+- **You look the way you did when you come out of a portal**, turned with it if the other one stands the other way. You always faced south. Coming back to life you look at your bed, and flying in creative you go on flying.
+- **"Commands only" and "Hidden" chat, and "Allow server listings"** in the game's options do what they say.
+- **Changed games get away with less.** Only those who may fly fly, only a teleport the server made ends a fall, riders are where their mount is, the dead do nothing but respawn, and creatures, carts and frames answer only to those near enough to touch them.
+- **Standing about counts as idle** whatever mods send by themselves, or the debug screen.
+- **An elytra stays shut** in water, on a mount and while levitating. A potion of levitation or getting on something ends a glide.
+- **F3+I copies a block's data from as far as you can point at it**, for operators in any game mode. Changing the difficulty and game rules from the game's own screens takes operator level 2.
 - **A player's own render distance counts.** Whoever sets their game to see less is sent less, where Titan always sent as much as the server allows. The chunks sent are now exactly those the game sends: one row more each way, without which the edge is never drawn, and no corners.
 - **Creatures, things and players far away are taken from a player's game and shown afresh when near again**, each kind as far as the game shows it (`entity_broadcast_range_percentage` makes that more or less). Creatures sheared, tamed, armoured or set alight while you were away used to look as you left them. Players' moves no longer go to everyone in the dimension, which saves traffic and keeps a cheat from reading where everybody is.
 - **Newcomers are told of attributes `/attribute` changed on creatures.** They never were.

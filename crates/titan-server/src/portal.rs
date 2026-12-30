@@ -271,7 +271,7 @@ pub fn destination(here: &Shared, there: &Shared, from: (f64, f64, f64)) -> (f64
 }
 
 /// The axis of the portal the player stands in, so the new one faces the same way.
-fn nearby_axis(shared: &Shared, feet: (f64, f64, f64)) -> char {
+pub fn nearby_axis(shared: &Shared, feet: (f64, f64, f64)) -> char {
     let (x, y, z) = (feet.0.floor() as i32, feet.1.floor() as i32, feet.2.floor() as i32);
     shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().property(s, "axis")).map_or('x', |a| a.chars().next().unwrap_or('x'))
 }

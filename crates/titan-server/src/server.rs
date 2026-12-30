@@ -1799,6 +1799,9 @@ mod tests {
             let mut r = Reader::new(&body);
             let id = r.read_varint().unwrap();
             let to = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
+            // They look the way they did (turned a quarter, if the portal is).
+            r.read_bytes(24).unwrap();
+            assert_eq!(r.read_f32().unwrap().rem_euclid(90.0), 30.0);
             // A real client takes a while to load the new world.
             for _ in 0..4 {
                 step(s, from).await;
@@ -1829,6 +1832,7 @@ mod tests {
             write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
             step(s, at).await;
         }
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_ROT, &[30f32.to_be_bytes(), 10f32.to_be_bytes()].concat().into_iter().chain([1]).collect::<Vec<_>>()).await.unwrap();
         let start = (12.0, -60.0, 20.5);
         put(&shared, &mut s, &mut rx, start).await;
         let there = trip(&mut s, &mut rx, start).await;
@@ -1847,6 +1851,94 @@ mod tests {
         let home = trip(&mut s, &mut rx, second).await;
         assert!(crate::portal::inside(&shared, home), "{home:?}");
         stay(&mut s, &mut rx, home).await;
+    }
+
+    /// What a changed game says is held to what is so: only who may flies, only a move the server
+    /// made is taken in, and what is far off is out of reach. And what is thrown out of the
+    /// creative inventory lies on the ground.
+    #[tokio::test]
+    async fn a_game_is_not_taken_at_its_word() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::SystemChat;
+        use titan_protocol::packets::play::serverbound;
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        // Long enough for what was sent to be taken in: a ping is answered after it.
+        async fn heard(s: &mut TcpStream) {
+            write_packet(s, serverbound::PING_REQUEST, &7i64.to_be_bytes()).await.unwrap();
+            next_with_id(s, <titan_protocol::packets::play::PongResponse as Packet>::ID).await;
+        }
+        let mut s = login_and_join(addr, "Alice").await;
+        let me = || crate::script::select::everyone(&shared).remove(0);
+        // Out of the creative inventory: once, and not more than a stack holds.
+        for count in [3u8, 200] {
+            let mut body = (-1i16).to_be_bytes().to_vec();
+            body.write_varint(i32::from(count));
+            body.write_varint(crate::drops::item_named("stone").unwrap());
+            body.extend([0, 0]);
+            write_packet(&mut s, serverbound::SET_CREATIVE_MODE_SLOT, &body).await.unwrap();
+        }
+        heard(&mut s).await;
+        let lying = crate::things::seen(&shared);
+        assert_eq!(lying.len(), 1, "three stones lie there");
+        // They want no chat but what the server says, and not to be named in the server list.
+        let mut quiet = settings(0x7F, 1);
+        (quiet.chat_visibility, quiet.allow_listing) = (1, false);
+        let mut body = Vec::new();
+        titan_protocol::Encode::encode(&quiet, &mut body);
+        write_packet(&mut s, serverbound::CLIENT_INFORMATION, &body).await.unwrap();
+        heard(&mut s).await;
+        assert_eq!(shared.players.sample(5), [("Anonymous Player".to_owned(), uuid::Uuid::nil())]);
+        let line = |text: &str| crate::players::frame(&SystemChat::new(text));
+        shared.players.say(None, line("<Bob> hello"));
+        shared.players.broadcast_everywhere(line("The server speaks"));
+        let mut told = Vec::new();
+        titan_protocol::Encode::encode(&SystemChat::new("The server speaks"), &mut told);
+        assert_eq!(next_with_id(&mut s, SystemChat::ID).await, told);
+        // Flying is for those who may.
+        for (mode, flies) in [("creative", true), ("survival", false)] {
+            shared.players.set_game_mode("Alice", if mode == "creative" { 1 } else { 0 });
+            write_packet(&mut s, serverbound::PLAYER_ABILITIES, &[2]).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(me().goes.flying, flies, "{mode}");
+        }
+        // Put elsewhere, their moves count again once they name that very move.
+        shared.players.teleport("Alice", (40.5, -60.0, 0.5)).unwrap();
+        let body = next_with_id(&mut s, <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID).await;
+        let id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        for (said, x) in [(id - 1, 40.5), (id, 41.0)] {
+            let mut accept = Vec::new();
+            accept.write_varint(said);
+            write_packet(&mut s, serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            let (move_id, body) = move_packet(41.0, 0.5);
+            write_packet(&mut s, move_id, &body).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(me().pos.0, x);
+        }
+        // In a cart they are where it is, and one far off opens for nobody.
+        let cart_at = |x: f64| {
+            crate::script::tests::say(&shared, &format!("summon minecart {x} -60 0.5")).unwrap();
+            crate::script::select::others(&shared, Some("minecart")).into_iter().find(|c| (c.pos.0 - x).abs() < 0.1).unwrap().id
+        };
+        let (cart, far) = (cart_at(41.5), cart_at(60.5));
+        for (cart, rides) in [(far, false), (cart, true)] {
+            let mut body = Vec::new();
+            body.write_varint(cart);
+            body.extend([0; 8]);
+            write_packet(&mut s, serverbound::INTERACT, &body).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(shared.mount_of(me().uuid).is_some(), rides);
+        }
+        let at = me().pos.0;
+        let (move_id, body) = move_packet(44.0, 0.5);
+        write_packet(&mut s, move_id, &body).await.unwrap();
+        heard(&mut s).await;
+        assert!((me().pos.0 - at).abs() < 0.5);
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.
