@@ -1,6 +1,6 @@
 # Changelog
 
-## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
+## 1.0.0-12.26: plugins with databases, villager jobs, the warden's senses, known bugs fixed
 
 - **Plugins can use databases.** `.wasm` plugins on the server and the proxy can open SQLite files, MySQL, MariaDB and PostgreSQL: values are bound, a batch is all or nothing, and everything runs off the tick and goes on with nobody online. Allow it by name with `plugin_sql`.
 - **Plugins can hold a login until they know.** `on_login!` comes before a player is in, on the server and the proxy, and waits for `login_allow` or `login_deny` from every plugin that has it. `plugin_login_timeout` says how long, and `plugin_login_timeout_lets_in` what happens then.
