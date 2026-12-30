@@ -833,8 +833,8 @@ mod tests {
         assert_eq!(p.call("move_everyone", &[], &[]), Some(0));
         let actions: Vec<_> = p.store.data_mut().actions.drain(..).collect();
         assert_eq!(actions, vec![Action::SendAll { server: "lobby".into() }]);
-        for (plugin, action) in actions {
-            apply(&proxy, &plugin, action);
+        for action in actions {
+            apply(&proxy, "test", action);
         }
         assert!(matches!(amy.try_recv().unwrap(), Control::Connect(name) if name == "lobby"));
         assert!(matches!(ben.try_recv().unwrap(), Control::Connect(name) if name == "lobby"));
