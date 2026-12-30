@@ -415,10 +415,18 @@ public final class TitanServer {
         return p == null ? List.of() : List.of(p);
     }
 
-    public List<World> getWorlds() { return List.of(Host.worlds[0].api, Host.worlds[1].api, Host.worlds[2].api); }
+    public List<World> getWorlds() {
+        List<World> out = new ArrayList<>();
+        for (TitanWorld one : Host.allWorlds()) {
+            out.add(one.api);
+        }
+        return out;
+    }
+
+    public World createWorld(org.bukkit.WorldCreator creator) { return Host.createWorld(creator).api; }
 
     public World getWorld(String name) {
-        for (TitanWorld one : Host.worlds) {
+        for (TitanWorld one : Host.allWorlds()) {
             if (one.getName().equalsIgnoreCase(name)) {
                 return one.api;
             }
@@ -427,7 +435,7 @@ public final class TitanServer {
     }
 
     public World getWorld(UUID id) {
-        for (TitanWorld one : Host.worlds) {
+        for (TitanWorld one : Host.allWorlds()) {
             if (one.getUID().equals(id)) {
                 return one.api;
             }
@@ -437,7 +445,7 @@ public final class TitanServer {
 
     public World getWorld(net.kyori.adventure.key.Key key) { return getWorld(new org.bukkit.NamespacedKey(key.namespace(), key.value())); }
     public World getWorld(org.bukkit.NamespacedKey key) {
-        for (TitanWorld one : Host.worlds) {
+        for (TitanWorld one : Host.allWorlds()) {
             if (one.getKey().equals(key)) {
                 return one.api;
             }
@@ -659,9 +667,12 @@ public final class TitanServer {
     public java.util.Map<String, String[]> getCommandAliases() { return new java.util.HashMap<>(); }
     public java.util.UUID getPlayerUniqueId(String name) { return getOfflinePlayer(name).getUniqueId(); }
     public World getRespawnWorld() { return Host.world.api; }
-    // (Titan has its three worlds, and takes none away.)
-    public boolean unloadWorld(String name, boolean save) { return false; }
-    public boolean unloadWorld(World world, boolean save) { return false; }
+    // Titan's three dimensions stay loaded; extra worlds plugins made can be unloaded.
+    public boolean unloadWorld(String name, boolean save) {
+        World world = getWorld(name);
+        return world != null && Host.unloadExtraWorld(world);
+    }
+    public boolean unloadWorld(World world, boolean save) { return Host.unloadExtraWorld(world); }
     public void setWhitelist(boolean to) { Host.backend.command(to ? "whitelist on" : "whitelist off"); }
     public void reloadWhitelist() { Host.backend.command("whitelist reload"); }
     public void setDefaultGameMode(org.bukkit.GameMode to) { Host.backend.command("defaultgamemode " + to.name().toLowerCase(java.util.Locale.ROOT)); }

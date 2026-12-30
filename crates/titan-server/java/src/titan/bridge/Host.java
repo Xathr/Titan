@@ -12,6 +12,7 @@ import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.World;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
@@ -35,6 +36,8 @@ public final class Host {
     /** The overworld, and all three dimensions with it first. */
     static TitanWorld world;
     static TitanWorld[] worlds;
+    /** Extra named worlds made by plugins, by lowercased name. */
+    static final Map<String, TitanWorld> extraWorlds = new ConcurrentHashMap<>();
     static SimpleCommandMap commands;
     static File folder;
     static volatile boolean stopping;
@@ -764,6 +767,70 @@ public final class Host {
     }
 
     private static TitanWorld worldOf(String dim) { return worlds[Math.max(0, Math.min(2, Integer.parseInt(dim)))]; }
+
+    /** Titan's three dimensions, plus any extra worlds plugins have made. */
+    static java.util.List<TitanWorld> allWorlds() {
+        java.util.List<TitanWorld> out = new java.util.ArrayList<>(java.util.Arrays.asList(worlds));
+        out.addAll(extraWorlds.values());
+        return out;
+    }
+
+    private static int backingDim(World.Environment env) {
+        return env == World.Environment.NETHER ? 1 : env == World.Environment.THE_END ? 2 : 0;
+    }
+
+    private static org.bukkit.NamespacedKey worldKey(org.bukkit.WorldCreator creator, String name) {
+        org.bukkit.NamespacedKey given = creator.key();
+        if (given != null) {
+            return given;
+        }
+        String safe = name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_.-]", "_");
+        return org.bukkit.NamespacedKey.minecraft(safe.isEmpty() || safe.equals("_") ? "world" : safe);
+    }
+
+    /** Makes (or returns) an extra named world backed by one of Titan's three dimensions. */
+    static TitanWorld createWorld(org.bukkit.WorldCreator creator) {
+        String name = creator.name();
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("A world needs a name");
+        }
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        TitanWorld known = extraWorlds.get(lower);
+        if (known != null) {
+            return known;
+        }
+        org.bukkit.NamespacedKey key = worldKey(creator, name);
+        for (TitanWorld one : allWorlds()) {
+            if (one.getName().equalsIgnoreCase(name) || one.getKey().equals(key)) {
+                return one;
+            }
+        }
+        World.Environment env = creator.environment() == null ? World.Environment.NORMAL : creator.environment();
+        TitanWorld made = new TitanWorld(backingDim(env), name, key, env);
+        extraWorlds.put(lower, made);
+        if (plugins != null) {
+            plugins.callEvent(new org.bukkit.event.world.WorldInitEvent(made.api));
+            plugins.callEvent(new org.bukkit.event.world.WorldLoadEvent(made.api));
+        }
+        return made;
+    }
+
+    /** Unloads an extra world plugins made; Titan's three dimensions stay loaded. */
+    static boolean unloadExtraWorld(World world) {
+        for (java.util.Map.Entry<String, TitanWorld> entry : extraWorlds.entrySet()) {
+            if (entry.getValue().api == world) {
+                if (plugins != null) {
+                    org.bukkit.event.world.WorldUnloadEvent event = new org.bukkit.event.world.WorldUnloadEvent(world);
+                    plugins.callEvent(event);
+                    if (event.isCancelled()) {
+                        return false;
+                    }
+                }
+                return extraWorlds.remove(entry.getKey()) != null;
+            }
+        }
+        return false;
+    }
 
     private static TitanBlock blockOf(TitanWorld in, String[] w, int i) { return new TitanBlock(in, Integer.parseInt(w[i]), Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2])); }
 

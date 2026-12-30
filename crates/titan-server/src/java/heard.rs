@@ -33,8 +33,44 @@ const GROW: u64 = 1 << 41;
 const FORM: u64 = 1 << 42;
 const CHUNK: u64 = 1 << 43;
 
+// Paper and Spigot events told of by `happening` (bits 45..54, in `java.rs` after `DIG`). Each
+// `what` below is matched by the same name in `Host.java` / `News.java` / `More.java` and its bit
+// is set there for the event classes a plugin listens for.
+/// `io.papermc.paper.event.player.PlayerStopUsingItemEvent`.
+pub const STOP_USING_ITEM: u64 = 1 << 45;
+/// `com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent`.
+pub const LAUNCH_PROJECTILE: u64 = 1 << 46;
+/// `io.papermc.paper.event.player.PlayerFailMoveEvent`.
+pub const FAIL_MOVE: u64 = 1 << 47;
+/// `io.papermc.paper.event.player.PlayerShearBlockEvent`.
+pub const SHEAR_BLOCK: u64 = 1 << 48;
+/// `com.destroystokyo.paper.event.entity.EntityKnockbackEvent`.
+pub const KNOCKBACK: u64 = 1 << 49;
+/// `io.papermc.paper.event.entity.EntityMoveEvent`.
+pub const ENTITY_MOVE: u64 = 1 << 50;
+/// `org.bukkit.event.player.PlayerVelocityEvent`.
+pub const VELOCITY: u64 = 1 << 51;
+/// `org.bukkit.event.entity.EntityAirChangeEvent`.
+pub const AIR_CHANGE: u64 = 1 << 52;
+/// `org.bukkit.event.server.BroadcastMessageEvent`.
+pub const BROADCAST: u64 = 1 << 53;
+/// `io.papermc.paper.event.block.AnvilDamagedEvent`.
+pub const ANVIL_DAMAGED: u64 = 1 << 54;
+
 fn item(stack: &Stack) -> String {
     super::looks::stack_text(&stack.to_raw()).unwrap_or_default()
+}
+
+fn stop_using_item_about(who: Uuid, off_hand: bool, stack: &Stack) -> String {
+    format!("{who} {off_hand}\n{}", item(stack))
+}
+
+fn launch_projectile_about(who: Uuid, kind: &str, off_hand: bool, stack: &Stack) -> String {
+    format!("{who} {kind} {off_hand}\n{}", item(stack))
+}
+
+fn coords(at: (f64, f64, f64)) -> String {
+    format!("{:.3} {:.3} {:.3}", at.0, at.1, at.2)
 }
 
 /// A player turns to another hotbar slot. True if a plugin would have them stay.
@@ -150,6 +186,61 @@ pub fn forms(shared: &Shared, at: Pos, state: u16) -> bool {
 
 fn becomes(shared: &Shared, at: Pos, state: u16) -> String {
     format!("{} {} {} {} minecraft:{}", shared.dim, at.0, at.1, at.2, shared.world.blocks().describe(state))
+}
+
+/// A player lets go of what they were using (a bow, food, a tool). True if a plugin stopped it.
+pub fn stopped_using_item(who: Uuid, stack: &Stack, off_hand: bool) -> bool {
+    happening(STOP_USING_ITEM, "stop_using_item", || stop_using_item_about(who, off_hand, stack)) == "no"
+}
+
+/// A player is about to let fly a projectile. True if a plugin stopped it.
+pub fn launched_by(who: Uuid, kind: &str, stack: &Stack, off_hand: bool) -> bool {
+    happening(LAUNCH_PROJECTILE, "launch_projectile", || launch_projectile_about(who, kind, off_hand, stack)) == "no"
+}
+
+/// A player's move was refused: where they were and where they tried to go.
+pub fn failed_move(who: Uuid, from: (f64, f64, f64), to: (f64, f64, f64)) {
+    happening(FAIL_MOVE, "fail_move", || format!("{who} {} {}", coords(from), coords(to)));
+}
+
+/// A player is about to shear a block. True if a plugin stopped it.
+pub fn sheared_block(shared: &Shared, who: Uuid, at: Pos, block: &str) -> bool {
+    happening(SHEAR_BLOCK, "shear_block", || format!("{} {who} {} {} {} {block}", shared.dim, at.0, at.1, at.2)) == "no"
+}
+
+/// Something is about to be knocked back. True if a plugin stopped it.
+pub fn knocked(shared: &Shared, id: i32, by: Option<Uuid>, vel: (f64, f64, f64)) -> bool {
+    happening(KNOCKBACK, "knockback", || format!("{} {id} {} {}", shared.dim, by.map_or_else(|| "-".to_owned(), |b| b.to_string()), coords(vel))) == "no"
+}
+
+/// An entity moved from one place to another.
+pub fn entity_moved(shared: &Shared, id: i32, from: (f64, f64, f64), to: (f64, f64, f64)) {
+    happening(ENTITY_MOVE, "entity_move", || format!("{} {id} {} {}", shared.dim, coords(from), coords(to)));
+}
+
+/// A player is about to be given a velocity. True if a plugin stopped it.
+pub fn velocity(who: Uuid, vel: (f64, f64, f64)) -> bool {
+    happening(VELOCITY, "velocity", || format!("{who} {}", coords(vel))) == "no"
+}
+
+/// An entity's air is about to change. True if a plugin stopped it.
+pub fn air_changed(shared: &Shared, id: i32, to: i32) -> bool {
+    happening(AIR_CHANGE, "air_change", || format!("{} {id} {to}", shared.dim)) == "no"
+}
+
+/// A message is about to be broadcast: what plugins would have sent, or `None` if one stopped it.
+pub fn broadcasted(said: &str) -> Option<String> {
+    let answer = happening(BROADCAST, "broadcast", || format!("\n{said}"));
+    match answer.strip_prefix('=') {
+        Some(other) => Some(other.to_owned()),
+        None if answer == "no" => None,
+        None => Some(said.to_owned()),
+    }
+}
+
+/// An anvil is about to take damage from being used. True if a plugin stopped it.
+pub fn anvil_damaged(shared: &Shared, who: Uuid, at: Pos) -> bool {
+    happening(ANVIL_DAMAGED, "anvil_damaged", || format!("{} {who} {} {} {}", shared.dim, at.0, at.1, at.2)) == "no"
 }
 
 thread_local! {
@@ -290,5 +381,41 @@ fn chunks(shared: &Arc<Shared>) {
         if !some.is_empty() {
             happening(CHUNK, what, || some.iter().map(|c| format!("{} {} {}", c.0, c.1, c.2)).collect::<Vec<_>>().join(" "));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_event_bits_are_distinct_and_near_the_other_heard_bits() {
+        let bits = [STOP_USING_ITEM, LAUNCH_PROJECTILE, FAIL_MOVE, SHEAR_BLOCK, KNOCKBACK, ENTITY_MOVE, VELOCITY, AIR_CHANGE, BROADCAST, ANVIL_DAMAGED];
+        assert_eq!(bits.iter().copied().sum::<u64>(), ((1 << 55) - (1 << 45)));
+        assert!(bits.iter().all(|b| *b & (1 << 44) == 0));
+    }
+
+    #[test]
+    fn stop_using_and_launch_projectile_say_who_hand_and_item() {
+        let who = Uuid::nil();
+        let stack = Stack::EMPTY;
+        assert_eq!(stop_using_item_about(who, true, &stack), format!("{who} true\n"));
+        assert_eq!(launch_projectile_about(who, "arrow", false, &stack), format!("{who} arrow false\n"));
+    }
+
+    #[test]
+    fn coords_are_written_to_three_decimals() {
+        assert_eq!(coords((1.0, -2.5, 3.125)), "1.000 -2.500 3.125");
+    }
+
+    #[test]
+    fn paper_events_pass_when_no_plugin_listens() {
+        let who = Uuid::nil();
+        let stack = Stack::EMPTY;
+        assert!(!stopped_using_item(who, &stack, false));
+        assert!(!launched_by(who, "snowball", &stack, false));
+        failed_move(who, (0.0, 64.0, 0.0), (1.0, 64.0, 0.0));
+        assert!(!velocity(who, (1.0, 2.0, 3.0)));
+        assert_eq!(broadcasted("hello"), Some("hello".to_owned()));
     }
 }

@@ -32,6 +32,43 @@ public final class People {
         return text == null ? "" : WORDS.serialize(text);
     }
 
+    /** One of what a player is known by, as the proxy writes it: "name=value", "|signature" after it when signed. */
+    static String line(GameProfile.Property one) {
+        return one.getName() + "=" + one.getValue() + (one.getSignature() == null ? "" : "|" + one.getSignature());
+    }
+
+    /** Those back as properties (nothing for a line that is not one). */
+    static List<GameProfile.Property> properties(String[] lines) {
+        List<GameProfile.Property> out = new ArrayList<>();
+        for (String line : lines) {
+            int cut = line.indexOf('=');
+            if (cut <= 0) {
+                continue;
+            }
+            String name = line.substring(0, cut);
+            String rest = line.substring(cut + 1);
+            int bar = rest.indexOf('|');
+            out.add(bar < 0 ? new GameProfile.Property(name, rest, null) : new GameProfile.Property(name, rest.substring(0, bar), rest.substring(bar + 1)));
+        }
+        return out;
+    }
+
+    /** What a player is known by as the proxy last said of them: nothing if they are not there. */
+    private static List<GameProfile.Property> carried(String name) {
+        for (String line : Host.backend.online()) {
+            String[] w = line.split("\t", -1);
+            if (!w[0].startsWith(name + " ")) {
+                continue;
+            }
+            List<GameProfile.Property> out = new ArrayList<>();
+            for (int i = 1; i < w.length; i++) {
+                out.addAll(properties(new String[] {w[i]}));
+            }
+            return out;
+        }
+        return List.of();
+    }
+
     /** One line of what the proxy says of who is on: "name uuid server address protocol". */
     private static String[] line(String name) {
         for (String line : Host.backend.online()) {
@@ -56,6 +93,8 @@ public final class People {
     public static final class One {
         final String name;
         final UUID uuid;
+        /** What they are known by besides that (their skin), once asked for. */
+        private volatile List<GameProfile.Property> known;
         /** How their permissions are decided: nobody has any, until a plugin says otherwise as they come in. */
         PermissionFunction permissions = PermissionFunction.ALWAYS_UNDEFINED;
         final Player api = Stub.of(Player.class, this);
@@ -68,8 +107,20 @@ public final class People {
         public String getUsername() { return name; }
         public UUID getUniqueId() { return uuid; }
         public UUID uuid() { return uuid; }
-        public GameProfile getGameProfile() { return new GameProfile(uuid, name, List.of()); }
-        public List<GameProfile.Property> getGameProfileProperties() { return List.of(); }
+        public GameProfile getGameProfile() { return new GameProfile(uuid, name, getGameProfileProperties()); }
+        public List<GameProfile.Property> getGameProfileProperties() {
+            List<GameProfile.Property> made = known;
+            if (made == null) {
+                try {
+                    made = carried(name);
+                } catch (Throwable t) {
+                    // A proxy that cannot say has nothing to add.
+                    made = List.of();
+                }
+                known = made;
+            }
+            return made;
+        }
         public Locale getEffectiveLocale() { return Locale.ENGLISH; }
         public boolean isActive() { return line(name) != null; }
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }

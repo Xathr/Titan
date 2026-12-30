@@ -64,6 +64,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **More of the game's messages and settings.** Cookies, resource packs, custom report details and custom click actions now work in play and configuration, and an operator can send a player back through the loading screen with `titan:reconfigure`. `initial-enabled-packs` is read as the game's own experiment list, and the server's "Done" line waits until the ports really accept connections while reporting vanilla's world-upgrade lines.
+- **More for Java and Velocity plugins.** Java plugins can create, find and unload extra named worlds, and ten more Paper event kinds have emitters. Proxy plugins can choose a player's first server, stop or answer plugin messages with binary data, and read a registered server's last ping.
+- **A Velocity plugin is told what a player is known by, and may change it.** The profile event now comes as a player goes through login, before any server hears of them, so a skin plugin can give them their skin or another name and id (as Velocity allows in offline mode), and what a plugin reads of a player carries the properties they came in with instead of nothing. A name a plugin makes that no game would take is ignored.
 - **Creatures drown and suffocate.** With its head under water a creature has fifteen seconds of air, and inside a solid block it is hurt every half second. Those that breathe water, and the undead, are let be.
 - **Breezes fight as they should.** They slide about you, shoot, and leap over you in one long bound. Arrows, snowballs and the like fly back off them.
 - **Sniffers sniff.** They scent the air, sniff out a spot, walk there and dig up a seed, then rest for eight minutes. The timer is gone.

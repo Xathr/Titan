@@ -7,23 +7,42 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 
-/** One of the three dimensions, as plugins see it: a world of its own, named as Paper names them. */
+/** A world as plugins see it: one of the three dimensions, or an extra named world backed by one of them. */
 public final class TitanWorld {
-    /** 0 the overworld, 1 the nether, 2 the end. */
+    /** 0 the overworld, 1 the nether, 2 the end: the dimension Titan's game uses for this world. */
     final int dim;
+    private final String name;
+    private final org.bukkit.NamespacedKey key;
+    private final World.Environment environment;
+    private final boolean extra;
     final World api = Stub.of(World.class, this);
     private final UUID id;
 
     TitanWorld(int dim) {
-        this.dim = dim;
-        this.id = UUID.nameUUIDFromBytes(("titan:" + getKey().getKey()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        this(dim, dim == 1 ? "world_nether" : dim == 2 ? "world_the_end" : "world",
+            org.bukkit.NamespacedKey.minecraft(dim == 1 ? "the_nether" : dim == 2 ? "the_end" : "overworld"),
+            dim == 1 ? World.Environment.NETHER : dim == 2 ? World.Environment.THE_END : World.Environment.NORMAL, false);
     }
 
-    public String getName() { return dim == 1 ? "world_nether" : dim == 2 ? "world_the_end" : "world"; }
+    /** An extra plugin world with its own name, key and UUID, backed by Titan's dimension `dim`. */
+    TitanWorld(int dim, String name, org.bukkit.NamespacedKey key, World.Environment environment) {
+        this(dim, name, key, environment, true);
+    }
+
+    private TitanWorld(int dim, String name, org.bukkit.NamespacedKey key, World.Environment environment, boolean extra) {
+        this.dim = dim;
+        this.name = name;
+        this.key = key;
+        this.environment = environment;
+        this.extra = extra;
+        this.id = UUID.nameUUIDFromBytes(("titan:" + key.asString()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    public String getName() { return name; }
     public UUID getUID() { return id; }
-    public World.Environment getEnvironment() { return dim == 1 ? World.Environment.NETHER : dim == 2 ? World.Environment.THE_END : World.Environment.NORMAL; }
-    public int getMinHeight() { return dim == 0 ? -64 : 0; }
-    public int getMaxHeight() { return dim == 0 ? 320 : 256; }
+    public World.Environment getEnvironment() { return environment; }
+    public int getMinHeight() { return environment == World.Environment.NORMAL ? -64 : 0; }
+    public int getMaxHeight() { return environment == World.Environment.NORMAL ? 320 : 256; }
     public List<Player> getPlayers() {
         List<Player> here = new ArrayList<>();
         for (TitanPlayer one : Host.players.values()) {
@@ -292,8 +311,8 @@ public final class TitanWorld {
         public World getWorld() { return api; }
     }
 
-    public org.bukkit.NamespacedKey getKey() { return org.bukkit.NamespacedKey.minecraft(dim == 1 ? "the_nether" : dim == 2 ? "the_end" : "overworld"); }
-    public net.kyori.adventure.key.Key key() { return getKey(); }
+    public org.bukkit.NamespacedKey getKey() { return key; }
+    public net.kyori.adventure.key.Key key() { return key; }
 
     private final org.bukkit.WorldBorder border = Stub.of(org.bukkit.WorldBorder.class, new Border());
     public org.bukkit.WorldBorder getWorldBorder() { return border; }
@@ -325,8 +344,8 @@ public final class TitanWorld {
     public void playNote(Location at, org.bukkit.Instrument instrument, org.bukkit.Note note) { if (instrument.getSound() != null) playSound(at, instrument.getSound(), org.bukkit.SoundCategory.RECORDS, 3, note.getPitch()); }
 
     // How long the weather lasts, in ticks.
-    private int left(int which) { String[] n = Game.ask("skies", "", "").split(" "); return dim == 0 && n.length == 3 ? Integer.parseInt(n[which]) : 0; }
-    private void left(int which, int ticks) { if (dim == 0) Game.ask("skies", "", which + " " + Math.max(0, ticks)); }
+    private int left(int which) { String[] n = Game.ask("skies", "", "").split(" "); return dim == 0 && environment == World.Environment.NORMAL && n.length == 3 ? Integer.parseInt(n[which]) : 0; }
+    private void left(int which, int ticks) { if (dim == 0 && environment == World.Environment.NORMAL) Game.ask("skies", "", which + " " + Math.max(0, ticks)); }
     public int getClearWeatherDuration() { return left(0); }
     public void setClearWeatherDuration(int ticks) { left(0, ticks); }
     public int getWeatherDuration() { return left(1); }
@@ -335,17 +354,17 @@ public final class TitanWorld {
     public void setThunderDuration(int ticks) { left(2, ticks); }
 
     // What it is like.
-    public boolean isNatural() { return dim == 0; }
-    public boolean hasSkyLight() { return dim == 0; }
-    public boolean hasSkylight() { return dim == 0; }
-    public boolean hasCeiling() { return dim == 1; }
-    public boolean isUltraWarm() { return dim == 1; }
-    public boolean isPiglinSafe() { return dim == 1; }
-    public boolean isBedWorks() { return dim == 0; }
-    public boolean isRespawnAnchorWorks() { return dim == 1; }
-    public boolean hasRaids() { return dim != 1; }
-    public boolean isFixedTime() { return dim != 0; }
-    public boolean isDayTime() { return dim == 0 && getTime() < 12542 || dim == 0 && getTime() > 23459; }
+    public boolean isNatural() { return environment == World.Environment.NORMAL; }
+    public boolean hasSkyLight() { return environment == World.Environment.NORMAL; }
+    public boolean hasSkylight() { return environment == World.Environment.NORMAL; }
+    public boolean hasCeiling() { return environment == World.Environment.NETHER; }
+    public boolean isUltraWarm() { return environment == World.Environment.NETHER; }
+    public boolean isPiglinSafe() { return environment == World.Environment.NETHER; }
+    public boolean isBedWorks() { return environment == World.Environment.NORMAL; }
+    public boolean isRespawnAnchorWorks() { return environment == World.Environment.NETHER; }
+    public boolean hasRaids() { return environment != World.Environment.NETHER; }
+    public boolean isFixedTime() { return environment != World.Environment.NORMAL; }
+    public boolean isDayTime() { return environment == World.Environment.NORMAL && (getTime() < 12542 || getTime() > 23459); }
     public boolean isHardcore() { return Host.server.isHardcore(); }
     public boolean hasBonusChest() { return false; }
     public boolean isAutoSave() { return true; }
@@ -355,7 +374,7 @@ public final class TitanWorld {
     public boolean getAllowMonsters() { return getDifficulty() != org.bukkit.Difficulty.PEACEFUL && !"false".equals(getGameRuleValue("spawn_monsters")); }
     public boolean getAllowAnimals() { return !"false".equals(getGameRuleValue("spawn_mobs")); }
     public void setFullTime(long to) { setTime(to); }
-    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() { return Pdc.stored("world_" + dim); }
+    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() { return Pdc.stored(extra ? "world_" + key.asString() : "world_" + dim); }
     private static final Kept[] PINNED = {new Kept(), new Kept(), new Kept()};
     public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) { PINNED[dim].set(key, value); }
     public List<org.bukkit.metadata.MetadataValue> getMetadata(String key) { return PINNED[dim].get(key); }
@@ -495,11 +514,14 @@ public final class TitanWorld {
     public long getFullTime() { return Host.backend.time(); }
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }
     public int getSeaLevel() { return 63; }
-    /** The folder this dimension's files are kept in. */
-    public java.io.File getWorldFolder() { return new java.io.File(Host.backend.setting(dim == 0 ? "world_dir" : "world_dir_" + dim)).getAbsoluteFile(); }
+    /** The folder this world's files are kept in. */
+    public java.io.File getWorldFolder() {
+        java.io.File dir = new java.io.File(Host.backend.setting(dim == 0 ? "world_dir" : "world_dir_" + dim)).getAbsoluteFile();
+        return extra ? new java.io.File(dir, name) : dir;
+    }
     public java.nio.file.Path getWorldPath() { return getWorldFolder().toPath(); }
     public boolean setSpawnLocation(int x, int y, int z) {
-        if (dim == 0) {
+        if (dim == 0 && !extra) {
             Host.backend.command("setworldspawn " + x + " " + y + " " + z);
         } else {
             spawn = new Location(api, x + 0.5, y, z + 0.5);
@@ -538,16 +560,16 @@ public final class TitanWorld {
 
     public void setDifficulty(org.bukkit.Difficulty to) { Host.backend.command("difficulty " + to.name().toLowerCase(java.util.Locale.ROOT)); }
 
-    /** 0 clear, 1 rain, 2 thunder. Only the overworld has weather. */
+    /** 0 clear, 1 rain, 2 thunder. Only an overworld-style world has weather. */
     private int weather() {
-        try { return dim == 0 ? Integer.parseInt(ask("weather", "")) : 0; } catch (NumberFormatException e) { return 0; }
+        try { return dim == 0 && environment == World.Environment.NORMAL ? Integer.parseInt(ask("weather", "")) : 0; } catch (NumberFormatException e) { return 0; }
     }
 
     public boolean hasStorm() { return weather() > 0; }
     public boolean isThundering() { return weather() > 1; }
     public boolean isClearWeather() { return weather() == 0; }
-    public void setStorm(boolean storm) { if (dim == 0 && storm != hasStorm()) Host.backend.command(storm ? "weather rain" : "weather clear"); }
-    public void setThundering(boolean thunder) { if (dim == 0 && thunder != isThundering()) Host.backend.command(thunder ? "weather thunder" : "weather rain"); }
+    public void setStorm(boolean storm) { if (dim == 0 && environment == World.Environment.NORMAL && storm != hasStorm()) Host.backend.command(storm ? "weather rain" : "weather clear"); }
+    public void setThundering(boolean thunder) { if (dim == 0 && environment == World.Environment.NORMAL && thunder != isThundering()) Host.backend.command(thunder ? "weather thunder" : "weather rain"); }
 
     /** Rules whose old names are not the new ones in other letters. */
     private static final java.util.Map<String, String> RENAMED = java.util.Map.ofEntries(
@@ -736,5 +758,5 @@ public final class TitanWorld {
     public <T> void spawnParticle(org.bukkit.Particle particle, List<Player> to, Player from, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data) { spawnParticle(particle, to, from, x, y, z, count, dx, dy, dz, extra, data, true); }
     @Override public boolean equals(Object other) { return other == this; }
     @Override public int hashCode() { return id.hashCode(); }
-    @Override public String toString() { return "TitanWorld{world}"; }
+    @Override public String toString() { return "TitanWorld{" + name + "}"; }
 }

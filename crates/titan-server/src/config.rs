@@ -50,6 +50,9 @@ pub struct Config {
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
     /// Experiments of the game this world has: `minecart_improvements` and the like.
+    /// Also read as `initial_enabled_packs` or `initial-enabled-packs`, the game's own
+    /// setting (a comma-separated list of names, or a TOML list).
+    #[serde(alias = "initial_enabled_packs", alias = "initial-enabled-packs", deserialize_with = "read_experiments")]
     pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
@@ -349,6 +352,28 @@ impl Default for Config {
 
 /// The server list text files were first written with, in the orange of the logo.
 const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
+
+/// The game's experiments, as a TOML list or the comma-separated text `initial-enabled-packs` uses.
+fn read_experiments<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    struct Given;
+    impl<'de> serde::de::Visitor<'de> for Given {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of experiment names, or the game's comma-separated text")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(name) = seq.next_element::<String>()? {
+                out.push(name);
+            }
+            Ok(out)
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+        }
+    }
+    d.deserialize_any(Given)
+}
 
 /// A word of help for the mistakes that are easy to make in the file.
 fn hint(source: &toml::de::Error) -> &'static str {
@@ -859,7 +884,8 @@ generation_threads = {gen_threads}
 seed = {seed}
 
 # Experiments of the game to have on, by name, as a new world's settings offer them
-# (a world made with one in the game has it here too). Titan has:
+# (the game's "initial-enabled-packs"; a world made with one in the game has it here too).
+# Titan has:
 #   "minecart_improvements" = minecarts take bends and slopes better, and the game
 #                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
 #                    they go
@@ -1177,6 +1203,17 @@ mod tests {
     fn zero_port_is_rejected() {
         let config: Config = toml::from_str("port = 0").unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn initial_enabled_packs_is_read_as_experiments() {
+        let from_list: Config = toml::from_str("experiments = [\"minecart_improvements\", \"trade_rebalance\"]").unwrap();
+        let from_game: Config = toml::from_str("initial_enabled_packs = \"minecraft:minecart_improvements, minecraft:trade_rebalance\"\n").unwrap();
+        let from_hyphen: Config = toml::from_str("initial-enabled-packs = \"minecart_improvements\"").unwrap();
+        assert_eq!(from_list.experiments, ["minecart_improvements", "trade_rebalance"]);
+        assert_eq!(from_game.experiments, ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
+        assert_eq!(from_hyphen.experiments, ["minecart_improvements"]);
+        assert_eq!(crate::gamerules::experiments_of(None, &from_game), ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
     }
 
     #[test]

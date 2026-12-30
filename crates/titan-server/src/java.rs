@@ -486,7 +486,7 @@ const FLOW: u64 = 1 << 21;
 pub const CHANGE: u64 = 1 << 22;
 const SIGN: u64 = 1 << 23;
 pub const PICKUP: u64 = 1 << 24;
-// (25 to 43 are in `heard`.)
+// (25 to 43, and 45 to 54, are in `heard`.)
 /// Starting to break a block.
 const DIG: u64 = 1 << 44;
 

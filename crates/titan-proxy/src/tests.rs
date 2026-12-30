@@ -286,6 +286,36 @@ async fn proxy(servers: &[(&str, &Server)]) -> (SocketAddr, Arc<Proxy>) {
     proxy_with(servers, |_| {}).await
 }
 
+/// Starts a proxy with a WASM plugin in its folder, so a plugin's hooks can be
+/// tested end to end. The folder is returned so the test can clean it up.
+async fn proxy_with_plugin(wat: &str, servers: &[(&str, &Server)], change: impl FnOnce(&mut Config)) -> (SocketAddr, Arc<Proxy>, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("titan-proxy-plugin-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(dir.join("plugins")).unwrap();
+    std::fs::write(dir.join("plugins").join("test.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let mut config = Config {
+        online_mode: false,
+        servers: servers.iter().map(|(name, server)| ((*name).to_owned(), server.addr.to_string())).collect::<BTreeMap<_, _>>(),
+        try_order: servers.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        connect_timeout_seconds: 2,
+        ..Config::default()
+    };
+    change(&mut config);
+    config.secret = SECRET.to_vec();
+    let proxy = Arc::new(Proxy::new(config, dir.join("titan-proxy.toml")));
+    proxy.plugins.start(&proxy);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = proxy.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, peer) = listener.accept().await.unwrap();
+            crate::connection(stream, peer, serving.clone());
+        }
+    });
+    (addr, proxy, dir)
+}
+
 fn handshake(protocol: i32, host: &str, intent: i32) -> Vec<u8> {
     let mut out = Vec::new();
     out.write_varint(protocol);
@@ -1437,4 +1467,66 @@ async fn players_on_other_versions_are_translated_behind_a_proxy_header() {
         let told = seen.forwarded.as_ref().and_then(|f| f.properties.iter().find(|p| p.name == "titan:protocol")).map(|p| p.value.clone());
         assert_eq!(told, (protocol != 779).then(|| protocol.to_string()), "protocol {protocol}");
     }
+}
+
+#[tokio::test]
+async fn a_proxy_plugin_can_choose_where_a_player_lands_first() {
+    let one = Server::start(kind("one")).await;
+    let two = Server::start(kind("two")).await;
+    let wat = r#"
+        (module
+          (import "titan" "send_to_server" (func $send (param i32 i32 i32 i32)))
+          (memory (export "memory") 1)
+          (global $next (mut i32) (i32.const 1024))
+          (data (i32.const 0) "two")
+          (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+            (local.set $p (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get 0)))
+            (local.get $p))
+          (func (export "on_join") (param i32 i32)
+            (call $send (local.get 0) (local.get 1) (i32.const 0) (i32.const 3))))
+    "#;
+    let (addr, _, dir) = proxy_with_plugin(wat, &[("one", &one), ("two", &two)], |_| {}).await;
+    let (_game, _) = join(addr, "Chooser").await;
+    for _ in 0..200 {
+        if !two.logins().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(two.logins()[0].name, "Chooser", "the plugin chose the first server");
+    assert!(one.logins().is_empty(), "the default route was not used");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_proxy_plugin_can_stop_a_plugin_message_and_reply_to_the_server() {
+    let lobby = Server::start(kind("lobby")).await;
+    let wat = r#"
+        (module
+          (import "titan" "plugin_message" (func $send (param i32 i32 i32 i32 i32 i32)))
+          (memory (export "memory") 1)
+          (global $next (mut i32) (i32.const 1024))
+          (data (i32.const 0) "Amy")
+          (data (i32.const 8) "example:reply")
+          (data (i32.const 24) "pong")
+          (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+            (local.set $p (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get 0)))
+            (local.get $p))
+          (func (export "on_plugin_message") (param i32 i32 i32 i32 i32 i32) (result i32)
+            (call $send (local.get 0) (local.get 1) (i32.const 8) (i32.const 13) (i32.const 24) (i32.const 4))
+            (i32.const 1)))
+    "#;
+    let (addr, _, dir) = proxy_with_plugin(wat, &[("lobby", &lobby)], |_| {}).await;
+    let (mut game, ids) = join(addr, "Amy").await;
+    let mut incoming = string("example:channel");
+    incoming.extend_from_slice(b"ping");
+    lobby.send(ids.c_payload, &incoming);
+    lobby.send(PLAIN, b"after");
+    assert_eq!(game.recv().await, (PLAIN, b"after".to_vec()), "the plugin stopped the message");
+    let mut reply = string("example:reply");
+    reply.extend_from_slice(b"pong");
+    assert_eq!(lobby.got(false, ids.s_payload).await, reply, "the plugin sent back to the server");
+    let _ = std::fs::remove_dir_all(dir);
 }
