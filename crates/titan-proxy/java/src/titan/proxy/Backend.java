@@ -16,14 +16,11 @@ public interface Backend {
     /** Runs a line as the proxy's console would. */
     void command(String line);
 
-    /** Who is on, each as "name uuid server address protocol" (server "-" while they are on none). */
+    /** Who is on, each as "name uuid server address protocol", then after a tab what each is known by (a skin): "name=value|signature". */
     String[] online();
 
     /** The servers behind the proxy, each as "name address". */
     String[] servers();
-
-    /** What a player is known by besides their name and id (their skin): each as "name<TAB>value<TAB>signature". */
-    String[] properties(String player);
 
     /** A command plugins add, so that the proxy offers it. */
     void registerCommand(String name, String plugin);

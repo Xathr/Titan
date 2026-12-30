@@ -260,14 +260,41 @@ pub fn joined(proxy: &Proxy, name: &str) -> Option<String> {
     .flatten()
 }
 
+/// The signature of the bridge's profile call, which only a bridge built with it has.
+const PROFILE_SIG: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)[Ljava/lang/String;";
+
+/// Where the bridge was built with the profile call. The bridge is used as it is shipped,
+/// so a proxy newer than its bridge must leave the question be rather than fail.
+static BRIDGE_HAS_PROFILE: OnceLock<bool> = OnceLock::new();
+
+fn bridge_has_profile() -> bool {
+    with(|env, host| {
+        let found = env.get_static_method_id(host, "profile", PROFILE_SIG).is_ok();
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        Ok(found)
+    })
+    .unwrap_or(false)
+}
+
+/// A property as one line for Java: `name=value`, and `|signature` after it when signed.
+fn property_line(name: &str, value: &str, signature: Option<&str>) -> String {
+    match signature {
+        Some(signature) => format!("{name}={value}|{signature}"),
+        None => format!("{name}={value}"),
+    }
+}
+
 /// What plugins make of a player's profile as they come in (Velocity's
 /// `GameProfileRequestEvent`, which a skin plugin uses): the name, id and properties to go on
-/// with. `None` when no plugin listens, or when Java is not running.
+/// with. `None` when no plugin listens, when Java is not running, or when the bridge shipped
+/// with the proxy has no such call.
 pub fn profile(name: &str, uuid: uuid::Uuid, properties: &[Property], from: &str, online: bool) -> Option<(String, uuid::Uuid, Vec<Property>)> {
-    if !running() {
+    if !running() || !*BRIDGE_HAS_PROFILE.get_or_init(bridge_has_profile) {
         return None;
     }
-    let lines: Vec<String> = properties.iter().map(|one| format!("{}\t{}\t{}", one.name, one.value, one.signature.as_deref().unwrap_or(""))).collect();
+    let lines: Vec<String> = properties.iter().map(|one| property_line(&one.name, &one.value, one.signature.as_deref())).collect();
     let lines = lines.join("\n");
     with(|env, host| {
         let (name, id, from, props) = (env.new_string(name)?, env.new_string(uuid.to_string())?, env.new_string(from)?, env.new_string(lines)?);
@@ -275,7 +302,7 @@ pub fn profile(name: &str, uuid: uuid::Uuid, properties: &[Property], from: &str
             .call_static_method(
                 host,
                 "profile",
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)[Ljava/lang/String;",
+                PROFILE_SIG,
                 &[JValue::Object(&name), JValue::Object(&id), JValue::Object(&props), JValue::Object(&from), JValue::Bool(u8::from(online))],
             )?
             .l()?;
@@ -294,10 +321,14 @@ pub fn profile(name: &str, uuid: uuid::Uuid, properties: &[Property], from: &str
         let Ok(made_id) = uuid::Uuid::parse_str(&made_id) else { return Ok(None) };
         let made_properties = words
             .filter_map(|line| {
-                let mut parts = line.split('\t');
-                let name = parts.next().filter(|n| !n.is_empty())?;
-                let value = parts.next().unwrap_or("");
-                let signature = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+                let (name, rest) = line.split_once('=')?;
+                if name.is_empty() {
+                    return None;
+                }
+                let (value, signature) = match rest.split_once('|') {
+                    Some((value, signature)) => (value, Some(signature.to_owned())),
+                    None => (rest, None),
+                };
                 Some(Property { name: name.to_owned(), value: value.to_owned(), signature })
             })
             .collect();
@@ -460,19 +491,13 @@ extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) ->
                 .iter()
                 .map(|one| {
                     let on = one.server();
-                    format!("{} {} {} {} {}", one.identity.name, one.identity.uuid, if on.is_empty() { "-" } else { &on }, one.identity.addr, one.identity.protocol)
+                    // What they are known by beyond their name and id follows, after a tab, so a
+                    // bridge built before it simply reads the five words it knows.
+                    let carried: String = one.identity.properties.iter().map(|one| format!("\t{}", property_line(&one.name, &one.value, one.signature.as_deref()))).collect();
+                    format!("{} {} {} {} {}{carried}", one.identity.name, one.identity.uuid, if on.is_empty() { "-" } else { &on }, one.identity.addr, one.identity.protocol)
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    strings(&mut env, &lines)
-}
-
-extern "system" fn native_properties<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jobjectArray {
-    let name = said(&mut env, &player);
-    let lines: Vec<String> = proxy()
-        .and_then(|p| p.find(&name))
-        .map(|one| one.identity.properties.iter().map(|one| format!("{}\t{}\t{}", one.name, one.value, one.signature.as_deref().unwrap_or(""))).collect())
         .unwrap_or_default();
     strings(&mut env, &lines)
 }
@@ -523,7 +548,6 @@ fn natives() -> Vec<NativeMethod> {
         one("command", &format!("({S})V"), native_command as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("servers", &format!("()[{S}"), native_servers as *mut _),
-        one("properties", &format!("({S})[{S}"), native_properties as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
         one("isAdmin", &format!("({S})Z"), native_is_admin as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
