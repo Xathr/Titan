@@ -291,8 +291,8 @@ async fn proxy(servers: &[(&str, &Server)]) -> (SocketAddr, Arc<Proxy>) {
 async fn proxy_with_plugin(wat: &str, servers: &[(&str, &Server)], change: impl FnOnce(&mut Config)) -> (SocketAddr, Arc<Proxy>, std::path::PathBuf) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("titan-proxy-plugin-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join("plugins")).unwrap();
-    std::fs::write(dir.join("plugins").join("test.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("test.wasm"), wat::parse_str(wat).unwrap()).unwrap();
     let mut config = Config {
         online_mode: false,
         servers: servers.iter().map(|(name, server)| ((*name).to_owned(), server.addr.to_string())).collect::<BTreeMap<_, _>>(),
