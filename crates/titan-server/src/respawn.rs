@@ -14,9 +14,9 @@ const TRIES: i64 = 1024;
 pub fn find(shared: &Shared) -> (f64, f64, f64) {
     let spawn = shared.world.spawn();
     let middle = (spawn.0.floor() as i32, spawn.1.floor() as i32, spawn.2.floor() as i32);
-    match shared.config.default_gamemode.as_str() {
-        "spectator" => return standing(middle),
-        "adventure" => return standing(settle(shared, middle)),
+    match shared.players.default_game_mode() {
+        3 => return standing(middle),
+        2 => return standing(settle(shared, middle)),
         _ => {}
     }
     let mut radius = i64::from(shared.rules.number(crate::gamerules::rule::RESPAWN_RADIUS).max(0));

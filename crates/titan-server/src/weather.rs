@@ -367,7 +367,7 @@ fn times(n: u32, odds: u32) -> u32 {
 /// Snow, ice and lightning in the chunks round each player.
 fn near_players(shared: &Shared) {
     let speed = shared.rules.number(rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u32;
-    let reach = i32::from(shared.config.view_distance).clamp(2, NEAR);
+    let reach = i32::from(shared.live.view_distance()).clamp(2, NEAR);
     let wide = (2 * reach + 1) as u32;
     let thunder = shared.weather() == 2;
     let chunks: Vec<(i32, i32)> = shared.players.positions().iter().map(|p| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4)).collect();

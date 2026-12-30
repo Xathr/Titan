@@ -95,7 +95,7 @@ impl Locator {
             stays
         });
         let icons: Vec<Icon> = seen.iter().map(|s| icon_of(shared, s)).collect();
-        let radius = i32::from(shared.config.view_distance);
+        let radius = i32::from(shared.live.view_distance());
         let turns = players.div_ceil(BARS_A_TICK).max(1);
         let turn = now.rem_euclid(turns as i64) as usize;
         for to in seen.iter().take(players).skip(turn).step_by(turns) {

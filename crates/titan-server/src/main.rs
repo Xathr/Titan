@@ -43,6 +43,7 @@ mod leaves;
 mod lang;
 mod leveldat;
 mod iteminfo;
+mod live;
 mod locator;
 mod land;
 mod light;
@@ -54,6 +55,7 @@ mod wire;
 mod logging;
 mod login;
 mod lz4;
+mod manage;
 mod nature;
 mod nbt;
 mod orbs;
@@ -191,6 +193,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    config::kept_in(std::path::Path::new(CONFIG_PATH));
 
     if let Err(err) = lang::load_or_create(&PathBuf::from("lang.toml")) {
         error!("{err}");

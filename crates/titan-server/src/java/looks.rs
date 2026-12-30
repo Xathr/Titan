@@ -393,7 +393,7 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
             let n: Vec<i32> = a.split(' ').filter_map(|w| w.parse().ok()).collect();
             let &[dim, x, z] = n.as_slice() else { return None };
             let world = s.dimension(dim.clamp(0, 2) as u8);
-            let reach = world.config.simulation_distance as i32;
+            let reach = world.live.simulation_distance() as i32;
             let near = world.players.targets().iter().any(|t| ((t.1.0 / 16.0).floor() as i32 - x).abs() <= reach && ((t.1.2 / 16.0).floor() as i32 - z).abs() <= reach);
             u8::from(near || s.script.forced(dim.clamp(0, 2) as u8).contains(&(x, z))).to_string()
         }

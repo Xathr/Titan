@@ -71,6 +71,8 @@ pub struct Shared {
     pub dim: u8,
     like: u8,
     pub config: Arc<Config>,
+    /// The settings that can change while the server runs.
+    pub live: Arc<crate::live::Live>,
     pub config_data: Arc<ConfigData>,
     pub conduct: Arc<crate::conduct::Conduct>,
     pub world: World,
@@ -347,6 +349,7 @@ impl Shared {
             drops: crate::drops::Drops::default(),
             lids: std::sync::Mutex::default(),
             mobs,
+            live: Arc::new(crate::live::Live::of(&config)),
             config: Arc::new(config),
             config_data: Arc::new(config_data),
             conduct,
@@ -497,6 +500,7 @@ impl Shared {
                 mobs
             },
             config: self.config.clone(),
+            live: self.live.clone(),
             config_data: self.config_data.clone(),
             conduct: self.conduct.clone(),
             world,
@@ -732,7 +736,7 @@ impl Shared {
             BUSY.store(false, std::sync::atomic::Ordering::Release);
             return;
         }
-        let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
+        let reach = f64::from(i32::from(self.live.view_distance()) + 2) * 16.0;
         let mut sent = 0;
         let mut now = Vec::new();
         for (cx, cz) in due {

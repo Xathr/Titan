@@ -604,7 +604,7 @@ struct Everyone {
     members: Mutex<HashMap<Uuid, Member>>,
     tx: broadcast::Sender<Message>,
     wake: Notify,
-    max: usize,
+    max: std::sync::atomic::AtomicUsize,
     /// Game mode of a player with no saved data.
     default_mode: std::sync::atomic::AtomicI32,
     /// Whether everyone who joins gets the default mode, whatever they left in.
@@ -693,6 +693,11 @@ impl Players {
         self.members().get(&uuid).map_or(0, |m| m.dim)
     }
 
+    /// The game mode given to players joining for the first time.
+    pub fn default_game_mode(&self) -> i32 {
+        self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Sets the game mode given to players joining for the first time.
     pub fn set_default_game_mode(&self, mode: i32) {
         self.inner.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
@@ -704,7 +709,7 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max: max.into(), default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
@@ -764,7 +769,11 @@ impl Players {
     }
 
     pub fn max(&self) -> usize {
-        self.inner.max
+        self.inner.max.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_max(&self, most: usize) {
+        self.inner.max.store(most, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Changes the game mode of the player called `name` (any letter case):
@@ -1955,8 +1964,9 @@ impl Players {
         if members.contains_key(&uuid) {
             return Err(JoinError::AlreadyOnline);
         }
-        if members.len() >= self.inner.max {
-            return Err(JoinError::Full(self.inner.max));
+        // (Some operators come in all the same.)
+        if members.len() >= self.max() && !crate::access::operator(name).is_some_and(|o| o.2) {
+            return Err(JoinError::Full(self.max()));
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let spawn = self.spawn();
@@ -3028,6 +3038,7 @@ impl Drop for PlayerSlot<'_> {
             info!("§c- §f{}§r left the game after {played}§7 ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
             self.players.broadcast_everywhere(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast_everywhere(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
+            crate::manage::player("players/left", &self.name, self.uuid);
             if !crate::java::listens(crate::java::QUIT) {
                 self.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_left", &[("name", &self.name)]), "yellow")));
             }

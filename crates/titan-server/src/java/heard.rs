@@ -271,7 +271,7 @@ fn chunks(shared: &Arc<Shared>) {
     if round.by == by && !round.waiting {
         return;
     }
-    let far = i32::from(shared.config.view_distance);
+    let far = i32::from(shared.live.view_distance());
     let mut now = HashSet::new();
     let mut waiting = false;
     for (dim, x, z) in &by {

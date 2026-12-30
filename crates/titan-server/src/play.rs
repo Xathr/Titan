@@ -295,7 +295,8 @@ where
     if let Some(info) = info {
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
-    let radius = i32::from(shared.config.view_distance);
+    let mut radius = i32::from(shared.live.view_distance());
+    let mut simulated = shared.live.simulation_distance();
     let (spawn_x, spawn_y, spawn_z) = home.world.spawn();
     // A returning player comes back where they left; a new one starts near the spawn.
     if slot.take_fresh() {
@@ -334,9 +335,9 @@ where
             entity_id: slot.entity_id(),
             hardcore: shared.config.hardcore,
             dimension_names: home.dimensions().iter().map(|d| d.dimension_name().to_owned()).collect(),
-            max_players: shared.config.max_players as i32,
+            max_players: shared.players.max() as i32,
             view_distance: radius,
-            simulation_distance: radius.min(i32::from(shared.config.simulation_distance)),
+            simulation_distance: radius.min(i32::from(simulated)),
             reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
             show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
             limited_crafting: shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING),
@@ -438,7 +439,7 @@ where
     crate::things::join_packets(&shared, &mut out);
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
     // (The server's message of the day and icon, for the game's own screens.)
-    encode_typed(&mut out, &titan_protocol::packets::play::ServerData { motd: titan_protocol::text::ampersand(&shared.config.motd).replace("{online}", &shared.players.online().to_string()).replace("{max}", &shared.config.max_players.to_string()), icon: Some(crate::status::icon_png()) })?;
+    encode_typed(&mut out, &titan_protocol::packets::play::ServerData { motd: titan_protocol::text::ampersand(&shared.live.motd()).replace("{online}", &shared.players.online().to_string()).replace("{max}", &shared.players.max().to_string()), icon: Some(crate::status::icon_png()) })?;
     shared.fight.join_packets(&mut out)?;
     encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
     for bar in shared.bossbars.join_packets(name, slot.uuid()) {
@@ -472,6 +473,7 @@ where
     }
     let shown = slot.address().filter(|_| shared.config.log_ips);
     let from = shown.map_or_else(String::new, |a| format!(" from {}", a.ip()));
+    crate::manage::player("players/joined", name, slot.uuid());
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
     let (x, y, z) = slot.position();
     let address = shown.map_or_else(|| "address hidden".to_owned(), |a| format!("/{a}"));
@@ -1057,7 +1059,7 @@ where
                                 for away in out_of_view(old, center, radius) {
                                     encode_typed(&mut out, &away)?;
                                 }
-                                let left = shared.props.left_behind(old, center, radius);
+                                let left = shared.props.left_behind(old, radius, center, radius);
                                 if !left.is_empty() {
                                     encode_typed(&mut out, &titan_protocol::packets::play::RemoveEntities { entity_ids: left })?;
                                 }
@@ -2157,6 +2159,28 @@ where
                         None => shared.players.look_through(slot.uuid(), None),
                     }
                 }
+                // The server was told to show more of the world, or less.
+                let (sight, near) = (i32::from(shared.live.view_distance()), shared.live.simulation_distance());
+                if (sight, near) != (radius, simulated) {
+                    let was = std::mem::replace(&mut radius, sight);
+                    simulated = near;
+                    let mut out = Vec::new();
+                    encode_typed(&mut out, &titan_protocol::packets::play::SetChunkCacheRadius(radius))?;
+                    encode_typed(&mut out, &titan_protocol::packets::play::SetSimulationDistance(radius.min(i32::from(simulated))))?;
+                    for (x, z) in square(center, was).into_iter().filter(|&c| !in_square(center, radius, c)) {
+                        encode_typed(&mut out, &ForgetLevelChunk { x, z })?;
+                    }
+                    let left = shared.props.left_behind(center, was, center, radius);
+                    if !left.is_empty() {
+                        encode_typed(&mut out, &titan_protocol::packets::play::RemoveEntities { entity_ids: left })?;
+                    }
+                    w.write_all(&out).await.map_err(ProtocolError::from)?;
+                    to_send.retain(|&c| in_square(center, radius, c));
+                    withheld.retain(|&c| in_square(center, radius, c));
+                    made.retain(|&c, _| in_square(center, radius, c));
+                    to_send.extend(square(center, radius).into_iter().filter(|&c| !in_square(center, was, c)));
+                    ready = reorder(&mut to_send, &made, center, heading);
+                }
                 // Chunks follow a player who rides, or was sent elsewhere and has not moved since.
                 let at = slot.position();
                 let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
@@ -2168,7 +2192,7 @@ where
                     for away in out_of_view(old, center, radius) {
                         write_typed(w, &away).await?;
                     }
-                    let left = shared.props.left_behind(old, center, radius);
+                    let left = shared.props.left_behind(old, radius, center, radius);
                     if !left.is_empty() {
                         write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
                     }

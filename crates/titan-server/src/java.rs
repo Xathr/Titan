@@ -1610,20 +1610,20 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
         "data_version" => crate::anvil::DATA_VERSION.to_string(),
         "protocol" => titan_protocol::PROTOCOL_VERSION.to_string(),
         "version" => crate::updates::version().to_owned(),
-        "motd" => s.config.motd.clone(),
-        "max_players" => s.config.max_players.to_string(),
+        "motd" => s.live.motd().to_string(),
+        "max_players" => s.players.max().to_string(),
         "port" => s.config.port.to_string(),
         "online_mode" => s.config.online_mode.to_string(),
-        "view_distance" => s.config.view_distance.to_string(),
-        "simulation_distance" => s.config.simulation_distance.to_string(),
+        "view_distance" => s.live.view_distance().to_string(),
+        "simulation_distance" => s.live.simulation_distance().to_string(),
         "hardcore" => s.config.hardcore.to_string(),
-        "allow_flight" => s.config.allow_flight.to_string(),
+        "allow_flight" => s.live.allow_flight().to_string(),
         "default_gamemode" => s.config.default_gamemode.clone(),
         // Where each dimension's files are kept.
         "world_dir" => s.config.world_dir.display().to_string(),
         "world_dir_1" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::NETHER).display().to_string(),
         "world_dir_2" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::END).display().to_string(),
-        "spawn_protection" => s.config.spawn_protection.to_string(),
+        "spawn_protection" => s.live.spawn_protection().to_string(),
         _ => String::new(),
     });
     env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
@@ -1791,7 +1791,7 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         "chunks" => {
             let world = s.dimension(a.parse::<u8>().unwrap_or(0).min(2));
             let players: Vec<(f64, f64, f64)> = world.players.targets().into_iter().map(|t| t.1).collect();
-            world.world.chunks_near(&players, world.config.simulation_distance as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
+            world.world.chunks_near(&players, world.live.simulation_distance() as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
         }
         // The words over and under the list of players, for one player: header, a line break, footer.
         "tab" => {

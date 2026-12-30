@@ -1083,11 +1083,11 @@ impl Props {
     }
 
     /// Those in chunks a player saw from `old` and does not from `new`, to be taken away.
-    pub fn left_behind(&self, old: Chunk, new: Chunk, radius: i32) -> Vec<i32> {
+    pub fn left_behind(&self, old: Chunk, was: i32, new: Chunk, radius: i32) -> Vec<i32> {
         let within = |c: Chunk, by: Chunk, r: i32| (c.0 - by.0).abs() <= r && (c.1 - by.1).abs() <= r;
         let list = self.list();
         // (Word of things in the row of chunks beyond those sent reaches a player as well.)
-        list.at.iter().filter(|(c, _)| within(**c, old, radius + 1) && !within(**c, new, radius)).flat_map(|(_, l)| l.iter().copied()).collect()
+        list.at.iter().filter(|(c, _)| within(**c, old, was + 1) && !within(**c, new, radius)).flat_map(|(_, l)| l.iter().copied()).collect()
     }
 
     /// Everyone riding `vehicle`, whatever it is. (Not to be called while holding the list.)

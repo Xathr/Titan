@@ -299,7 +299,7 @@ fn add_packet(table: &Table, which: &[(usize, bool, bool)], all: bool) -> Vec<u8
     out
 }
 
-fn framed(id: i32, body: &[u8]) -> crate::players::Frame {
+pub fn framed(id: i32, body: &[u8]) -> crate::players::Frame {
     let mut out = Vec::with_capacity(body.len() + 6);
     let _ = titan_protocol::encode_frame(&mut out, id, body);
     out.into()

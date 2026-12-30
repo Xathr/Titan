@@ -16,9 +16,9 @@ const OPS: &str = "ops.txt";
 const BANNED_IPS: &str = "banned-ips.txt";
 
 const WHITELIST_HEAD: &str = "# Players allowed to join while the whitelist is on (`whitelist = true` in titan.toml,\n# or \"whitelist on\" in the console). One name per line.\n# \"whitelist add <name>\" and \"whitelist remove <name>\" change this file for you.\n";
-const BANNED_HEAD: &str = "# Players who may not join. One name per line.\n# \"ban <name>\" and \"pardon <name>\" change this file for you.\n";
+const BANNED_HEAD: &str = "# Players who may not join. One name per line, with why after it.\n# In front of that may stand by whom and until when: \"Name [by Amy] [until 2027-01-31T12:00:00Z] reason\".\n# \"ban <name>\" and \"pardon <name>\" change this file for you.\n";
 const BANNED_IPS_HEAD: &str = "# Addresses nobody may join from. One address per line.\n# \"ban-ip <address or player>\" and \"pardon-ip <address>\" change this file for you.\n";
-const OPS_HEAD: &str = "# Operators: players who may use every command. One name per line.\n# A number after a name is that operator's level (1 to 4), if not the server's usual one:\n# 2 may use the game's commands, 3 may also kick, ban and make operators, 4 may also stop the server.\n# \"op <name>\" and \"deop <name>\" in the console change this file for you.\n";
+const OPS_HEAD: &str = "# Operators: players who may use every command. One name per line.\n# A number after a name is that operator's level (1 to 4), if not the server's usual one:\n# 2 may use the game's commands, 3 may also kick, ban and make operators, 4 may also stop the server.\n# The word \"bypass\" after that lets them in when the server is full.\n# \"op <name>\" and \"deop <name>\" in the console change this file for you.\n";
 
 /// A list of names, by lower-case name, each kept as it was written.
 type Names = BTreeMap<String, String>;
@@ -81,8 +81,8 @@ impl Access {
     /// `None` when the player may join, otherwise the reason they may not.
     pub fn refusal(&self, name: &str) -> Option<String> {
         let key = name.to_lowercase();
-        if let Some(line) = self.banned.get(&key) {
-            return Some(reason_on(line));
+        if let Some(ban) = self.banned.get(&key).map(|l| Ban::read(l)).filter(|b| !b.over()) {
+            return Some(ban.said());
         }
         if self.whitelist_on && !self.allowed.contains_key(&key) && !self.ops.contains_key(&key) {
             return Some(crate::lang::tr("not_whitelisted"));
@@ -140,20 +140,19 @@ pub fn is_op(name: &str) -> bool {
     with(|a| a.ops.contains_key(&name.to_lowercase())).unwrap_or(false)
 }
 
-/// An operator's level, 1 to 4; 0 for anyone else.
 /// Whether the server has any operators at all.
 pub fn any_ops() -> bool {
     with(|a| !a.ops.is_empty()).unwrap_or(false)
 }
 
+/// An operator's level, 1 to 4; 0 for anyone else.
 pub fn op_level(name: &str) -> u8 {
-    let usual = OP_LEVEL.load(std::sync::atomic::Ordering::Relaxed);
-    with(|a| a.ops.get(&name.to_lowercase()).map(|line| line.split_whitespace().nth(1).and_then(|l| l.parse::<u8>().ok()).map_or(usual, |l| l.clamp(1, 4)))).flatten().unwrap_or(0)
+    operator(name).map_or(0, |o| o.1)
 }
 
 /// Why nobody may join from this address, if that is so.
 pub fn refusal_from(ip: std::net::IpAddr) -> Option<String> {
-    with(|a| a.banned_ips.get(&ip.to_string()).map(|line| reason_on(line))).flatten()
+    with(|a| a.banned_ips.get(&ip.to_string()).map(|line| Ban::read(line)).filter(|b| !b.over()).map(|b| b.said())).flatten()
 }
 
 pub fn whitelist_on() -> bool {
@@ -195,42 +194,208 @@ fn list_of(access: &mut Access, list: List) -> &mut Names {
 
 /// Adds a name to a list (or takes it off) and saves the file. `Ok(false)` when it was already so.
 pub fn set(list: List, name: &str, on: bool) -> Result<bool, String> {
-    change(|access| {
+    // (Whoever goes off a list is told of as they stood on it.)
+    let mut line = name.to_owned();
+    let changed = change(|access| {
         let names = list_of(access, list);
         let key = name.to_lowercase();
-        let changed = if on { names.insert(key, name.to_owned()).is_none() } else { names.remove(&key).is_some() };
+        // (One who is on it already keeps their line as it is.)
+        let changed = if on { !names.contains_key(&key) && names.insert(key, name.to_owned()).is_none() } else { names.remove(&key).map(|was| line = was).is_some() };
         if changed {
             let (path, head) = list.file();
             write(path, head, names)?;
         }
         Ok(changed)
     })
-    .unwrap_or(Err("the lists are not loaded".to_owned()))
+    .unwrap_or(Err("the lists are not loaded".to_owned()));
+    if changed == Ok(true) {
+        crate::manage::listed(list, &line, on);
+    }
+    changed
 }
 
-/// The reason written after a banned name or address, or the usual words where there is none.
-fn reason_on(line: &str) -> String {
-    match line.split_once(char::is_whitespace).map(|(_, reason)| reason.trim()) {
-        Some(reason) if !reason.is_empty() => reason.to_owned(),
-        _ => crate::lang::tr("banned"),
+/// An operator by name: as they spell it, their level, and whether they come in when the server is full.
+type Operator = (String, u8, bool);
+
+pub fn read_operator(line: &str) -> Operator {
+    let mut words = line.split_whitespace();
+    let name = words.next().unwrap_or_default().to_owned();
+    let (mut level, mut bypass) = (usual_op_level(), false);
+    for word in words {
+        match word.parse::<u8>() {
+            Ok(n) => level = n.clamp(1, 4),
+            Err(_) => bypass |= word.eq_ignore_ascii_case("bypass"),
+        }
+    }
+    (name, level, bypass)
+}
+
+pub fn operator(name: &str) -> Option<Operator> {
+    with(|a| a.ops.get(&name.to_lowercase()).map(|line| read_operator(line))).flatten()
+}
+
+pub fn operators_now() -> Vec<Operator> {
+    with(|a| a.ops.values().map(|line| read_operator(line)).collect()).unwrap_or_default()
+}
+
+/// Makes somebody an operator of a level, or changes what they are as one; what is not given
+/// stays, or is as usual. Whether that changed anything.
+pub fn set_operator(name: &str, level: Option<u8>, bypass: Option<bool>) -> Result<bool, String> {
+    let now = operator(name);
+    let level = level.map(|l| l.clamp(1, 4)).unwrap_or_else(usual_op_level);
+    let bypass = bypass.or(now.as_ref().map(|o| o.2)).unwrap_or(false);
+    if now.as_ref().is_some_and(|o| (o.1, o.2) == (level, bypass)) {
+        return Ok(false);
+    }
+    let spelt = now.map_or_else(|| name.to_owned(), |o| o.0);
+    let mut line = spelt.clone();
+    if level != usual_op_level() {
+        line.push_str(&format!(" {level}"));
+    }
+    if bypass {
+        line.push_str(" bypass");
+    }
+    change(|access| {
+        access.ops.insert(name.to_lowercase(), line);
+        write(OPS, OPS_HEAD, &access.ops)
+    })
+    .unwrap_or(Err("the lists are not loaded".to_owned()))?;
+    crate::manage::listed(List::Ops, &spelt, true);
+    Ok(true)
+}
+
+/// One line of the lists of bans: who (or which address), by whom, until when (in seconds
+/// since 1970) and why, as far as it says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ban {
+    pub who: String,
+    pub by: Option<String>,
+    pub until: Option<i64>,
+    pub reason: Option<String>,
+}
+
+impl Ban {
+    fn read(line: &str) -> Self {
+        let (who, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+        let (mut ban, mut rest) = (Self { who: who.to_owned(), ..Self::default() }, rest.trim());
+        while let Some((said, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            match said.split_once(' ') {
+                Some(("by", name)) if ban.by.is_none() => ban.by = Some(name.to_owned()),
+                Some(("until", time)) if ban.until.is_none() && read_time(time).is_some() => ban.until = read_time(time),
+                _ => break,
+            }
+            rest = after.trim_start();
+        }
+        ban.reason = Some(rest.to_owned()).filter(|r| !r.is_empty());
+        ban
+    }
+
+    fn line(&self) -> String {
+        let mut line = self.who.clone();
+        if let Some(by) = &self.by {
+            line.push_str(&format!(" [by {by}]"));
+        }
+        if let Some(until) = self.until {
+            line.push_str(&format!(" [until {}]", written_time(until)));
+        }
+        if let Some(reason) = &self.reason {
+            line.push_str(&format!(" {reason}"));
+        }
+        line
+    }
+
+    /// The same with nothing in it that its line could not hold.
+    pub fn tidy(self) -> Self {
+        let flat = |t: String| t.split(char::is_control).collect::<Vec<_>>().join(" ").trim().to_owned();
+        Self { by: self.by.map(|b| flat(b.replace(']', ")"))), reason: self.reason.map(flat).filter(|r| !r.is_empty()), ..self }
+    }
+
+    fn over(&self) -> bool {
+        self.until.is_some_and(|until| until <= now())
+    }
+
+    /// What somebody banned is told.
+    pub fn said(&self) -> String {
+        let mut said = self.reason.clone().unwrap_or_else(|| crate::lang::tr("banned"));
+        if let Some(until) = self.until {
+            said.push_str(&format!("\nYour ban will be removed on {}", written_time(until).replace('T', " at ").replace('Z', " UTC")));
+        }
+        said
     }
 }
 
-/// Bans a name or an address, with why (kept after it in the file, and told to them when they try to join).
-pub fn ban(list: List, name: &str, reason: &str) -> Result<bool, String> {
-    change(|access| {
-        let names = list_of(access, list);
-        let line = if reason.is_empty() { name.to_owned() } else { format!("{name} {reason}") };
-        let changed = names.insert(name.to_lowercase(), line).is_none();
-        let (path, head) = list.file();
-        write(path, head, names)?;
-        Ok(changed)
-    })
-    .unwrap_or(Err("the lists are not loaded".to_owned()))
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The names on a list, as written.
+/// A time as `2027-01-31T12:00:00Z`.
+pub fn written_time(secs: i64) -> String {
+    let ((y, m, d), rest) = (crate::logging::civil_from_days(secs.div_euclid(86_400)), secs.rem_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+/// The same read, with parts of a second (left out) and `+02:00` in place of the `Z` too.
+pub fn read_time(text: &str) -> Option<i64> {
+    let (date, time) = text.trim().split_once('T')?;
+    let part = |t: &str| t.bytes().all(|b| b.is_ascii_digit()).then(|| t.parse::<i64>().ok()).flatten();
+    let mut parts = date.split('-').map(part);
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if parts.next().is_some() || !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (time, ahead) = if let Some(t) = time.strip_suffix('Z') { (t, 0) } else {
+        let at = time.rfind(['+', '-'])?;
+        let (h, min) = time[at + 1..].split_once(':')?;
+        (&time[..at], (part(h)? * 60 + part(min)?) * if time[at..].starts_with('-') { -60 } else { 60 })
+    };
+    let mut parts = time.split('.').next()?.split(':').map(part);
+    let (hour, min, sec) = (parts.next()??, parts.next()??, parts.next().unwrap_or(Some(0))?);
+    if hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    // (The day's number, the year taken to begin in March.)
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
+    (crate::logging::civil_from_days(days).2 == d as u32).then_some(days * 86_400 + hour * 3600 + min * 60 + sec - ahead)
+}
+
+/// The bans on a list that still hold.
+pub fn bans(list: List) -> Vec<Ban> {
+    change(|access| list_of(access, list).values().map(|l| Ban::read(l)).filter(|b| !b.over()).collect()).unwrap_or_default()
+}
+
+/// The ban of a player or an address, if there is one.
+pub fn ban_of(list: List, name: &str) -> Option<Ban> {
+    change(|access| list_of(access, list).get(&name.to_lowercase()).map(|l| Ban::read(l))).flatten()
+}
+
+/// Bans a name or an address, with why (kept after it in the file, and told to them when they
+/// try to join) and by whom. Not one who is banned already.
+pub fn ban(list: List, name: &str, reason: &str, by: &str) -> Result<bool, String> {
+    if ban_of(list, name).is_some_and(|b| !b.over()) {
+        return Ok(false);
+    }
+    ban_with(list, &Ban { who: name.to_owned(), by: Some(by.to_owned()), until: None, reason: Some(reason.to_owned()) }.tidy()).map(|()| true)
+}
+
+/// Bans as this says, in place of what was there.
+pub fn ban_with(list: List, ban: &Ban) -> Result<(), String> {
+    change(|access| {
+        let names = list_of(access, list);
+        names.insert(ban.who.to_lowercase(), ban.line());
+        let (path, head) = list.file();
+        write(path, head, names)
+    })
+    .unwrap_or(Err("the lists are not loaded".to_owned()))?;
+    crate::manage::listed(list, &ban.who, true);
+    Ok(())
+}
+
+/// The names on a list: with why, for bans, and as written, for operators.
 pub fn names_on(list: List) -> Vec<String> {
+    if matches!(list, List::Banned | List::BannedIps) {
+        return bans(list).into_iter().map(|b| Ban { by: None, until: None, ..b }.line()).collect();
+    }
     change(|access| list_of(access, list).values().cloned().collect()).unwrap_or_default()
 }
 
@@ -242,6 +407,22 @@ pub fn set_whitelist(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ban_says_by_whom_and_until_when() {
+        let line = "Griefer [by Amy] [until 2027-01-31T12:00:00Z] [sic] broke it";
+        let ban = Ban::read(line);
+        assert_eq!((ban.by.as_deref(), ban.until, ban.reason.as_deref()), (Some("Amy"), Some(1_801_396_800), Some("[sic] broke it")));
+        assert_eq!(ban.line(), line);
+        assert!(ban.said().ends_with("removed on 2027-01-31 at 12:00:00 UTC"));
+        assert_eq!(read_time("2027-01-31T14:30:00.123+02:30"), Some(1_801_396_800));
+        assert_eq!((read_time("2027-02-30T00:00:00Z"), read_time("soon"), read_time("2028-02-29T00:00:00Z").map(written_time).as_deref()), (None, None, Some("2028-02-29T00:00:00Z")));
+        let a = Access::parse(false, "", "Old [until 2001-01-01T00:00:00Z] long ago\nNew [until 2999-01-01T00:00:00Z]");
+        assert!(a.refusal("old").is_none() && a.refusal("new").is_some());
+        let sly = Ban { who: "A".into(), by: Some("x] y\nB".into()), until: None, reason: Some("one\ntwo".into()) }.tidy();
+        assert_eq!(sly.line(), "A [by x) y B] one two");
+        assert_eq!(read_operator("Amy 2 bypass"), ("Amy".to_owned(), 2, true));
+    }
 
     #[test]
     fn a_ban_keeps_its_reason() {

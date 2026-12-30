@@ -120,7 +120,7 @@ fn resync(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
 /// Whether a block is in the protected square round the world's spawn and this player is
 /// not an operator (`spawn_protection`; as in the game, only once there is an operator).
 pub fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
-    let reach = i64::from(shared.config.spawn_protection);
+    let reach = i64::from(shared.live.spawn_protection());
     if reach == 0 || shared.dim != 0 || crate::access::is_op(slot.name()) || !crate::access::any_ops() {
         return false;
     }

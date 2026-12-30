@@ -760,6 +760,9 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("item_attributes.txt"), &item_attributes(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("enchantment_effects.txt"), &enchantment_effects(&data.join("enchantment"))?)?;
     write(output.join("numbers.txt"), &numbers(&data)?)?;
+    // What the management server can be asked, on one line.
+    let asked: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(input.join("reports/json-rpc-api-schema.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    write(output.join("management.json"), &asked.to_string())?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;

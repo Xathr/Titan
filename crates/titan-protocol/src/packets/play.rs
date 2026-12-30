@@ -499,6 +499,34 @@ pub struct SetCenterChunk {
     pub z: i32,
 }
 
+/// Clientbound, Play state (Set Chunk Cache Radius): how many chunks around them a player is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetChunkCacheRadius(pub i32);
+
+impl Packet for SetChunkCacheRadius {
+    const ID: i32 = 0x62;
+}
+
+impl Encode for SetChunkCacheRadius {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
+    }
+}
+
+/// Clientbound, Play state (Set Simulation Distance): how many chunks around them live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetSimulationDistance(pub i32);
+
+impl Packet for SetSimulationDistance {
+    const ID: i32 = 0x72;
+}
+
+impl Encode for SetSimulationDistance {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.0);
+    }
+}
+
 impl Packet for SetCenterChunk {
     const ID: i32 = 0x61;
 }

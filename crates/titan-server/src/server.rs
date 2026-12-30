@@ -95,6 +95,8 @@ impl Server {
         }
         let rcon = (config.rcon_port != 0).then(|| tokio::spawn(crate::remote::rcon(self.shared.clone(), config.rcon_port, config.rcon_password.clone())));
         let query = (config.query_port != 0).then(|| tokio::spawn(crate::remote::query(self.shared.clone(), config.query_port)));
+        let manage = config.management_enabled.then(|| tokio::spawn(crate::manage::listen(self.shared.clone())));
+        crate::manage::tell("server/started", || None);
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -124,13 +126,14 @@ impl Server {
             }
         }
         ticker.stop().await;
-        for side in [rcon, query].into_iter().flatten() {
+        for side in [rcon, query, manage].into_iter().flatten() {
             side.abort();
         }
         if let Some(autosave) = autosave {
             autosave.abort();
         }
         info!("Stopping the server");
+        crate::manage::tell("server/stopping", || None);
         self.shared.plugins.on_server_stop(&self.shared);
         // Everyone is told why they are leaving.
         for name in self.shared.players.names() {
@@ -191,7 +194,6 @@ pub fn console_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
     rx
 }
 
-/// Saves the world every `every`, when anything has changed.
 /// Whether the world is saved by itself now and then (`/save-off` stops that).
 static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -200,13 +202,19 @@ pub fn set_saving(on: bool) -> bool {
     SAVING.swap(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether it is on.
+pub fn saving() -> bool {
+    SAVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Saves the world every `every`, when anything has changed.
 async fn autosave(shared: Arc<Shared>, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticker.tick().await; // the first tick is immediate
     loop {
         ticker.tick().await;
-        if SAVING.load(std::sync::atomic::Ordering::Relaxed) {
+        if saving() {
             save_world(&shared, false).await;
         }
     }
@@ -217,6 +225,7 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     // (Nothing is written as on its way to somewhere: what pistons are moving is put down first.)
     if all {
+        crate::manage::tell("server/saving", || None);
         for dim in shared.dimensions() {
             crate::redstone::settle_moves(&dim);
             crate::farming::see_beds(&dim);
@@ -286,6 +295,9 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
         Ok(Ok(_)) => {}
         Ok(Err(err)) => error!(%err, "could not save the world; will try again"),
         Err(err) => error!(%err, "the save task failed"),
+    }
+    if all {
+        crate::manage::tell("server/saved", || None);
     }
     // With nobody here, what was only kept until it was saved can go now, and with it what
     // the save itself brought into memory (it asks the generator what the land came with).

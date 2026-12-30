@@ -129,8 +129,8 @@ fn answer(shared: &Shared, port: u16, asked: &[u8], token: Option<i32>, fresh: i
     let mut out = vec![asked[2]];
     out.extend_from_slice(&asked[3..7]);
     let config = &shared.config;
-    let motd = titan_protocol::text::strip_codes(&titan_protocol::text::ampersand(&config.motd)).replace('\n', " ");
-    let (players, most) = (shared.players.online().to_string(), config.max_players.to_string());
+    let motd = titan_protocol::text::strip_codes(&titan_protocol::text::ampersand(&shared.live.motd())).replace('\n', " ");
+    let (players, most) = (shared.players.online().to_string(), shared.players.max().to_string());
     let map = config.world_dir.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
     let host = config.address.to_string();
     match asked[2] {
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(answer(&shared, 25565, &ask(4242, false), None, 0), None, "no number given out");
         let basic = answer(&shared, 25565, &ask(4242, false), Some(4242), 0).unwrap();
         let text = String::from_utf8_lossy(&basic[5..]).into_owned();
-        assert!(text.contains("\0SMP\0") && text.contains(&format!("\0{}\0", shared.config.max_players)), "{text:?}");
+        assert!(text.contains("\0SMP\0") && text.contains(&format!("\0{}\0", shared.players.max())), "{text:?}");
         let full = answer(&shared, 25565, &ask(4242, true), Some(4242), 0).unwrap();
         let text = String::from_utf8_lossy(&full[5..]).into_owned();
         assert!(text.starts_with("splitnum\0") && text.contains("game_id\0MINECRAFT\0") && text.contains("numplayers\x000\x00") && text.contains("player_\0\0"), "{text:?}");

@@ -2,6 +2,10 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **The game's management server.** Programs can look after the server over an encrypted WebSocket, as with the game's own: players, bans, the whitelist, operators, game rules and settings, with word of what happens as it happens. Turn it on with `management_enabled`; a secret is made for you.
+- **Bans can end by themselves, and say who made them**, and an operator can be let in when the server is full. See the notes at the top of `banned.txt` and `ops.txt`.
+- **`/whitelist on`, `/whitelist off` and `/setidletimeout` last** after a restart, and taking somebody off the whitelist sends them away, as in the game.
+- **`/op` on an operator with a level of their own no longer forgets that level** until the next restart.
 - **Creatures told to think of nothing (`NoAI`) still burn, drown and choke**, wear off their effects and fall out of the world, as in the game. They only stand still.
 - **`/advancement` knows the recipes' hidden advancements**, all 1,792 of them (`minecraft:recipes/redstone/piston`), by themselves, by branch and in `everything`. Selectors and data packs can ask after them. They cost no memory: what a player's recipe book holds says which are done.
 - **New setting `max_chained_neighbor_updates`.** A redstone machine gone wild is cut short after a million parts, and the console says where.
