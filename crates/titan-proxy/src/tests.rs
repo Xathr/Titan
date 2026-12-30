@@ -1477,7 +1477,12 @@ async fn a_proxy_plugin_can_choose_where_a_player_lands_first() {
         (module
           (import "titan" "send_to_server" (func $send (param i32 i32 i32 i32)))
           (memory (export "memory") 1)
+          (global $next (mut i32) (i32.const 1024))
           (data (i32.const 0) "two")
+          (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+            (local.set $p (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get 0)))
+            (local.get $p))
           (func (export "on_join") (param i32 i32)
             (call $send (local.get 0) (local.get 1) (i32.const 0) (i32.const 3))))
     "#;
@@ -1501,9 +1506,14 @@ async fn a_proxy_plugin_can_stop_a_plugin_message_and_reply_to_the_server() {
         (module
           (import "titan" "plugin_message" (func $send (param i32 i32 i32 i32 i32 i32)))
           (memory (export "memory") 1)
+          (global $next (mut i32) (i32.const 1024))
           (data (i32.const 0) "Amy")
           (data (i32.const 8) "example:reply")
           (data (i32.const 24) "pong")
+          (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+            (local.set $p (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get 0)))
+            (local.get $p))
           (func (export "on_plugin_message") (param i32 i32 i32 i32 i32 i32) (result i32)
             (call $send (local.get 0) (local.get 1) (i32.const 8) (i32.const 13) (i32.const 24) (i32.const 4))
             (i32.const 1)))
