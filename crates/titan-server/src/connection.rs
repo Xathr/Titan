@@ -726,7 +726,7 @@ mod compression_tests {
     #[tokio::test]
     async fn a_configuration_cookie_answer_is_decoded_and_does_not_break_the_handshake() {
         use titan_protocol::packets::configuration::{CookieResponse, FinishConfigurationAck};
-        use titan_protocol::{Encode, FrameReader, encode_frame};
+        use titan_protocol::{Encode, FrameReader, Packet, encode_frame};
         let mut wire = Vec::new();
         let mut body = Vec::new();
         CookieResponse { key: "titan:server".into(), data: Some(b"26.4.1".to_vec()) }.encode(&mut body);
