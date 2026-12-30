@@ -764,7 +764,7 @@ mod tests {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
         let player = std::sync::Arc::new(crate::state::Player::new(
             std::sync::Arc::new(crate::state::Identity {
-                uuid: uuid::Uuid::new_v4(),
+                uuid: uuid::Uuid::from_u128(name.bytes().fold(1, |id, b| id << 8 | u128::from(b))),
                 name: name.into(),
                 properties: Vec::new(),
                 addr: "127.0.0.1:12345".parse().unwrap(),

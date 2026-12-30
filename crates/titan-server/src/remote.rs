@@ -243,8 +243,8 @@ impl Readiness {
     pub fn new(config: &Config) -> Self {
         Self {
             status: config.server_list && config.allowed_connection_ids.is_empty(),
-            rcon: (config.rcon_port != 0 && !config.rcon_password.is_empty()).then(|| endpoints(config.address, config.rcon_port)).unwrap_or_default(),
-            query: (config.query_port != 0).then(|| endpoints(config.address, config.query_port)).unwrap_or_default(),
+            rcon: if config.rcon_port != 0 && !config.rcon_password.is_empty() { endpoints(config.address, config.rcon_port) } else { Vec::new() },
+            query: if config.query_port != 0 { endpoints(config.address, config.query_port) } else { Vec::new() },
         }
     }
 
