@@ -247,7 +247,7 @@ fn linker(engine: &Engine) -> Linker<Host> {
     });
     // Sends a plugin message on `channel` to the server the player is on (Velocity's
     // `PluginManager` and `RegisteredServer.sendPluginMessage`).
-    let _ = linker.func_wrap("titan", "plugin_message", |mut c: Caller<'_, Host>, np: i32, nl: i32, cp: i32, cl: i32, dp: i32, dl: i32| {
+    let _ = linker.func_wrap("titan", "plugin_message", move |mut c: Caller<'_, Host>, np: i32, nl: i32, cp: i32, cl: i32, dp: i32, dl: i32| {
         if let (Some(player), Some(channel), Some(data)) = (read_text(&c, np, nl), (cl <= 32767).then(|| read_text(&c, cp, cl)).flatten(), read_bytes(&c, dp, dl)) {
             act(&mut c, Action::PluginMessage { player, channel, data });
         }

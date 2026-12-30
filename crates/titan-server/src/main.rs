@@ -161,33 +161,6 @@ use crate::server::Server;
 
 const CONFIG_PATH: &str = "titan.toml";
 
-/// Holds back `server.rs`'s "Done (...)" line until the accept loops are really running:
-/// panels connect as soon as they see it, and must not be refused.
-struct HoldDone;
-
-impl<S: tracing::Subscriber> tracing_subscriber::layer::Filter<S> for HoldDone {
-    fn on_event(&self, event: &tracing::Event<'_>, _cx: &tracing_subscriber::layer::Context<'_, S>) -> bool {
-        let meta = event.metadata();
-        if crate::remote::READY.load(std::sync::atomic::Ordering::Relaxed)
-            || meta.target() != "titan_server::server"
-            || *meta.level() != tracing::Level::INFO
-        {
-            return true;
-        }
-        struct Message(String);
-        impl tracing::field::Visit for Message {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        let mut message = Message(String::new());
-        event.record(&mut message);
-        !message.0.starts_with("Done (")
-    }
-}
-
 fn main() -> ExitCode {
     let _ = logging::STARTED.set(std::time::Instant::now());
     stats::tune_allocator();
@@ -205,10 +178,9 @@ fn main() -> ExitCode {
                 .event_format(logging::FileFormat)
                 .with_writer(std::sync::Mutex::new(std::io::LineWriter::new(file)))
                 .with_filter(kept)
-                .with_filter(HoldDone)
         });
         tracing_subscriber::registry()
-            .with(tracing_subscriber::fmt::layer().with_ansi(colour).event_format(console).with_filter(shown).with_filter(HoldDone))
+            .with(tracing_subscriber::fmt::layer().with_ansi(colour).event_format(console).with_filter(shown))
             .with(file)
             .init();
     }
@@ -277,8 +249,8 @@ async fn run(config: Config) -> ExitCode {
         }
     };
     let addr = server.local_addr().ok();
-    // `run_with_console` prints "Done" before its accept loop; `HoldDone` holds that line
-    // until `readiness.wait` sees the listener and remote ports serving connections.
+    // `run_with_console` starts the accept loop asynchronously; wait until `readiness.wait`
+    // sees the listener and remote ports serving connections before announcing "Done".
     let mut running = Box::pin(server.run_with_console(shutdown_signal(), Some(server::console_lines())));
     tokio::select! {
         _ = readiness.wait(addr) => {}

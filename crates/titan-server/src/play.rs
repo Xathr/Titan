@@ -9,7 +9,7 @@ use titan_protocol::packets::play::{
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     ForgetLevelChunk, SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
-use titan_protocol::{FrameReader, ProtocolError, encode_frame, encode_typed, write_typed};
+use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{MissedTickBehavior, interval_at};
@@ -4408,7 +4408,7 @@ mod death_messages {
 #[cfg(test)]
 mod play_messages {
     use super::*;
-    use titan_protocol::Encode;
+    use titan_protocol::{Encode, encode_frame};
 
     #[test]
     fn cookie_store_request_and_pack_pop_use_the_play_protocol() {

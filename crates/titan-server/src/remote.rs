@@ -274,6 +274,7 @@ impl Readiness {
 async fn status_responds(addr: SocketAddr) -> bool {
     let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(250), TcpStream::connect(addr)).await else { return false };
     let Ok(replied) = tokio::time::timeout(Duration::from_millis(250), async {
+        use titan_protocol::Packet;
         use titan_protocol::frame::{encode_typed, read_packet};
         use titan_protocol::packets::handshake::{Handshake, Intent};
         use titan_protocol::packets::status::{StatusRequest, StatusResponse};
