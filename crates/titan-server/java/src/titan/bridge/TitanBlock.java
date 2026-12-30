@@ -108,12 +108,24 @@ public final class TitanBlock {
         return true;
     }
     public boolean breakNaturally(org.bukkit.inventory.ItemStack tool, boolean effect, boolean xp) { return breakNaturally(tool, effect); }
+    public boolean breakNaturally(org.bukkit.inventory.ItemStack tool, boolean effect, boolean xp, boolean drop) {
+        if (!drop) {
+            setType(Material.AIR);
+            return true;
+        }
+        return breakNaturally(tool, effect);
+    }
     public boolean isPreferredTool(org.bukkit.inventory.ItemStack tool) { return !getDrops(tool).isEmpty(); }
     public boolean isValidTool(org.bukkit.inventory.ItemStack tool) { return !getDrops(tool).isEmpty(); }
     public boolean isBlockPowered() { return "1".equals(Game.ask("powered", place(), "")); }
     public boolean isBlockIndirectlyPowered() { return isBlockPowered(); }
+    private boolean facePowered(BlockFace face) {
+        return face != null && "1".equals(Game.ask("powered", world.dim + " " + (x + face.getModX()) + " " + (y + face.getModY()) + " " + (z + face.getModZ()), ""));
+    }
+    public boolean isBlockFacePowered(BlockFace face) { return facePowered(face); }
+    public boolean isBlockFaceIndirectlyPowered(BlockFace face) { return facePowered(face); }
     public int getBlockPower() { return isBlockPowered() ? 15 : 0; }
-    public int getBlockPower(BlockFace face) { return getBlockPower(); }
+    public int getBlockPower(BlockFace face) { return isBlockFacePowered(face) ? 15 : 0; }
     public Location getLocation(Location into) { if (into != null) { into.set(x, y, z); into.setWorld(world.api); } return into; }
     public void setBiome(org.bukkit.block.Biome to) { world.setBiome(x, y, z, to); }
     public boolean isBurnable() { return getType().isBurnable(); }

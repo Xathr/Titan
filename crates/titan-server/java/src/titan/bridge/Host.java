@@ -483,7 +483,13 @@ public final class Host {
             {org.bukkit.event.block.LeavesDecayEvent.class},
             {org.bukkit.event.block.BlockGrowEvent.class, org.bukkit.event.block.BlockSpreadEvent.class, org.bukkit.event.block.BlockFadeEvent.class},
             {org.bukkit.event.block.BlockFormEvent.class}, {org.bukkit.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class, org.bukkit.event.world.EntitiesLoadEvent.class, org.bukkit.event.world.EntitiesUnloadEvent.class},
-            {org.bukkit.event.block.BlockDamageEvent.class}};
+            {org.bukkit.event.block.BlockDamageEvent.class},
+            {io.papermc.paper.event.player.PlayerStopUsingItemEvent.class}, {com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent.class},
+            {io.papermc.paper.event.player.PlayerFailMoveEvent.class}, {io.papermc.paper.event.block.PlayerShearBlockEvent.class},
+            {io.papermc.paper.event.entity.EntityKnockbackEvent.class, org.bukkit.event.entity.EntityKnockbackEvent.class},
+            {io.papermc.paper.event.entity.EntityMoveEvent.class}, {org.bukkit.event.player.PlayerVelocityEvent.class},
+            {org.bukkit.event.entity.EntityAirChangeEvent.class}, {org.bukkit.event.server.BroadcastMessageEvent.class},
+            {com.destroystokyo.paper.event.block.AnvilDamagedEvent.class}};
         for (int i = 0; i < more.length; i++) {
             for (Class<?> one : more[i]) {
                 if (heard(one.asSubclass(org.bukkit.event.Event.class))) {
@@ -885,11 +891,15 @@ public final class Host {
                 }
                 return heardOut(new org.bukkit.event.entity.EntityChangeBlockEvent(it.api, blockOf(in, w, 7).api, new TitanBlockData(w[10]).api));
             }
-            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up" -> {
+            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up", "stop_using_item", "launch_projectile", "fail_move", "velocity" -> {
                 TitanPlayer player = players.get(UUID.fromString(w[0]));
                 return player == null ? null : News.of(player, what, w, about);
             }
-            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out" -> {
+            case "shear_block", "anvil_damaged" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[1]));
+                return player == null ? null : News.of(player, what, w, about);
+            }
+            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out", "knockback", "entity_move", "air_change", "broadcast" -> {
                 return News.of(what, w, about);
             }
             case "trod" -> {

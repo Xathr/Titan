@@ -33,7 +33,7 @@ const GROW: u64 = 1 << 41;
 const FORM: u64 = 1 << 42;
 const CHUNK: u64 = 1 << 43;
 
-// Paper and Spigot events told of by `happening` (bits 45..54, in `java.rs` after `DIG`). Each
+// Paper and Spigot events told of by `happening` (bits 45..58, in `java.rs` after `DIG`). Each
 // `what` below is matched by the same name in `Host.java` / `News.java` / `More.java` and its bit
 // is set there for the event classes a plugin listens for.
 /// `io.papermc.paper.event.player.PlayerStopUsingItemEvent`.
@@ -56,6 +56,14 @@ pub const AIR_CHANGE: u64 = 1 << 52;
 pub const BROADCAST: u64 = 1 << 53;
 /// `io.papermc.paper.event.block.AnvilDamagedEvent`.
 pub const ANVIL_DAMAGED: u64 = 1 << 54;
+/// `org.bukkit.event.player.PluginMessageEvent`.
+pub const PLUGIN_MESSAGE: u64 = 1 << 55;
+/// `org.bukkit.event.player.PlayerCommandPreprocessEvent`.
+pub const COMMAND_PREPROCESS: u64 = 1 << 56;
+/// `org.bukkit.event.player.PlayerRegisterChannelEvent` and `org.bukkit.event.player.PlayerUnregisterChannelEvent`.
+pub const CHANNEL_CHANGED: u64 = 1 << 57;
+/// `com.destroystokyo.paper.event.server.ServerLoadEvent`.
+pub const SERVER_LOAD: u64 = 1 << 58;
 
 fn item(stack: &Stack) -> String {
     super::looks::stack_text(&stack.to_raw()).unwrap_or_default()
@@ -243,6 +251,35 @@ pub fn anvil_damaged(shared: &Shared, who: Uuid, at: Pos) -> bool {
     happening(ANVIL_DAMAGED, "anvil_damaged", || format!("{} {who} {} {} {}", shared.dim, at.0, at.1, at.2)) == "no"
 }
 
+/// Bytes came from a player's game on a named channel: the channel, a line break, and the bytes in
+/// hex. True if a plugin stopped `org.bukkit.event.player.PluginMessageEvent`.
+pub fn plugin_told(who: Uuid, channel: &str, data: &[u8]) -> bool {
+    let hex = data.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    happening(PLUGIN_MESSAGE, "plugin_message", || format!("{who} {channel}\n{hex}")) == "no"
+}
+
+/// A command was typed (`id` is empty for the console): what is to be run, or `None` if a plugin
+/// stopped `org.bukkit.event.player.PlayerCommandPreprocessEvent`.
+pub fn command_typed(id: &str, line: &str) -> Option<String> {
+    let answer = happening(COMMAND_PREPROCESS, "command_preprocess", || format!("{id}\n{line}"));
+    match answer.strip_prefix('=') {
+        Some(other) => Some(other.to_owned()),
+        None if answer == "no" => None,
+        None => Some(line.to_owned()),
+    }
+}
+
+/// A player's game said it listens on `channel` (`on`), or no longer does.
+/// `org.bukkit.event.player.PlayerRegisterChannelEvent` / `PlayerUnregisterChannelEvent`.
+pub fn channel_changed(who: Uuid, channel: &str, on: bool) {
+    happening(CHANNEL_CHANGED, if on { "channel_register" } else { "channel_unregister" }, || format!("{who} {channel}"));
+}
+
+/// The server finished loading its plugins. `com.destroystokyo.paper.event.server.ServerLoadEvent`.
+pub fn server_loaded(count: usize) {
+    happening(SERVER_LOAD, "server_load", || count.to_string());
+}
+
 thread_local! {
     /// The block whose turn it is to grow, while plugins listen for that.
     static GROWING: Cell<Option<Pos>> = const { Cell::new(None) };
@@ -390,8 +427,8 @@ mod tests {
 
     #[test]
     fn paper_event_bits_are_distinct_and_near_the_other_heard_bits() {
-        let bits = [STOP_USING_ITEM, LAUNCH_PROJECTILE, FAIL_MOVE, SHEAR_BLOCK, KNOCKBACK, ENTITY_MOVE, VELOCITY, AIR_CHANGE, BROADCAST, ANVIL_DAMAGED];
-        assert_eq!(bits.iter().copied().sum::<u64>(), ((1 << 55) - (1 << 45)));
+        let bits = [STOP_USING_ITEM, LAUNCH_PROJECTILE, FAIL_MOVE, SHEAR_BLOCK, KNOCKBACK, ENTITY_MOVE, VELOCITY, AIR_CHANGE, BROADCAST, ANVIL_DAMAGED, PLUGIN_MESSAGE, COMMAND_PREPROCESS, CHANNEL_CHANGED, SERVER_LOAD];
+        assert_eq!(bits.iter().copied().sum::<u64>(), ((1 << 59) - (1 << 45)));
         assert!(bits.iter().all(|b| *b & (1 << 44) == 0));
     }
 
@@ -417,5 +454,9 @@ mod tests {
         failed_move(who, (0.0, 64.0, 0.0), (1.0, 64.0, 0.0));
         assert!(!velocity(who, (1.0, 2.0, 3.0)));
         assert_eq!(broadcasted("hello"), Some("hello".to_owned()));
+        assert!(!plugin_told(who, "titan:msg", &[0x0a, 0xff]));
+        assert_eq!(command_typed("", "help"), Some("help".to_owned()));
+        channel_changed(who, "titan:msg", true);
+        server_loaded(3);
     }
 }

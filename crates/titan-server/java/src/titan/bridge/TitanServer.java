@@ -294,6 +294,8 @@ public final class TitanServer {
     public java.util.Set<String> getIPBans() { return new java.util.LinkedHashSet<>(java.util.Arrays.asList(Host.backend.listed("banned-ips"))); }
     public void banIP(String address) { Host.backend.command("ban-ip " + address); }
     public void unbanIP(String address) { Host.backend.command("pardon-ip " + address); }
+    public void banIP(java.net.InetAddress address) { if (address != null) banIP(address.getHostAddress()); }
+    public void unbanIP(java.net.InetAddress address) { if (address != null) unbanIP(address.getHostAddress()); }
 
     private final org.bukkit.help.HelpMap help = Stub.of(org.bukkit.help.HelpMap.class, new Help());
     public org.bukkit.help.HelpMap getHelpMap() { return help; }
@@ -322,7 +324,11 @@ public final class TitanServer {
         return out;
     }
     public double getAverageTickTime() { return asked("mspt", 0); }
-    public int getIdleTimeout() { return 0; }
+    private int idle;
+    public int getIdleTimeout() { return idle; }
+    public void setIdleTimeout(int seconds) { idle = Math.max(0, seconds); }
+    /** Vanilla tries one spawn per category per tick (the defaults on {@link Server} all come here). */
+    public int getTicksPerSpawns(org.bukkit.entity.SpawnCategory category) { return 1; }
     public java.nio.file.Path getLevelDirectory() { return new File(Host.backend.setting("world_dir")).getAbsoluteFile().toPath(); }
     public int getMaxWorldSize() { return 29999984; }
     public boolean getGenerateStructures() { return true; }
@@ -575,9 +581,26 @@ public final class TitanServer {
     // Recipes (see Recipes).
     public boolean addRecipe(org.bukkit.inventory.Recipe recipe) { return Recipes.add(recipe); }
     public boolean addRecipe(org.bukkit.inventory.Recipe recipe, boolean tell) { return Recipes.add(recipe); }
+    public boolean addRecipes(Iterable<org.bukkit.inventory.Recipe> more) {
+        boolean any = false;
+        for (org.bukkit.inventory.Recipe one : more) {
+            any |= Recipes.add(one);
+        }
+        return any;
+    }
     public org.bukkit.inventory.Recipe getRecipe(org.bukkit.NamespacedKey key) { return Recipes.named(key); }
+    public boolean hasRecipe(org.bukkit.NamespacedKey key) { return key != null && Recipes.named(key) != null; }
     public boolean removeRecipe(org.bukkit.NamespacedKey key) { return Recipes.remove(key); }
     public boolean removeRecipe(org.bukkit.NamespacedKey key, boolean tell) { return Recipes.remove(key); }
+    public boolean removeRecipes(Iterable<org.bukkit.NamespacedKey> keys) {
+        boolean any = false;
+        for (org.bukkit.NamespacedKey one : keys) {
+            if (one != null) {
+                any |= Recipes.remove(one);
+            }
+        }
+        return any;
+    }
     public java.util.Iterator<org.bukkit.inventory.Recipe> recipeIterator() { return Recipes.all(); }
     public List<org.bukkit.inventory.Recipe> getRecipesFor(org.bukkit.inventory.ItemStack of) { return Recipes.of(of); }
     public org.bukkit.inventory.Recipe getCraftingRecipe(org.bukkit.inventory.ItemStack[] grid, World world) { return Recipes.crafting(grid); }
@@ -625,6 +648,7 @@ public final class TitanServer {
     public org.bukkit.inventory.ItemStack craftItem(org.bukkit.inventory.ItemStack[] grid, World world) { return Recipes.craft(grid); }
     public org.bukkit.inventory.ItemStack craftItem(org.bukkit.inventory.ItemStack[] grid, World world, Player by) { return Recipes.craft(grid); }
     public void clearRecipes() { Recipes.clear(); }
+    public void resetRecipes() { Recipes.clear(); }
     public void updateRecipes() { }
     public void updateResources() { }
 
@@ -666,7 +690,6 @@ public final class TitanServer {
     public String getResourcePackPrompt() { return ""; }
     public java.util.Map<String, String[]> getCommandAliases() { return new java.util.HashMap<>(); }
     public java.util.UUID getPlayerUniqueId(String name) { return getOfflinePlayer(name).getUniqueId(); }
-    public World getRespawnWorld() { return Host.world.api; }
     // Titan's three dimensions stay loaded; extra worlds plugins made can be unloaded.
     public boolean unloadWorld(String name, boolean save) {
         World world = getWorld(name);
@@ -675,6 +698,12 @@ public final class TitanServer {
     public boolean unloadWorld(World world, boolean save) { return Host.unloadExtraWorld(world); }
     public void setWhitelist(boolean to) { Host.backend.command(to ? "whitelist on" : "whitelist off"); }
     public void reloadWhitelist() { Host.backend.command("whitelist reload"); }
+    public void reloadPermissions() {
+        Host.players.values().forEach(p -> {
+            p.recalculatePermissions();
+            Host.backend.refreshCommands(p.name);
+        });
+    }
     public void setDefaultGameMode(org.bukkit.GameMode to) { Host.backend.command("defaultgamemode " + to.name().toLowerCase(java.util.Locale.ROOT)); }
     public void sendPluginMessage(org.bukkit.plugin.Plugin source, String channel, byte[] message) { Host.players.values().forEach(p -> p.sendPluginMessage(source, channel, message)); }
     public java.util.Set<String> getListeningPluginChannels() { java.util.Set<String> all = new java.util.HashSet<>(); Host.players.values().forEach(p -> all.addAll(p.getListeningPluginChannels())); return all; }
@@ -721,12 +750,54 @@ public final class TitanServer {
 
     public void shutdown() { Host.backend.command("stop"); }
     public void savePlayers() { Host.backend.command("save-all"); }
-    public void reload() { }
+    public void reload() { Host.backend.command("reload"); }
     public void reloadData() { }
     public boolean hasWhitelist() { return false; }
     public boolean isHardcore() { return "true".equals(Host.backend.setting("hardcore")); }
     public boolean getAllowFlight() { return "true".equals(Host.backend.setting("allow_flight")); }
     public boolean getAllowNether() { return true; }
     public boolean getAllowEnd() { return true; }
+
+    // Spigot's chat components go to the same players as the rest of the broadcast.
+    public void broadcast(net.md_5.bungee.api.chat.BaseComponent one) { spigot().broadcast(one); }
+    public void broadcast(net.md_5.bungee.api.chat.BaseComponent... all) { spigot().broadcast(all); }
+
+    /** A sender of a plugin's own, whose messages go where the plugin says. */
+    public static final class Sent {
+        private final java.util.function.Consumer<? super Component> feedback;
+        Sent(java.util.function.Consumer<? super Component> feedback) { this.feedback = feedback; }
+        public String getName() { return "Plugin"; }
+        public Component name() { return Component.text(getName()); }
+        public org.bukkit.Server getServer() { return Host.server; }
+        public boolean isOp() { return false; }
+        public void sendMessage(Component text) { if (feedback != null && text != null) feedback.accept(text); }
+        public void sendMessage(String text) { sendMessage(Component.text(text == null ? "" : text)); }
+        public void sendMessage(String... lines) { for (String l : lines) sendMessage(l); }
+        public void sendMessage(java.util.UUID from, String text) { sendMessage(text); }
+        public void sendMessage(java.util.UUID from, String... lines) { sendMessage(lines); }
+        public boolean hasPermission(String permission) { return true; }
+        public boolean hasPermission(org.bukkit.permissions.Permission permission) { return true; }
+        public boolean isPermissionSet(String permission) { return false; }
+        public boolean isPermissionSet(org.bukkit.permissions.Permission permission) { return false; }
+    }
+    public org.bukkit.command.CommandSender createCommandSender(java.util.function.Consumer<? super Component> feedback) {
+        return Stub.of(org.bukkit.command.CommandSender.class, new Sent(feedback));
+    }
+
+    /** Registries the game has no list of here still answer by their names. */
+    public org.bukkit.advancement.Advancement getAdvancement(org.bukkit.NamespacedKey key) {
+        return key == null ? null : getRegistry(org.bukkit.advancement.Advancement.class).get(key);
+    }
+    public java.util.Iterator<org.bukkit.advancement.Advancement> advancementIterator() {
+        return getRegistry(org.bukkit.advancement.Advancement.class).iterator();
+    }
+    public org.bukkit.loot.LootTable getLootTable(org.bukkit.NamespacedKey key) {
+        return key == null ? null : getRegistry(org.bukkit.loot.LootTable.class).get(key);
+    }
+
+    private World respawn;
+    public void setRespawnWorld(World to) { respawn = to; }
+    public World getRespawnWorld() { return respawn != null ? respawn : Host.world.api; }
+
     @Override public String toString() { return "TitanServer"; }
 }

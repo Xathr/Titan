@@ -169,6 +169,16 @@ public final class TitanPlayer extends Being {
     public boolean isBanned() { return java.util.Arrays.asList(Host.backend.listed("banned")).contains(name); }
     public boolean isWhitelisted() { return java.util.Arrays.asList(Host.backend.listed("whitelist")).contains(name); }
 
+    private int maxNoDamage = 20;
+    public int getMaximumNoDamageTicks() { return maxNoDamage; }
+    public void setMaximumNoDamageTicks(int to) { maxNoDamage = Math.max(0, to); }
+    public void setNoDamageTicks(int to) { put("HurtTime", (short) Math.max(0, Math.min(to, maxNoDamage))); }
+    public boolean getCanPickupItems() { return flag("CanPickUpLoot"); }
+    public void setCanPickupItems(boolean to) { flag("CanPickUpLoot", to); }
+    private Player killer;
+    public Player getKiller() { return killer; }
+    public void setKiller(Player who) { killer = who; }
+
     @Override public void setHealth(double to) {
         if (to < 0 || to > getMaxHealth()) {
             throw new IllegalArgumentException("Health value (" + to + ") must be between 0 and " + getMaxHealth());
@@ -185,7 +195,11 @@ public final class TitanPlayer extends Being {
         };
     }
 
+    private org.bukkit.GameMode previous;
+    public org.bukkit.GameMode getPreviousGameMode() { return previous; }
+
     public void setGameMode(org.bukkit.GameMode mode) {
+        previous = getGameMode();
         Host.backend.setGameMode(name, switch (mode) {
             case CREATIVE -> 1;
             case ADVENTURE -> 2;
@@ -229,7 +243,9 @@ public final class TitanPlayer extends Being {
     private boolean sleepingIgnored;
     public void setSleepingIgnored(boolean ignored) { sleepingIgnored = ignored; }
     public boolean isSleepingIgnored() { return sleepingIgnored; }
-    public boolean getAffectsSpawning() { return true; }
+    private boolean affectsSpawning = true;
+    public boolean getAffectsSpawning() { return affectsSpawning; }
+    public void setAffectsSpawning(boolean to) { affectsSpawning = to; }
     private static float speed(float to) { if (to < -1 || to > 1) throw new IllegalArgumentException(to + " is too " + (to < 0 ? "low" : "high")); return to; }
     public float getWalkSpeed() { return (float) more(10, 1) * 0.2f; }
     public void setWalkSpeed(float to) { ask("pace", "walk " + speed(to) / 0.2f); }

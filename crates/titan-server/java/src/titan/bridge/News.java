@@ -29,6 +29,7 @@ final class News {
     private static TitanWorld world(String dim) { return Host.worlds[Math.max(0, Math.min(2, Integer.parseInt(dim)))]; }
     private static Block block(TitanWorld in, String[] w, int i) { return new TitanBlock(in, Integer.parseInt(w[i]), Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2])).api; }
     private static String after(String about) { int at = about.indexOf('\n'); return at < 0 ? "" : about.substring(at + 1); }
+    private static double d(String s) { return Double.parseDouble(s); }
 
     /** What a player does, the first word being who they are. */
     static String of(TitanPlayer player, String what, String[] w, String about) {
@@ -54,6 +55,16 @@ final class News {
                 return out(event);
             }
             case "got_up": return out(new org.bukkit.event.player.PlayerBedLeaveEvent(api, block(player.world(), w, 1), true));
+            case "stop_using_item": return out(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(api, Items.api(Items.read(after(about))), 0));
+            case "launch_projectile": return out(new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent(api, Items.api(Items.read(after(about))), Stub.of(org.bukkit.entity.Projectile.class, new Creature(-1, w[1], api.getLocation().getX(), api.getLocation().getY(), api.getLocation().getZ()))));
+            case "fail_move": {
+                org.bukkit.Location from = new org.bukkit.Location(player.world().api, d(w[1]), d(w[2]), d(w[3]));
+                org.bukkit.Location to = new org.bukkit.Location(player.world().api, d(w[4]), d(w[5]), d(w[6]));
+                return out(new io.papermc.paper.event.player.PlayerFailMoveEvent(api, io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.MOVED_WRONGLY, true, false, from, to));
+            }
+            case "velocity": return out(new org.bukkit.event.player.PlayerVelocityEvent(api, new org.bukkit.util.Vector(d(w[1]), d(w[2]), d(w[3]))));
+            case "shear_block": return out(new io.papermc.paper.event.block.PlayerShearBlockEvent(api, block(player.world(), w, 2), player.inventory.getItemInMainHand(), org.bukkit.inventory.EquipmentSlot.HAND, new ArrayList<>()));
+            case "anvil_damaged": return out(new com.destroystokyo.paper.event.block.AnvilDamagedEvent(Windows.real(player).api, block(player.world(), w, 2).getBlockData()));
             default: return null;
         }
     }
@@ -120,6 +131,25 @@ final class News {
                     if (what.equals("chunks_out") && More.HEARD.contains("org.bukkit.event.world.EntitiesUnloadEvent")) Host.plugins.callEvent(new org.bukkit.event.world.EntitiesUnloadEvent(chunk, List.of(chunk.getEntities())));
                 }
                 return null;
+            }
+            case "knockback": {
+                Entity it = Being.of(w[1]);
+                return it == null ? null : out(new io.papermc.paper.event.entity.EntityKnockbackEvent(it, io.papermc.paper.event.entity.EntityKnockbackEvent.Cause.UNKNOWN, new org.bukkit.util.Vector(d(w[3]), d(w[4]), d(w[5]))));
+            }
+            case "entity_move": {
+                if (!(Being.of(w[1]) instanceof org.bukkit.entity.LivingEntity it)) return null;
+                TitanWorld in = world(w[0]);
+                return out(new io.papermc.paper.event.entity.EntityMoveEvent(it, new org.bukkit.Location(in.api, d(w[2]), d(w[3]), d(w[4])), new org.bukkit.Location(in.api, d(w[5]), d(w[6]), d(w[7]))));
+            }
+            case "air_change": {
+                Entity it = Being.of(w[1]);
+                return it == null ? null : out(new org.bukkit.event.entity.EntityAirChangeEvent(it, Integer.parseInt(w[2])));
+            }
+            case "broadcast": {
+                java.util.Set<org.bukkit.command.CommandSender> to = new java.util.HashSet<>(org.bukkit.Bukkit.getOnlinePlayers());
+                to.add(Host.console.api);
+                var event = new org.bukkit.event.server.BroadcastMessageEvent(!Host.server.isPrimaryThread(), after(about), to);
+                return out(event) != null ? "no" : "=" + event.getMessage().replace("\n", " ");
             }
             default: return null;
         }
