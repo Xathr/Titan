@@ -9,6 +9,7 @@ final class Native implements Backend {
     @Override public native void command(String line);
     @Override public native String[] online();
     @Override public native String[] servers();
+    @Override public native String[] properties(String player);
     @Override public native void registerCommand(String name, String plugin);
     @Override public native boolean isAdmin(String player);
     @Override public native String setting(String name);

@@ -32,6 +32,23 @@ public final class People {
         return text == null ? "" : WORDS.serialize(text);
     }
 
+    /** One of what a player is known by, as a line: "name<TAB>value<TAB>signature" ("" when unsigned). */
+    static String line(GameProfile.Property one) {
+        return one.getName() + "\t" + one.getValue() + "\t" + (one.getSignature() == null ? "" : one.getSignature());
+    }
+
+    /** Those lines back as properties. */
+    static List<GameProfile.Property> properties(String[] lines) {
+        List<GameProfile.Property> out = new ArrayList<>();
+        for (String line : lines) {
+            String[] w = line.split("\t", -1);
+            if (w.length >= 2 && !w[0].isEmpty()) {
+                out.add(new GameProfile.Property(w[0], w[1], w.length > 2 && !w[2].isEmpty() ? w[2] : null));
+            }
+        }
+        return out;
+    }
+
     /** One line of what the proxy says of who is on: "name uuid server address protocol". */
     private static String[] line(String name) {
         for (String line : Host.backend.online()) {
@@ -56,6 +73,8 @@ public final class People {
     public static final class One {
         final String name;
         final UUID uuid;
+        /** What they are known by besides that (their skin), once asked for. */
+        private volatile List<GameProfile.Property> known;
         /** How their permissions are decided: nobody has any, until a plugin says otherwise as they come in. */
         PermissionFunction permissions = PermissionFunction.ALWAYS_UNDEFINED;
         final Player api = Stub.of(Player.class, this);
@@ -68,8 +87,20 @@ public final class People {
         public String getUsername() { return name; }
         public UUID getUniqueId() { return uuid; }
         public UUID uuid() { return uuid; }
-        public GameProfile getGameProfile() { return new GameProfile(uuid, name, List.of()); }
-        public List<GameProfile.Property> getGameProfileProperties() { return List.of(); }
+        public GameProfile getGameProfile() { return new GameProfile(uuid, name, getGameProfileProperties()); }
+        public List<GameProfile.Property> getGameProfileProperties() {
+            List<GameProfile.Property> made = known;
+            if (made == null) {
+                try {
+                    made = properties(Host.backend.properties(name));
+                } catch (Throwable t) {
+                    // A proxy that cannot say has nothing to add.
+                    made = List.of();
+                }
+                known = made;
+            }
+            return made;
+        }
         public Locale getEffectiveLocale() { return Locale.ENGLISH; }
         public boolean isActive() { return line(name) != null; }
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }

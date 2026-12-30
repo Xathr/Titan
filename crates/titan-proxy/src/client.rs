@@ -180,7 +180,7 @@ impl Connection {
         }
         let start = wire_login::parse_login_start(protocol, &body).map_err(|_| bad("a bad login start"))?;
         let name = start.name.to_owned();
-        if name.is_empty() || name.len() > 16 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        if !good_name(&name) {
             return self.refuse("Invalid characters in username").await;
         }
 
@@ -198,6 +198,13 @@ impl Connection {
             }
         } else {
             (Uuid::from_u128(offline_uuid(&name)), name, Vec::new())
+        };
+
+        // A Velocity plugin may say what this player is known by (a skin, another name or id),
+        // as it may on Velocity, before any server hears of them.
+        let (uuid, name, properties) = match crate::java::profile(&name, uuid, &properties, &self.peer.to_string(), proxy.config().online_mode) {
+            Some((made_name, made_id, made_properties)) if good_name(&made_name) => (made_id, made_name, made_properties),
+            _ => (uuid, name, properties),
         };
 
         // Closed for maintenance: told now, before any server hears of them.
@@ -351,6 +358,11 @@ fn login_success(protocol: i32, uuid: Uuid, name: &str, props: &[(&str, &str, Op
         return out;
     }
     wire_login::login_finished(protocol, uuid.as_u128(), name, props, session, options)
+}
+
+/// Whether a name is one the game would take: what a plugin made of a profile must be too.
+fn good_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 16 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 /// Whether an address is on this machine or the local network.

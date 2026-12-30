@@ -124,6 +124,34 @@ public final class Host {
     }
 
     /**
+     * What plugins make of a player's profile as they come in, as Velocity asks before anyone
+     * logs in to a server: their name, id and properties, or null when no plugin listens. A
+     * skin plugin sets the textures this way.
+     */
+    public static String[] profile(String name, String uuid, String properties, String from, boolean online) {
+        if (!events.heard(com.velocitypowered.api.event.player.GameProfileRequestEvent.class)) {
+            return null;
+        }
+        try {
+            com.velocitypowered.api.util.GameProfile was = new com.velocitypowered.api.util.GameProfile(UUID.fromString(uuid), name, People.properties(properties.split("\n", -1)));
+            com.velocitypowered.api.proxy.InboundConnection connection = Stub.of(com.velocitypowered.api.proxy.InboundConnection.class, new People.Asking(from));
+            com.velocitypowered.api.event.player.GameProfileRequestEvent event =
+                events.tell(new com.velocitypowered.api.event.player.GameProfileRequestEvent(connection, was, online));
+            com.velocitypowered.api.util.GameProfile now = event.getGameProfile();
+            List<String> out = new ArrayList<>();
+            out.add(now.getName());
+            out.add(now.getId().toString());
+            for (com.velocitypowered.api.util.GameProfile.Property one : now.getProperties()) {
+                out.add(People.line(one));
+            }
+            return out.toArray(new String[0]);
+        } catch (Throwable t) {
+            failed(null, "asking plugins about " + name + "'s profile", t);
+            return null;
+        }
+    }
+
+    /**
      * The proxy's entry in the game's list of servers, as plugins would have it: the proxy's own
      * (as the JSON the game reads) goes in, and what the plugins made of it comes out. Null
      * when no plugin listens, or one would have no answer given at all.

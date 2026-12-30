@@ -18,6 +18,8 @@ use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint, jobjectArray};
 use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM, NativeMethod};
 
+use titan_protocol::packets::login::Property;
+
 use crate::state::{Control, Proxy};
 use crate::{error, info, warn};
 
@@ -258,6 +260,52 @@ pub fn joined(proxy: &Proxy, name: &str) -> Option<String> {
     .flatten()
 }
 
+/// What plugins make of a player's profile as they come in (Velocity's
+/// `GameProfileRequestEvent`, which a skin plugin uses): the name, id and properties to go on
+/// with. `None` when no plugin listens, or when Java is not running.
+pub fn profile(name: &str, uuid: uuid::Uuid, properties: &[Property], from: &str, online: bool) -> Option<(String, uuid::Uuid, Vec<Property>)> {
+    if !running() {
+        return None;
+    }
+    let lines: Vec<String> = properties.iter().map(|one| format!("{}\t{}\t{}", one.name, one.value, one.signature.as_deref().unwrap_or(""))).collect();
+    let lines = lines.join("\n");
+    with(|env, host| {
+        let (name, id, from, props) = (env.new_string(name)?, env.new_string(uuid.to_string())?, env.new_string(from)?, env.new_string(lines)?);
+        let given = env
+            .call_static_method(
+                host,
+                "profile",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)[Ljava/lang/String;",
+                &[JValue::Object(&name), JValue::Object(&id), JValue::Object(&props), JValue::Object(&from), JValue::Bool(u8::from(online))],
+            )?
+            .l()?;
+        if given.is_null() {
+            return Ok(None);
+        }
+        let made = JObjectArray::from(given);
+        let mut said = Vec::new();
+        for i in 0..env.get_array_length(&made)? {
+            let one = JString::from(env.get_object_array_element(&made, i)?);
+            said.push(String::from(env.get_string(&one)?));
+            let _ = env.delete_local_ref(one);
+        }
+        let mut words = said.into_iter();
+        let Some((made_name, made_id)) = words.next().zip(words.next()) else { return Ok(None) };
+        let Ok(made_id) = uuid::Uuid::parse_str(&made_id) else { return Ok(None) };
+        let made_properties = words
+            .filter_map(|line| {
+                let mut parts = line.split('\t');
+                let name = parts.next().filter(|n| !n.is_empty())?;
+                let value = parts.next().unwrap_or("");
+                let signature = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+                Some(Property { name: name.to_owned(), value: value.to_owned(), signature })
+            })
+            .collect();
+        Ok(Some((made_name, made_id, made_properties)))
+    })
+    .flatten()
+}
+
 /// The proxy's entry in the server list as Velocity plugins would have it (the JSON the game
 /// reads, in and out); `None` to leave it as it is.
 pub fn ping(status: &str, from: &str) -> Option<String> {
@@ -420,6 +468,15 @@ extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) ->
     strings(&mut env, &lines)
 }
 
+extern "system" fn native_properties<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>) -> jobjectArray {
+    let name = said(&mut env, &player);
+    let lines: Vec<String> = proxy()
+        .and_then(|p| p.find(&name))
+        .map(|one| one.identity.properties.iter().map(|one| format!("{}\t{}\t{}", one.name, one.value, one.signature.as_deref().unwrap_or(""))).collect())
+        .unwrap_or_default();
+    strings(&mut env, &lines)
+}
+
 extern "system" fn native_servers<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) -> jobjectArray {
     let lines: Vec<String> = proxy().map(|p| p.config().servers.iter().map(|(name, address)| format!("{name} {address}")).collect()).unwrap_or_default();
     strings(&mut env, &lines)
@@ -466,6 +523,7 @@ fn natives() -> Vec<NativeMethod> {
         one("command", &format!("({S})V"), native_command as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("servers", &format!("()[{S}"), native_servers as *mut _),
+        one("properties", &format!("({S})[{S}"), native_properties as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
         one("isAdmin", &format!("({S})Z"), native_is_admin as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
@@ -492,6 +550,7 @@ mod tests {
     #[test]
     fn nothing_is_asked_of_java_while_it_is_off() {
         assert!(!running() && list().is_empty() && commands().is_empty());
+        assert!(profile("Amy", uuid::Uuid::nil(), &[], "127.0.0.1:25565", false).is_none());
         left(uuid::Uuid::nil());
         stop();
     }

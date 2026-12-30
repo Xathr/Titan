@@ -22,6 +22,9 @@ public interface Backend {
     /** The servers behind the proxy, each as "name address". */
     String[] servers();
 
+    /** What a player is known by besides their name and id (their skin): each as "name<TAB>value<TAB>signature". */
+    String[] properties(String player);
+
     /** A command plugins add, so that the proxy offers it. */
     void registerCommand(String name, String plugin);
 
