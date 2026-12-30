@@ -278,11 +278,9 @@ mod tests {
         expected.push(0);
         expected.extend([10, 0, 5]);
         expected.extend(b"score");
-        expected.extend([10, 0, 5]);
+        expected.extend([4, 0, 5]);
         expected.extend(b"value");
-        expected.extend([4]);
         expected.extend(5_000_000_000i64.to_be_bytes());
-        expected.push(0);
         expected.push(0);
         expected.extend([8, 0, 4]);
         expected.extend(b"text");
