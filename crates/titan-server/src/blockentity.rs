@@ -1505,11 +1505,16 @@ impl BlockEntities {
         this
     }
 
-    /// Writes the file if anything changed since the last time.
+    /// Writes the file if anything changed since the last time. One that could not be written
+    /// is written by the next save.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
+        self.write_to(path).inspect_err(|_| self.dirty.store(true, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn write_to(&self, path: &Path) -> std::io::Result<()> {
         let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging, "dye": s.dye, "glowing": s.glowing })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
@@ -1627,6 +1632,8 @@ mod tests {
         let be = BlockEntities::default();
         be.create((1, 2, 3), false);
         be.edit((1, 2, 3), false, text(["a", "b", "c", "d"]));
+        // A save that fails is made up for by the next.
+        assert!(be.save(&dir.join("not there").join("blockentities.json")).is_err());
         be.save(&path).unwrap();
         let again = BlockEntities::load(&path);
         assert_eq!(again.get((1, 2, 3)).unwrap().back, text(["a", "b", "c", "d"]));
