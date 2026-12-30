@@ -86,6 +86,7 @@ pub fn start(shared: &Arc<Shared>, dir: &Path) {
             let _ = JAVA.set(java);
             let count = with(|env, host| env.call_static_method(host, "count", "()I", &[])?.i()).unwrap_or(0);
             tracing::info!("Java plugins: {count} running");
+            heard::server_loaded(count.max(0) as usize);
             // (Starting takes a good deal that is not needed after.)
             crate::stats::give_back_memory();
         }
@@ -486,7 +487,7 @@ const FLOW: u64 = 1 << 21;
 pub const CHANGE: u64 = 1 << 22;
 const SIGN: u64 = 1 << 23;
 pub const PICKUP: u64 = 1 << 24;
-// (25 to 43 are in `heard`.)
+// (25 to 43, and 45 to 58, are in `heard`.)
 /// Starting to break a block.
 const DIG: u64 = 1 << 44;
 
@@ -591,8 +592,9 @@ pub fn command(name: &str, line: &str) -> bool {
             None => return false,
         }
     };
+    let Some(line) = heard::command_typed(&id, line) else { return true };
     with(|env, host| {
-        let (id, line) = (text(env, &id)?, text(env, line)?);
+        let (id, line) = (text(env, &id)?, text(env, &line)?);
         env.call_static_method(host, "command", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&id), JValue::Object(&line)])?.z()
     })
     .unwrap_or(false)
@@ -1399,14 +1401,16 @@ pub fn menu_stacks(menu: i64) -> Option<Vec<Vec<u8>>> {
     menus(|all| all.get(&menu).cloned())
 }
 
-/// What a player's clicks left in a plugin's menu: kept, and the plugin told of each slot that changed.
-pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
-    let changed: Vec<(usize, Vec<u8>)> = menus(|all| {
-        let Some(old) = all.get_mut(&menu) else { return Vec::new() };
+/// What a player's clicks left in a plugin's menu: kept, and the plugin told of each slot that
+/// changed. False, with nothing kept, if it is not as it `was` when the click was worked out.
+pub fn menu_put(menu: i64, was: &[Vec<u8>], stacks: Vec<Vec<u8>>) -> bool {
+    let changed: Option<Vec<(usize, Vec<u8>)>> = menus(|all| {
+        let old = all.get_mut(&menu).filter(|old| old.as_slice() == was)?;
         let changed = stacks.iter().enumerate().filter(|(i, s)| old.get(*i) != Some(*s)).map(|(i, s)| (i, s.clone())).collect();
         *old = stacks;
-        changed
+        Some(changed)
     });
+    let Some(changed) = changed else { return false };
     for (slot, raw) in changed {
         let item = looks::stack_text(&raw).unwrap_or_default();
         let count = crate::drops::count_of(&raw) as i32;
@@ -1415,6 +1419,7 @@ pub fn menu_put(menu: i64, stacks: Vec<Vec<u8>>) {
             env.call_static_method(host, "menuChanged", "(JIILjava/lang/String;)V", &[JValue::Long(menu), JValue::Int(slot as i32), JValue::Int(count), JValue::Object(&item)]).map(|_| ())
         });
     }
+    true
 }
 
 /// A player clicked in a plugin's menu; true if the plugin would have nothing come of it.
@@ -1607,20 +1612,20 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
         "data_version" => crate::anvil::DATA_VERSION.to_string(),
         "protocol" => titan_protocol::PROTOCOL_VERSION.to_string(),
         "version" => crate::updates::version().to_owned(),
-        "motd" => s.config.motd.clone(),
-        "max_players" => s.config.max_players.to_string(),
+        "motd" => s.live.motd().to_string(),
+        "max_players" => s.players.max().to_string(),
         "port" => s.config.port.to_string(),
         "online_mode" => s.config.online_mode.to_string(),
-        "view_distance" => s.config.view_distance.to_string(),
-        "simulation_distance" => s.config.simulation_distance.to_string(),
+        "view_distance" => s.live.view_distance().to_string(),
+        "simulation_distance" => s.live.simulation_distance().to_string(),
         "hardcore" => s.config.hardcore.to_string(),
-        "allow_flight" => s.config.allow_flight.to_string(),
+        "allow_flight" => s.live.allow_flight().to_string(),
         "default_gamemode" => s.config.default_gamemode.clone(),
         // Where each dimension's files are kept.
         "world_dir" => s.config.world_dir.display().to_string(),
         "world_dir_1" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::NETHER).display().to_string(),
         "world_dir_2" => crate::state::dimension_dir(&s.config.world_dir, crate::layout::END).display().to_string(),
-        "spawn_protection" => s.config.spawn_protection.to_string(),
+        "spawn_protection" => s.live.spawn_protection().to_string(),
         _ => String::new(),
     });
     env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
@@ -1788,7 +1793,7 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         "chunks" => {
             let world = s.dimension(a.parse::<u8>().unwrap_or(0).min(2));
             let players: Vec<(f64, f64, f64)> = world.players.targets().into_iter().map(|t| t.1).collect();
-            world.world.chunks_near(&players, world.config.simulation_distance as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
+            world.world.chunks_near(&players, world.live.simulation_distance() as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
         }
         // The words over and under the list of players, for one player: header, a line break, footer.
         "tab" => {
@@ -1813,6 +1818,19 @@ pub fn plugin_message(name: &str, channel: &str, data: &[u8]) {
         return;
     }
     let Some(id) = uuid_of(name) else { return };
+    let on = match channel {
+        "minecraft:register" => Some(true),
+        "minecraft:unregister" => Some(false),
+        _ => None,
+    };
+    if let (Some(on), true) = (on, listens(heard::CHANNEL_CHANGED)) {
+        for one in String::from_utf8_lossy(data).split('\0').filter(|s| !s.is_empty()) {
+            heard::channel_changed(id, one, on);
+        }
+    }
+    if heard::plugin_told(id, channel, data) {
+        return;
+    }
     with(|env, host| {
         let (name, channel) = (text(env, &id.to_string())?, text(env, channel)?);
         let bytes = env.byte_array_from_slice(data)?;
@@ -1910,5 +1928,13 @@ mod tests {
         assert!(!command("Nobody", "hello") && details().is_empty());
         tick();
         stop();
+    }
+
+    #[test]
+    fn new_java_events_let_things_pass_when_java_is_off() {
+        assert!(!heard::plugin_told(Uuid::nil(), "minecraft:register", &[1, 2]));
+        assert_eq!(heard::command_typed("", "help"), Some("help".to_owned()));
+        heard::channel_changed(Uuid::nil(), "titan:msg", true);
+        heard::server_loaded(2);
     }
 }

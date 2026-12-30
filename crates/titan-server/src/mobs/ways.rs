@@ -536,9 +536,17 @@ pub(super) fn rests(m: &Mob) -> u32 {
     if m.baby > 0 { 15 } else { 40 }
 }
 
+#[cfg(test)]
+impl super::Mobs {
+    /// How plain a player is to a kind of creature.
+    pub fn seen_by(shared: &Shared, who: Uuid, kind: &str) -> f64 {
+        Veils::now(shared).of(who, super::ALL_KINDS.into_iter().find(|k| k.name() == kind).unwrap())
+    }
+}
+
 /// How plain a player is to creatures, against someone in full view (`getVisibilityPercent`).
 #[derive(Default)]
-pub(super) struct Veils(std::collections::HashMap<Uuid, (f64, Option<&'static str>)>);
+pub(super) struct Veils(std::collections::HashMap<Uuid, (f64, Vec<crate::nbt::Tag>)>);
 
 impl Veils {
     pub fn now(shared: &Shared) -> Self {
@@ -547,15 +555,10 @@ impl Veils {
 
     /// The part of its usual range at which a creature notices them.
     pub fn of(&self, who: Uuid, by: Kind) -> f64 {
-        let Some((seen, head)) = self.0.get(&who) else { return 1.0 };
-        let disguised = match *head {
-            Some("skeleton_skull") => by == Kind::Skeleton,
-            Some("zombie_head") => by == Kind::Zombie,
-            Some("creeper_head") => by == Kind::Creeper,
-            Some("piglin_head") => matches!(by, Kind::Piglin | Kind::PiglinBrute),
-            _ => false,
-        };
-        seen * if disguised { 0.5 } else { 1.0 }
+        let Some((seen, masks)) = self.0.get(&who) else { return 1.0 };
+        let fooled = |mask: &&crate::nbt::Tag| mask.get("targeting_entity_types").is_some_and(|set| crate::uses::among(set, "entity_type", by.name()));
+        let by_masks: f64 = masks.iter().filter(fooled).filter_map(|mask| mask.get("visibility").and_then(crate::script::snbt::number)).product();
+        (seen * by_masks).clamp(0.0, 10.0)
     }
 }
 

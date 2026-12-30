@@ -191,10 +191,23 @@ public final class Menu extends Slots {
 
         @Override int size() { return menu.wide; }
         @Override public Inventory getTopInventory() { return menu.api; }
+        @Override public Inventory getBottomInventory() { return super.getBottomInventory(); }
+        @Override public HumanEntity getPlayer() { return super.getPlayer(); }
         @Override public InventoryType getType() { return menu.type; }
         @Override Component usual() { return menu.title; }
         @Override long token() { return -menu.id; }
         @Override boolean shown() { return player.view == this; }
         @Override public org.bukkit.inventory.MenuType getMenuType() { return org.bukkit.Registry.MENU.get(org.bukkit.NamespacedKey.minecraft(Windows.MenuKind.ALL.get(menu.screen))); }
+
+        // The view's own slots, cursor and slot kinds, as InventoryView asks for them.
+        @Override public ItemStack getItem(int raw) { return super.getItem(raw); }
+        @Override public void setItem(int raw, ItemStack to) { super.setItem(raw, to); }
+        @Override public ItemStack getCursor() { return super.getCursor(); }
+        @Override public void setCursor(ItemStack to) { super.setCursor(to); }
+        @Override public Inventory getInventory(int raw) { return super.getInventory(raw); }
+        @Override public int convertSlot(int raw) { return super.convertSlot(raw); }
+        @Override public int countSlots() { return super.countSlots(); }
+        @Override public org.bukkit.event.inventory.InventoryType.SlotType getSlotType(int raw) { return super.getSlotType(raw); }
+        @Override public boolean isInTop(int raw) { return super.isInTop(raw); }
     }
 }

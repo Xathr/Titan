@@ -2,7 +2,7 @@
 resolver = "2"
 # The example plugin is built on its own, for WebAssembly (see docs/PLUGINS.md).
 exclude = ["plugin-example"]
-members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-proxy", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen", "crates/titan-multiversion"]
+members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-proxy", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen", "crates/titan-multiversion", "crates/titan-plugins"]
 # A plain `cargo build` builds only the server; the dev tools are built on request
 # (`cargo build -p titan-bot`).
 default-members = ["crates/titan-server"]
@@ -30,6 +30,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 titan-protocol = { path = "crates/titan-protocol" }
 titan-worldgen = { path = "crates/titan-worldgen" }
 titan-multiversion = { path = "crates/titan-multiversion" }
+titan-plugins = { path = "crates/titan-plugins" }
 
 # The world generator's tests make a great deal of land, which takes many minutes
 # unoptimised. This is for `cargo test` and `cargo check` only.

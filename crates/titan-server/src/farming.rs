@@ -3,6 +3,9 @@
 use titan_protocol::packets::play::{LevelEvent, SystemChat, UseItemOn};
 
 use crate::players::{PlayerSlot, frame};
+use crate::menu::Stack;
+use crate::script::loot::{Case, number};
+use crate::script::packs::to_json;
 use crate::state::Shared;
 
 type Pos = (i32, i32, i32);
@@ -30,58 +33,40 @@ pub fn play(shared: &Shared, name: &str, pos: Pos) {
     }
 }
 
-/// A small number that differs every time, for chances.
-fn roll(shared: &Shared, pos: Pos, salt: u64) -> u64 {
-    let mut x = (shared.world_ticks() as u64) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((pos.0 as u64) << 40) ^ ((pos.1 as u64) << 20) ^ (pos.2 as u64);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    x ^= x >> 33;
-    x
-}
-
 /// Whether there is water within four blocks of farmland at `pos` (level with it or one above).
 pub fn water_near(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
     (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at_resident(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
 }
 
-/// The chance something put in a composter raises its level (the game's `compostable` data).
-pub fn compost_chance(item: &str) -> Option<f64> {
-    static LISTS: std::sync::OnceLock<std::collections::HashMap<&'static str, f64>> = std::sync::OnceLock::new();
-    let lists = LISTS.get_or_init(|| {
-        let mut all = std::collections::HashMap::new();
-        for line in include_str!("../data/compostable.txt").lines() {
-            let mut words = line.split(' ');
-            let chance = match words.next() {
-                Some("low") => 0.3,
-                Some("low_medium") => 0.5,
-                Some("medium") => 0.65,
-                Some("medium_high") => 0.85,
-                _ => 1.0,
-            };
-            all.extend(words.map(|w| (w, chance)));
-        }
-        all
-    });
-    lists.get(item).copied()
+/// Whether something can go into a composter.
+pub fn composts(stack: &Stack) -> bool {
+    crate::iteminfo::has(stack, "compostable")
 }
 
 /// Something goes into a composter, which may raise its level.
-pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
+pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &Stack) {
+    let rose = into_composter(shared, at, held);
+    shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
+}
+
+/// As [`fill_composter`], with nobody told: whether its level rose.
+pub fn into_composter(shared: &Shared, at: (i32, i32, i32), held: &Stack) -> bool {
     let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return };
-    let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return };
-    // The first always takes.
-    let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
-    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&crate::drops::item_named(held).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1))), u8::from(rose)]).number(u8::from(rose)).unwrap_or(0) > 0 && level < 7;
+    let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return false };
+    let (Some(level), Some(says)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), crate::iteminfo::component(held, "compostable")) else { return false };
+    let case = Case { state: Some(state), ..Case::at(shared, (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5)) };
+    let layers = if level < 7 { says.get("layers").map_or(0, |l| number(&to_json(l), &case, true) as i32) } else { 0 };
+    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&held.to_raw()), u8::from(layers > 0)]).number(u8::from(layers > 0)).unwrap_or(0) > 0 && level < 7;
     if rose {
-        let _ = shared.edit_block(at, blocks.changed(state, &[("level", &(level + 1).to_string())]));
+        let now = (level + layers.max(1)).min(7);
+        let _ = shared.edit_block(at, blocks.changed(state, &[("level", &now.to_string())]));
         // A seventh level is ready a second later.
-        if level + 1 == 7 {
+        if now == 7 {
             shared.schedule(20, at);
         }
     }
-    shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
+    rose
 }
 
 /// A composter seven levels full is ready.
@@ -143,12 +128,15 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 play(shared, "block.composter.empty", click.pos);
                 return Some(true);
             }
-            compost_chance(held)?;
+            let stack = slot.held_stack();
+            if !composts(&stack) {
+                return None;
+            }
             if level >= 7 {
                 return Some(true);
             }
             use_up();
-            fill_composter(shared, click.pos, held);
+            fill_composter(shared, click.pos, &stack);
             Some(true)
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
@@ -511,7 +499,7 @@ fn words(key: &str) -> crate::nbt::Tag {
 }
 
 /// Which way a bed's head is from its foot, and whether a state is the head's half.
-fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
+pub(crate) fn lies(blocks: &crate::world::WorldBlocks, state: u16) -> ((i32, i32), bool) {
     let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
     (step, blocks.property(state, "part") != Some("foot"))
 }
@@ -681,14 +669,56 @@ pub fn leave_bed(shared: &Shared, head: Pos) {
     }
 }
 
+/// Somebody gets up from the bed at `head`: they stand beside it, looking at it
+/// (`LivingEntity.stopSleeping`). To be done while the bed is still there.
+pub fn stand_by(shared: &Shared, who: uuid::Uuid, head: Pos) {
+    let blocks = shared.world.blocks();
+    if !shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.name_of(s).ends_with("_bed")) {
+        return;
+    }
+    let yaw = shared.players.look_at(who).map_or(0.0, |l| l.0);
+    let middle = (f64::from(head.0) + 0.5, f64::from(head.1), f64::from(head.2) + 0.5);
+    let to = crate::respawn::stand_up(shared, head, yaw).unwrap_or((middle.0, middle.1 + 1.1, middle.2));
+    shared.players.place(who, to, Some((crate::play::facing(to, middle), 0.0)));
+}
+
 /// A player got up of their own accord.
 pub fn got_up(shared: &Shared, slot: &PlayerSlot<'_>, head: Pos) {
     if crate::java::heard::bed(slot.uuid(), false, head) {
         return;
     }
     slot.set_sleeping(None);
+    stand_by(shared, slot.uuid(), head);
     leave_bed(shared, head);
     tell_sleepers(shared);
+}
+
+/// Every tick: beds whose sleeper was hurt, was moved, went elsewhere or left the game are free
+/// again, and nobody sleeps on in a bed that is no longer there.
+pub fn see_beds(shared: &Shared) {
+    let blocks = shared.world.blocks();
+    let now = shared.players.abed();
+    let mut before = shared.beds.lock().unwrap_or_else(|e| e.into_inner());
+    if now.is_empty() && before.is_empty() {
+        return;
+    }
+    let left: Vec<Pos> = before.iter().filter(|(_, bed)| !now.iter().any(|(_, b)| b == bed)).map(|(_, bed)| *bed).collect();
+    before.clone_from(&now);
+    drop(before);
+    for head in &left {
+        if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
+            leave_bed(shared, *head);
+        }
+    }
+    let mut woken = !left.is_empty();
+    for (who, head) in now {
+        if shared.world.block_at_resident(head.0, head.1, head.2).is_some_and(|s| !blocks.name_of(s).ends_with("_bed")) {
+            woken |= shared.players.wake(who);
+        }
+    }
+    if woken {
+        tell_sleepers(shared);
+    }
 }
 
 /// Once a second: when enough players here have slept a while (the
@@ -703,7 +733,8 @@ pub fn pass_night(shared: &Shared) {
             let straw = shared.world.block_at(head.0, head.1, head.2).map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("_bed")).map(|n| n == "straw_bed");
             straw.is_some_and(|straw| !crate::environment::bed_rule(shared, straw, *head).sleep)
         };
-        for (_, head) in shared.players.wake_where(late) {
+        for (who, head) in shared.players.wake_where(late) {
+            stand_by(shared, who, head);
             leave_bed(shared, head);
         }
         return;
@@ -718,7 +749,8 @@ pub fn pass_night(shared: &Shared) {
     }
     let woken = shared.players.wake_where(|_| true);
     shared.mobs.morning_gifts(shared, &woken.iter().map(|w| w.1).collect::<Vec<_>>());
-    for (_, head) in woken {
+    for (who, head) in woken {
+        stand_by(shared, who, head);
         leave_bed(shared, head);
     }
 }
@@ -748,6 +780,62 @@ mod tests {
         assert_eq!(slot.bed(), Some((0.5, -59.4, -0.5)), "clicking the head agrees");
         std::mem::forget(slot);
     }
+
+    /// A bed is free again however its sleeper leaves it, and they do not sleep on without it.
+    #[test]
+    fn a_bed_is_free_once_its_sleeper_is_out_of_it() {
+        let shared = crate::script::tests::flat(None);
+        let blocks = shared.world.blocks();
+        let (foot, head) = ((0, -60, 0), (0, -60, -1));
+        let make = || {
+            for (pos, part) in [(foot, "foot"), (head, "head")] {
+                shared.edit_unseen(&[(pos, blocks.parse_state(&format!("red_bed[facing=north,part={part}]")).unwrap())]);
+            }
+        };
+        let taken = || shared.world.block_at(0, -60, -1).and_then(|s| blocks.property(s, "occupied")) == Some("true");
+        shared.set_day_time(14_000);
+        let join = || {
+            let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Sleeper", 99).unwrap();
+            let _ = slot.announce();
+            slot
+        };
+        for way in ["hurt", "moved", "elsewhere", "left"] {
+            make();
+            let slot = join();
+            slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 1.5)), rotation: None, on_ground: true });
+            sleep(&shared, &slot, foot);
+            see_beds(&shared);
+            assert!(slot.sleeping().is_some() && taken(), "{way}: in bed");
+            see_beds(&shared);
+            assert!(taken());
+            let slot = match way {
+                "hurt" => shared.players.wake(slot.uuid()).then_some(slot),
+                "moved" => shared.players.teleport("Sleeper", (9.0, -60.0, 9.0)).map(|_| slot),
+                "elsewhere" => {
+                    slot.change_dim(1, (0.0, 70.0, 0.0), (0.0, 0.0));
+                    Some(slot)
+                }
+                _ => {
+                    drop(slot);
+                    None
+                }
+            };
+            assert!(slot.as_ref().is_none_or(|s| s.sleeping().is_none()), "{way}: up");
+            see_beds(&shared);
+            assert!(!taken(), "{way}: free");
+            drop(slot);
+        }
+        // The bed is taken from under them.
+        make();
+        let slot = join();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 1.5)), rotation: None, on_ground: true });
+        sleep(&shared, &slot, foot);
+        see_beds(&shared);
+        shared.edit_unseen(&[(head, 0), (foot, 0)]);
+        see_beds(&shared);
+        assert!(slot.sleeping().is_none());
+    }
+
     #[test]
     fn trampled_farmland_lifts_whoever_stands_on_it() {
         let shared = crate::mobs::tests::flat_with_a_player();

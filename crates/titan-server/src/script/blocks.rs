@@ -170,7 +170,7 @@ fn chain(shared: &Arc<Shared>, from: Cell, way: Cell) {
 
 /// Whether a player may open, change, place and break command blocks.
 pub fn may(slot: &PlayerSlot<'_>) -> bool {
-    slot.game_mode() == 1 && crate::access::is_op(slot.name())
+    slot.game_mode() == 1 && crate::access::op_level(slot.name()) >= 2
 }
 
 /// A player clicked a command block: their game opens its screen with what they are sent.

@@ -221,6 +221,10 @@ public final class Items {
         public int getAmount() { return amount; }
         public void setAmount(int to) { if (amount != to) { amount = to; changed(type); } }
         public int getMaxStackSize() { Object own = parts == null ? null : parts.get("minecraft:max_stack_size"); return own instanceof Number n ? n.intValue() : facts(type)[0]; }
+        public io.papermc.paper.inventory.ItemRarity getRarity() {
+            org.bukkit.inventory.ItemRarity own = look().getRarity();
+            return own == null ? io.papermc.paper.inventory.ItemRarity.COMMON : io.papermc.paper.inventory.ItemRarity.valueOf(own.name());
+        }
         public boolean isEmpty() { return type == Material.AIR || amount <= 0; }
         public boolean hasItemMeta() { return parts != null; }
         public ItemMeta getItemMeta() { return type == Material.AIR ? null : meta().api; }
@@ -237,6 +241,22 @@ public final class Items {
 
         public short getDurability() { return (short) look().getDamage(); }
         public void setDurability(short to) { edit(m -> m.setDamage(to)); }
+        public ItemStack damage(int amount, org.bukkit.entity.LivingEntity entity) {
+            Meta m = look();
+            if (isEmpty() || amount <= 0 || m.isUnbreakable()) return api();
+            int most = m.getMaxDamage();
+            if (most <= 0) return api();
+            int now = m.getDamage() + amount;
+            if (now >= most) {
+                setType(Material.AIR);
+                setAmount(0);
+            } else {
+                edit(o -> o.setDamage(now));
+            }
+            return api();
+        }
+        public boolean isUnbreakable() { return look().isUnbreakable(); }
+        public void setUnbreakable(boolean to) { edit(m -> m.setUnbreakable(to)); }
         public Map<Enchantment, Integer> getEnchantments() { return look().getEnchants(); }
         public boolean containsEnchantment(Enchantment e) { return look().hasEnchant(e); }
         public int getEnchantmentLevel(Enchantment e) { return look().getEnchantLevel(e); }
@@ -282,6 +302,7 @@ public final class Items {
         public String getTranslationKey() { return translationKey(); }
         public ItemStack ensureServerConversions() { return api(); }
         public org.bukkit.material.MaterialData getData() { return new org.bukkit.material.MaterialData(type); }
+        public void setData(org.bukkit.material.MaterialData to) { setType(to == null ? Material.AIR : to.getItemType()); }
 
         /** As Paper has it in a config file: each of its parts as text. */
         public Map<String, Object> serialize() {

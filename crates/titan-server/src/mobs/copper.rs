@@ -148,6 +148,7 @@ pub(super) fn mind(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> b
     // At the chest: its lid goes up, and three seconds later the thing is done.
     m.target = None;
     m.hunting = false;
+    let _held = shared.world.entities().hold(&crate::container::chest_parts(shared, chest).unwrap_or_else(|| vec![chest]));
     let Some(mut slots) = chest_contents(shared, chest) else {
         leave_chest(shared, m);
         m.chest = None;

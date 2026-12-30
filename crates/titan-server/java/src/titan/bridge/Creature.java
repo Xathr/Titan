@@ -28,6 +28,11 @@ public final class Creature extends Breed {
     boolean removed;
     /** Who killed it, for the moment its death is told of. */
     Player killer;
+    /** Who it has set its sights on. */
+    org.bukkit.entity.LivingEntity target;
+    private int maxAir = 300;
+    private int maxNoDamage = 10;
+    private double lastDamage;
     final Entity api;
     /** Who shot it, if it is an arrow or the like. */
     org.bukkit.projectiles.ProjectileSource shooter;
@@ -113,6 +118,19 @@ public final class Creature extends Breed {
     public boolean isDead() { return told() == null; }
     public boolean isConnected() { return isValid(); }
     public Player getKiller() { return killer; }
+    public void setKiller(Player to) { killer = to; }
+    public org.bukkit.entity.LivingEntity getTarget() { return target; }
+    public void setTarget(org.bukkit.entity.LivingEntity to) { target = to; }
+    @Override public int getMaximumAir() { return maxAir; }
+    public void setMaximumAir(int to) { maxAir = Math.max(0, to); }
+    public int getMaximumNoDamageTicks() { return maxNoDamage; }
+    public void setMaximumNoDamageTicks(int to) { maxNoDamage = Math.max(0, to); }
+    public double getLastDamage() { return lastDamage; }
+    public void setLastDamage(double to) { lastDamage = Math.max(0, to); }
+    public void setNoDamageTicks(int to) { put("HurtTime", (short) Math.max(0, to)); }
+    public int getArrowsInBody() { return whole("StuckArrows", whole("ArrowCount", 0)); }
+    public void setArrowsInBody(int to) { put("StuckArrows", to); }
+    public void setArrowsInBody(int to, boolean update) { setArrowsInBody(to); }
 
     public void sendMessage(String text) { }
     public void sendMessage(String... text) { }

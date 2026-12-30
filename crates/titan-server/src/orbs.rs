@@ -304,7 +304,7 @@ mod tests {
             shared.orbs.tick(&shared, t);
         }
         assert!(shared.orbs.values().is_empty(), "all taken");
-        assert_eq!(slot.xp(), 10);
+        assert_eq!((slot.xp().total, slot.xp().score), (10, 10));
         // Twenty blocks off nobody notices them.
         shared.orbs.drop_xp(&shared, (20.5, -60.0, 0.5), 3);
         for t in 200..300 {

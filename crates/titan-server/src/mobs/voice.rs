@@ -35,6 +35,9 @@ pub(super) fn from_game(tag: &crate::nbt::Tag) -> Option<u8> {
 
 /// One of a creature's own sounds ("ambient", "hurt", "death", "step"), if it makes one.
 pub(super) fn says(m: &Mob, what: &str) -> Option<i32> {
+    if m.kind == Kind::Warden && what == "ambient" {
+        return warden::mutters(m).and_then(crate::sounds::id);
+    }
     if let Some((list, voice)) = voices(m.kind).zip(voice(m.kind, m.uuid, m.view.voice)) {
         if let Some((_, theirs)) = crate::extras::of(list).find(|(n, _)| *n == voice) {
             let set = [if m.baby > 0 { "baby_sounds" } else { "adult_sounds" }].iter().map(|k| &theirs[*k]).find(|v| v.is_object()).unwrap_or(theirs);

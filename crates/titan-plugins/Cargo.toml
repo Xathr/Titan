@@ -1,0 +1,22 @@
+[package]
+name = "titan-plugins"
+description = "What Titan and Titan Proxy both give their plugins: databases, waiting logins, permissions and messages between the two"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+uuid.workspace = true
+hmac = "0.12"
+sha2 = "0.10"
+# SQLite is built in, so there is nothing to install.
+rusqlite = { version = "0.37", default-features = false, features = ["bundled", "hooks"] }
+mysql_async = { version = "0.36", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "ring"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.13"
+futures-util = { version = "0.3", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+webpki-roots = "0.26"

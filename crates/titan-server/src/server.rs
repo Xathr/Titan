@@ -68,12 +68,8 @@ impl Server {
         if config.compression_threshold >= 0 {
             info!("Compression on above {} bytes", config.compression_threshold);
         }
-        if console.is_some() {
-            let took = crate::logging::STARTED.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
-            info!("Done ({took:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C saves and stops.");
-        } else {
-            info!("§7Press Ctrl+C to stop and save");
-        }
+        // "Done (...)" is printed in main.rs once the listener and remote ports answer.
+        info!("§7Press Ctrl+C to stop and save");
         self.shared.plugins.start(&self.shared);
         let ticker = match tick::Ticker::start(self.shared.clone()) {
             Ok(ticker) => ticker,
@@ -95,6 +91,9 @@ impl Server {
         }
         let rcon = (config.rcon_port != 0).then(|| tokio::spawn(crate::remote::rcon(self.shared.clone(), config.rcon_port, config.rcon_password.clone())));
         let query = (config.query_port != 0).then(|| tokio::spawn(crate::remote::query(self.shared.clone(), config.query_port)));
+        let manage = config.management_enabled.then(|| tokio::spawn(crate::manage::listen(self.shared.clone())));
+        crate::manage::tell("server/started", || None);
+        let _ = RUNNING.set(Arc::downgrade(&self.shared));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -119,18 +118,26 @@ impl Server {
                     Ok((stream, peer)) => {
                         tokio::spawn(connection::handle(stream, peer, self.shared.clone()));
                     }
-                    Err(err) => warn!(%err, "failed to accept connection"),
+                    // (Out of file handles, most likely: the others have a moment to finish.)
+                    Err(err) => {
+                        warn!(%err, "failed to accept connection");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
                 },
             }
         }
+        // What was built is written before anything else is waited for: Windows gives a program
+        // whose window was closed five seconds, and plugins may take longer than that to stop.
+        save_first(&self.shared).await;
         ticker.stop().await;
-        for side in [rcon, query].into_iter().flatten() {
+        for side in [rcon, query, manage].into_iter().flatten() {
             side.abort();
         }
         if let Some(autosave) = autosave {
             autosave.abort();
         }
         info!("Stopping the server");
+        crate::manage::tell("server/stopping", || None);
         self.shared.plugins.on_server_stop(&self.shared);
         // Everyone is told why they are leaving.
         for name in self.shared.players.names() {
@@ -138,6 +145,7 @@ impl Server {
         }
         info!("Saving players and worlds");
         save_world(&self.shared, true).await;
+        self.shared.plugins.finish();
         info!("Shutting down...");
     }
 }
@@ -191,7 +199,6 @@ pub fn console_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
     rx
 }
 
-/// Saves the world every `every`, when anything has changed.
 /// Whether the world is saved by itself now and then (`/save-off` stops that).
 static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -200,16 +207,93 @@ pub fn set_saving(on: bool) -> bool {
     SAVING.swap(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether it is on.
+pub fn saving() -> bool {
+    SAVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Saves the world every `every`, when anything has changed.
 async fn autosave(shared: Arc<Shared>, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticker.tick().await; // the first tick is immediate
     loop {
         ticker.tick().await;
-        if SAVING.load(std::sync::atomic::Ordering::Relaxed) {
+        if saving() {
             save_world(&shared, false).await;
         }
     }
+}
+
+/// The server that is running, for what is to be saved should it crash.
+static RUNNING: std::sync::OnceLock<std::sync::Weak<Shared>> = std::sync::OnceLock::new();
+
+/// Saves the land and the players when the server is about to die of a bug. The thread that
+/// found it may hold what the save needs, so it is given only so long: whether it was done.
+pub fn last_save(shared: Arc<Shared>, within: Duration) -> bool {
+    let (said, saved) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name(LAST_SAVE.to_owned()).spawn(move || {
+        for dim in shared.dimensions() {
+            if let Err(err) = dim.world.save() {
+                error!(%err, "could not save the land of {}", dim.dimension_name());
+            }
+        }
+        shared.players.save_all();
+        let _ = said.send(());
+    });
+    saved.recv_timeout(within).is_ok()
+}
+
+const LAST_SAVE: &str = "last save";
+
+/// Called as a panic ends the server, before it does: what can still be saved is.
+pub fn save_after_panic() {
+    static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(shared) = RUNNING.get().and_then(std::sync::Weak::upgrade) else { return };
+    // The save itself failing ends it at once.
+    if std::thread::current().name() == Some(LAST_SAVE) {
+        return;
+    }
+    if SAVING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // Another thread's panic is being seen to: this one must not end the server meanwhile.
+        std::thread::sleep(Duration::from_secs(20));
+        return;
+    }
+    if last_save(shared, Duration::from_secs(10)) {
+        info!("The land and the players were saved");
+    } else {
+        error!("The land could not be saved in time: what changed since the last save may be lost");
+    }
+}
+
+/// Writes the land and the players as they are, at the start of stopping.
+async fn save_first(shared: &Arc<Shared>) {
+    let all = shared.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for dim in all.dimensions() {
+            // (Anything that fails is told of, and tried again, by the save that ends it.)
+            let _ = dim.world.save();
+        }
+        all.players.save_all();
+    })
+    .await;
+}
+
+/// Saves a world: when it is to be saved whole, a few times over if a file cannot be written
+/// (another program, such as a backup or a virus scanner, may have it open for a moment).
+fn save_land(world: &crate::world::World, all: bool) -> std::io::Result<crate::world::SaveStats> {
+    if !all {
+        return world.save_now_and_then();
+    }
+    let mut saved = world.save();
+    for _ in 0..4 {
+        if saved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        saved = world.save();
+    }
+    saved
 }
 
 /// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
@@ -217,8 +301,10 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     // (Nothing is written as on its way to somewhere: what pistons are moving is put down first.)
     if all {
+        crate::manage::tell("server/saving", || None);
         for dim in shared.dimensions() {
             crate::redstone::settle_moves(&dim);
+            crate::farming::see_beds(&dim);
         }
     }
     for dim in shared.dimensions() {
@@ -230,7 +316,7 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
         let world = dim.clone();
         match tokio::task::spawn_blocking(move || {
             crate::stats::background_thread();
-            if all { world.world.save() } else { world.world.save_now_and_then() }
+            save_land(&world.world, all)
         })
         .await
         {
@@ -262,8 +348,8 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     // The creatures each dimension keeps, in its own folder.
     for dim in shared.dimensions() {
         let Some(folder) = dim.folder() else { continue };
-        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).collect();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
+        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).chain(dim.fight.for_the_game(&dim)).collect();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.fight.save_bodies(&dim, &folder).and_then(|()| dim.mobs.save(&folder)).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }
@@ -277,7 +363,7 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     }
     let world = shared.clone();
     let mut wrote = false;
-    match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
+    match tokio::task::spawn_blocking(move || save_land(&world.world, all)).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
             info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
             wrote = true;
@@ -285,6 +371,9 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
         Ok(Ok(_)) => {}
         Ok(Err(err)) => error!(%err, "could not save the world; will try again"),
         Err(err) => error!(%err, "the save task failed"),
+    }
+    if all {
+        crate::manage::tell("server/saved", || None);
     }
     // With nobody here, what was only kept until it was saved can go now, and with it what
     // the save itself brought into memory (it asks the generator what the land came with).
@@ -464,7 +553,7 @@ mod tests {
         assert_eq!(tags, 1);
 
         send(&mut s, &FinishConfigurationAck).await;
-        join_world(&mut s, 25).await;
+        join_world(&mut s, 49).await;
     }
 
     /// Reads the join burst: Login (play) first, then a batch of `chunks` chunks.
@@ -615,7 +704,7 @@ mod tests {
         }
         while read_packet(&mut s).await.unwrap().id != FinishConfiguration::ID {}
         send(&mut s, &FinishConfigurationAck).await;
-        let burst = join_world(&mut s, 25).await;
+        let burst = join_world(&mut s, 49).await;
         (s, burst)
     }
 
@@ -627,7 +716,7 @@ mod tests {
         let mut s = login_and_join(addr, "Walker").await;
 
         // One chunk east (walked, not jumped: too far at once is refused): the centre
-        // moves and a new column of 5 chunks arrives.
+        // moves and the 7 chunks now in sight arrive.
         for x in [6.0, 12.0, 17.0] {
             let (id, body) = move_packet(x, 0.5);
             write_packet(&mut s, id, &body).await.unwrap();
@@ -641,13 +730,13 @@ mod tests {
         let mut r = titan_protocol::Reader::new(&raw.body);
         assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (1, 0));
         let mut got = 0;
-        while got < 5 {
+        while got < 7 {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == ChunkBatchFinished::ID {
                 got += titan_protocol::Reader::new(&raw.body).read_varint().unwrap();
             }
         }
-        assert_eq!(got, 5);
+        assert_eq!(got, 7);
 
         // Staying inside the same chunk sends nothing new.
         let (id, body) = move_packet(18.0, 1.0);
@@ -1782,6 +1871,9 @@ mod tests {
             let mut r = Reader::new(&body);
             let id = r.read_varint().unwrap();
             let to = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
+            // They look the way they did (turned a quarter, if the portal is).
+            r.read_bytes(24).unwrap();
+            assert_eq!(r.read_f32().unwrap().rem_euclid(90.0), 30.0);
             // A real client takes a while to load the new world.
             for _ in 0..4 {
                 step(s, from).await;
@@ -1812,6 +1904,7 @@ mod tests {
             write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
             step(s, at).await;
         }
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_ROT, &[30f32.to_be_bytes(), 10f32.to_be_bytes()].concat().into_iter().chain([1]).collect::<Vec<_>>()).await.unwrap();
         let start = (12.0, -60.0, 20.5);
         put(&shared, &mut s, &mut rx, start).await;
         let there = trip(&mut s, &mut rx, start).await;
@@ -1830,6 +1923,94 @@ mod tests {
         let home = trip(&mut s, &mut rx, second).await;
         assert!(crate::portal::inside(&shared, home), "{home:?}");
         stay(&mut s, &mut rx, home).await;
+    }
+
+    /// What a changed game says is held to what is so: only who may flies, only a move the server
+    /// made is taken in, and what is far off is out of reach. And what is thrown out of the
+    /// creative inventory lies on the ground.
+    #[tokio::test]
+    async fn a_game_is_not_taken_at_its_word() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::SystemChat;
+        use titan_protocol::packets::play::serverbound;
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        // Long enough for what was sent to be taken in: a ping is answered after it.
+        async fn heard(s: &mut TcpStream) {
+            write_packet(s, serverbound::PING_REQUEST, &7i64.to_be_bytes()).await.unwrap();
+            next_with_id(s, <titan_protocol::packets::play::PongResponse as Packet>::ID).await;
+        }
+        let mut s = login_and_join(addr, "Alice").await;
+        let me = || crate::script::select::everyone(&shared).remove(0);
+        // Out of the creative inventory: once, and not more than a stack holds.
+        for count in [3u8, 200] {
+            let mut body = (-1i16).to_be_bytes().to_vec();
+            body.write_varint(i32::from(count));
+            body.write_varint(crate::drops::item_named("stone").unwrap());
+            body.extend([0, 0]);
+            write_packet(&mut s, serverbound::SET_CREATIVE_MODE_SLOT, &body).await.unwrap();
+        }
+        heard(&mut s).await;
+        let lying = crate::things::seen(&shared);
+        assert_eq!(lying.len(), 1, "three stones lie there");
+        // They want no chat but what the server says, and not to be named in the server list.
+        let mut quiet = settings(0x7F, 1);
+        (quiet.chat_visibility, quiet.allow_listing) = (1, false);
+        let mut body = Vec::new();
+        titan_protocol::Encode::encode(&quiet, &mut body);
+        write_packet(&mut s, serverbound::CLIENT_INFORMATION, &body).await.unwrap();
+        heard(&mut s).await;
+        assert_eq!(shared.players.sample(5), [("Anonymous Player".to_owned(), uuid::Uuid::nil())]);
+        let line = |text: &str| crate::players::frame(&SystemChat::new(text));
+        shared.players.say(None, line("<Bob> hello"));
+        shared.players.broadcast_everywhere(line("The server speaks"));
+        let mut told = Vec::new();
+        titan_protocol::Encode::encode(&SystemChat::new("The server speaks"), &mut told);
+        assert_eq!(next_with_id(&mut s, SystemChat::ID).await, told);
+        // Flying is for those who may.
+        for (mode, flies) in [("creative", true), ("survival", false)] {
+            shared.players.set_game_mode("Alice", if mode == "creative" { 1 } else { 0 });
+            write_packet(&mut s, serverbound::PLAYER_ABILITIES, &[2]).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(me().goes.flying, flies, "{mode}");
+        }
+        // Put elsewhere, their moves count again once they name that very move.
+        shared.players.teleport("Alice", (40.5, -60.0, 0.5)).unwrap();
+        let body = next_with_id(&mut s, <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID).await;
+        let id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        for (said, x) in [(id - 1, 40.5), (id, 41.0)] {
+            let mut accept = Vec::new();
+            accept.write_varint(said);
+            write_packet(&mut s, serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            let (move_id, body) = move_packet(41.0, 0.5);
+            write_packet(&mut s, move_id, &body).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(me().pos.0, x);
+        }
+        // In a cart they are where it is, and one far off opens for nobody.
+        let cart_at = |x: f64| {
+            crate::script::tests::say(&shared, &format!("summon minecart {x} -60 0.5")).unwrap();
+            crate::script::select::others(&shared, Some("minecart")).into_iter().find(|c| (c.pos.0 - x).abs() < 0.1).unwrap().id
+        };
+        let (cart, far) = (cart_at(41.5), cart_at(60.5));
+        for (cart, rides) in [(far, false), (cart, true)] {
+            let mut body = Vec::new();
+            body.write_varint(cart);
+            body.extend([0; 8]);
+            write_packet(&mut s, serverbound::INTERACT, &body).await.unwrap();
+            heard(&mut s).await;
+            assert_eq!(shared.mount_of(me().uuid).is_some(), rides);
+        }
+        let at = me().pos.0;
+        let (move_id, body) = move_packet(44.0, 0.5);
+        write_packet(&mut s, move_id, &body).await.unwrap();
+        heard(&mut s).await;
+        assert!((me().pos.0 - at).abs() < 0.5);
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.
@@ -2077,6 +2258,46 @@ mod tests {
         assert_eq!((r.read_f32().unwrap(), r.read_varint().unwrap()), (20.0, 20), "full health and food");
         // The world is sent again.
         next_of(&mut s, &[titan_protocol::packets::play::ChunkBatchStart::ID]).await;
+    }
+
+    #[tokio::test]
+    async fn the_death_screen_tells_the_score_and_says_nothing_when_told_not_to() {
+        use titan_protocol::packets::play::{PlayerDied, SetEntityData, SetExperience};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        command(&mut s, "gamerule show_death_messages false").await;
+        command(&mut s, "xp add Alice 100").await;
+        // Among what their game knows of them, number 18, a whole number: the score.
+        loop {
+            let (_, body) = next_of(&mut s, &[SetEntityData::ID]).await;
+            if body.windows(3).any(|w| w == [18, 1, 100]) {
+                break;
+            }
+        }
+        command(&mut s, "kill").await;
+        let (_, body) = next_of(&mut s, &[PlayerDied::ID]).await;
+        assert!(!String::from_utf8_lossy(&body).contains("death.attack"));
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::CLIENT_COMMAND, &[0]).await.unwrap();
+        next_of(&mut s, &[titan_protocol::packets::play::Respawn::ID]).await;
+        let (_, body) = next_of(&mut s, &[SetExperience::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_f32().unwrap(), r.read_varint().unwrap(), r.read_varint().unwrap()), (0.0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn another_dimension_has_the_border_and_the_hand_it_had() {
+        use titan_protocol::packets::play::{EntityEvent, InitializeBorder, Respawn, SetHeldSlot};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        select_slot(&mut s, 4).await;
+        command(&mut s, "execute in the_nether run tp Alice 0 100 0").await;
+        next_of(&mut s, &[Respawn::ID]).await;
+        next_of(&mut s, &[EntityEvent::ID]).await;
+        next_of(&mut s, &[InitializeBorder::ID]).await;
+        let (_, body) = next_of(&mut s, &[SetHeldSlot::ID]).await;
+        assert_eq!(body, [4]);
     }
 
     #[tokio::test]
@@ -2921,6 +3142,24 @@ mod tests {
 
         // A player can join the reloaded world as usual.
         let _visitor = login_and_join(addr, "Visitor").await;
+        stop.send(()).unwrap();
+        finished.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The window may be gone seconds after it was closed: what was built is on disk by then.
+    #[tokio::test]
+    async fn what_was_built_is_saved_before_plugins_are_waited_for() {
+        let dir = temp_world("first");
+        let (_addr, shared, _stop, _finished) = start_saving(&dir, 0).await;
+        let sign = shared.world.blocks().state_of("oak_sign").unwrap();
+        shared.edit_block((3, -60, 0), sign).unwrap();
+        shared.world.entities().create((3, -60, 0), false);
+        shared.world.entities().edit((3, -60, 0), true, ["hello", "", "", ""].map(str::to_owned));
+        save_first(&shared).await;
+        let (_addr, again, stop, finished) = start_saving(&dir, 0).await;
+        assert_eq!(again.world.block_at(3, -60, 0), Some(sign));
+        assert_eq!(again.world.entities().get((3, -60, 0)).unwrap().front[0], "hello");
         stop.send(()).unwrap();
         finished.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

@@ -138,6 +138,10 @@ they're added to your file without touching what you've set.
 | `hardcore` | `false` | A player who dies only watches from then on. |
 | `simulation_distance` | `10` | Chunks round each player where crops grow and creatures spawn. |
 | `tab_header`, `tab_footer` | none | Lines above and below the player list. |
+| `plugin_sql` | none | The plugins (`.wasm`) that may use databases, by name, or `["*"]`; see [PLUGINS.md](PLUGINS.md#databases). |
+| `plugin_sql_folder` | `""` | Where their SQLite files are kept, if not in `plugins`. |
+| `plugin_login_timeout` | `5` | How many seconds a plugin that checks players as they join has to answer. |
+| `plugin_login_timeout_lets_in` | `false` | Whether a player is let in when it has not. |
 | `java_plugins` | `false` | Run plugins made for Paper, Spigot or Bukkit (`.jar` files in `plugins`). Needs Java 25 or newer; see [PLUGINS.md](PLUGINS.md#java-plugins). |
 | `java_home` | `""` | Where that Java is, if not the one a terminal runs. |
 | `java_memory_mb` | `512` | The most memory Java may take for the plugins. |

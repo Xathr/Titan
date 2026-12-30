@@ -404,6 +404,7 @@ impl Rules {
         };
         self.values[i].store(parsed, Ordering::Relaxed);
         self.save();
+        crate::manage::rule_changed(name, &self.show(i));
         Ok(self.show(i))
     }
 

@@ -989,8 +989,16 @@ pub fn own(data: &[u8], what: &str) -> Option<Option<Tag>> {
     (0..removed).map_while(|_| r.var()).any(|k| k as u32 == kind).then_some(None)
 }
 
+/// What a stack has of its own of a component, and the stack without it.
+pub fn without(stack: &crate::menu::Stack, what: &str) -> (Option<Tag>, crate::menu::Stack) {
+    let Some(Some(had)) = own(&stack.data, what) else { return (None, stack.clone()) };
+    let name = format!("minecraft:{what}");
+    let left: Vec<(String, Tag)> = to_nbt(&stack.data).into_iter().filter(|(k, _)| *k != name).collect();
+    (Some(had), crate::menu::Stack { data: from_nbt(Some(&Tag::Compound(left))), ..stack.clone() })
+}
+
 /// The number of a kind of data.
-fn number_of(name: &str) -> Option<u32> {
+pub fn number_of(name: &str) -> Option<u32> {
     names().iter().position(|n| *n == name).map(|i| i as u32)
 }
 

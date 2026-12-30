@@ -17,6 +17,7 @@ pub mod packs;
 pub mod rich;
 pub mod select;
 mod sequences;
+pub mod slots;
 pub mod snbt;
 mod state;
 pub mod template;
@@ -50,6 +51,9 @@ pub struct Source {
     /// 4 the console and operators, 2 functions and command blocks (as the game has it),
     /// 0 players who are not operators.
     pub level: u8,
+    /// The player who typed it, who may use within `/execute` only what they may use without.
+    /// (`None` for the console, functions and command blocks.)
+    pub typed_by: Option<String>,
     /// How many more commands may run before the whole is stopped.
     left: Arc<AtomicI32>,
     /// How deep in functions this is.
@@ -106,6 +110,7 @@ impl Source {
         source.pos = ctx.position;
         source.level = crate::commands::level(ctx);
         if let Some((uuid, _)) = ctx.players.uuid_of(ctx.name) {
+            source.typed_by = (ctx.name != crate::commands::CONSOLE).then(|| ctx.name.to_owned());
             if let Some(being) = select::everyone(&shared).into_iter().find(|b| b.uuid == uuid) {
                 source.rot = being.rot;
                 source.being = Some(being);
@@ -117,7 +122,7 @@ impl Source {
     /// The server itself, at the world's spawn.
     pub fn server(shared: &Arc<Shared>, name: &str) -> Self {
         let left = shared.rules.number(crate::gamerules::rule::MAX_COMMAND_SEQUENCE_LENGTH).max(1);
-        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, left: Arc::new(AtomicI32::new(left)), depth: 0, trace: None }
+        Self { shared: shared.clone(), being: None, name: name.to_owned(), pos: shared.players.spawn(), rot: (0.0, 0.0), eyes: false, level: 4, typed_by: None, left: Arc::new(AtomicI32::new(left)), depth: 0, trace: None }
     }
 
     fn with(&self, being: Being) -> Self {
@@ -362,6 +367,11 @@ fn run_it(src: &Source, line: &str) -> Out {
     // What manages players or the server itself is for those of the level it takes.
     if crate::commands::needs(name) > 2 && src.level < crate::commands::needs(name) {
         return Out::failed(format!("! /{name} cannot be run from here"));
+    }
+    if let Some(who) = src.typed_by.as_deref().filter(|_| crate::commands::NAMES.contains(&name)) {
+        if !crate::commands::may(&src.shared, who, src.level, name) {
+            return Out::failed(format!("! You may not use /{name}."));
+        }
     }
     let r = &mut r;
     match name {

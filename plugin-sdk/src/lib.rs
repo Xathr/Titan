@@ -35,10 +35,18 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod access;
+mod sql;
 mod sys;
+
+pub use access::{has_permission, login_allow, login_deny, network_message, player_ip, register_command_with, set_permissions};
+pub use sql::{SqlRows, SqlValue, sql_batch, sql_close, sql_open, sql_query};
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::access::give_completions;
+    pub use crate::sql::read_answer;
+
     /// Text the server handed over, for as long as the event runs.
     ///
     /// # Safety
@@ -663,12 +671,14 @@ pub mod net {
 /// server: `log`, `broadcast`, `tell`, `kick`, `register_command`,
 /// `run_command` (a proxy console command), `player_count`,
 /// `online_players` (everyone on the proxy), `is_op` (a proxy admin), `uuid`,
-/// the storage, `read_config` and `write_default_config`, `schedule`,
+/// `player_ip`, `action_bar`, `show_title`, `play_sound`, the databases
+/// (`sql_open` and so on), logins, permissions and `network_message`, the storage, `read_config` and `write_default_config`, `schedule`,
 /// `cancel_timer`, `now_millis` and `random`. A plugin using any other call
 /// is for the server only, and the proxy says so when it will not load it.
 ///
 /// The proxy's events are `on_load!`, `on_join!`, `on_leave!`, `on_switch!`,
-/// `on_command!`, `on_command_any!`, `on_timer!`, `on_second!` and
+/// `on_command!`, `on_command_any!`, `on_tab_complete!`, `on_login!`, `on_sql!`,
+/// `on_network_message!`, `on_plugin_message!`, `on_timer!`, `on_second!` and
 /// `on_server_stop!`.
 pub mod proxy {
     use crate::{read_out, sys};
@@ -692,6 +702,27 @@ pub mod proxy {
     pub fn players_on(server: &str) -> Option<usize> {
         let count = unsafe { sys::server_player_count(server.as_ptr(), server.len()) };
         (count >= 0).then_some(count as usize)
+    }
+
+    /// The names of the players on a server; `None` if it is not answering or not a server.
+    pub fn names_on(server: &str) -> Option<Vec<String>> {
+        read_out(256, |p, c| unsafe { sys::server_players(server.as_ptr(), server.len(), p, c) }).map(|all| all.lines().map(str::to_owned).collect())
+    }
+
+    /// Whether a player of that name is on the proxy.
+    pub fn is_online(player: &str) -> bool {
+        unsafe { sys::is_online(player.as_ptr(), player.len()) != 0 }
+    }
+
+    /// Sends everyone to a server (or a group of them).
+    pub fn send_all_to(server: &str) {
+        unsafe { sys::send_to_all(server.as_ptr(), server.len()) }
+    }
+
+    /// Sends a plugin message on a channel of the game's to the server a player is on. (For
+    /// something between plugins of Titan's own, `network_message` is safer: it cannot be made up by a player.)
+    pub fn plugin_message(player: &str, channel: &str, data: &[u8]) {
+        unsafe { sys::plugin_message(player.as_ptr(), player.len(), channel.as_ptr(), channel.len(), data.as_ptr(), data.len()) }
     }
 }
 

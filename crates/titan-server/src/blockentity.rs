@@ -159,7 +159,7 @@ fn from_hex(text: &str) -> Vec<u8> {
 }
 
 /// A furnace: ingredient, fuel and result, and how far along it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Furnace {
     pub items: [Vec<u8>; 3],
     /// Ticks of fuel left, and what the current fuel started with.
@@ -172,11 +172,15 @@ pub struct Furnace {
     pub cook_total: u32,
     /// How often each recipe was cooked since someone last took what came of it.
     pub used: BTreeMap<std::sync::Arc<str>, u32>,
+    /// How many times as fast things cook over the fuel in it.
+    pub speed: f32,
+    /// What was left of the fuel (a bucket) when there was no room for it: it falls out.
+    pub spilt: Option<Vec<u8>>,
 }
 
 impl Default for Furnace {
     fn default() -> Self {
-        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0, kind: 0, used: BTreeMap::new() }
+        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0, kind: 0, used: BTreeMap::new(), speed: 1.0, spilt: None }
     }
 }
 
@@ -185,8 +189,9 @@ impl Furnace {
         self.burn > 0
     }
 
-    /// One tick of cooking, as the game does it. True if anything changed.
-    pub fn tick(&mut self) -> bool {
+    /// One tick of cooking, as the game does it; `fuel` says how long a stack burns and how
+    /// fast it cooks. True if anything changed.
+    pub fn tick(&mut self, fuel: &dyn Fn(&[u8]) -> (u32, f32)) -> bool {
         use crate::drops::{merged, one_less, stack_of};
         let before = self.clone();
         if self.burn > 0 {
@@ -200,28 +205,34 @@ impl Furnace {
             None => true,
             Some(_) => merged(out, result).is_some(),
         };
-        let fuel = crate::container::item_of(&self.items[1]);
-        if self.burn == 0 && (input.is_none() || fuel.is_none()) {
+        let lights = crate::container::item_of(&self.items[1]);
+        if self.burn == 0 && (input.is_none() || lights.is_none()) {
             // Cold, with nothing to change that: what was done is lost bit by bit.
             self.cook = self.cook.saturating_sub(2);
             return *self != before;
         }
+        let takes = |ticks: u32, speed: f32| if speed > 0.0 { (ticks as f32 / speed).ceil() as u32 } else { ticks };
         match recipe {
             Some((recipe, result)) if fits(&self.items[2], &result) => {
-                if let Some((fuel, ticks)) = fuel.filter(|_| self.burn == 0).and_then(|f| Some((f, crate::smelting::burn_time(f)?))) {
-                    // Fuel lasts half as long where cooking is twice as fast.
-                    let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
-                    self.burn = ticks;
-                    self.burn_total = ticks;
-                    // A lava bucket leaves its bucket behind.
-                    self.items[1] = if crate::drops::item_name(fuel) == Some("lava_bucket") {
-                        crate::drops::item_named("bucket").map_or_else(|| EMPTY.to_vec(), |b| stack_of(b, 1))
-                    } else {
-                        one_less(&self.items[1]).flatten().unwrap_or_else(|| EMPTY.to_vec())
-                    };
+                if self.burn == 0 {
+                    let (ticks, speed) = fuel(&self.items[1]);
+                    (self.burn, self.burn_total, self.speed) = (ticks, ticks, speed);
+                    // What was half done is half done still, however fast the new fuel is.
+                    if self.cook_total > 0 && self.cook < self.cook_total {
+                        let done = self.cook as f32 / self.cook_total as f32;
+                        self.cook = (done * takes(recipe.cook_time(), speed) as f32).ceil() as u32;
+                    }
+                    if ticks > 0 {
+                        // A lava bucket leaves its bucket behind.
+                        let bucket = lights.and_then(crate::drops::item_name).filter(|n| *n == "lava_bucket").and_then(|_| crate::drops::item_named("bucket")).map(|b| stack_of(b, 1));
+                        match one_less(&self.items[1]).flatten() {
+                            Some(left) => (self.items[1], self.spilt) = (left, bucket),
+                            None => self.items[1] = bucket.unwrap_or_else(|| EMPTY.to_vec()),
+                        }
+                    }
                 }
                 if self.burn > 0 {
-                    self.cook_total = recipe.cook_ticks();
+                    self.cook_total = takes(recipe.cook_time(), self.speed);
                     self.cook += 1;
                     if self.cook >= self.cook_total {
                         self.cook = 0;
@@ -434,11 +445,30 @@ impl Cage {
 }
 
 /// Every block entity of the world.
+/// Stores something is at work on, until this is let go of ([`BlockEntities::hold`]).
+pub struct Held<'a> {
+    of: &'a BlockEntities,
+    stores: Vec<Pos>,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut held = self.of.held.lock().unwrap_or_else(|e| e.into_inner());
+        for store in &self.stores {
+            if let Some(i) = held.iter().position(|h| h == store) {
+                held.swap_remove(i);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BlockEntities {
     commands: Mutex<BTreeMap<Pos, Command>>,
     signs: Mutex<BTreeMap<Pos, Sign>>,
     chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
+    /// The stores a hopper, dispenser or the like is at work on: see [`hold`](Self::hold).
+    held: Mutex<Vec<Pos>>,
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
     /// Banners, heads and decorated pots.
     shown: Mutex<BTreeMap<Pos, Shown>>,
@@ -677,7 +707,10 @@ impl BlockEntities {
 
     /// Whether anything is kept for the block at `pos`.
     pub fn knows(&self, pos: Pos) -> bool {
-        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos) || self.hives().contains_key(&pos)
+        fn has<T>(all: std::sync::MutexGuard<'_, BTreeMap<Pos, T>>, pos: Pos) -> bool {
+            all.contains_key(&pos)
+        }
+        has(self.signs(), pos) || has(self.chests(), pos) || has(self.furnaces(), pos) || has(self.commands(), pos) || has(self.shown_all(), pos) || has(self.campfires(), pos) || has(self.jukeboxes(), pos) || has(self.cages(), pos) || has(self.hives(), pos)
     }
 
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
@@ -880,7 +913,14 @@ impl BlockEntities {
 
     /// Replaces what lies in a furnace's three slots; progress carries on.
     pub fn set_furnace_items(&self, pos: Pos, items: [Vec<u8>; 3]) {
-        if let Some(f) = self.furnaces().get_mut(&pos) {
+        self.set_furnace(pos, None, items);
+    }
+
+    /// The same, only if there still lies in it what `was` says (if it says anything).
+    fn set_furnace(&self, pos: Pos, was: Option<&[Vec<u8>]>, items: [Vec<u8>; 3]) -> bool {
+        let mut furnaces = self.furnaces();
+        let found = furnaces.get_mut(&pos).filter(|f| was.is_none_or(|was| f.items == *was));
+        if let Some(f) = found {
             // Something else to cook starts from nothing.
             let kind = |stack: &[u8]| crate::menu::Stack { count: 1, ..crate::menu::Stack::from_raw(stack) };
             if crate::container::item_of(&items[0]).is_none() || kind(&f.items[0]) != kind(&items[0]) {
@@ -888,7 +928,9 @@ impl BlockEntities {
             }
             f.items = items;
             self.changed(pos);
+            return true;
         }
+        false
     }
 
     /// The recipes a furnace cooked since this was last asked, and how often each.
@@ -902,8 +944,11 @@ impl BlockEntities {
 
     /// Runs every furnace whose chunk is loaded for one tick; returns those whose
     /// flame went on or off, with whether it is lit now.
-    pub fn tick_furnaces(&self, dim: u8, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
+    /// (And what fell out of any.) `fuel` says how long what is in one burns, and how fast.
+    #[allow(clippy::type_complexity)]
+    pub fn tick_furnaces(&self, dim: u8, loaded: impl Fn(Pos) -> bool, fuel: &dyn Fn(Pos, &[u8]) -> (u32, f32)) -> (Vec<(Pos, bool)>, Vec<(Pos, Vec<u8>)>) {
         let mut changed = Vec::new();
+        let mut spilt = Vec::new();
         let mut any = false;
         for (pos, f) in self.furnaces().iter_mut() {
             let has = |i: usize| crate::container::item_of(&f.items[i]).is_some();
@@ -913,7 +958,8 @@ impl BlockEntities {
             }
             // (They are held while they burn: plugins hear of it after.)
             let was = (crate::happen::wanted(crate::happen::Of::Smelt) || crate::happen::wanted(crate::happen::Of::FurnaceBurn)).then(|| f.clone());
-            if f.tick() {
+            if f.tick(&|stack| fuel(*pos, stack)) {
+                spilt.extend(f.spilt.take().map(|s| (*pos, s)));
                 if let Some(was) = was {
                     use crate::java::looks::item;
                     if was.burn == 0 && f.burn > 0 || f.burn > was.burn {
@@ -933,7 +979,7 @@ impl BlockEntities {
         if any {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        changed
+        (changed, spilt)
     }
 
     /// An empty chest where one was just placed.
@@ -945,6 +991,64 @@ impl BlockEntities {
     /// The 27 stacks of a chest, each as the client writes it.
     pub fn chest(&self, pos: Pos) -> Option<Vec<Vec<u8>>> {
         self.chests().get(&pos).cloned()
+    }
+
+    /// Marks stores as being worked on until what this gives back is let go of: what is read from
+    /// them stays true, as no player's click changes them meanwhile (see
+    /// [`exchange`](Self::exchange)). No lock is held for it, so plugins may be asked things.
+    pub fn hold(&self, stores: &[Pos]) -> Held<'_> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).extend(stores);
+        Held { of: self, stores: stores.to_vec() }
+    }
+
+    /// Puts what a click made of a store (of one block or more, one after the other) in place of
+    /// what it was worked out from. False, and nothing changed, if something else was quicker:
+    /// the click must then be worked out again, or things would be doubled or lost.
+    pub fn exchange(&self, stores: &[Pos], was: &[Vec<u8>], now: &[Vec<u8>]) -> bool {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if stores.iter().any(|s| held.contains(s)) || was.len() != now.len() {
+            return false;
+        }
+        if was == now {
+            return true;
+        }
+        let mut chests = self.chests();
+        let same = stores.iter().try_fold(0, |from, s| {
+            let here = chests.get(s)?;
+            (was.get(from..from + here.len())? == here.as_slice()).then_some(from + here.len())
+        });
+        if same != Some(was.len()) {
+            return false;
+        }
+        let mut from = 0;
+        for s in stores {
+            if let Some(here) = chests.get_mut(s) {
+                let to = from + here.len();
+                if *here != now[from..to] {
+                    here.clone_from_slice(&now[from..to]);
+                    self.changed(*s);
+                }
+                from = to;
+            }
+        }
+        true
+    }
+
+    /// [`exchange`](Self::exchange) for a furnace.
+    pub fn exchange_furnace(&self, pos: Pos, was: &[Vec<u8>], now: [Vec<u8>; 3]) -> bool {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        !held.contains(&pos) && self.set_furnace(pos, Some(was), now)
+    }
+
+    /// Changes one place of a store in one go: `f` is given what lies there and gives what is to.
+    /// Nothing changes where it gives nothing.
+    pub fn change_place(&self, pos: Pos, place: usize, f: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> bool {
+        let mut chests = self.chests();
+        let Some(here) = chests.get_mut(&pos).and_then(|s| s.get_mut(place)) else { return false };
+        let Some(now) = f(here) else { return false };
+        *here = now;
+        self.changed(pos);
+        true
     }
 
     pub fn set_chest(&self, pos: Pos, items: Vec<Vec<u8>>) {
@@ -967,7 +1071,25 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some() | self.labels().remove(&pos).is_some() | self.hives().remove(&pos).is_some();
+        // One list at a time: holding one while waiting for another can stop the whole server,
+        // with a chunk being sent holding them the other way round.
+        fn out_of<T>(mut all: std::sync::MutexGuard<'_, BTreeMap<Pos, T>>, pos: Pos) -> bool {
+            all.remove(&pos).is_some()
+        }
+        let gone = [
+            out_of(self.commands(), pos),
+            out_of(self.signs(), pos),
+            out_of(self.chests(), pos),
+            out_of(self.furnaces(), pos),
+            out_of(self.shown_all(), pos),
+            out_of(self.campfires(), pos),
+            out_of(self.jukeboxes(), pos),
+            out_of(self.cages(), pos),
+            out_of(self.marks(), pos),
+            out_of(self.labels(), pos),
+            out_of(self.hives(), pos),
+        ]
+        .contains(&true);
         if gone {
             self.changed(pos);
         }
@@ -1048,7 +1170,7 @@ impl BlockEntities {
                 tag.push(("disabled_slots".to_owned(), Tag::IntArray((0..9).filter(|i| mark & 1 << i != 0).collect())));
             } else if id == "brewing_stand" {
                 let stand = crate::brewing::Stand::from_mark(mark);
-                tag.extend([("BrewTime".to_owned(), Tag::Short(stand.brew)), ("Fuel".to_owned(), Tag::Byte(stand.fuel as i8))]);
+                tag.extend([("BrewTime".to_owned(), Tag::Int(stand.brew)), ("Fuel".to_owned(), Tag::Int(stand.fuel))]);
             }
             out.push(Tag::Compound(tag));
         }
@@ -1059,6 +1181,7 @@ impl BlockEntities {
                 ("cooking_total_time".to_owned(), Tag::Int(f.cook_total as i32)),
                 ("lit_time_remaining".to_owned(), Tag::Int(f.burn as i32)),
                 ("lit_total_time".to_owned(), Tag::Int(f.burn_total as i32)),
+                ("speed_multiplier".to_owned(), Tag::Float(f.speed)),
                 ("Items".to_owned(), items(&f.items)),
                 ("RecipesUsed".to_owned(), Tag::Compound(f.used.iter().map(|(id, n)| (if id.contains(':') { id.to_string() } else { format!("minecraft:{id}") }, Tag::Int(*n as i32))).collect())),
             ]);
@@ -1135,7 +1258,7 @@ impl BlockEntities {
                 continue;
             }
             if matches!(id, "chest" | "trapped_chest" | "barrel" | "shulker_box" | "hopper" | "dispenser" | "dropper" | "crafter" | "furnace" | "blast_furnace" | "smoker" | "brewing_stand" | "beacon" | "enchanting_table") {
-                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components", "primary_effect", "secondary_effect"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
+                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components", "primary_effect", "secondary_effect", "total_brew_time", "total_fuel", "speed_multiplier"].iter().filter(|k| id == "brewing_stand" || !crate::brewing::KEPT.contains(k)).filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
                 if !all.is_empty() {
                     self.labels().insert(pos, all);
                 }
@@ -1193,7 +1316,7 @@ impl BlockEntities {
                     self.furnaces().insert(pos, Furnace { items, burn: u("lit_time_remaining"), burn_total: u("lit_total_time"), cook: u("cooking_time_spent"), cook_total: u("cooking_total_time"), kind, used: match tag.get("RecipesUsed") {
                         Some(Tag::Compound(all)) => all.iter().filter_map(|(id, n)| Some((id.trim_start_matches("minecraft:").into(), u32::try_from(n.as_int()?).ok()?))).collect(),
                         _ => BTreeMap::new(),
-                    } });
+                    }, speed: tag.get("speed_multiplier").and_then(crate::script::snbt::number).map_or(if kind > 0 { 2.0 } else { 1.0 }, |s| s as f32), spilt: None });
                 }
                 "conduit" => {
                     self.marks().insert(pos, 0);
@@ -1206,8 +1329,8 @@ impl BlockEntities {
                 }
                 "brewing_stand" => {
                     self.chests().insert(pos, stacks(5));
-                    let (brew, fuel) = (n("BrewTime").unwrap_or(0).clamp(0, 400), n("Fuel").unwrap_or(0).clamp(0, 127));
-                    self.marks().insert(pos, crate::brewing::Stand { brew: brew as i16, fuel: fuel as i16 }.to_mark());
+                    let (brew, fuel) = (n("BrewTime").unwrap_or(0), n("Fuel").unwrap_or(0));
+                    self.marks().insert(pos, crate::brewing::Stand { brew, fuel, ..Default::default() }.to_mark());
                 }
                 "banner" | "skull" | "decorated_pot" | "copper_golem_statue" | "vault" => {
                     let (kind, keeps): (i32, &[&str]) = match id {
@@ -1223,6 +1346,11 @@ impl BlockEntities {
                     }
                     let data = keeps.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind, data });
+                }
+                "end_gateway" => {
+                    let Some(kind) = kind_number(id) else { continue };
+                    let data = ["Age", "exit_portal", "ExactTeleport"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data });
                 }
                 n if crate::mapmaker::is_ours(n) => {
                     let Some(kind) = kind_number(n) else { continue };
@@ -1257,11 +1385,10 @@ impl BlockEntities {
 
     /// What goes with the chunk's packet: each entity's position and tag.
     pub fn in_chunk(&self, chunk: (i32, i32)) -> Vec<Entry> {
-        let signs = self.signs();
         let low = (chunk.0 * 16, i32::MIN, chunk.1 * 16);
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
         let inside = |(x, _, z): &Pos| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z);
-        let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
+        let mut out: Vec<Entry> = self.signs().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| {
@@ -1300,7 +1427,7 @@ impl BlockEntities {
             let u = |k: &str| entry[k].as_u64().unwrap_or(0) as u32;
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let items: [Vec<u8>; 3] = std::array::from_fn(|i| from_hex(entry["items"][i].as_str().unwrap_or("")));
-                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total"), kind: u("kind") as u8, used: entry["used"].as_object().into_iter().flatten().filter_map(|(id, n)| Some((id.as_str().into(), n.as_u64()? as u32))).collect() });
+                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total"), kind: u("kind") as u8, used: entry["used"].as_object().into_iter().flatten().filter_map(|(id, n)| Some((id.as_str().into(), n.as_u64()? as u32))).collect(), ..Furnace::default() });
             }
         }
         for entry in chests {
@@ -1378,11 +1505,16 @@ impl BlockEntities {
         this
     }
 
-    /// Writes the file if anything changed since the last time.
+    /// Writes the file if anything changed since the last time. One that could not be written
+    /// is written by the next save.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
+        self.write_to(path).inspect_err(|_| self.dirty.store(true, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn write_to(&self, path: &Path) -> std::io::Result<()> {
         let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging, "dye": s.dye, "glowing": s.glowing })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
@@ -1408,6 +1540,11 @@ mod tests {
         lines.map(str::to_owned)
     }
 
+    /// How long a stack burns in a furnace.
+    fn burns(stack: &[u8]) -> (u32, f32) {
+        (crate::container::item_of(stack).and_then(crate::smelting::burn_time).unwrap_or(0), 1.0)
+    }
+
     #[test]
     fn signs_are_made_edited_and_found_by_chunk() {
         let be = BlockEntities::default();
@@ -1425,6 +1562,69 @@ mod tests {
     }
 
     #[test]
+    fn a_big_fill_and_chunks_being_sent_do_not_wait_for_each_other_for_ever() {
+        let be = std::sync::Arc::new(BlockEntities::default());
+        let (told, done) = std::sync::mpsc::channel();
+        for of in 0..4 {
+            let (be, told) = (be.clone(), told.clone());
+            std::thread::spawn(move || {
+                for i in 0..20_000 {
+                    match of {
+                        0 => drop(be.remove((i & 15, 70, 3))),
+                        1 => drop(be.in_chunk((0, 0))),
+                        2 => drop(be.knows((i & 15, 70, 3))),
+                        _ => drop(be.to_game((0, 0), &|_| None)),
+                    }
+                }
+                let _ = told.send(());
+            });
+        }
+        for _ in 0..4 {
+            done.recv_timeout(std::time::Duration::from_secs(60)).expect("two of them wait for each other");
+        }
+    }
+
+    #[test]
+    fn clicks_on_one_chest_at_the_same_moment_neither_double_nor_lose_things() {
+        let be = std::sync::Arc::new(BlockEntities::default());
+        let (at, stone) = ((1, 60, 1), crate::drops::item_named("stone").unwrap());
+        be.create_chest(at);
+        let full = |n: usize| (0..CHEST_SLOTS).map(|i| if i < n { crate::drops::stack_of(stone, 1) } else { EMPTY.to_vec() }).collect::<Vec<_>>();
+        let mut taken = 0;
+        for round in 0..200 {
+            be.set_chest(at, full(CHEST_SLOTS));
+            let took: usize = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4)
+                    .map(|_| {
+                        s.spawn(|| {
+                            // Each takes whatever is first, over and over, as clicks do.
+                            let mut took = 0;
+                            loop {
+                                let was = be.chest(at).unwrap();
+                                let Some(i) = was.iter().position(|s| *s != EMPTY) else { return took };
+                                let mut now = was.clone();
+                                now[i] = EMPTY.to_vec();
+                                took += usize::from(be.exchange(&[at], &was, &now));
+                            }
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(took, CHEST_SLOTS, "round {round}");
+            taken += took;
+        }
+        assert_eq!(taken, 200 * CHEST_SLOTS);
+        // While a hopper is at work on it no click changes it.
+        let (was, now) = (full(0), full(1));
+        let working = be.hold(&[at]);
+        assert!(!be.exchange(&[at], &was, &now));
+        drop(working);
+        assert!(be.exchange(&[at], &was, &now));
+        assert!(!be.exchange(&[at], &was, &now), "it is not as it was any more");
+    }
+
+    #[test]
     fn signs_are_kept_in_a_file() {
         let dir = std::env::temp_dir().join(format!("titan-be-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1432,6 +1632,8 @@ mod tests {
         let be = BlockEntities::default();
         be.create((1, 2, 3), false);
         be.edit((1, 2, 3), false, text(["a", "b", "c", "d"]));
+        // A save that fails is made up for by the next.
+        assert!(be.save(&dir.join("not there").join("blockentities.json")).is_err());
         be.save(&path).unwrap();
         let again = BlockEntities::load(&path);
         assert_eq!(again.get((1, 2, 3)).unwrap().back, text(["a", "b", "c", "d"]));
@@ -1497,16 +1699,16 @@ mod tests {
         f.items[1] = stack_of(item("coal"), 1);
         let mut lit_ever = false;
         for _ in 0..199 {
-            f.tick();
+            f.tick(&burns);
             lit_ever |= f.lit();
         }
         assert!(lit_ever && f.items[2] == EMPTY.to_vec(), "not done after 199 ticks");
         assert_eq!(f.items[1], EMPTY.to_vec(), "the coal was used up");
-        f.tick();
+        f.tick(&burns);
         assert_eq!(f.items[2], stack_of(item("iron_ingot"), 1));
         assert_eq!(f.items[0], stack_of(item("raw_iron"), 1));
         for _ in 0..200 {
-            f.tick();
+            f.tick(&burns);
         }
         assert_eq!(f.items[2], stack_of(item("iron_ingot"), 2), "the second one needs no new fuel: coal burns 1600 ticks");
         assert_eq!(f.items[0], EMPTY.to_vec());
@@ -1520,17 +1722,17 @@ mod tests {
         f.items[0] = stack_of(item("wet_sponge"), 1);
         f.items[1] = stack_of(item("bucket"), 1);
         for _ in 0..200 {
-            f.tick();
+            f.tick(&burns);
         }
         assert_eq!(f.items[1], stack_of(item("water_bucket"), 1));
         // Out of fuel half way: two ticks' work is lost each tick, not all of it at once.
         let mut f = Furnace { burn: 51, ..Default::default() };
         f.items[0] = stack_of(item("raw_iron"), 1);
         for _ in 0..50 {
-            f.tick();
+            f.tick(&burns);
         }
         assert_eq!((f.cook, f.burn), (50, 1));
-        f.tick();
+        f.tick(&burns);
         assert_eq!(f.cook, 48);
         // Other things to cook start afresh; more of the same do not.
         let all = BlockEntities::default();
@@ -1548,13 +1750,13 @@ mod tests {
         use crate::drops::stack_of;
         let mut f = Furnace::default();
         f.items[0] = stack_of(item("raw_iron"), 1);
-        assert!(!f.tick() && !f.lit(), "no fuel");
+        assert!(!f.tick(&burns) && !f.lit(), "no fuel");
         f.items[1] = stack_of(item("coal"), 1);
         f.items[2] = stack_of(item("iron_ingot"), 64);
-        f.tick();
+        f.tick(&burns);
         assert!(!f.lit(), "the output is full");
         f.items[2] = stack_of(item("copper_ingot"), 1);
-        f.tick();
+        f.tick(&burns);
         assert!(!f.lit(), "a different item in the output blocks it");
     }
 
@@ -1570,7 +1772,7 @@ mod tests {
         items[1] = crate::drops::stack_of(item("coal"), 1);
         entities.set_furnace_items((1, 2, 3), items.clone());
         for _ in 0..10 {
-            entities.tick_furnaces(0, |_| true);
+            entities.tick_furnaces(0, |_| true, &|_, s| burns(s));
         }
         entities.save(&path).unwrap();
         let back = BlockEntities::load(&path).furnace((1, 2, 3)).unwrap();

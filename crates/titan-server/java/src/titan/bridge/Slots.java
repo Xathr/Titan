@@ -3,15 +3,22 @@ package titan.bridge;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.BlastingRecipe;
+import org.bukkit.inventory.CookingRecipe;
+import org.bukkit.inventory.FurnaceRecipe;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.Recipe;
+import org.bukkit.inventory.RecipeChoice;
+import org.bukkit.inventory.SmokingRecipe;
 
 /**
  * Everything an inventory can be asked, worked out from what is in each slot. A stack a plugin
@@ -157,6 +164,7 @@ public abstract class Slots {
     public boolean contains(Material what, int atLeast) { return atLeast <= 0 || count(what) >= atLeast; }
 
     public boolean contains(ItemStack what, int stacks) {
+        if (what == null) return false;
         for (ItemStack s : getContents()) if (s != null && s.equals(what)) stacks--;
         return stacks <= 0;
     }
@@ -192,6 +200,7 @@ public abstract class Slots {
 
     // A furnace's three slots, and a brewing stand's five, by name.
     private boolean brews() { return getType() == InventoryType.BREWING; }
+    public boolean isFuel(ItemStack stack) { Items.Stack like = Items.of(stack); return like != null && !like.isEmpty() && Items.facts(like.type)[3] > 0; }
     public ItemStack getSmelting() { return getItem(0); }
     public void setSmelting(ItemStack to) { setItem(0, to); }
     public ItemStack getFuel() { return getItem(brews() ? 4 : 1); }
@@ -207,6 +216,41 @@ public abstract class Slots {
     public void setItem(ItemStack to) { setItem(0, to); }
     public ItemStack getBook() { return getItem(0); }
     public void setBook(ItemStack to) { setItem(0, to); }
+
+    /** Whether this kind of furnace has a cooking recipe that takes the given item. */
+    public boolean canSmelt(ItemStack what) {
+        if (nothing(what)) {
+            return false;
+        }
+        InventoryType kind = getType();
+        for (Iterator<Recipe> it = Recipes.all(); it.hasNext();) {
+            Recipe recipe = it.next();
+            if (!(recipe instanceof CookingRecipe<?> cooking)) {
+                continue;
+            }
+            boolean fits = kind == InventoryType.BLAST_FURNACE ? recipe instanceof BlastingRecipe
+                : kind == InventoryType.SMOKER ? recipe instanceof SmokingRecipe
+                : recipe instanceof FurnaceRecipe;
+            if (!fits) {
+                continue;
+            }
+            RecipeChoice input = cooking.getInputChoice();
+            if (input != null ? input.test(what) : cooking.getInput().getType() == what.getType()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // An anvil's two inputs and the cost of using it.
+    public ItemStack getFirstItem() { return getItem(0); }
+    public void setFirstItem(ItemStack to) { setItem(0, to); }
+    public ItemStack getSecondItem() { return getItem(1); }
+    public void setSecondItem(ItemStack to) { setItem(1, to); }
+    public int getRepairCost() { return 0; }
+    public void setRepairCost(int to) { }
+    public int getRepairCostAmount() { return getRepairCost(); }
+    public void setRepairCostAmount(int to) { setRepairCost(to); }
 
     /** What a block or an entity holds, in the slots {@code /item} knows them by. */
     public static final class Held extends Slots {

@@ -1,0 +1,95 @@
+# What a creature has of each of its attributes, where not what every living thing has (first line), and those only some have.
+* air_drag_modifier=1.0 armor=0.0 armor_toughness=0.0 attack_knockback=0.0 below_name_distance=10.0 bounciness=0.0 burning_time=1.0 camera_distance=4.0 explosion_knockback_resistance=0.0 entity_interaction_range=3.0 fall_damage_multiplier=1.0 friction_modifier=1.0 gravity=0.08 jump_strength=0.42 knockback_resistance=0.0 max_absorption=0.0 max_health=20.0 movement_efficiency=0.0 movement_speed=0.7 name_tag_distance=64.0 oxygen_bonus=0.0 safe_fall_distance=3.0 scale=1.0 step_height=0.6 water_movement_efficiency=0.0 waypoint_transmit_range=0.0
+allay attack_damage=2.0 flying_speed=0.1 follow_range=16.0 movement_speed=0.1
+armadillo follow_range=16.0 max_health=12.0 movement_speed=0.14 tempt_range=10.0
+armor_stand step_height=0.0
+axolotl attack_damage=2.0 follow_range=16.0 max_health=14.0 movement_speed=1.0 step_height=1.0 tempt_range=10.0
+bat follow_range=16.0 max_health=6.0
+bee attack_damage=2.0 flying_speed=0.6 follow_range=16.0 max_health=10.0 movement_speed=0.3 tempt_range=10.0
+blaze attack_damage=6.0 follow_range=48.0 movement_speed=0.23
+bogged attack_damage=2.0 follow_range=16.0 max_health=16.0 movement_speed=0.25
+breeze attack_damage=3.0 follow_range=24.0 max_health=30.0 movement_speed=0.63
+camel fall_damage_multiplier=0.5 follow_range=16.0 max_health=32.0 movement_speed=0.09 safe_fall_distance=6.0 step_height=1.5 tempt_range=10.0
+camel_husk fall_damage_multiplier=0.5 follow_range=16.0 max_health=32.0 movement_speed=0.09 safe_fall_distance=6.0 step_height=1.5 tempt_range=10.0
+cat attack_damage=3.0 follow_range=16.0 max_health=10.0 movement_speed=0.3 tempt_range=10.0
+cave_spider attack_damage=2.0 follow_range=16.0 max_health=12.0 movement_speed=0.3
+chicken follow_range=16.0 max_health=4.0 movement_speed=0.25 tempt_range=10.0
+cod follow_range=16.0 max_health=3.0
+copper_golem follow_range=16.0 max_health=12.0 movement_speed=0.2 step_height=1.0
+cow follow_range=16.0 max_health=10.0 movement_speed=0.2 tempt_range=10.0
+creaking attack_damage=3.0 follow_range=32.0 max_health=1.0 movement_speed=0.4 step_height=1.0625
+creeper attack_damage=2.0 follow_range=16.0 movement_speed=0.25
+dolphin attack_damage=3.0 follow_range=16.0 max_health=10.0 movement_speed=1.2
+donkey fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.5 max_health=53.0 movement_speed=0.175 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+drowned armor=2.0 attack_damage=3.0 follow_range=35.0 movement_speed=0.23 spawn_reinforcements=0.0 step_height=1.0
+elder_guardian attack_damage=8.0 follow_range=16.0 max_health=80.0 movement_speed=0.3
+enderman attack_damage=7.0 follow_range=64.0 max_health=40.0 movement_speed=0.3 step_height=1.0
+endermite attack_damage=2.0 follow_range=16.0 max_health=8.0 movement_speed=0.25
+ender_dragon camera_distance=16.0 follow_range=16.0 max_health=200.0
+evoker attack_damage=2.0 follow_range=12.0 max_health=24.0 movement_speed=0.5
+fox attack_damage=2.0 follow_range=32.0 max_health=10.0 movement_speed=0.3 safe_fall_distance=5.0 tempt_range=10.0
+frog attack_damage=10.0 follow_range=16.0 max_health=10.0 movement_speed=1.0 step_height=1.0 tempt_range=10.0
+frostbite armor=2.0 attack_damage=3.0 follow_range=35.0 max_health=24.0 movement_speed=0.21 spawn_reinforcements=0.0
+ghast camera_distance=8.0 flying_speed=0.06 follow_range=100.0 max_health=10.0
+happy_ghast camera_distance=8.0 flying_speed=0.05 follow_range=16.0 movement_speed=0.05 tempt_range=16.0
+giant attack_damage=50.0 camera_distance=16.0 follow_range=16.0 max_health=100.0 movement_speed=0.5
+glow_squid follow_range=16.0 max_health=10.0
+goat attack_damage=2.0 follow_range=16.0 max_health=10.0 movement_speed=0.2 tempt_range=10.0
+guardian attack_damage=6.0 follow_range=16.0 max_health=30.0 movement_speed=0.5
+hoglin attack_damage=6.0 attack_knockback=1.0 follow_range=16.0 knockback_resistance=0.6 max_health=40.0 movement_speed=0.3
+horse fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.7 max_health=53.0 movement_speed=0.225 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+husk armor=2.0 attack_damage=3.0 follow_range=35.0 movement_speed=0.23 spawn_reinforcements=0.0
+illusioner attack_damage=2.0 follow_range=18.0 max_health=32.0 movement_speed=0.5
+iron_golem attack_damage=15.0 follow_range=16.0 knockback_resistance=1.0 max_health=100.0 movement_speed=0.25 step_height=1.0
+llama fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.5 max_health=53.0 movement_speed=0.175 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+magma_cube attack_damage=2.0 follow_range=16.0 movement_speed=0.2
+mannequin
+mooshroom follow_range=16.0 max_health=10.0 movement_speed=0.2 tempt_range=10.0
+mule fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.5 max_health=53.0 movement_speed=0.175 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+nautilus attack_damage=3.0 follow_range=16.0 knockback_resistance=0.3 max_health=15.0 movement_speed=1.0 tempt_range=10.0
+ocelot attack_damage=3.0 follow_range=16.0 max_health=10.0 movement_speed=0.3 tempt_range=10.0
+panda attack_damage=6.0 follow_range=16.0 movement_speed=0.15 tempt_range=10.0
+parched attack_damage=2.0 follow_range=16.0 max_health=16.0 movement_speed=0.25
+parrot attack_damage=3.0 flying_speed=0.4 follow_range=16.0 max_health=6.0 movement_speed=0.2 tempt_range=10.0
+phantom attack_damage=2.0 follow_range=16.0
+pig follow_range=16.0 max_health=10.0 movement_speed=0.25 tempt_range=10.0
+piglin attack_damage=5.0 follow_range=16.0 max_health=16.0 movement_speed=0.35
+piglin_brute attack_damage=7.0 follow_range=12.0 max_health=50.0 movement_speed=0.35
+pillager attack_damage=5.0 follow_range=32.0 max_health=24.0 movement_speed=0.35
+polar_bear attack_damage=6.0 follow_range=20.0 max_health=30.0 movement_speed=0.25 tempt_range=10.0
+pufferfish follow_range=16.0 max_health=3.0
+rabbit attack_damage=3.0 follow_range=16.0 max_health=3.0 movement_speed=0.3 tempt_range=10.0
+ravager attack_damage=12.0 attack_knockback=1.5 follow_range=32.0 knockback_resistance=0.75 max_health=100.0 movement_speed=0.3 step_height=1.0
+salmon follow_range=16.0 max_health=3.0
+sheep follow_range=16.0 max_health=8.0 movement_speed=0.23 tempt_range=10.0
+shulker follow_range=16.0 max_health=30.0
+silverfish attack_damage=1.0 follow_range=16.0 max_health=8.0 movement_speed=0.25
+skeleton attack_damage=2.0 follow_range=16.0 movement_speed=0.25
+skeleton_horse fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.7 max_health=15.0 movement_speed=0.2 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+slime attack_damage=2.0 follow_range=16.0
+sniffer follow_range=16.0 max_health=14.0 movement_speed=0.1 tempt_range=10.0
+snow_golem follow_range=16.0 max_health=4.0 movement_speed=0.2
+spider attack_damage=2.0 follow_range=16.0 max_health=16.0 movement_speed=0.3
+squid follow_range=16.0 max_health=10.0
+stray attack_damage=2.0 follow_range=16.0 movement_speed=0.25
+strider follow_range=16.0 movement_speed=0.175 tempt_range=10.0
+sulfur_cube follow_range=16.0 tempt_range=8.0
+tadpole follow_range=16.0 max_health=6.0 movement_speed=1.0 tempt_range=10.0
+trader_llama fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.5 max_health=53.0 movement_speed=0.175 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+tropical_fish follow_range=16.0 max_health=3.0
+turtle follow_range=16.0 max_health=30.0 movement_speed=0.25 step_height=1.0 tempt_range=10.0
+vex attack_damage=4.0 follow_range=16.0 max_health=14.0
+villager follow_range=16.0 movement_speed=0.5
+vindicator attack_damage=5.0 follow_range=12.0 max_health=24.0 movement_speed=0.35
+wandering_trader follow_range=16.0
+warden attack_damage=30.0 attack_knockback=1.5 follow_range=24.0 knockback_resistance=1.0 max_health=500.0 movement_speed=0.3
+witch attack_damage=2.0 follow_range=16.0 max_health=26.0 movement_speed=0.25
+wither armor=4.0 attack_damage=2.0 flying_speed=0.6 follow_range=40.0 max_health=300.0 movement_speed=0.6
+wither_skeleton attack_damage=2.0 follow_range=16.0 movement_speed=0.25
+wolf attack_damage=4.0 follow_range=16.0 max_health=8.0 movement_speed=0.3 tempt_range=10.0
+zoglin attack_damage=6.0 attack_knockback=1.0 follow_range=16.0 knockback_resistance=0.6 max_health=40.0 movement_speed=0.3
+zombie armor=2.0 attack_damage=3.0 follow_range=35.0 movement_speed=0.23 spawn_reinforcements=0.0
+zombie_horse fall_damage_multiplier=0.5 follow_range=16.0 jump_strength=0.7 max_health=25.0 movement_speed=0.225 safe_fall_distance=6.0 step_height=1.0 tempt_range=10.0
+zombie_nautilus attack_damage=3.0 follow_range=16.0 knockback_resistance=0.3 max_health=15.0 movement_speed=1.1 tempt_range=10.0
+zombie_villager armor=2.0 attack_damage=3.0 follow_range=35.0 movement_speed=0.23 spawn_reinforcements=0.0
+zombified_piglin armor=2.0 attack_damage=5.0 follow_range=35.0 movement_speed=0.23 spawn_reinforcements=0.0

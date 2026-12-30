@@ -17,6 +17,13 @@ public final class TitanConsole {
     public void sendMessage(UUID from, String text) { sendMessage(text); }
     public void sendMessage(UUID from, String... lines) { sendMessage(lines); }
     public void sendMessage(Component text) { sendMessage(TitanPlayer.plain(text)); }
+    public void sendMessage(Component text, net.kyori.adventure.chat.ChatType.Bound bound) { sendMessage(text); }
+    public void sendMessage(net.kyori.adventure.chat.SignedMessage signed, net.kyori.adventure.chat.ChatType.Bound bound) { sendMessage(signed.message()); }
+    public void sendPlainMessage(String text) { sendMessage(text); }
+    public void sendRichMessage(String rich) { sendRichMessage(rich, new net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[0]); }
+    public void sendRichMessage(String rich, net.kyori.adventure.text.minimessage.tag.resolver.TagResolver... tags) {
+        sendMessage(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(rich == null ? "" : rich, tags));
+    }
     public void sendRawMessage(String text) { sendMessage(text); }
     public boolean isOp() { return true; }
     // It may do anything, until a plugin says otherwise.

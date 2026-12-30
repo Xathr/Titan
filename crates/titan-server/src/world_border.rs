@@ -191,11 +191,11 @@ impl Border {
         InitializeBorder { center: s.center, size: s.size(now), target: s.target, ticks: (s.ends - now).max(0), most: s.most as i32, warning_blocks: s.warning_blocks, warning_time: s.warning_time }
     }
 
-    /// The harm a second for a player at a spot: past the safe distance beyond the border, so much a block.
+    /// The harm each half second for a player at a spot: past the safe distance beyond the border, so much a block.
     pub fn harm_at(&self, at: (f64, f64), now: i64) -> f32 {
         let s = self.shape();
         let beyond = s.outside_by(at, now) - s.safe;
-        if beyond > 0.0 { (beyond * s.damage).max(1.0) as f32 } else { 0.0 }
+        if beyond > 0.0 { (beyond * s.damage).floor().max(1.0) as f32 } else { 0.0 }
     }
 }
 

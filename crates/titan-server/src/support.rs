@@ -92,6 +92,8 @@ enum Rule {
     Door,
     /// Its other half lying beside it.
     Bed,
+    /// A piston's head, on the piston that put it out.
+    Head,
     /// On ground of its own kind, one or two blocks high.
     Ground,
     TallGround,
@@ -183,6 +185,7 @@ fn rule_named(name: &str) -> Rule {
         _ if ends(&["_button"]) => Rule::Attached,
         _ if ends(&["_door"]) => Rule::Door,
         _ if ends(&["_bed"]) => Rule::Bed,
+        "piston_head" => Rule::Head,
         "lantern" => Rule::Lantern,
         _ if ends(&["_lantern"]) && !matches!(name, "sea_lantern" | "jack_o_lantern") => Rule::Lantern,
         _ if ground_tag(name).is_some() => Rule::Ground,
@@ -360,6 +363,10 @@ impl<'a> Spot<'a> {
                 // The head lies the way the bed faces from its foot.
                 let (other, d) = if self.is("part") == "foot" { ("head", self.facing()) } else { ("foot", back(self.facing())) };
                 !whole || self.name(d) == me && self.of(self.at(d), "part") == other
+            }
+            Rule::Head => {
+                let behind = back(self.facing());
+                self.name(behind) == "moving_piston" && self.of(self.at(behind), "facing") == self.is("facing") || piston_of(self.shared, self.pos, self.state).is_some()
             }
             Rule::Ground => grounded(),
             Rule::TallGround => halves(&grounded),
@@ -613,6 +620,17 @@ pub fn strictly<T>(strict: bool, work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// The piston that put out the head `state` at `pos`, if it is there: where, and as what.
+pub fn piston_of(shared: &Shared, pos: Pos, state: u16) -> Option<(Pos, u16)> {
+    let blocks = shared.world.blocks();
+    let facing = blocks.property(state, "facing").filter(|_| matches!(blocks.name_of(state), "piston_head" | "moving_piston"))?;
+    let base = add(pos, back(way(facing)));
+    let there = shared.world.block_at_resident(base.0, base.1, base.2)?;
+    let kind = if blocks.property(state, "type") == Some("sticky") { "sticky_piston" } else { "piston" };
+    let fits = blocks.name_of(there) == kind && blocks.property(there, "extended") == Some("true") && blocks.property(there, "facing") == Some(facing);
+    fits.then_some((base, there))
+}
+
 /// The block at `pos` is another than it was: those round it that lean on something are looked
 /// at soon.
 pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
@@ -622,8 +640,21 @@ pub fn changed(shared: &Shared, pos: Pos, old: u16, state: u16) {
     let blocks = shared.world.blocks();
     let mut found = [None; 7];
     let own = rule(state);
+    // A piston's head that is broken takes the piston with it (one it draws in itself does not).
+    if rule(old) == Rule::Head && own != Rule::Head && !crate::redstone::drawing_in()
+        && let Some((base, was)) = piston_of(shared, pos, old)
+    {
+        crate::building::come_loose(shared, base, was);
+    }
+    if blocks.name_of(old) != blocks.name_of(state) {
+        if own == Rule::Rail {
+            crate::fitting::rail_laid(shared, pos);
+        } else if matches!(blocks.name_of(state), "fire" | "soul_fire") {
+            crate::fire::lit(shared, pos, state);
+        }
+    }
     // (A fence somebody has turned with a debug stick stays as they have it.)
-    if own == Rule::Scaffolding || matches!(own, Rule::Snowy | Rule::Trodden | Rule::Joins | Rule::MossCarpet) && blocks.name_of(old) != blocks.name_of(state) {
+    if matches!(own, Rule::Scaffolding | Rule::Head) || matches!(own, Rule::Snowy | Rule::Trodden | Rule::Joins | Rule::MossCarpet) && blocks.name_of(old) != blocks.name_of(state) {
         found[6] = Some(pos);
     }
     for (slot, d) in found.iter_mut().zip(ROUND) {

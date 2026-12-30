@@ -58,6 +58,76 @@ public final class Registries implements RegistryAccess {
         return (Registry<T>) BY_KEY.computeIfAbsent(key, k -> BY_KIND.computeIfAbsent(kind, Reg::new)).api;
     }
 
+    /** A name as a key of the game: "stone" means "minecraft:stone". */
+    public static NamespacedKey key(String name) {
+        if (name == null) {
+            return null;
+        }
+        String trimmed = name.trim();
+        return trimmed.isEmpty() ? null : NamespacedKey.fromString(trimmed.indexOf(':') < 0 ? "minecraft:" + trimmed.toLowerCase(java.util.Locale.ROOT) : trimmed);
+    }
+
+    /** Looks one thing up in a registry by name, with or without its namespace. */
+    public static <T extends Keyed> T lookup(Registry<T> registry, String name) {
+        NamespacedKey key = key(name);
+        T found = registry == null || key == null ? null : registry.get(key);
+        return found != null ? found : registry == null || name == null ? null : registry.match(name);
+    }
+
+    /** The material of a name, legacy and numbered names included. */
+    public static org.bukkit.Material matchMaterial(String name) {
+        NamespacedKey key = key(name);
+        org.bukkit.Material found = name == null ? null : org.bukkit.Material.matchMaterial(name);
+        if (found == null && key != null) {
+            found = org.bukkit.Material.matchMaterial(key.getKey());
+        }
+        return found != null ? found : lookup(org.bukkit.Registry.MATERIAL, name);
+    }
+
+    /** The material of an enum name, or null if there is none. */
+    public static org.bukkit.Material getMaterial(String name) {
+        org.bukkit.Material found = name == null ? null : org.bukkit.Material.getMaterial(name);
+        return found != null ? found : matchMaterial(name);
+    }
+
+    public static org.bukkit.entity.EntityType getEntityType(String name) {
+        NamespacedKey key = key(name);
+        org.bukkit.entity.EntityType found = key == null ? null : org.bukkit.entity.EntityType.fromName(key.getKey());
+        return found != null ? found : lookup(org.bukkit.Registry.ENTITY_TYPE, name);
+    }
+
+    public static org.bukkit.enchantments.Enchantment getEnchantment(NamespacedKey key) {
+        return key == null ? null : org.bukkit.enchantments.Enchantment.getByKey(key);
+    }
+
+    public static org.bukkit.potion.PotionEffectType getPotionEffectType(String name) {
+        NamespacedKey key = key(name);
+        org.bukkit.potion.PotionEffectType found = key == null ? null : org.bukkit.potion.PotionEffectType.getByKey(key);
+        if (found == null && name != null) {
+            found = org.bukkit.potion.PotionEffectType.getByName(name);
+        }
+        return found != null ? found : lookup(org.bukkit.Registry.EFFECT, name);
+    }
+
+    public static org.bukkit.attribute.Attribute getAttribute(String name) { return lookup(org.bukkit.Registry.ATTRIBUTE, name); }
+    public static org.bukkit.inventory.ItemType getItemType(String name) { return lookup(org.bukkit.Registry.ITEM, name); }
+    public static org.bukkit.Sound getSound(String name) { return lookup(org.bukkit.Registry.SOUND_EVENT, name); }
+    public static org.bukkit.block.Biome getBiome(String name) { return lookup(org.bukkit.Registry.BIOME, name); }
+    public static org.bukkit.damage.DamageType getDamageType(String name) { return lookup(org.bukkit.Registry.DAMAGE_TYPE, name); }
+    public static org.bukkit.inventory.meta.trim.TrimPattern getTrimPattern(String name) { return lookup(org.bukkit.Registry.TRIM_PATTERN, name); }
+    public static org.bukkit.inventory.meta.trim.TrimMaterial getTrimMaterial(String name) { return lookup(org.bukkit.Registry.TRIM_MATERIAL, name); }
+    public static org.bukkit.GameMode getGameMode(int value) { return org.bukkit.GameMode.getByValue(value); }
+    public static org.bukkit.Difficulty getDifficulty(String name) {
+        if (name == null) {
+            return null;
+        }
+        try {
+            return org.bukkit.Difficulty.valueOf(name.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /** One registry: its entries are made as they are first asked for. */
     public static final class Reg {
         final Class<?> kind;
@@ -189,6 +259,26 @@ public final class Registries implements RegistryAccess {
             return getOrThrow(new NamespacedKey(key.namespace(), key.value()));
         }
 
+        public Object get(io.papermc.paper.registry.TypedKey<?> key) {
+            return key == null ? null : get(key.key());
+        }
+
+        public Object getOrThrow(io.papermc.paper.registry.TypedKey<?> key) {
+            if (key == null) {
+                throw new java.util.NoSuchElementException("No " + kind.getSimpleName());
+            }
+            return getOrThrow(key.key());
+        }
+
+        /** By a plain name, a namespaced name, or a string with spaces instead of underscores. */
+        public Object match(String input) {
+            if (input == null) {
+                return null;
+            }
+            NamespacedKey key = Registries.key(input.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", "_"));
+            return key == null ? null : get(key);
+        }
+
         public NamespacedKey getKey(Keyed entry) {
             return entry == null ? null : entry.getKey();
         }
@@ -217,12 +307,113 @@ public final class Registries implements RegistryAccess {
             return new ArrayList<>(entries.keySet()).stream();
         }
 
-        public boolean hasTag(io.papermc.paper.registry.tag.TagKey<?> tag) {
-            return false;
+        /** The names of the game's tags of this kind (the backend knows block and item tags). */
+        private java.util.Set<String> tagNames() {
+            String which = kind == org.bukkit.block.BlockType.class ? "block" : kind == org.bukkit.inventory.ItemType.class ? "item" : null;
+            return which == null ? java.util.Set.of() : java.util.Set.of(Host.backend.tagNames(which));
         }
 
+        private io.papermc.paper.registry.RegistryKey<?> registryKey() {
+            for (Map.Entry<Object, Class<?>> e : KINDS.entrySet()) {
+                if (e.getValue() == kind && e.getKey() instanceof io.papermc.paper.registry.RegistryKey<?> found) {
+                    return found;
+                }
+            }
+            return null;
+        }
+
+        public boolean hasTag(io.papermc.paper.registry.tag.TagKey<?> tag) {
+            return tag != null && tagNames().contains(tag.key().asString());
+        }
+
+        @SuppressWarnings("unchecked")
+        public io.papermc.paper.registry.tag.Tag<org.bukkit.Keyed> getTag(io.papermc.paper.registry.tag.TagKey<?> tag) {
+            if (tag == null || !hasTag(tag)) {
+                return null;
+            }
+            String which = kind == org.bukkit.block.BlockType.class ? "block" : "item";
+            return Stub.of(io.papermc.paper.registry.tag.Tag.class, new TagOf(tag, which));
+        }
+
+        public java.util.Collection<org.bukkit.Keyed> getTagValues(io.papermc.paper.registry.tag.TagKey<?> tag) {
+            io.papermc.paper.registry.tag.Tag<org.bukkit.Keyed> found = getTag(tag);
+            return found == null ? List.of() : found.resolve();
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
         public java.util.Collection<Object> getTags() {
-            return List.of();
+            io.papermc.paper.registry.RegistryKey rk = (io.papermc.paper.registry.RegistryKey) registryKey();
+            List<Object> out = new ArrayList<>();
+            if (rk != null) {
+                for (String name : tagNames()) {
+                    NamespacedKey key = NamespacedKey.fromString(name);
+                    if (key != null) {
+                        out.add(getTag(io.papermc.paper.registry.tag.TagKey.create(rk, key)));
+                    }
+                }
+            }
+            return out;
+        }
+
+        /** One tag of the game's: its name and the entries the backend says are in it. */
+        public final class TagOf {
+            final io.papermc.paper.registry.tag.TagKey<?> tag;
+            final String which;
+            private java.util.List<String> names;
+            private java.util.Collection<Object> values;
+
+            TagOf(io.papermc.paper.registry.tag.TagKey<?> tag, String which) {
+                this.tag = tag;
+                this.which = which;
+            }
+
+            private java.util.List<String> names() {
+                if (names == null) {
+                    names = java.util.List.of(Host.backend.tag(which, tag.key().asString()));
+                }
+                return names;
+            }
+
+            public io.papermc.paper.registry.tag.TagKey<?> tagKey() { return tag; }
+            public io.papermc.paper.registry.RegistryKey<?> registryKey() { return tag.registryKey(); }
+            public NamespacedKey getKey() { return new NamespacedKey(tag.key().namespace(), tag.key().value()); }
+            public net.kyori.adventure.key.Key key() { return tag.key(); }
+
+            public java.util.Collection<Object> values() {
+                List<Object> out = new ArrayList<>();
+                for (String name : names()) {
+                    NamespacedKey one = NamespacedKey.fromString(name);
+                    if (one != null) {
+                        out.add(tag.registryKey().typedKey(one));
+                    }
+                }
+                return out;
+            }
+
+            public boolean contains(io.papermc.paper.registry.TypedKey<?> one) {
+                return one != null && names().contains(one.key().asString());
+            }
+
+            public java.util.Collection<Object> resolve() {
+                if (values == null) {
+                    List<Object> found = new ArrayList<>();
+                    for (String name : names()) {
+                        NamespacedKey one = NamespacedKey.fromString(name);
+                        Object entry = one == null ? null : get(one);
+                        if (entry != null) {
+                            found.add(entry);
+                        }
+                    }
+                    values = found;
+                }
+                return values;
+            }
+
+            public int size() { return values().size(); }
+            public Iterator<Object> iterator() { return values().iterator(); }
+            @Override public boolean equals(Object other) { return Stub.behind(Subclass.behind(other)) instanceof TagOf t && t.tag.equals(tag); }
+            @Override public int hashCode() { return tag.hashCode(); }
+            @Override public String toString() { return tag.key().asString(); }
         }
     }
 

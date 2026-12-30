@@ -78,10 +78,13 @@ pub fn facing(yaw: f32) -> (f64, f64) {
 }
 
 /// The kind of harm a weapon does in somebody's hand.
-fn cause_of(weapon: &Stack, me: &Being) -> &'static str {
+pub fn cause_of(weapon: &Stack, me: &Being) -> &'static str {
+    // (What it says of itself goes before what it is.)
+    if let Some(kind) = crate::uses::says(weapon, "damage_type").and_then(|t| crate::powers::harm_named(t.as_str()?)) {
+        return kind;
+    }
     match crate::drops::item_name(weapon.item).filter(|_| !weapon.is_empty()) {
         Some("mace") if me.goes.fell > SMASH && !me.goes.gliding => "mace_smash",
-        Some(n) if n.ends_with("_spear") => "spear",
         _ => "player_attack",
     }
 }

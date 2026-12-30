@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use titan_protocol::WriteExt;
 use uuid::Uuid;
@@ -31,6 +32,10 @@ pub struct Book {
     fresh: HashSet<Arc<str>>,
     /// Those taken away by `/recipe`: having what they need does not bring them back.
     taken: HashSet<Arc<str>>,
+    /// Those known whose advancement was taken back by `/advancement`.
+    undone: HashSet<Arc<str>>,
+    /// Whether some were just taken back, and what they come across counts afresh.
+    again: bool,
     /// Whether it is open, and shows only what can be made, in a crafting
     /// screen, a furnace, a blast furnace and a smoker.
     pub settings: [bool; 8],
@@ -50,6 +55,9 @@ impl Book {
         if !self.taken.is_empty() {
             out.push(("TitanTaken".to_owned(), list(&self.taken)));
         }
+        if !self.undone.is_empty() {
+            out.push(("TitanUndone".to_owned(), list(&self.undone)));
+        }
         out.extend(SETTING_NAMES.iter().zip(self.settings).map(|(name, on)| ((*name).to_owned(), Tag::Byte(i8::from(on)))));
         Tag::Compound(out)
     }
@@ -59,7 +67,12 @@ impl Book {
         let Some(tag) = tag else { return Self::default() };
         let table = table();
         let set = |key: &str| tag.get(key).and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|t| Some(table.list[table.named(t.as_str()?)?].id.clone())).collect();
-        Self { known: set("recipes"), fresh: set("toBeDisplayed"), taken: set("TitanTaken"), settings: std::array::from_fn(|i| tag.get(SETTING_NAMES[i]).and_then(Tag::as_int).is_some_and(|v| v != 0)) }
+        Self { known: set("recipes"), fresh: set("toBeDisplayed"), taken: set("TitanTaken"), undone: set("TitanUndone"), again: false, settings: std::array::from_fn(|i| tag.get(SETTING_NAMES[i]).and_then(Tag::as_int).is_some_and(|v| v != 0)) }
+    }
+
+    /// Whether a recipe's hidden advancement is done.
+    fn done(&self, id: &Arc<str>) -> bool {
+        (self.known.contains(id) || self.taken.contains(id)) && !self.undone.contains(id)
     }
 
     /// Learns recipes; those that were new.
@@ -71,6 +84,7 @@ impl Book {
                 let new = !r.special() && self.known.insert(r.id.clone());
                 if new {
                     self.taken.remove(&r.id);
+                    self.undone.remove(&r.id);
                     self.fresh.insert(r.id.clone());
                 }
                 new
@@ -285,7 +299,7 @@ fn add_packet(table: &Table, which: &[(usize, bool, bool)], all: bool) -> Vec<u8
     out
 }
 
-fn framed(id: i32, body: &[u8]) -> crate::players::Frame {
+pub fn framed(id: i32, body: &[u8]) -> crate::players::Frame {
     let mut out = Vec::with_capacity(body.len() + 6);
     let _ = titan_protocol::encode_frame(&mut out, id, body);
     out.into()
@@ -348,7 +362,7 @@ pub fn forget(shared: &Shared, player: Uuid, which: &[usize]) -> usize {
                     let id = &table.list[*i].id;
                     book.fresh.remove(id);
                     let had = book.known.remove(id);
-                    if had {
+                    if had && !book.undone.remove(id) {
                         book.taken.insert(id.clone());
                     }
                     had
@@ -366,6 +380,56 @@ pub fn forget(shared: &Shared, player: Uuid, which: &[usize]) -> usize {
     ids.len()
 }
 
+// Each of the game's recipes has a hidden advancement, done when the player has what it asks or
+// the recipe itself. So none is kept: what a player knows says which are done.
+
+/// Goes up when any player's are taken back, for all to look again at what is told at once.
+static TAKEN_BACK: AtomicU32 = AtomicU32::new(0);
+
+/// The recipe a hidden advancement (`recipes/<folder>/<name>`) is for.
+pub fn advanced(id: &str) -> Option<Arc<Recipe>> {
+    let (folder, name) = id.strip_prefix("recipes/")?.split_once('/')?;
+    let table = table();
+    let r = &table.list[table.named(name)?];
+    (r.folder.as_deref() == Some(folder)).then(|| r.clone())
+}
+
+/// The names of all of them.
+pub fn advancements() -> Vec<String> {
+    table().list.iter().filter_map(|r| Some(format!("recipes/{}/{}", r.folder.as_ref()?, r.id))).collect()
+}
+
+/// Whether a player has a recipe's advancement.
+pub fn advanced_by(shared: &Shared, player: Uuid, r: &Recipe) -> bool {
+    shared.players.with_book(player, |book| book.done(&r.id)).unwrap_or(false)
+}
+
+/// Gives a player these recipes' advancements, or takes them back. How many that changed.
+pub fn advance(shared: &Shared, player: Uuid, which: &[Arc<Recipe>], grant: bool) -> usize {
+    let table = table();
+    let (changed, new) = shared.players.with_book(player, |book| {
+        let changing: Vec<&Arc<Recipe>> = which.iter().filter(|r| book.done(&r.id) != grant).collect();
+        let mut new = Vec::new();
+        for r in &changing {
+            if !grant {
+                // (The recipe itself stays known.)
+                if !book.taken.remove(&r.id) {
+                    book.undone.insert(r.id.clone());
+                }
+            } else if !book.undone.remove(&r.id) {
+                new.extend(table.named(&r.id));
+            }
+        }
+        book.again |= !grant && !changing.is_empty();
+        (changing.len(), new)
+    }).unwrap_or_default();
+    if !grant && changed > 0 {
+        TAKEN_BACK.fetch_add(1, Ordering::Relaxed);
+    }
+    learn(shared, player, new);
+    changed
+}
+
 /// What a player has come across since they joined, so each thing is looked up once.
 #[derive(Default)]
 pub struct Found {
@@ -375,6 +439,8 @@ pub struct Found {
     began: bool,
     /// The recipes it was looked up in: they are looked up again when a pack changes them.
     version: u32,
+    /// [`TAKEN_BACK`] as it was.
+    taken_back: u32,
 }
 
 /// Teaches a player what comes of what they hold and where they are.
@@ -383,7 +449,16 @@ pub fn look(shared: &Shared, slot: &crate::players::PlayerSlot<'_>, found: &mut 
     if found.version != table.version {
         *found = Found { version: table.version, ..Found::default() };
     }
+    let back = TAKEN_BACK.load(Ordering::Relaxed);
     let (new, places) = slot.new_items(&mut found.items);
+    if back != found.taken_back {
+        found.taken_back = back;
+        if shared.players.with_book(slot.uuid(), |book| std::mem::take(&mut book.again)).unwrap_or(false) {
+            // (What they have already counts again only once it comes to them again.)
+            found.items.clear();
+            slot.new_items(&mut found.items);
+        }
+    }
     let first = !std::mem::replace(&mut found.began, true);
     let plenty = places >= 10 && !std::mem::replace(&mut found.plenty, places >= 10);
     let water = in_water && !std::mem::replace(&mut found.water, in_water);
@@ -399,7 +474,12 @@ pub fn look(shared: &Shared, slot: &crate::players::PlayerSlot<'_>, found: &mut 
             Unlock::Has(_) => false,
         })));
     }
-    let gone = shared.players.with_book(slot.uuid(), |book| if book.taken.is_empty() { Vec::new() } else { which.iter().copied().filter(|i| book.taken.contains(&table.list[*i].id)).collect::<Vec<_>>() }).unwrap_or_default();
+    let gone = shared.players.with_book(slot.uuid(), |book| {
+        if !book.undone.is_empty() {
+            book.undone.retain(|id| !which.iter().any(|i| table.list[*i].id == *id));
+        }
+        if book.taken.is_empty() { Vec::new() } else { which.iter().copied().filter(|i| book.taken.contains(&table.list[*i].id)).collect::<Vec<_>>() }
+    }).unwrap_or_default();
     which.retain(|i| !gone.contains(i));
     which.sort_unstable();
     which.dedup();

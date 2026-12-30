@@ -346,7 +346,7 @@ pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
 
 /// The chunks near players, where the land lives: each once, however many are near it.
 fn living(shared: &Shared) -> std::sync::Arc<Vec<(i32, i32)>> {
-    let reach = i32::from(shared.config.view_distance).min(i32::from(shared.config.simulation_distance));
+    let reach = i32::from(shared.live.view_distance()).min(i32::from(shared.live.simulation_distance()));
     let chunks = shared.world.chunks_near(&shared.players.positions(), reach);
     let forced = shared.script.forced(shared.dim);
     if forced.is_empty() {

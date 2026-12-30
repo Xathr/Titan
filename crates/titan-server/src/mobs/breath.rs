@@ -22,8 +22,8 @@ fn smothers(shared: &Shared, at: (i32, i32, i32)) -> bool {
 }
 
 /// How high its eyes are: a young one's are half way down.
-fn eyes(m: &Mob) -> f64 {
-    m.kind.attr().eye * if m.baby > 0 { 0.5 } else { 1.0 }
+pub(super) fn eyes(m: &Mob) -> f64 {
+    m.kind.attr().eye * if m.baby > 0 { 0.5 } else { 1.0 } * m.marks.scale.unwrap_or(1.0)
 }
 
 pub(super) fn tick(shared: &Shared, m: &mut Mob, ticks: i64, blows: &mut Vec<Blow>) {
@@ -39,7 +39,11 @@ pub(super) fn tick(shared: &Shared, m: &mut Mob, ticks: i64, blows: &mut Vec<Blo
     if !under || m.view.wanting > 0 && m.kind == Kind::Dolphin && !water_at(shared, eye.0, eye.1 + 1, eye.2) {
         m.view.wanting = if m.kind == Kind::Dolphin { 0 } else { m.view.wanting.min(most).saturating_sub(4) };
     } else if !at_home(m) && !m.view.under.iter().any(|e| Some(e.id) == crate::effects::effect_id("water_breathing")) {
-        m.view.wanting += 1;
+        // (More oxygen: a breath lasts longer, by chance.)
+        let bonus = m.marks.own(own::OXYGEN_BONUS).unwrap_or(0.0);
+        if bonus <= 0.0 || shared.drops.roll() < 1.0 / (bonus + 1.0) {
+            m.view.wanting += 1;
+        }
         // A dolphin comes up in time.
         if m.kind == Kind::Dolphin && m.view.wanting > most - 140 {
             m.view.ways.drive = Some(((at.0, at.1 + 8.0, at.2), 1.0));
@@ -107,6 +111,8 @@ mod tests {
         assert_eq!(hp(held), Some(20.0), "it still has breath");
         for tick in 310..770 {
             shared.mobs.tick(&shared, tick);
+            // (Nothing that comes by may bite them.)
+            shared.mobs.state().list.retain(|m| m.id == held || m.id == dead || floats.contains(&m.id));
         }
         assert!(hp(held).is_none_or(|h| h <= 0.0), "{:?}", hp(held));
         assert_eq!(hp(dead), Some(20.0));
@@ -143,6 +149,25 @@ mod tests {
                     assert!(!(smothers(&shared, eye) && smothers(&shared, (eye.0, cell(m.pos.1), eye.2))), "{:?} at {:?}", m.kind, m.pos);
                 });
             }
+        }
+    }
+
+    #[test]
+    fn one_without_a_mind_drowns_and_chokes_where_it_stands() {
+        for what in ["water", "stone"] {
+            let shared = flat_with_a_player();
+            let id = put(&shared, Kind::Pig, (20.5, -60.0, 12.5), false);
+            fill(&shared, (19, -60, 11), (21, -58, 13), what);
+            shared.mobs.with(id, |m| {
+                m.marks.set |= NO_AI;
+                m.view.wanting = 310;
+            });
+            for t in 0..60 {
+                shared.mobs.tick(&shared, t);
+            }
+            let (health, pos) = shared.mobs.with(id, |m| (m.health, m.pos)).unwrap();
+            assert!(health < 10.0, "{what}: {health}");
+            assert_eq!(pos, (20.5, -60.0, 12.5), "{what}");
         }
     }
 }

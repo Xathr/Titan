@@ -1048,8 +1048,10 @@ impl World {
         if missing.is_empty() || self.gen_store.is_none() || self.fetching.load(std::sync::atomic::Ordering::Relaxed) {
             return Vec::new();
         }
+        // (One after the other: reading a region in takes these two locks the other way round.)
+        missing.retain(|k| self.region_in_memory(*k));
         let edited = self.read();
-        missing.retain(|k| !edited.contains_key(k) && self.region_in_memory(*k));
+        missing.retain(|k| !edited.contains_key(k));
         missing
     }
 
@@ -1426,9 +1428,11 @@ impl World {
         if let Err(err) = self.dwell.save() {
             tracing::warn!(%err, "could not save how long players have been where");
         }
+        let mut unwritten = None;
         if let Some(path) = &self.entities_path {
             if let Err(err) = self.entities.save(path) {
-                tracing::warn!(%err, "could not save the signs");
+                tracing::error!(%err, "could not save what signs, chests and the like hold; will try again");
+                unwritten = Some(err);
             }
         }
         // Chunks whose chests, signs and the like changed are saved too, with the blocks
@@ -1445,7 +1449,7 @@ impl World {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
         };
-        let (mut stats, mut first_error) = (SaveStats::default(), None);
+        let (mut stats, mut first_error) = (SaveStats::default(), unwritten);
         for (region, changed) in regions {
             // Where the region's file is there already, only the chunks that changed are
             // written into it; a chunk edited back to how it started is taken out.
@@ -1523,7 +1527,14 @@ impl World {
         // would find a spawner without its creature, a banner without its pattern.
         let place = |t: &Tag| Some((t.get("x")?.as_int()?, t.get("y")?.as_int()?, t.get("z")?.as_int()?));
         let told: std::collections::HashSet<(i32, i32, i32)> = out.iter().filter_map(place).collect();
-        for (pos, name) in self.generator.creatures_in(key.0, key.1) {
+        // (Asking may make the land anew, which takes a tenth of a second and more a chunk: only
+        // where a block that could be meant is there.)
+        let any = match self.read().get(&key) {
+            Some(chunk) => self.has_made_things(&chunk.sections),
+            None => true,
+        };
+        let made = if any { self.generator.creatures_in(key.0, key.1) } else { Vec::new() };
+        for (pos, name) in made {
             if told.contains(&pos) {
                 continue;
             }
@@ -2242,14 +2253,19 @@ impl World {
         Some(Tag::Compound(tag))
     }
 
+    /// Whether a chunk has any block the land may have been made with something to say of: a
+    /// spawner, a pot, a banner.
+    fn has_made_things(&self, sections: &[Section]) -> bool {
+        sections.iter().any(|s| s.may_hold_any(|st| {
+            let name = self.blocks.name_of(st);
+            matches!(name, "spawner" | "trial_spawner" | "decorated_pot") || name.ends_with("_banner")
+        }))
+    }
+
     fn kept_in(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
         let mut out = self.entities.in_chunk((x, z));
         // Working out a chunk's structures is costly; most chunks have no spawner to look for.
-        let any = sections.iter().any(|s| s.may_hold_any(|st| {
-            let name = self.blocks.name_of(st);
-            matches!(name, "spawner" | "trial_spawner" | "decorated_pot") || name.ends_with("_banner")
-        }));
-        if !any {
+        if !self.has_made_things(sections) {
             return out;
         }
         for (pos, name) in self.generator.creatures_in(x, z) {
@@ -2667,13 +2683,15 @@ fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) 
             if base >= region.layers {
                 break;
             }
+            // (The region ends inside a section where the land round it is known by its heights only.)
+            let high = (region.layers - base).min(16);
             let first = section.get(0);
             if !section.may_hold_any(|st| st != first) {
                 // One block all through (most often air): no need to look at each.
                 if blocks.dampening(first) == 0 && blocks.emission(first) == 0 && light::shape_of(first) == 0 {
                     continue;
                 }
-                for ly in 0..16 {
+                for ly in 0..high {
                     for &lz in &zs {
                         for &lx in &xs {
                             let (rx, rz) = column(lx, lz);
@@ -2685,7 +2703,7 @@ fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) 
                 continue;
             }
             section.read_into(&mut states);
-            for ly in 0..16usize {
+            for ly in 0..high {
                 for &lz in &zs {
                     for &lx in &xs {
                         let (rx, rz) = column(lx, lz);
@@ -3198,6 +3216,20 @@ mod tests {
         assert_eq!(d.heights[0], 265);
         assert_eq!(d.heights[16 + 1], 6, "the column at (1,1) has a block at y=-59");
         assert_eq!(d.heights[5], 4, "an untouched column keeps the ground height");
+    }
+
+    /// A section of air of two kinds above everything else, where only the heights of the land
+    /// round it are known: the region to light ends in the middle of it.
+    #[test]
+    fn light_ends_inside_a_section_of_mixed_air() {
+        let w = World::new(5, WorldBlocks::load());
+        let cave_air = w.blocks.state_of("cave_air").unwrap();
+        let mut sections = vec![Section::from_states(&[0; SECTION_VOLUME]); section_count()];
+        sections[9].set(5, cave_air);
+        let around: [Near; 8] = std::array::from_fn(|_| Near::Heights(Box::new([129; 256])));
+        let region = light_region(&sections, &around, &w.blocks);
+        assert_eq!(region.layers, 129 + light::BELOW_WORLD + 16);
+        light::compute(&region);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::menu::Stack;
+use crate::nbt::Tag;
 use crate::script::snbt::number;
 
 /// What eating an item gives.
@@ -14,6 +15,59 @@ pub struct Food {
     pub saturation: f32,
     /// Can be eaten with a full stomach, like a golden apple.
     pub always: bool,
+}
+
+/// What some items have of a component from the start: what it is (as JSON, `%` for the item's
+/// own name), and the items, as runs of their numbers.
+struct Usual {
+    what: &'static str,
+    items: Vec<(u16, u16)>,
+    read: OnceLock<Option<Tag>>,
+}
+
+/// All of them by the component's name, as the game's own report of its items has them
+/// (`item_defaults.txt`).
+fn usual(item: i32, name: &str) -> Option<&'static Usual> {
+    static USUAL: OnceLock<HashMap<&'static str, Vec<Usual>>> = OnceLock::new();
+    let all = USUAL.get_or_init(|| {
+        let run = |r: &str| {
+            let (a, b) = r.split_once('-').unwrap_or((r, r));
+            Some((a.parse().ok()?, b.parse().ok()?))
+        };
+        let mut all: HashMap<&'static str, Vec<Usual>> = HashMap::new();
+        for line in include_str!("../data/item_defaults.txt").lines() {
+            let mut p = line.splitn(3, '\t');
+            let (Some(items), Some(name), Some(what)) = (p.next(), p.next(), p.next()) else { continue };
+            all.entry(name).or_default().push(Usual { what, items: items.split(',').filter_map(run).collect(), read: OnceLock::new() });
+        }
+        all
+    });
+    let of = u16::try_from(item).ok()?;
+    all.get(name)?.iter().find(|u| u.items.iter().any(|(a, b)| (*a..=*b).contains(&of)))
+}
+
+/// What every item of a kind has of a component to begin with.
+pub fn born_with(item: i32, name: &str) -> Option<Tag> {
+    let read = |text: &str| serde_json::from_str(text).ok().map(|v| crate::script::packs::from_json(&v));
+    let found = usual(item, name)?;
+    if found.what.contains('%') {
+        return read(&found.what.replace('%', crate::drops::item_name(item)?));
+    }
+    found.read.get_or_init(|| read(found.what)).clone()
+}
+
+/// What a stack has of a component: its own, or else what all of its kind have.
+pub fn component(stack: &Stack, name: &str) -> Option<Tag> {
+    let name = name.trim_start_matches("minecraft:");
+    crate::components::own(&stack.data, name).unwrap_or_else(|| born_with(stack.item, name))
+}
+
+/// Whether a stack has a component at all.
+pub fn has(stack: &Stack, name: &str) -> bool {
+    match crate::components::own(&stack.data, name) {
+        Some(own) => own.is_some(),
+        None => !stack.is_empty() && usual(stack.item, name).is_some(),
+    }
 }
 
 struct Info {

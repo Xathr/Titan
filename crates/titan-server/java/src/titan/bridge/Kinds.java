@@ -24,6 +24,20 @@ public final class Kinds {
     public interface Egg extends Any, SpawnEggMeta { @Override Egg clone(); }
     public interface Stew extends Any, SuspiciousStewMeta { @Override Stew clone(); }
 
+    /** The meta kind for a stack, or the plain kind when there is no stack. */
+    public static Class<? extends Any> of(org.bukkit.inventory.ItemStack stack) {
+        return stack == null ? Any.class : of(stack.getType());
+    }
+
+    /** The meta kind for a material by name, or the plain kind when it is not known. */
+    public static Class<? extends Any> of(String material) {
+        org.bukkit.Material type = Registries.matchMaterial(material);
+        return type == null ? Any.class : of(type);
+    }
+
+    public static boolean isArmor(org.bukkit.Material type) { return type != null && Armor.class.isAssignableFrom(of(type)); }
+    public static boolean isBlockItem(org.bukkit.Material type) { return type != null && Block.class.isAssignableFrom(of(type)); }
+
     static Class<? extends Any> of(org.bukkit.Material type) {
         String name = type.name();
         return switch (type) {

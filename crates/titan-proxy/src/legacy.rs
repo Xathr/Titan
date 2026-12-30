@@ -354,6 +354,46 @@ pub fn chat(protocol: i32, component: &[u8]) -> Vec<u8> {
     body
 }
 
+/// Words above the hotbar, as the game's version reads them.
+pub fn action_bar(protocol: i32, component: &[u8]) -> Vec<u8> {
+    let mut body = component.to_vec();
+    match protocol {
+        ..735 => body.push(2),
+        735..759 => {
+            body.push(2);
+            body.write_uuid(Uuid::nil());
+        }
+        759 => body.write_varint(2),
+        _ => body.push(1),
+    }
+    body
+}
+
+/// A title's packets, in the order they are sent: its times, the smaller line, the title.
+pub fn title(ids: &Ids, protocol: i32, title: &[u8], subtitle: Option<&[u8]>, times: [i32; 3]) -> Vec<(i32, Vec<u8>)> {
+    let mut waits = Vec::with_capacity(12);
+    times.iter().for_each(|&t| waits.write_i32(t));
+    if ids.c_title >= 0 {
+        // One packet with an action before it. (1.11 put the action bar in before the times.)
+        let with = |action: u8, rest: &[u8]| (ids.c_title, [&[action], rest].concat());
+        return std::iter::once(with(if protocol < 315 { 2 } else { 3 }, &waits)).chain(subtitle.map(|s| with(1, s))).chain([with(0, title)]).collect();
+    }
+    let id = title_id(ids, protocol);
+    std::iter::once((id + 1, waits)).chain(subtitle.map(|s| (id - 2, s.to_vec()))).chain([(id, title.to_vec())]).collect()
+}
+
+/// The number of the title packet from 1.17, by those of its neighbours in the game's list
+/// (which goes by name: subtitle, time, title, title times, two for sounds, then
+/// `start_configuration` from 1.20.2, `stop_sound` and `system_chat` from 1.19).
+fn title_id(ids: &Ids, protocol: i32) -> i32 {
+    match protocol {
+        ..757 => 89,
+        757 | 758 => 90,
+        759..764 => ids.c_system_chat - 5,
+        _ => ids.c_start_configuration - 4,
+    }
+}
+
 /// A plugin channel the game names its brand on.
 pub fn is_brand(channel: &str) -> bool {
     channel == "minecraft:brand" || channel == "MC|Brand"
@@ -363,6 +403,17 @@ pub fn is_brand(channel: &str) -> bool {
 mod tests {
     use super::*;
     use crate::ids::for_protocol;
+
+    #[test]
+    fn titles_have_the_games_own_numbers() {
+        // Known from the translations between versions, and 26.4.1's own list.
+        for (protocol, known) in [(755, 89), (758, 90), (765, 99), (766, 101), (768, 108), (770, 107), (773, 112), (777, 116), (779, 117)] {
+            let got = title(for_protocol(protocol).unwrap(), protocol, b"t", Some(b"s"), [1, 2, 3]);
+            assert_eq!(got.iter().map(|p| p.0 - known).collect::<Vec<_>>(), [1, -2, 0], "{protocol}");
+        }
+        let old = title(for_protocol(340).unwrap(), 340, b"t", None, [1, 2, 3]);
+        assert_eq!(old, vec![(72, vec![3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]), (72, b"\0t".to_vec())]);
+    }
 
     #[test]
     fn a_join_before_1_16_names_another_dimension_and_the_respawn_the_real_one() {

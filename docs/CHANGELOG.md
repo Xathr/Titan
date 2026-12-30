@@ -1,7 +1,84 @@
 # Changelog
 
+## 1.0.0-12.26: plugins with databases, villager jobs, the warden's senses, known bugs fixed
+
+- **Plugins can use databases.** `.wasm` plugins on the server and the proxy can open SQLite files, MySQL, MariaDB and PostgreSQL: values are bound, a batch is all or nothing, and everything runs off the tick and goes on with nobody online. Allow it by name with `plugin_sql`.
+- **Plugins can hold a login until they know.** `on_login!` comes before a player is in, on the server and the proxy, and waits for `login_allow` or `login_deny` from every plugin that has it. `plugin_login_timeout` says how long, and `plugin_login_timeout_lets_in` what happens then.
+- **Plugins can manage permissions.** `set_permissions` gives and denies nodes (`*` too) for built-in commands, the proxy's own and other plugins', `has_permission` asks, and `register_command_with` adds a command with a node and other names. The list of commands in a player's game follows at once.
+- **The plugins on the proxy and the servers can talk** with `network_message`, signed with the forwarding secret, so a mute or a rank counts everywhere at once.
+- **More for plugins**: a player's address, what may be typed after their commands (server and proxy), titles, sounds and words above the hotbar from the proxy, and timers that run on an empty server.
+- **`/minecraft:` before a command no longer gets round who may use it.** Any player could run commands meant for operators by their long name, such as `/minecraft:give`. In 0.0.9 too: update, if people you do not trust can join.
+- **A crash soon after joining some worlds is fixed.** Working out the light of a chunk could go past the end of what is lit, where two kinds of air met high above the land. It depended on the seed, and ended the server.
+- **A crash no longer loses what was built.** Should a bug end the server, the land and the players are saved first.
+- **What was built last is saved when the server's window is closed.** Windows ends a program five seconds after its window is closed. After a restart, saving on normal terrain could take longer than that, as Titan made the land of every changed chunk anew to see what it came with, and plugins were stopped first besides. Signs and blocks placed since the last finished save could be lost. The land is no longer made anew for it, the land and the players are now saved before anything else, and a file another program has open is tried again.
+- **Chest minecarts and chest boats can be used.** Their window shut at the first click. It now stays open while you are near, and shuts when you go away or they are broken, as a mount's does.
+- **Bookshelves on the upper row count for enchanting** when the space before them is clear. Titan looked at the lower space for both rows. Water, vines and all else that gives way counts as clear.
+- **A grindstone gives experience** for what it takes off, and takes only what wears or is enchanted.
+- **Results are taken as in the game.** A right click on one takes all of it (half was lost), Ctrl+Q makes and throws all there is, and what has no room after a shift-click is thrown down.
+- **Smaller things in windows.** A number key puts in as many as fit and moves what was there. Double clicks gather from a furnace's output and do nothing at a villager. One bucket goes in a fuel slot. A name too long for an anvil is refused, not cut. What goes back to you when a window shuts fills your inventory before any of it falls.
+- **A crafter shows what it will make** and whether redstone has set it off, and a smithing table crosses out its arrow when nothing comes of what is in it.
+- **Experience is kept as the game keeps it**: your level, how full the bar is and all you ever earned, each for itself. Enchanting used to lower the total, and worlds from the real server could come in with the wrong level. Every fifth level is heard, and the death screen shows your score, which was always 0.
+- **A portal or a respawn no longer loses the world border**, the tick rate, the difficulty, an operator's game mode keys or the hotbar slot you had in hand. The slot is also still in hand when you join again.
+- **You get up beside your bed**, and come back to life beside it, not on top of it. A bed that is walled in counts as gone. Which way you looked is saved with it, without which the real server throws the spot away.
+- **Dying is as in the game.** Your things fly off every way, whoever hurt you in the last five seconds gets the kill even if a fall finished it, spectators keep what they have, and with `show_death_messages` off the death screen says nothing.
+- **The wither leaves a wither rose** where it kills a creature or a player.
+- **Your breath, fire, frost and hunger clock are saved**, so leaving and joining no longer refills your air. An enchanting table's offers stay the same too.
+- **The world border hurts twice a second**, as in the game, where it was once. Harm that comes every half second no longer skips a turn.
+- **Hunger is used up a point a tick**, peaceful never takes food, creative players heal, and a block broken with the wrong tool tires nobody and is not counted as mined.
+- **Items thrown out of the creative inventory land on the ground.** They were simply gone.
+- **You look the way you did when you come out of a portal**, turned with it if the other one stands the other way. You always faced south. Coming back to life you look at your bed, and flying in creative you go on flying.
+- **"Commands only" and "Hidden" chat, and "Allow server listings"** in the game's options do what they say.
+- **Changed games get away with less.** Only those who may fly fly, only a teleport the server made ends a fall, riders are where their mount is, the dead do nothing but respawn, and creatures, carts and frames answer only to those near enough to touch them.
+- **Standing about counts as idle** whatever mods send by themselves, or the debug screen.
+- **An elytra stays shut** in water, on a mount and while levitating. A potion of levitation or getting on something ends a glide.
+- **F3+I copies a block's data from as far as you can point at it**, for operators in any game mode. Changing the difficulty and game rules from the game's own screens takes operator level 2.
+- **A player's own render distance counts.** Whoever sets their game to see less is sent less, where Titan always sent as much as the server allows. The chunks sent are now exactly those the game sends: one row more each way, without which the edge is never drawn, and no corners.
+- **Creatures, things and players far away are taken from a player's game and shown afresh when near again**, each kind as far as the game shows it (`entity_broadcast_range_percentage` makes that more or less). Creatures sheared, tamed, armoured or set alight while you were away used to look as you left them. Players' moves no longer go to everyone in the dimension, which saves traffic and keeps a cheat from reading where everybody is.
+- **Newcomers are told of attributes `/attribute` changed on creatures.** They never were.
+- **The game's management server.** Programs can look after the server over an encrypted WebSocket, as with the game's own: players, bans, the whitelist, operators, game rules and settings, with word of what happens as it happens. Turn it on with `management_enabled`; a secret is made for you.
+- **Bans can end by themselves, and say who made them**, and an operator can be let in when the server is full. See the notes at the top of `banned.txt` and `ops.txt`.
+- **`/whitelist on`, `/whitelist off` and `/setidletimeout` last** after a restart, and taking somebody off the whitelist sends them away, as in the game.
+- **`/op` on an operator with a level of their own no longer forgets that level** until the next restart.
+- **Creatures told to think of nothing (`NoAI`) still burn, drown and choke**, wear off their effects and fall out of the world, as in the game. They only stand still.
+- **`/advancement` knows the recipes' hidden advancements**, all 1,792 of them (`minecraft:recipes/redstone/piston`), by themselves, by branch and in `everything`. Selectors and data packs can ask after them. They cost no memory: what a player's recipe book holds says which are done.
+- **New setting `max_chained_neighbor_updates`.** A redstone machine gone wild is cut short after a million parts, and the console says where.
+- **Items do what their parts say.** Give any item the parts of another and it works like it: your own furnace and brewing fuel, compost, gliders, banner patterns, disguises, spears and lances, reach, how long a weapon takes to recover, the kind of harm it does, what a villager eats, and the sound of it breaking. An item with a part taken away stops doing it.
+- **Saddles and armour of your own for creatures.** Anything made for a creature's saddle, body or armour slot goes on by hand, dispenser or its window, and shears take off what may be shorn off.
+- **Monsters charge with spears.** Zombies, husks, zombie villagers, piglins and zombified piglins lower a spear, run at you, go by and turn for another. A hit can throw you off what you ride.
+- **Mounts go where their rider wants.** A spider goes where its skeleton steers it and does not bite for itself; chickens, camel husks, zombie horses and striders follow their riders too.
+- **Commands find everything.** The ender dragon, end crystals, thrown eyes of ender, leash knots, evoker fangs and fishing bobbers answer to `/kill`, `/tp`, `/data`, `/tag` and the rest. `/attribute` knows every attribute a creature has.
+- **Item tests and parts in commands work whole**: `*[damage]`, `|`, `!`, `~` and `count` in `/clear` and `/execute if items`, `!part` in `/give`, and slot sources in `/item`.
+- **Brewing stands and furnaces show their bars right**, whatever the fuel, and a stack of lava buckets gives its buckets back.
+- **You hear your own tools break.**
+- **Villagers take jobs.** Put a lectern by one without a job and it becomes a librarian; every other workstation works too. Break it, and a villager who has never traded loses the job. Each claims one bed and one workstation, meets the others at the bell, and still knows them after a restart.
+- **Farmers farm.** They sow empty farmland, use bone meal, make it in the composter, bake bread and share food with the hungry.
+- **The warden hears, smells and remembers.** It goes to look where a noise came from, sniffs you out, and gets angrier with each one it notices until it roars and attacks. Sneaking and wool keep you unheard. It goes for creatures too, players first.
+- **Sculk sensors hear the whole game**: doors, chests, eating, arrows, explosions, music and the rest, each with its own strength. Sound takes time to get there, wool stops it, amethyst passes it on, and a calibrated sensor can listen for one kind only. A shrieker answers only to what a player did.
+- **Baby chickens and other small animals no longer drown** while swimming.
+- **Big fills no longer freeze the server.** A `/fill`, a chunk being sent and a player moving could each wait for the other for ever. Every place where the server holds one thing and waits for another was looked over, and five more that could have done the same are fixed.
+- **Two players at one chest.** Clicking the same things at the same moment no longer doubles or loses them. The same goes for furnaces, bookshelves, shelves, pots, donkeys, and hoppers working on a chest somebody has open.
+- **Monsters notice you after you respawn**, at once.
+- **The wither drops its nether star**, and the blast of its own birth, the undead and water do it no harm.
+- **Pistons go as a whole.** Break either half of one that is out and the other goes with it.
+- **Beds are free again** when the sleeper is hurt, is moved, goes to another dimension or leaves the game. Nobody sleeps through being hurt.
+- **Creatures are back after a restart** as far off as they would have stayed, not only within three chunks.
+- **The dragon fight goes on after a restart.** The dragon keeps its health and place, broken crystals stay broken, and end crystals you placed stay where they are. Only the first dragon leaves an egg. Break one of the four crystals calling it back and it does not come.
+- **Names stay.** A mooshroom keeps its name when shorn and a zombie villager when cured, with their age, lead and effects. What a zombie villager had picked up falls when it is cured.
+- **Allays leave no chest** when they die.
+- **Rails join up however they come**, by a command or a piston too, and redstone switches the points where three meet.
+- **Fire lights a portal however it comes**: a command, lightning or a spreading fire. Fire put in thin air is gone at once.
+- **Hoppers fill chiselled bookshelves** nobody has touched yet.
+- **End gateways go where a command tells them**, in any dimension, with `exit_portal` and `ExactTeleport`.
+
 ## December 2026: older clients fixed, more settings, new logo
 
+- **A great deal more of the Paper, Bukkit and Velocity plugin APIs.** Events, living-entity and item-meta methods, scoreboards, recipes, registries and tags, persistent data, boss bars, schedulers, inventories, windows, plugin lifecycle, console and statistics are filled in on the server; channel registration, resource packs, player profiles and more events are filled in on the proxy.
+- **More of the Velocity plugin API.** Proxy plugins can look up players and server rosters, send everyone to a server, read a registered server's last ping, send plugin messages, and see or suppress tab-list and resource-pack packets; tab lists, scheduler durations, commands, events and plugin descriptions are exposed to Velocity plugins too.
+- **More of the Paper and Bukkit API.** Plugins now get 14 more events (waxing, projectiles, movement failures, knockback, air, broadcasts, plugin messages, commands and server load) wired through to the game's own event classes, extra named worlds, and more `Server`, `Player`, `Block`, `World`, `ItemStack` and inventory methods.
+- **The last game details checked.** End portals break what stood inside them and end gateways cool down for forty ticks; wool between a sculk sensor and a shrieker stops the shriek; waxed copper golem statues keep their pose; cat and wolf variant advancements only accept their own creature; command suggestions clear when denied; startup probes check IPv4/IPv6 loopbacks and that RCON really serves; `initial-disabled-packs` is read too.
+- **More of the game's messages and settings.** Cookies, resource packs, custom report details and custom click actions now work in play and configuration, and an operator can send a player back through the loading screen with `titan:reconfigure`. `initial-enabled-packs` is read as the game's own experiment list, and the server's "Done" line waits until the ports really accept connections while reporting vanilla's world-upgrade lines.
+- **More for Java and Velocity plugins.** Java plugins can create, find and unload extra named worlds, and ten more Paper event kinds have emitters. Proxy plugins can choose a player's first server, stop or answer plugin messages with binary data, and read a registered server's last ping.
+- **A Velocity plugin is told what a player is known by, and may change it.** The profile event now comes as a player goes through login, before any server hears of them, so a skin plugin can give them their skin or another name and id (as Velocity allows in offline mode), and what a plugin reads of a player carries the properties they came in with instead of nothing. A name a plugin makes that no game would take is ignored.
 - **Creatures drown and suffocate.** With its head under water a creature has fifteen seconds of air, and inside a solid block it is hurt every half second. Those that breathe water, and the undead, are let be.
 - **Breezes fight as they should.** They slide about you, shoot, and leap over you in one long bound. Arrows, snowballs and the like fly back off them.
 - **Sniffers sniff.** They scent the air, sniff out a spot, walk there and dig up a seed, then rest for eight minutes. The timer is gone.

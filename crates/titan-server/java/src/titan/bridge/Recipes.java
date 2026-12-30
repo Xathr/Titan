@@ -108,7 +108,50 @@ final class Recipes {
             json.addProperty("group", r.getGroup());
             json.addProperty("category", r.getCategory().name().toLowerCase(java.util.Locale.ROOT));
         }
-        return "1".equals(Game.ask("recipe", bare(keyed.getKey()), json + "\n" + Items.of(made).text()));
+        boolean ok = "1".equals(Game.ask("recipe", bare(keyed.getKey()), json + "\n" + Items.of(made).text()));
+        if (ok && recipe instanceof Live live) live.sent(true);
+        return ok;
+    }
+
+    /** A recipe that writes its changes back once it has been put on the server. */
+    private interface Live {
+        boolean sent();
+        void sent(boolean yes);
+        default void push() { if (sent()) Recipes.add((Recipe) this); }
+        static void live(Live one) { one.sent(true); }
+    }
+
+    private static final class Shaped extends ShapedRecipe implements Live {
+        private boolean sent;
+        Shaped(NamespacedKey key, ItemStack made) { super(key, made); }
+        @Override public boolean sent() { return sent; }
+        @Override public void sent(boolean yes) { sent = yes; }
+        @Override public ShapedRecipe shape(String... rows) { ShapedRecipe out = super.shape(rows); push(); return out; }
+        @Override public ShapedRecipe setIngredient(char mark, RecipeChoice one) { ShapedRecipe out = super.setIngredient(mark, one); push(); return out; }
+        @Override public void setGroup(String group) { super.setGroup(group); push(); }
+    }
+
+    private static final class Shapeless extends ShapelessRecipe implements Live {
+        private boolean sent;
+        Shapeless(NamespacedKey key, ItemStack made) { super(key, made); }
+        @Override public boolean sent() { return sent; }
+        @Override public void sent(boolean yes) { sent = yes; }
+        @Override public ShapelessRecipe addIngredient(RecipeChoice one) { ShapelessRecipe out = super.addIngredient(one); push(); return out; }
+        @Override public ShapelessRecipe removeIngredient(RecipeChoice one) { ShapelessRecipe out = super.removeIngredient(one); push(); return out; }
+        @Override public void setGroup(String group) { super.setGroup(group); push(); }
+    }
+
+    private static final class Furnace extends FurnaceRecipe implements Live {
+        private boolean sent;
+        Furnace(NamespacedKey key, ItemStack made, RecipeChoice input, float xp, int ticks) {
+            super(key, made, input, xp, ticks);
+        }
+        @Override public boolean sent() { return sent; }
+        @Override public void sent(boolean yes) { sent = yes; }
+        @Override public FurnaceRecipe setInputChoice(RecipeChoice input) { FurnaceRecipe out = super.setInputChoice(input); push(); return out; }
+        @Override public void setCookingTime(int ticks) { super.setCookingTime(ticks); push(); }
+        @Override public void setExperience(float xp) { super.setExperience(xp); push(); }
+        @Override public void setGroup(String group) { super.setGroup(group); push(); }
     }
 
     /** As the server names them: the game's own without the {@code minecraft:}. */
@@ -147,7 +190,7 @@ final class Recipes {
             case "shaped" -> {
                 int wide = Integer.parseInt(w[2]);
                 int high = Integer.parseInt(w[3]);
-                ShapedRecipe out = new ShapedRecipe(key, made);
+                Shaped out = new Shaped(key, made);
                 String[] rows = new String[high];
                 for (int y = 0; y < high; y++) {
                     StringBuilder row = new StringBuilder();
@@ -160,15 +203,17 @@ final class Recipes {
                     if (one != null) out.setIngredient((char) ('a' + i), one);
                 }
                 out.setGroup(group);
+                Live.live(out);
                 return out;
             }
             case "shapeless" -> {
-                ShapelessRecipe out = new ShapelessRecipe(key, made);
+                Shapeless out = new Shapeless(key, made);
                 for (int i = 7; i < w.length - 1; i++) {
                     RecipeChoice one = items(w[i]);
                     if (one != null) out.addIngredient(one);
                 }
                 out.setGroup(group);
+                Live.live(out);
                 return out;
             }
             case "smithing" -> {
@@ -179,7 +224,7 @@ final class Recipes {
                     return null;
                 }
                 Recipe out = switch (w[0]) {
-                    case "furnace" -> new FurnaceRecipe(key, made, first, xp, ticks);
+                    case "furnace" -> new Furnace(key, made, first, xp, ticks);
                     case "blasting" -> new BlastingRecipe(key, made, first, xp, ticks);
                     case "smoking" -> new SmokingRecipe(key, made, first, xp, ticks);
                     case "campfire" -> new CampfireRecipe(key, made, first, xp, ticks);
@@ -187,6 +232,7 @@ final class Recipes {
                 };
                 if (out instanceof CookingRecipe<?> r) r.setGroup(group);
                 if (out instanceof StonecuttingRecipe r) r.setGroup(group);
+                if (out instanceof Live one) Live.live(one);
                 return out;
             }
         }

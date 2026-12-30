@@ -14,6 +14,7 @@ use titan_multiversion::crypto::{random_bytes, server_hash};
 use titan_multiversion::key_exchange::Exchange;
 use titan_multiversion::proto::buf::offline_uuid;
 use titan_multiversion::proto::login as wire_login;
+use titan_plugins::permissions::Here;
 use titan_protocol::crypto::ciphers;
 use titan_protocol::packets::login::Property;
 use titan_protocol::text::{strip_codes, styled_json};
@@ -37,6 +38,8 @@ pub struct Client {
     pub identity: Identity,
     /// The connection's place in its address's allowance, held for as long as it lasts.
     pub slot: Slot,
+    /// What plugins say the player may do is kept for as long as this is.
+    pub here: Option<Here>,
 }
 
 fn bad(what: &'static str) -> io::Error {
@@ -50,7 +53,7 @@ fn bad(what: &'static str) -> io::Error {
 pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>, header_read: bool) -> io::Result<Option<Client>> {
     let _ = stream.set_nodelay(true);
     let (read, write) = stream.into_split();
-    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None, trusted: None, translated_from: None, header_read };
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None, here: None, trusted: None, translated_from: None, header_read };
     conn.finish(proxy).await
 }
 
@@ -60,7 +63,7 @@ pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>, hea
 /// compression. `profile` is `None` when it only asks for the server list.
 pub async fn accept_piped(pipe: tokio::io::DuplexStream, peer: SocketAddr, profile: Option<Trusted>, from: i32, slot: Slot, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
     let (read, write) = tokio::io::split(pipe);
-    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, 1), peer, slot: Some(slot), trusted: Some(profile), translated_from: Some(from), header_read: true };
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, 1), peer, slot: Some(slot), here: None, trusted: Some(profile), translated_from: Some(from), header_read: true };
     conn.finish(proxy).await
 }
 
@@ -72,7 +75,7 @@ impl Connection {
     async fn finish(mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
         match tokio::time::timeout(LOGIN_TIME, self.greet(proxy)).await {
             Ok(Ok(Some(identity))) => match self.slot.take() {
-                Some(slot) => Ok(Some(Client { inbound: self.inbound, outbound: self.outbound, identity, slot })),
+                Some(slot) => Ok(Some(Client { inbound: self.inbound, outbound: self.outbound, identity, slot, here: self.here })),
                 None => Ok(None),
             },
             Ok(Ok(None)) => Ok(None),
@@ -87,6 +90,7 @@ struct Connection {
     outbound: Outbound,
     peer: SocketAddr,
     slot: Option<Slot>,
+    here: Option<Here>,
     /// Through the translator: who it vouches for, if anyone, and the player's own version.
     trusted: Option<Option<Trusted>>,
     translated_from: Option<i32>,
@@ -180,7 +184,7 @@ impl Connection {
         }
         let start = wire_login::parse_login_start(protocol, &body).map_err(|_| bad("a bad login start"))?;
         let name = start.name.to_owned();
-        if name.is_empty() || name.len() > 16 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        if !good_name(&name) {
             return self.refuse("Invalid characters in username").await;
         }
 
@@ -200,11 +204,26 @@ impl Connection {
             (Uuid::from_u128(offline_uuid(&name)), name, Vec::new())
         };
 
+        // A Velocity plugin may say what this player is known by (a skin, another name or id),
+        // as it may on Velocity, before any server hears of them.
+        let (uuid, name, properties) = match crate::java::profile(&name, uuid, &properties, &self.peer.to_string(), proxy.config().online_mode) {
+            Some((made_name, made_id, made_properties)) if good_name(&made_name) => (made_id, made_name, made_properties),
+            _ => (uuid, name, properties),
+        };
+
         // Closed for maintenance: told now, before any server hears of them.
         if let Some(reason) = proxy.refusal(&name, uuid) {
             crate::info!("§c! §f{name}§r ({}) was turned away: {}", self.peer.ip(), strip_codes(&reason).replace('\n', " "));
             return self.refuse(&reason).await;
         }
+
+        // From here on what a plugin says they may do is kept, until they are gone again.
+        let here = proxy.plugins.permissions.arrives(uuid);
+        if let Some(reason) = proxy.plugins.ask_login(proxy, uuid, &name, self.peer.ip()).await {
+            crate::info!("§c! §f{name}§r ({}) was turned away by a plugin: {}", self.peer.ip(), strip_codes(&reason).replace('\n', " "));
+            return self.refuse(&reason).await;
+        }
+        self.here = Some(here);
 
         // Compression: versions before 26.4 switch it on as soon as they are told the
         // threshold; from 26.4 it starts once login has been acknowledged.
@@ -351,6 +370,11 @@ fn login_success(protocol: i32, uuid: Uuid, name: &str, props: &[(&str, &str, Op
         return out;
     }
     wire_login::login_finished(protocol, uuid.as_u128(), name, props, session, options)
+}
+
+/// Whether a name is one the game would take: what a plugin made of a profile must be too.
+fn good_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 16 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 /// Whether an address is on this machine or the local network.

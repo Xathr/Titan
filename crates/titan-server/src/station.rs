@@ -92,8 +92,13 @@ pub fn patterns_for(item: &Stack) -> Vec<i32> {
     let tag = if item.is_empty() {
         "no_item_required".to_owned()
     } else {
-        match crate::drops::item_name(item.item).and_then(|n| n.strip_suffix("_banner_pattern")) {
-            Some(name) => format!("pattern_item/{name}"),
+        // (One pattern, several, or a list with a name.)
+        match crate::uses::says(item, "provides_banner_patterns") {
+            Some(crate::nbt::Tag::String(one)) if one.starts_with('#') => crate::script::bare(one.trim_start_matches('#')).to_owned(),
+            Some(set) => {
+                let one = |t: &crate::nbt::Tag| t.as_str().and_then(|n| crate::config_data::registry_entry_id("banner_pattern", crate::script::bare(n)));
+                return set.as_list().map_or_else(|| one(&set).into_iter().collect(), |l| l.iter().filter_map(one).collect());
+            }
             None => return Vec::new(),
         }
     };
@@ -115,7 +120,7 @@ pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
     match (station, i) {
         (Station::Loom, 0) => name.ends_with("_banner"),
         (Station::Loom, 1) => crate::crafting::dye(item.item).is_some(),
-        (Station::Loom, _) => name.ends_with("_banner_pattern"),
+        (Station::Loom, _) => crate::script::packs::in_tag("item", "loom_patterns", name) && crate::iteminfo::has(item, "provides_banner_patterns"),
         (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
         (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
         (Station::Smithing, _) => crate::crafting::table().smithed_with(i, item),
@@ -167,11 +172,13 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
 fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     use crate::enchant;
     let none = (Stack::EMPTY, 0);
+    // (Two of a kind that do not wear must be the same in all, and come out as two.)
+    let twins = uses(a).is_none() && a.max() > 1 && a.count == 1 && a == b;
     let (one, other) = match (a.is_empty(), b.is_empty()) {
         (true, true) => return none,
         (false, true) => (a, None),
         (true, false) => (b, None),
-        (false, false) if a.item == b.item && uses(a).is_some() => (a, Some(b)),
+        (false, false) if a.item == b.item && (uses(a).is_some() || twins) => (a, Some(b)),
         _ => return none,
     };
     if a.count > 1 || b.count > 1 {
@@ -187,7 +194,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
         // Nothing to do for two plain, unworn items.
         let max = uses(one).unwrap_or(0);
         let left = (max - enchant::damage(one).min(max)) + (max - enchant::damage(other).min(max)) + max * 5 / 100;
-        made = enchant::with_damage(&Stack { count: 1, ..made }, max.saturating_sub(left));
+        made = if twins { Stack { count: 2, ..made } } else { enchant::with_damage(&Stack { count: 1, ..made }, max.saturating_sub(left)) };
         for c in curse(enchant::of(other)) {
             if !kept.iter().any(|k| k.0 == c.0) {
                 kept.push(c);
@@ -204,6 +211,21 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     // The anvil's cost starts again, from what is left.
     let cost = kept.iter().fold(0i32, |c, _| c.saturating_mul(2).saturating_add(1));
     (enchant::with_repair_cost(&made, cost), 0)
+}
+
+/// The experience in what a grindstone takes off: between half and all of what the enchantments
+/// are worth at the least (`getExperienceAmount`). `roll` is from 0 to 1.
+pub fn ground_off(inputs: &[Stack], roll: f64) -> u32 {
+    use crate::enchant;
+    let worth: i32 = inputs.iter().flat_map(enchant::of).filter(|(id, _)| !enchant::in_tag(*id, "curse")).filter_map(|(id, level)| Some(enchant::get(id)?.min_cost(level))).sum();
+    let half = (worth.max(0) as u32).div_ceil(2);
+    half + ((roll * f64::from(half)) as u32).min(half.saturating_sub(1))
+}
+
+/// Whether a smithing table has something in each slot and nothing to make of it: its arrow is
+/// crossed out.
+pub fn at_a_loss(inputs: &[Stack], made: &Stack) -> bool {
+    made.is_empty() && inputs.iter().take(3).all(|s| !s.is_empty())
 }
 
 /// `AnvilMenu.createResult`: repairing with material or a second item,
@@ -606,5 +628,15 @@ mod box_tests {
         odd[last] = 99;
         odd.push(1);
         assert_eq!(unpack_box(&odd, 27), None);
+    }
+
+    #[test]
+    fn a_grindstone_gives_back_experience_but_not_for_curses() {
+        let with = |list: &[(&str, i32)]| crate::enchant::apply(&Stack::new(crate::drops::item_named("diamond_sword").unwrap(), 1), &list.iter().map(|(n, l)| (crate::enchant::named(n).unwrap().id, *l)).collect::<Vec<_>>());
+        // Sharpness V is worth 45 at the least: 23 to 45 points.
+        let sword = with(&[("sharpness", 5), ("vanishing_curse", 1)]);
+        assert_eq!((ground_off(&[sword.clone(), Stack::EMPTY], 0.0), ground_off(&[sword, Stack::EMPTY], 0.9999)), (23, 45));
+        assert_eq!(ground_off(&[with(&[("vanishing_curse", 1)]), Stack::EMPTY], 0.5), 0);
+        assert!(at_a_loss(&[Stack::new(1, 1), Stack::new(1, 1), Stack::new(1, 1)], &Stack::EMPTY));
     }
 }

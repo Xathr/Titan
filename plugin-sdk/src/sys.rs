@@ -58,7 +58,22 @@ unsafe extern "C" {
     pub fn answer(text: *const u8, len: usize);
     pub fn ask(what: *const u8, what_len: usize, a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> i32;
     pub fn take_answer(out: *mut u8, capacity: usize) -> i32;
+    pub fn sql_open(url: *const u8, len: usize) -> i32;
+    pub fn sql_query(handle: i32, sql: *const u8, sql_len: usize, params: *const u8, params_len: usize) -> i32;
+    pub fn sql_batch(handle: i32, statements: *const u8, len: usize) -> i32;
+    pub fn sql_close(handle: i32);
+    pub fn login_allow(login_id: i32);
+    pub fn login_deny(login_id: i32, reason: *const u8, len: usize);
+    pub fn set_permissions(uuid: *const u8, uuid_len: usize, nodes: *const u8, nodes_len: usize) -> i32;
+    pub fn has_permission(player: *const u8, player_len: usize, node: *const u8, node_len: usize) -> i32;
+    pub fn register_command_with(name: *const u8, name_len: usize, help: *const u8, help_len: usize, node: *const u8, node_len: usize, aliases: *const u8, aliases_len: usize);
+    pub fn player_ip(player: *const u8, player_len: usize, out: *mut u8, capacity: usize) -> i32;
+    pub fn network_message(target: *const u8, target_len: usize, channel: *const u8, channel_len: usize, data: *const u8, len: usize) -> i32;
     // Titan Proxy's own.
+    pub fn plugin_message(player: *const u8, player_len: usize, channel: *const u8, channel_len: usize, data: *const u8, len: usize);
+    pub fn server_players(server: *const u8, server_len: usize, out: *mut u8, capacity: usize) -> i32;
+    pub fn is_online(player: *const u8, player_len: usize) -> i32;
+    pub fn send_to_all(server: *const u8, server_len: usize);
     pub fn send_to_server(player: *const u8, player_len: usize, server: *const u8, server_len: usize);
     pub fn get_player_server(player: *const u8, player_len: usize, out: *mut u8, capacity: usize) -> i32;
     pub fn server_names(out: *mut u8, capacity: usize) -> i32;

@@ -166,7 +166,7 @@ fn open_lectern(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks: vec![book.to_raw()], carried: EMPTY.to_vec() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: 0, value: page }));
     shared.statistics.one(slot.uuid(), "interact_with_lectern");
-    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0])) });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0, 0, 0])), preview: None });
 }
 
 /// A button of the lectern's window: a page on or back, one jumped to, or the book taken.
@@ -253,17 +253,22 @@ fn place_hit(click: &UseItemOn, facing: &str, rows: i32, columns: i32) -> Option
 const OCCUPIED: [&str; 6] = ["slot_0_occupied", "slot_1_occupied", "slot_2_occupied", "slot_3_occupied", "slot_4_occupied", "slot_5_occupied"];
 
 /// Puts a book (or nothing) in a place of a chiseled bookshelf, whose look follows.
-pub fn put_on_bookshelf(shared: &Shared, at: Pos, place: usize, book: &Stack) {
+/// Gives what was in that place.
+pub fn put_on_bookshelf(shared: &Shared, at: Pos, place: usize, book: &Stack) -> Stack {
     let kept = shared.world.entities();
     kept.create_box(at, 6);
-    let Some(mut books) = kept.chest(at).filter(|b| b.len() == 6 && place < 6) else { return };
-    books[place] = book.to_raw();
+    let mut was = Stack::EMPTY;
+    kept.change_place(at, place, |there| {
+        was = Stack::from_raw(there);
+        Some(book.to_raw())
+    });
+    let Some(books) = kept.chest(at).filter(|b| b.len() == 6 && place < 6) else { return Stack::EMPTY };
     let full = books.iter().map(|b| if crate::container::item_of(b).is_some() { "true" } else { "false" });
     let looks: Vec<(&str, &str)> = OCCUPIED.into_iter().zip(full).collect();
-    kept.set_chest(at, books.clone());
     kept.set_mark(at, place as i32 + 1);
     set(shared, at, &looks);
     shared.redstone.changed(at);
+    was
 }
 
 fn bookshelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u16) -> bool {
@@ -280,16 +285,18 @@ fn bookshelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, sta
         }
         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(held.item), 1);
         let book = take_one(shared, slot);
-        put_on_bookshelf(shared, at, place, &book);
+        let was = put_on_bookshelf(shared, at, place, &book);
         sound(shared, &kind(&book, "insert"), at);
+        // (Someone was quicker by a moment: they get theirs back.)
+        if !was.is_empty() {
+            hand_over(shared, slot, &was);
+        }
         return true;
     }
     if off_hand {
         return false;
     }
-    shared.world.entities().create_box(at, 6);
-    let book = shared.world.entities().chest(at).and_then(|b| b.get(place).map(|b| Stack::from_raw(b))).unwrap_or(Stack::EMPTY);
-    put_on_bookshelf(shared, at, place, &Stack::EMPTY);
+    let book = put_on_bookshelf(shared, at, place, &Stack::EMPTY);
     sound(shared, &kind(&book, "pickup"), at);
     hand_over(shared, slot, &book);
     true
@@ -423,6 +430,10 @@ fn shelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: 
             (false, true) => "block.shelf.take_item",
             (false, false) => "block.shelf.single_swap",
         };
+        let now = if slot.game_mode() == 1 && taken.is_empty() { &held } else { &taken };
+        if crate::uses::says(now, "use_effects").is_none_or(|t| crate::uses::yes(&t, "interact_vibrations", true)) {
+            crate::vibrations::by(shared, slot, "item_interact_finish");
+        }
         // (Creative players keep what they put on an empty place.)
         if !(slot.game_mode() == 1 && taken.is_empty()) {
             slot.record_stack(36 + i16::from(slot.selected_hotbar()), &taken.to_raw());
@@ -459,9 +470,13 @@ fn shelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: 
 fn swap(shared: &Shared, at: Pos, place: usize, with: &Stack) -> Stack {
     let kept = shared.world.entities();
     kept.create_box(at, 3);
-    let Some(mut things) = kept.chest(at).filter(|t| t.len() == 3) else { return Stack::EMPTY };
-    let was = std::mem::replace(&mut things[place], if with.is_empty() { EMPTY.to_vec() } else { with.to_raw() });
-    kept.set_chest(at, things);
+    // (In one go: two players may be at one shelf.)
+    let mut was = None;
+    kept.change_place(at, place, |there| {
+        was = Some(there.to_vec());
+        Some(if with.is_empty() { EMPTY.to_vec() } else { with.to_raw() })
+    });
+    let Some(was) = was else { return Stack::EMPTY };
     shared.redstone.changed(at);
     Stack::from_raw(&was)
 }

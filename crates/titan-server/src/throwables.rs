@@ -159,12 +159,13 @@ impl Throwables {
 
     /// One tick: throws fly and fall, and land on what is in their way.
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
-        if list.is_empty() {
+        if self.list.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;
         }
-        let blocks = shared.world.blocks();
+        // (Asked before the throws are held: the dragon looks at them while it is held itself.)
         let bodies = crate::arrows::everything(shared);
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let blocks = shared.world.blocks();
         let mut landed = Vec::new();
         // Pearls go with whoever threw them.
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
@@ -344,6 +345,7 @@ fn pearl_lands(shared: &Shared, t: &Thrown) {
         crate::particles::show(shared, "portal", (at.0, at.1 + 0.5, at.2), (0.5, 1.0, 0.5), 0.3, 32);
     }
     shared.players.teleport(&name, to);
+    crate::vibrations::emit(shared, "teleport", was, crate::vibrations::Who::Player(t.thrower.0));
     if let Some(sound) = crate::sounds::id("entity.player.teleport") {
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: to, volume: 1.0, pitch: 1.0 }), to.0.floor() as i32, to.2.floor() as i32);
     }

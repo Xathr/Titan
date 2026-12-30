@@ -22,6 +22,7 @@ flate2.workspace = true
 miniz_oxide = "0.9"
 titan-protocol.workspace = true
 titan-multiversion.workspace = true
+titan-plugins.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # Plugins: WebAssembly run in a small sandboxed interpreter, as Titan's are.
 wasmi = { version = "0.46", default-features = false, features = ["std"] }

@@ -146,7 +146,8 @@ fn own_offer(trade: &Trade, v: &Value, case: &Case<'_>) -> Option<Offer> {
     if result.is_empty() {
         return None;
     }
-    let mut extra = case.price.get();
+    let (dearer, result) = crate::components::without(&result, "additional_trade_cost");
+    let mut extra = case.price.get() + dearer.and_then(|t| t.as_int()).unwrap_or(0);
     let twice = &v["double_trade_price_enchantments"];
     if !twice.is_null() && extra != 0 {
         let names = crate::extras::get().names_in("enchantment", twice);

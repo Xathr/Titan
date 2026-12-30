@@ -174,6 +174,11 @@ happened by returning `1`; `0` lets it go ahead.
 | `on_socket_accept` | peer, listener, handle | | Someone connected to a port the plugin listens on. `peer` is their address, `handle` the new connection. |
 | `on_udp` | peer, data, handle | | A datagram came to a UDP socket. |
 | `on_http` | body, id, status | | A web request finished. `status` is the HTTP status, or 0 if it could not be made (then `body` says why). |
+| `on_login` | player, uuid, ip, login id | | Somebody is logging in, and waits for `login_allow` or `login_deny`. See [who may join](#who-may-join). |
+| `on_sql` | answer, id | | What came of a query or batch. See [databases](#databases). |
+| `on_tab_complete` | player, line | | A player is typing one of this plugin's commands: call `answer` with what the last word may be, one a line. `line` is without the `/` and ends where they are (with a space when a new word begins); words that do not go on from what is typed are left out. |
+| `on_plugin_message` | player, channel, data | on the proxy, 1 to keep it from the game | A plugin message: on the server from the player's game, on the proxy from the server they are on. |
+| `on_network_message` | from, channel, data | | Something from the plugins [on the proxy or a server](#between-the-proxy-and-its-servers). |
 | `titan_alloc` | len | pointer | Needed by any plugin with events that take text. |
 | `titan_free` | pointer, len | | Optional: called when the server is done with text it handed over. |
 
@@ -427,6 +432,8 @@ once** (not when the event returns). It gives the length of the answer, or -1 if
 | `kick` | player, reason | | Sends a player off the server. |
 | `set_block` | x, y, z, block | | Changes a block. `block` is a block state as in `/setblock`, for example `stone` or `oak_stairs[facing=east]`. |
 | `register_command` | name, help, op_only | | Adds `/name` to the server, shown in `/help` and tab completion. With `op_only` 1, only operators may use it. Call it from `on_load`. |
+| `register_command_with` | name, help, node, aliases | | The same for those with a [permission](#permissions) (empty: for everybody), with other names it goes by, one a line. |
+| `player_ip` | player, out pointer, capacity | length, or -1 | The address a player joined from. |
 | `player_count` | | count | How many players are online. |
 | `teleport` | player, x, y, z (`f64`) | | Moves a player. |
 | `set_game_mode` | player, mode | | 0 survival, 1 creative, 2 adventure, 3 spectator. |
@@ -528,6 +535,153 @@ pub extern "C" fn on_http(body: *const u8, len: usize, id: i32, status: i32) {
 }
 ```
 
+### Databases
+
+A plugin may keep its data in a database: SQLite (a file, for a single machine), MySQL, MariaDB
+or PostgreSQL. As with the network it is **off unless the owner allows it**, by name, in
+`titan.toml` (or `titan-proxy.toml`):
+
+```toml
+plugin_sql = ["punishments", "permissions"]   # or ["*"] for every plugin
+```
+
+Queries run on threads of their own, never on the server's tick. A call returns at once with a
+number, and what came of it arrives at `on_sql` with the same number, whether or not anyone is
+online.
+
+| Import | Arguments | Returns | What it does |
+|---|---|---|---|
+| `sql_open` | url | handle, -1 or -2 | Opens a database: `sqlite:bans.db`, `sqlite::memory:`, `mysql://user:password@host:3306/name` (MariaDB too) or `postgres://user:password@host:5432/name`. It connects when first used. |
+| `sql_query` | handle, sql, values | id, -1 or -2 | Runs one statement, with a value for each `?` in it. |
+| `sql_batch` | handle, statements | id, -1 or -2 | Runs several as one transaction: all of them are done, or none. |
+| `sql_close` | handle | | Closes it. What was asked already is still done. |
+
+-1 is a failure (the console says why a database could not be opened) and -2 means the owner has
+not allowed it.
+
+With the library:
+
+```rust
+use std::cell::Cell;
+use titan_plugin::*;
+
+thread_local!(static DB: Cell<i32> = const { Cell::new(0) });
+
+on_load!(|| match sql_open("mysql://titan:secret@127.0.0.1/network") {
+    Ok(db) => {
+        DB.set(db);
+        let _ = sql_query(db, "CREATE TABLE IF NOT EXISTS bans (uuid CHAR(36) PRIMARY KEY, reason TEXT, until_ms BIGINT)", &[]);
+    }
+    Err(why) => log(&format!("no database: {why:?}")),
+});
+
+on_sql!(|id, result| match result {
+    Ok(rows) => log(&format!("query {id}: {} rows, {} changed", rows.len(), rows.affected)),
+    Err(why) => log(&format!("query {id} failed: {why}")),
+});
+```
+
+- **Always hand values over** with `&params![uuid, 5, reason]` and a `?` for each; never put them
+  in the text yourself, or what a player typed could be read as SQL. `?` is used for PostgreSQL
+  too (write `??` for a question mark of its own). A value is nothing (`SqlValue::Null` or
+  `None`), a whole number, a number with a fraction, text or bytes.
+- A row's values are read by column: `rows.get(0, "reason")`, or all at once with `rows.rows()`.
+  `rows.last_insert_id` is for SQLite, MySQL and MariaDB; with PostgreSQL ask for it with
+  `INSERT ... RETURNING id`. A batch gives the rows of its last statement.
+- Each database has up to four connections (SQLite one), made when needed and let go after a
+  minute without work, so **queries sent one after another may finish in another order**. What must
+  happen in order belongs in one `sql_batch`, or in the `on_sql` of what comes before it.
+- A query has 30 seconds and a connection 10. When the database goes away, queries fail at once
+  with the reason and Titan connects again by itself. A query is never tried a second time for
+  you, as it may have been done already.
+- An answer may be up to 4 MB: use `LIMIT`. A plugin may have 8 databases open and 4,096 queries
+  waiting on each.
+- Connections to MySQL and PostgreSQL are encrypted where the database offers it. `?sslmode=require`
+  after the address insists on it, `verify-full` also checks the certificate, and `disable` turns it off.
+- SQLite files are kept in the `plugins` folder, or the one named by `plugin_sql_folder`. They end
+  in `.db`, `.sqlite` or `.sqlite3`. Give the proxy and a server on the same machine the same
+  folder and they can share one. Across machines use MySQL, MariaDB or PostgreSQL.
+- The database's password is in your plugin's settings file: keep that file to yourself.
+
+For other languages, numbers are little-endian. A value is one byte for its kind, then what it
+holds: 0 nothing, 1 an `i64`, 2 an `f64`, 3 text and 4 bytes, both with a `u32` length first.
+The values for `sql_query` are a `u32` count and then each value (or nothing at all for none);
+`sql_batch` takes a `u32` count, then each statement's text (with its `u32` length) and its
+values. `on_sql(data, id)` is given byte 0 and what went wrong, or byte 1, the rows changed
+(`u64`), the last new number (`i64`), the columns (`u32` count, then names with their lengths),
+how many rows there are (`u32`) and their values, row by row.
+
+### Who may join
+
+`on_join` is called once a player is in. `on_login!(|login_id, name, uuid, ip| ...)` is called
+before, and **holds the door**: the player waits until every plugin that has the event has
+answered with `login_allow(login_id)` or `login_deny(login_id, reason)`. The answer can come
+later, such as when a database has answered. One refusal is enough. The reason may have `§`
+colours and several lines.
+
+```rust
+on_login!(|login_id, _name, uuid, _ip| {
+    match sql_query(DB.get(), "SELECT reason FROM bans WHERE uuid = ? AND until_ms > ?", &params![uuid, now_millis()]) {
+        Ok(query) => WAITING.with_borrow_mut(|w| { w.insert(query, login_id); }),
+        // No database: decide by what you kept from last time.
+        Err(_) => login_allow(login_id),
+    }
+});
+
+on_sql!(|id, result| {
+    let Some(login_id) = WAITING.with_borrow_mut(|w| w.remove(&id)) else { return };
+    match result.as_ref().ok().and_then(|rows| rows.get(0, "reason")).and_then(SqlValue::text) {
+        Some(reason) => login_deny(login_id, &format!("§cYou are banned.\n§7{reason}")),
+        None => login_allow(login_id),
+    }
+});
+```
+
+(`WAITING` is a `thread_local!` with a `RefCell<HashMap<i32, i32>>`.) A plugin that has not
+answered after `plugin_login_timeout` seconds (5) turns the player away with a request to try
+again, or lets them in with `plugin_login_timeout_lets_in = true`.
+
+A ban for the whole network belongs on the proxy: a server's kick only moves the player to
+another server while `fallback_on_kick` is on.
+
+### Permissions
+
+A permissions plugin works out what each player has (their ranks and what those inherit) and
+hands over the outcome with `set_permissions(uuid, nodes)`: all of it each time, with `-` before
+a node they may not have. Call it from `on_login`, so that it is there from their first moment,
+and again whenever it changes: their game is told at once which commands they have.
+
+```rust
+set_permissions(uuid, &["minecraft.command.gamemode", "chat.*", "-chat.colour"]);
+```
+
+- `has_permission(player, node)` tells any plugin what was said: `Some(true)`, `Some(false)`, or
+  `None` where nobody has said.
+- The node itself counts first, then the closest `*` above it (`chat.*`), then `*` alone. If two
+  plugins speak of the same player, one that denies has its way.
+- Built-in commands are `minecraft.command.<name>`, under the command's main name:
+  `minecraft.command.teleport` is for `/tp` as well. What is said of one counts for operators
+  too; where nothing is said it is as before (operators, and `public_commands` for everybody).
+- On the proxy its own commands are `titanproxy.command.` with `server`, `hub`, `glist`, `find`,
+  `alert` or `send`.
+- `register_command_with(name, help, node, aliases)` adds a command for those with a node (`""` for
+  everybody). Where nobody has set the node, operators may use it, or the proxy's admins.
+  `on_command` is given the command's own name, whichever alias was typed.
+- It is all forgotten when the player leaves or plugins are reloaded, so after a reload set it
+  again in `on_load` for `online_players()`.
+
+### Between the proxy and its servers
+
+`network_message(target, channel, data)` reaches the plugins at the other end, which hear it with
+`on_network_message!(|from, channel, data| ...)`: for a mute or a new rank that should count
+everywhere at once. On the proxy the target is a server's name, or `*` for all of them; on a
+server it is `proxy`.
+
+It travels on the connection of a player on that server, so it returns `false` when nobody is there
+(who joins later is looked up in the database anyway). It is signed with the
+`forwarding_secret`, which has to be the same on both, and a player's game can neither send nor
+see it. At most 30,000 bytes.
+
 ## Plugins for Titan Proxy
 
 Titan Proxy runs plugins too, written the same way with the same
@@ -551,6 +705,14 @@ a plugin that only uses those runs on either:
 | storage, `read_config`, `write_default_config` | As on the server, in `plugins/<name>.data` and `plugins/<name>.toml`. |
 | `schedule`, `cancel_timer` | Timers in ticks, twenty a second, as on the server. They run whether or not anyone is online. |
 | `now_millis`, `random` | As on the server. |
+| `sql_open` and the other [database](#databases) calls, `on_sql!` | As on the server, allowed with `plugin_sql` in `titan-proxy.toml`. |
+| `on_login!`, `login_allow`, `login_deny` | Before the player reaches any server. See [who may join](#who-may-join). |
+| `set_permissions`, `has_permission`, `register_command_with` | For the proxy's own commands and its plugins'. See [permissions](#permissions). |
+| `network_message`, `on_network_message!` | To and from [the plugins on the servers](#between-the-proxy-and-its-servers). |
+| `player_ip` | The address a player joined from. |
+| `action_bar`, `show_title` | As on the server, in every version of the game. |
+| `play_sound` | As on the server, by the sound's full name. Heard in 26.4.1, and in older versions the proxy translates (`multiversion`). |
+| `on_tab_complete!` | As on the server; asked for by the same versions as `play_sound`. |
 
 and the proxy has its own, in `titan_plugin::proxy`:
 
@@ -560,6 +722,10 @@ and the proxy has its own, in `titan_plugin::proxy`:
 | `proxy::server_of(player)` | The server a player is on. |
 | `proxy::servers()` | The servers in `titan-proxy.toml`. |
 | `proxy::players_on(server)` | How many players are on a server, or `None` if it isn't answering. |
+| `proxy::names_on(server)` | Their names. |
+| `proxy::is_online(player)` | Whether somebody is on the network. |
+| `proxy::send_all_to(server)` | Sends everybody to a server or group. |
+| `proxy::plugin_message(player, channel, data)` | Sends a plugin message to the server a player is on (for plugins that are not Titan's). |
 
 Its events are `on_load!`, `on_join!` and `on_leave!` (joining and leaving
 the network), `on_switch!` (a player arrived on a server: `|player, from, to|`,
@@ -605,12 +771,9 @@ and exported functions works; the module must not need WASI. Some notes:
   long as the server runs. What must last across restarts goes in its storage
   (`storage_set` / `storage_get`), saved in `plugins/<name>.data` as plain
   text, one `key<TAB>value` a line. Each plugin sees only its own storage.
-- Timers count the server's ticks, which only run while someone is online:
-  a timer waits while the server is empty. `reload` clears all timers (set
-  them again in `on_load`).
+- Timers run whether or not anyone is online. (`on_second` waits for a player.)
+  `reload` clears all timers (set them again in `on_load`).
 - `reload` in the console loads the plugins again, from scratch.
-- Players who were online before a `reload` see new commands in tab
-  completion after they rejoin (the commands work at once either way).
 
 ## What about Bukkit, Spigot or Paper plugins?
 

@@ -102,6 +102,18 @@ pub fn light(shared: &Shared, pos: Pos, cause: &str, who: Option<uuid::Uuid>) ->
     crate::portal::light(shared, pos) || fire_for(shared, pos).is_some_and(|f| shared.edit_block(pos, f).unwrap_or(false))
 }
 
+/// Fire has come to be at `pos`, by whatever way: in a frame of obsidian it opens a portal, and
+/// where nothing holds it, it is gone at once (`BaseFireBlock.onPlace`).
+pub fn lit(shared: &Shared, pos: Pos, state: u16) {
+    if at(shared, pos) != Some(state) || crate::portal::light(shared, pos) {
+        return;
+    }
+    let soul = !burns(state);
+    if fire_for(shared, pos).is_none_or(|f| soul && burns(f)) {
+        let _ = shared.edit_block(pos, 0);
+    }
+}
+
 /// Flint and steel or a fire charge used on the `face` of the block at `clicked`.
 pub fn ignite(shared: &Shared, held: &str, clicked: Pos, face: u8, who: Option<uuid::Uuid>) -> bool {
     if !matches!(held, "flint_and_steel" | "fire_charge") {

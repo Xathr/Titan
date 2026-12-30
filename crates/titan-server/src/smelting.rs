@@ -1,31 +1,31 @@
-//! What burns, and for how long, from the game's own data (`fuel.txt`). What
+//! What burns, and for how long and how fast, by what an item says (`cooking_fuel`). What
 //! cooks into what is with the other recipes (see [`crate::crafting`]).
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use serde_json::Value;
 
-struct Data {
-    fuel: HashMap<i32, u32>,
-}
+use crate::menu::Stack;
+use crate::script::loot::{Case, number};
+use crate::script::packs::{to_json, usual_number};
 
-fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let ids: HashMap<&str, i32> = include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect();
-        let fuel = include_str!("../data/fuel.txt")
-            .lines()
-            .filter_map(|l| {
-                let (name, ticks) = l.split_once(' ')?;
-                Some((*ids.get(name)?, ticks.parse().ok()?))
-            })
-            .collect();
-        Data { fuel }
-    })
-}
-
-/// How many ticks an item burns for, if it is fuel.
+/// How many ticks a kind of item burns for in a furnace, if it is fuel.
 pub fn burn_time(item: i32) -> Option<u32> {
-    data().fuel.get(&item).copied()
+    let time = crate::iteminfo::born_with(item, "cooking_fuel")?;
+    let time = usual_number(true, crate::script::bare(time.get("burn_time")?.as_str()?))?;
+    // (`left` is for a furnace; blast furnaces and smokers have it halved.)
+    time["left"].as_u64().map(|t| t as u32)
+}
+
+/// Whether a stack is fuel at all.
+pub fn is_fuel(stack: &Stack) -> bool {
+    crate::iteminfo::has(stack, "cooking_fuel")
+}
+
+/// How long a stack burns, and how many times as fast things cook over it.
+pub fn fuel(stack: &Stack, case: &Case<'_>) -> (u32, f32) {
+    let Some(says) = crate::iteminfo::component(stack, "cooking_fuel") else { return (0, 1.0) };
+    let of = |key: &str| says.get(key).map_or(Value::Null, to_json);
+    let speed = of("speed_multiplier");
+    (number(&of("burn_time"), case, true).max(0.0) as u32, if speed.is_null() { 1.0 } else { number(&speed, case, false) as f32 })
 }
 
 /// Whether a furnace (0), blast furnace (1) or smoker (2) cooks an item.

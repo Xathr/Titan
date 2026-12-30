@@ -43,6 +43,7 @@ mod leaves;
 mod lang;
 mod leveldat;
 mod iteminfo;
+mod live;
 mod locator;
 mod land;
 mod light;
@@ -54,6 +55,7 @@ mod wire;
 mod logging;
 mod login;
 mod lz4;
+mod manage;
 mod nature;
 mod nbt;
 mod orbs;
@@ -77,6 +79,7 @@ mod trials;
 mod plugins;
 mod unzip;
 mod updates;
+mod places;
 mod placement;
 mod playerdata;
 mod dragon;
@@ -109,6 +112,7 @@ mod advancements;
 mod spawns;
 mod genstore;
 mod vaults;
+mod vibrations;
 mod vehicles;
 mod portal;
 mod props;
@@ -118,6 +122,7 @@ mod smelting;
 mod sounds;
 mod state;
 mod steps;
+mod sight;
 mod signed;
 mod suggest;
 mod support;
@@ -148,7 +153,7 @@ mod xp;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tracing::error;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -189,6 +194,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    config::kept_in(std::path::Path::new(CONFIG_PATH));
 
     if let Err(err) = lang::load_or_create(&PathBuf::from("lang.toml")) {
         error!("{err}");
@@ -233,6 +240,7 @@ fn banner(colour: bool) {
 
 async fn run(config: Config) -> ExitCode {
     updates::check(config.update_check);
+    let readiness = remote::Readiness::new(&config);
     let server = match Server::bind(config).await {
         Ok(server) => server,
         Err(err) => {
@@ -240,8 +248,19 @@ async fn run(config: Config) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-
-    server.run_with_console(shutdown_signal(), Some(server::console_lines())).await;
+    let addr = server.local_addr().ok();
+    // `run_with_console` starts the accept loop asynchronously; wait until `readiness.wait`
+    // sees the listener and remote ports serving connections before announcing "Done".
+    let mut running = Box::pin(server.run_with_console(shutdown_signal(), Some(server::console_lines())));
+    tokio::select! {
+        _ = readiness.wait(addr) => {}
+        () = &mut running => return ExitCode::SUCCESS,
+    }
+    remote::announce_world_upgrade();
+    remote::READY.store(true, std::sync::atomic::Ordering::Relaxed);
+    let took = logging::STARTED.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
+    info!("Done ({took:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C saves and stops.");
+    running.await;
     ExitCode::SUCCESS
 }
 

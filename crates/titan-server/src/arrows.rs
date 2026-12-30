@@ -217,7 +217,14 @@ pub fn scattered(shared: &Shared, dir: Vec3, power: f64, off: f64) -> Vec3 {
 }
 
 /// Lets an arrow or trident fly.
-pub fn send(shared: &Shared, what: Launch) {
+pub fn send(shared: &Shared, mut what: Launch) {
+    // (One that is not really there is no use to anyone but in creative.)
+    if let (Some(_), real) = crate::components::without(&what.stack, "intangible_projectile") {
+        what.stack = real;
+        if what.owner != 0 {
+            what.pickup = Pickup::Creative;
+        }
+    }
     let core = Core::new(shared, what.from, what.vel).facing(turned(what.vel));
     let id = core.id;
     let kind = Kind::of(&what.stack);

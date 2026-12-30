@@ -78,11 +78,17 @@ pub fn clear(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
         Some(w) => targets(w, ctx)?,
         None => targets("@s", ctx)?,
     };
-    // `*` stands for any item, as the game allows.
-    let item = match words.get(2) {
-        Some(name) if bare(name) == "*" => None,
-        Some(name) => Some(crate::drops::item_named(bare(name)).ok_or_else(|| format!("! There is no item called {name}"))?),
-        None => None,
+    // An item, `#a_tag` of them or `*` for any, with what it must have in brackets after it.
+    let fits: crate::script::execute::ItemTest = match words.get(2) {
+        Some(asked) => {
+            let mut r = crate::script::snbt::Reader { text: asked, at: 0 };
+            let fits = crate::script::execute::item_test(server(ctx)?, &mut r)?;
+            if !r.rest().is_empty() {
+                return Err(format!("! Not expected after the item: {}", r.rest()));
+            }
+            fits
+        }
+        None => Box::new(|_| true),
     };
     let most = match words.get(3) {
         Some(n) => Some(n.parse::<u32>().map_err(|_| format!("! Not a number: {n}"))?),
@@ -90,7 +96,7 @@ pub fn clear(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     };
     let mut total = 0;
     for (uuid, _) in &who {
-        total += ctx.players.clear_items(*uuid, item, most);
+        total += ctx.players.clear_items(*uuid, &fits, most);
     }
     let whom = if who.len() == 1 { who[0].1.clone() } else { format!("{} players", who.len()) };
     if most == Some(0) {

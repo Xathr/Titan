@@ -36,6 +36,9 @@ public final class Profile {
         return out.api;
     }
 
+    /** A player's by name, remembering who had that name before if they are not on now. */
+    static PlayerProfile byName(String name) { return of(Known.id(name), name); }
+
     static Profile read(Object part) {
         if (part instanceof String name) {
             return new Profile(null, name);
@@ -78,21 +81,33 @@ public final class Profile {
     public String setName(String to) { String was = name; name = to; return was; }
     public Set<ProfileProperty> getProperties() { return new LinkedHashSet<>(held.values()); }
     public boolean hasProperty(String key) { return held.containsKey(key); }
+    public ProfileProperty getProperty(String key) { return held.get(key); }
     public void setProperty(ProfileProperty to) { held.put(to.getName(), to); }
     public void setProperties(Collection<ProfileProperty> to) { to.forEach(this::setProperty); }
     public boolean removeProperty(String key) { return held.remove(key) != null; }
+    public boolean removeProperty(ProfileProperty to) { return held.values().remove(to); }
+    public boolean removeProperties(Collection<ProfileProperty> to) {
+        boolean any = false;
+        for (ProfileProperty one : to) any |= removeProperty(one);
+        return any;
+    }
     public void clearProperties() { held.clear(); }
     public boolean hasTextures() { return held.containsKey("textures"); }
     public boolean isComplete() { return id != null && name != null && !name.isEmpty(); }
 
     public boolean completeFromCache() {
         TitanPlayer on = id != null ? Host.players.get(id) : null;
-        for (TitanPlayer one : Host.players.values()) if (on == null && one.name.equalsIgnoreCase(name)) on = one;
+        for (TitanPlayer one : Host.players.values()) if (on == null && name != null && one.name.equalsIgnoreCase(name)) on = one;
         if (on != null) {
             id = on.uuid;
             name = on.name;
-            if (!hasTextures()) {
-                String[] skin = Game.ask("skin", on.name, "").split("\n");
+        } else if (id == null && name != null) {
+            id = Known.id(name);
+        }
+        if (!hasTextures()) {
+            String label = on != null ? on.name : name != null ? name : id != null ? Known.of(id).name : null;
+            if (label != null) {
+                String[] skin = Game.ask("skin", label, "").split("\n");
                 if (!skin[0].isEmpty()) setProperty(new ProfileProperty("textures", skin[0], skin.length > 1 ? skin[1] : null));
             }
         }
@@ -107,6 +122,7 @@ public final class Profile {
     public PlayerTextures getTextures() { return new Textures().api; }
     public void setTextures(PlayerTextures to) { if (to == null || to.isEmpty()) held.remove("textures"); else if (Stub.behind(to) instanceof Textures t) t.save(this); }
     public PlayerProfile clone() { Profile out = new Profile(id, name); out.held.putAll(held); return out.api; }
+    public void applySkinToPlayerHeadContents(net.kyori.adventure.text.object.PlayerHeadObjectContents.Builder to) { to.skin(api); }
     public Map<String, Object> serialize() { Map<String, Object> out = new LinkedHashMap<>(); if (id != null) out.put("uniqueId", id.toString()); if (name != null) out.put("name", name); return out; }
 
     @Override public boolean equals(Object other) { return other instanceof Profile p && Objects.equals(p.id, id) && Objects.equals(p.name, name) && p.held.equals(held); }

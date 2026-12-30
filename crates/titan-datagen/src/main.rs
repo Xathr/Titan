@@ -759,7 +759,10 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("item_attributes.txt"), &item_attributes(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("enchantment_effects.txt"), &enchantment_effects(&data.join("enchantment"))?)?;
-    write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
+    write(output.join("numbers.txt"), &numbers(&data)?)?;
+    // What the management server can be asked, on one line.
+    let asked: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(input.join("reports/json-rpc-api-schema.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    write(output.join("management.json"), &asked.to_string())?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
@@ -1370,22 +1373,22 @@ fn mining(input: &Path, blocks: &HashMap<String, i32>, tags: &BTreeMap<String, V
     Ok(out)
 }
 
-/// What burns in a furnace: `item name ticks`, from each item's fuel component.
-fn fuels(items_dir: &Path, providers: &Path) -> Result<String> {
-    let mut files = Vec::new();
-    walk(items_dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
-        let item = read_json(&file)?;
-        let Some(provider) = item["components"]["minecraft:cooking_fuel"]["burn_time"].as_str() else { continue };
-        let provider = read_json(&providers.join(format!("{}.json", provider.trim_start_matches("minecraft:cooking/"))))?;
-        // An ordinary furnace divides by 1; the ticks are the numerator.
-        let Some(ticks) = provider["left"].as_u64() else { continue };
-        let _ = writeln!(out, "{name} {ticks}");
+/// The numbers items are given by name, such as how long a fuel burns: `int name json` or
+/// `float name json`.
+fn numbers(data: &Path) -> Result<String> {
+    let mut lines = Vec::new();
+    for kind in ["int", "float"] {
+        let dir = data.join(format!("context_{kind}_provider"));
+        let mut files = Vec::new();
+        walk(&dir, &mut files)?;
+        for file in files {
+            let Ok(name) = file.strip_prefix(&dir) else { continue };
+            let name = name.with_extension("").to_string_lossy().replace('\\', "/");
+            lines.push(format!("{kind} {name} {}\n", read_json(&file)?));
+        }
     }
-    Ok(out)
+    lines.sort();
+    Ok(lines.concat())
 }
 
 /// Food and stack sizes, from each item's default components: `f name

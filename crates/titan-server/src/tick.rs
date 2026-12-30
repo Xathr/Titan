@@ -106,17 +106,7 @@ fn watch(shared: &Arc<Shared>, beat: &Arc<Beat>) {
             tracing::error!("Please report it at {}/new with logs/latest.log attached. (max_tick_seconds in titan.toml sets how long this waits.)", crate::config::ISSUES);
             // What can still be saved is, unless that hangs too.
             if let Some(shared) = shared.upgrade() {
-                let (said, saved) = std::sync::mpsc::channel();
-                let _ = std::thread::Builder::new().name("last save".to_owned()).spawn(move || {
-                    shared.players.save_all();
-                    for dim in shared.dimensions() {
-                        if let Err(err) = dim.world.save() {
-                            tracing::error!(%err, "could not save the land of {}", dim.dimension_name());
-                        }
-                    }
-                    let _ = said.send(());
-                });
-                if saved.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                if crate::server::last_save(shared, std::time::Duration::from_secs(10)) {
                     tracing::info!("The land and the players were saved");
                 }
             }
@@ -157,20 +147,20 @@ async fn run(shared: Arc<Shared>) {
             }
             empty += 1;
         }
-        let most = shared.config.pause_when_empty_seconds;
+        let most = shared.live.pause_when_empty_seconds();
         if most > 0 && empty > u64::from(most) * 20 {
             tracing::info!("Server empty for {most} seconds, pausing");
             beat.resting.store(true, Ordering::Relaxed);
             crate::server::save_world(&shared, true).await;
             let_go(&shared);
-            if shared.plugins.networked() || shared.config.java_plugins {
-                // Plugins with the network still hear from it while the world stands still.
+            if shared.plugins.wakeful() || shared.config.java_plugins {
+                // Plugins with timers, the network or a database go on while the world stands still.
                 let mut idle = interval(std::time::Duration::from_millis(50));
                 loop {
                     tokio::select! {
                         () = shared.players.wait_for_players() => break,
                         _ = idle.tick() => {
-                            shared.plugins.deliver_network(&shared);
+                            shared.plugins.idle(&shared);
                             // (Java plugins' tasks run on, as they would on the game's own server.)
                             crate::java::tick();
                         }
@@ -237,7 +227,7 @@ async fn run(shared: Arc<Shared>) {
             shared.world_ticks()
         };
         // Plugins have their tick once, whatever the number of worlds, and while the world stands still too.
-        shared.plugins.tick(&shared, ticks);
+        shared.plugins.tick(&shared);
         lap.mark("plugins");
         shared.statistics.tell(&shared.scoreboard, &shared.players);
         for (who, function) in shared.script.take_rewards() {
@@ -250,6 +240,7 @@ async fn run(shared: Arc<Shared>) {
             crate::attributes::tick(&dim);
             crate::powers::tick(&dim);
             dim.weapons.tick(&dim);
+            dim.sight.look(&dim, ticks);
         }
         shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
@@ -361,6 +352,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
         lap.mark("raids");
         crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
+        crate::farming::see_beds(shared);
         if ticks % 20 == 0 {
             crate::farming::pass_night(shared);
         }
@@ -437,7 +429,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
             // Saved chunks nobody is near are let go of; they are read again when needed.
-            let radius = i32::from(shared.config.view_distance) + 2;
+            let radius = i32::from(shared.live.view_distance()) + 2;
             for dim in shared.dimensions() {
                 let mut near = dim.players.positions();
                 near.extend(dim.script.forced(dim.dim).iter().map(|c| (f64::from(c.0) * 16.0 + 8.0, 0.0, f64::from(c.1) * 16.0 + 8.0)));

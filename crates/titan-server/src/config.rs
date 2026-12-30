@@ -50,6 +50,9 @@ pub struct Config {
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
     /// Experiments of the game this world has: `minecart_improvements` and the like.
+    /// Also read as `initial_enabled_packs` or `initial-enabled-packs`, the game's own
+    /// setting (a comma-separated list of names, or a TOML list).
+    #[serde(alias = "initial_enabled_packs", alias = "initial-enabled-packs", deserialize_with = "read_packs")]
     pub experiments: Vec<String>,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
@@ -113,6 +116,8 @@ pub struct Config {
     /// When the whitelist is turned on with `/whitelist on`, players already
     /// online who are not on it are sent away.
     pub enforce_whitelist: bool,
+    /// How far creatures and things are shown, in percent of how far the game shows each kind.
+    pub entity_broadcast_range_percentage: u32,
     /// The level of an operator whose line in `ops.txt` gives none (1 to 4).
     pub op_permission_level: u8,
     /// Minutes a player may do nothing before being kicked (0 = never).
@@ -145,6 +150,18 @@ pub struct Config {
     /// The port of the remote console (0 = off) and its password.
     pub rcon_port: u16,
     pub rcon_password: String,
+    /// The management server (see [`crate::manage`]): whether it runs, where it listens (port 0 =
+    /// any that is free), its secret, whether over TLS with the certificate and key in a file,
+    /// and the web pages that may come in.
+    pub management_enabled: bool,
+    pub management_host: String,
+    pub management_port: u16,
+    pub management_secret: String,
+    pub management_tls: bool,
+    pub management_tls_file: String,
+    pub management_allowed_origins: String,
+    /// Seconds between the reports of its status it sends by itself (0 = none).
+    pub status_heartbeat_seconds: u32,
     /// The port server lists ask for the players and settings on (0 = off).
     pub query_port: u16,
     /// Connection ids a handshake's host may carry (`<id>@<host>` or `?_id=<id>`);
@@ -162,6 +179,14 @@ pub struct Config {
     pub plugins: bool,
     /// The plugins that may use the network (TCP, UDP and HTTP), by name; `*` for all.
     pub plugin_network: Vec<String>,
+    /// The plugins that may use databases, by name; `*` for all.
+    pub plugin_sql: Vec<String>,
+    /// Where the plugins' SQLite files are; "" for the `plugins` folder.
+    pub plugin_sql_folder: String,
+    /// How many seconds plugins have to say whether a player may join.
+    pub plugin_login_timeout: u8,
+    /// Whether a player is let in when a plugin has not said so in time.
+    pub plugin_login_timeout_lets_in: bool,
     /// Say in the console when a newer Titan release is out.
     pub update_check: bool,
     /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
@@ -186,6 +211,8 @@ pub struct Config {
     pub chat_spam_seconds: u32,
     /// The same for commands.
     pub command_spam_seconds: u32,
+    /// How many blocks one change may set off through redstone; the rest is left. Below 0, any number.
+    pub max_chained_neighbor_updates: i64,
     /// With `signed_chat`: whether chat that is not signed is refused.
     pub require_signed_chat: bool,
     /// Whether operators are told what commands of the console did.
@@ -199,6 +226,9 @@ pub struct Config {
     /// The id of the resource pack; empty for one made from its link.
     pub resource_pack_id: String,
     /// Data packs a new world starts with turned off.
+    /// Also read as `initial_disabled_packs` or `initial-disabled-packs`, the game's own
+    /// setting (a comma-separated list of names, or a TOML list).
+    #[serde(alias = "initial_disabled_packs", alias = "initial-disabled-packs", deserialize_with = "read_packs")]
     pub disabled_packs: Vec<String>,
     /// Seconds with nobody on after which the world stands still (0 = never).
     pub pause_when_empty_seconds: u32,
@@ -266,6 +296,7 @@ impl Default for Config {
             signed_chat: false,
             command_symbols: true,
             enforce_whitelist: true,
+            entity_broadcast_range_percentage: 100,
             op_permission_level: 4,
             player_idle_timeout: 0,
             spawn_protection: 0,
@@ -284,6 +315,14 @@ impl Default for Config {
             resource_pack_prompt: String::new(),
             rcon_port: 0,
             rcon_password: String::new(),
+            management_enabled: false,
+            management_host: "localhost".to_owned(),
+            management_port: 0,
+            management_secret: String::new(),
+            management_tls: true,
+            management_tls_file: String::new(),
+            management_allowed_origins: String::new(),
+            status_heartbeat_seconds: 0,
             query_port: 0,
             allowed_connection_ids: Vec::new(),
             status_contact_details: String::new(),
@@ -294,6 +333,10 @@ impl Default for Config {
             bug_report_link: ISSUES.to_owned(),
             code_of_conduct: false,
             plugin_network: Vec::new(),
+            plugin_sql: Vec::new(),
+            plugin_sql_folder: String::new(),
+            plugin_login_timeout: 5,
+            plugin_login_timeout_lets_in: false,
             accept_transfers: true,
             server_list: true,
             old_server_list: true,
@@ -303,6 +346,7 @@ impl Default for Config {
             rate_limit: 0,
             chat_spam_seconds: 10,
             command_spam_seconds: 10,
+            max_chained_neighbor_updates: 1_000_000,
             require_signed_chat: false,
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
@@ -324,12 +368,60 @@ impl Default for Config {
 /// The server list text files were first written with, in the orange of the logo.
 const OLD_MOTD: &str = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game";
 
+/// The game's pack lists, as a TOML list or the comma-separated text `initial-*-packs` uses.
+fn read_packs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    struct Given;
+    impl<'de> serde::de::Visitor<'de> for Given {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of experiment names, or the game's comma-separated text")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(name) = seq.next_element::<String>()? {
+                out.push(name);
+            }
+            Ok(out)
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+        }
+    }
+    d.deserialize_any(Given)
+}
+
 /// A word of help for the mistakes that are easy to make in the file.
 fn hint(source: &toml::de::Error) -> &'static str {
     if source.to_string().contains("invalid escape sequence") {
         "\nA backslash inside double quotes starts an escape. For a Windows path, use forward slashes (\"C:/Program Files/Java\") or single quotes ('C:\\Program Files\\Java')."
     } else {
         ""
+    }
+}
+
+/// The file the running server's settings are in. (Tests have none.)
+static KEPT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Says which file [`keep`] writes to.
+pub fn kept_in(path: &Path) {
+    let _ = KEPT.set(path.to_owned());
+}
+
+/// Changes a setting in the file, for the next start.
+pub fn keep(change: impl FnOnce(&mut Config)) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Some(path) = KEPT.get() else { return };
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let done = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
+        let mut config: Config = toml::from_str(&text).map_err(|e| e.to_string())?;
+        change(&mut config);
+        // (Nothing the next start would refuse, and never half a file.)
+        config.validate().map_err(|e| e.to_string())?;
+        let new = path.with_extension("toml.new");
+        std::fs::write(&new, config.render()).and_then(|()| std::fs::rename(&new, path)).map_err(|e| e.to_string())
+    });
+    if let Err(err) = done {
+        tracing::warn!("could not keep a setting in {}: {err}", path.display());
     }
 }
 
@@ -581,6 +673,11 @@ require_signed_chat = {require_signed_chat}
 chat_spam_seconds = {chat_spam_seconds}
 command_spam_seconds = {command_spam_seconds}
 
+# How many redstone parts one change may set off, one after another. Beyond that the
+# rest is skipped and the console says where, so a machine gone wild cannot hold the
+# server up for ever. -1 = no limit.
+max_chained_neighbor_updates = {max_chained_neighbor_updates}
+
 # Whether operators who are on are told, in grey, what commands typed in the
 # console did, and the same for the remote console.
 broadcast_console_to_ops = {broadcast_console_to_ops}
@@ -620,6 +717,11 @@ hardcore = {hardcore}
 # water flows on, creatures spawn. Chunks further off (out to view_distance)
 # are shown but stand still. Lower it to save CPU. 2 to 32.
 simulation_distance = {simulation_distance}
+
+# How far creatures, players and things are shown, in percent of how far the game
+# shows each kind (a zombie 128 blocks, an arrow 64). From 10 to 1000. Less saves
+# traffic. Nobody sees any of them further than their chunks go.
+entity_broadcast_range_percentage = {entity_broadcast_range_percentage}
 
 # true = plugins made for Paper, Spigot or Bukkit are run: put their .jar
 # files in the plugins folder, beside Titan's own. This needs Java 25 or
@@ -669,6 +771,25 @@ resource_pack_id = {resource_pack_id}
 rcon_port = {rcon_port}
 rcon_password = {rcon_password}
 
+# The game's management server, through which other programs look after this one:
+# players, bans, the whitelist, operators, game rules and most settings here.
+# management_port = 0 takes any port that is free (the console says which).
+# Whoever has the secret (40 letters and digits, made for you if empty) can do all
+# of that. management_tls = true needs management_tls_file: a PEM file with your
+# certificate and its private key. Without it, keep management_host "localhost".
+# Web pages only get in from the addresses in management_allowed_origins, such as
+# "https://panel.example.com" (commas between several).
+management_enabled = {management_enabled}
+management_host = {management_host}
+management_port = {management_port}
+management_secret = {management_secret}
+management_tls = {management_tls}
+management_tls_file = {management_tls_file}
+management_allowed_origins = {management_allowed_origins}
+
+# How often it reports the server's status by itself, in seconds. 0 = never.
+status_heartbeat_seconds = {status_heartbeat_seconds}
+
 # The port server lists ask for players and settings on (the game's
 # "query"). 0 = off.
 query_port = {query_port}
@@ -700,6 +821,22 @@ plugins = {plugins}
 # Others are refused. Only allow plugins you trust: a plugin with the network
 # can send what it sees anywhere.
 plugin_network = {plugin_network}
+
+# The plugins allowed to use databases: SQLite files, MySQL, MariaDB and
+# PostgreSQL. By name as above, for example ["punishments", "permissions"].
+plugin_sql = {plugin_sql}
+
+# The folder the plugins' SQLite files are kept in. "" = the plugins folder. Give
+# a server and Titan Proxy on the same computer the same folder to share them.
+plugin_sql_folder = {plugin_sql_folder}
+
+# How many seconds (1 to 20) a plugin that checks players as they join, such as
+# one for bans, has to answer.
+plugin_login_timeout = {plugin_login_timeout}
+
+# What happens to a player when it has not: false = they are turned away and
+# asked to try again, true = they are let in.
+plugin_login_timeout_lets_in = {plugin_login_timeout_lets_in}
 
 # true = at start-up, ask Titan's website whether a newer release is out, and say
 # so in the console. Nothing about the server is sent.
@@ -765,7 +902,8 @@ generator_settings = {generator_settings}
 generate_structures = {generate_structures}
 
 # Data packs (in the world's datapacks folder) a NEW world starts with turned off,
-# by the names of their files. /datapack enable turns one on.
+# by the names of their files (the game's "initial-disabled-packs").
+# /datapack enable turns one on.
 disabled_packs = {disabled_packs}
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -778,7 +916,8 @@ generation_threads = {gen_threads}
 seed = {seed}
 
 # Experiments of the game to have on, by name, as a new world's settings offer them
-# (a world made with one in the game has it here too). Titan has:
+# (the game's "initial-enabled-packs"; a world made with one in the game has it here too).
+# Titan has:
 #   "minecart_improvements" = minecarts take bends and slopes better, and the game
 #                    rule max_minecart_speed (1 to 1000, usually 8) sets how fast
 #                    they go
@@ -827,6 +966,7 @@ experiments = {experiments}
             signed_chat = self.signed_chat,
             command_symbols = self.command_symbols,
             enforce_whitelist = self.enforce_whitelist,
+            entity_broadcast_range_percentage = self.entity_broadcast_range_percentage,
             op_permission_level = self.op_permission_level,
             player_idle_timeout = self.player_idle_timeout,
             spawn_protection = self.spawn_protection,
@@ -845,6 +985,14 @@ experiments = {experiments}
             resource_pack_prompt = toml::Value::String(self.resource_pack_prompt.clone()),
             rcon_port = self.rcon_port,
             rcon_password = toml::Value::String(self.rcon_password.clone()),
+            management_enabled = self.management_enabled,
+            management_host = toml::Value::String(self.management_host.clone()),
+            management_port = self.management_port,
+            management_secret = toml::Value::String(self.management_secret.clone()),
+            management_tls = self.management_tls,
+            management_tls_file = toml::Value::String(self.management_tls_file.clone()),
+            management_allowed_origins = toml::Value::String(self.management_allowed_origins.clone()),
+            status_heartbeat_seconds = self.status_heartbeat_seconds,
             query_port = self.query_port,
             allowed_connection_ids = toml::Value::Array(self.allowed_connection_ids.iter().cloned().map(toml::Value::String).collect()),
             status_contact_details = toml::Value::String(self.status_contact_details.clone()),
@@ -852,6 +1000,10 @@ experiments = {experiments}
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
+            plugin_sql = toml::Value::Array(self.plugin_sql.iter().cloned().map(toml::Value::String).collect()),
+            plugin_sql_folder = toml::Value::String(self.plugin_sql_folder.clone()),
+            plugin_login_timeout = self.plugin_login_timeout,
+            plugin_login_timeout_lets_in = self.plugin_login_timeout_lets_in,
             update_check = self.update_check,
             bug_report_link = toml::Value::String(self.bug_report_link.clone()),
             code_of_conduct = self.code_of_conduct,
@@ -864,6 +1016,7 @@ experiments = {experiments}
             rate_limit = self.rate_limit,
             chat_spam_seconds = self.chat_spam_seconds,
             command_spam_seconds = self.command_spam_seconds,
+            max_chained_neighbor_updates = self.max_chained_neighbor_updates,
             require_signed_chat = self.require_signed_chat,
             broadcast_console_to_ops = self.broadcast_console_to_ops,
             broadcast_rcon_to_ops = self.broadcast_rcon_to_ops,
@@ -934,6 +1087,12 @@ experiments = {experiments}
         if !(2..=32).contains(&self.simulation_distance) {
             return Err(ConfigError::Invalid("simulation_distance must be between 2 and 32".into()));
         }
+        if !(10..=1000).contains(&self.entity_broadcast_range_percentage) {
+            return Err(ConfigError::Invalid("entity_broadcast_range_percentage must be from 10 to 1000".into()));
+        }
+        if !(1..=20).contains(&self.plugin_login_timeout) {
+            return Err(ConfigError::Invalid("plugin_login_timeout must be between 1 and 20".into()));
+        }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
         }
@@ -945,6 +1104,9 @@ experiments = {experiments}
         }
         if !self.resource_pack_sha1.is_empty() && (self.resource_pack_sha1.len() != 40 || !self.resource_pack_sha1.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(ConfigError::Invalid("resource_pack_sha1 must be 40 letters and digits, or empty".into()));
+        }
+        if !self.management_secret.is_empty() && (self.management_secret.len() != 40 || !self.management_secret.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            return Err(ConfigError::Invalid("management_secret must be 40 letters and digits, or empty to have one made".into()));
         }
         if !(1..=4).contains(&self.function_permission_level) {
             return Err(ConfigError::Invalid("function_permission_level must be from 1 to 4".into()));
@@ -1080,6 +1242,21 @@ mod tests {
     fn zero_port_is_rejected() {
         let config: Config = toml::from_str("port = 0").unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn initial_enabled_packs_is_read_as_experiments() {
+        let from_list: Config = toml::from_str("experiments = [\"minecart_improvements\", \"trade_rebalance\"]").unwrap();
+        let from_game: Config = toml::from_str("initial_enabled_packs = \"minecraft:minecart_improvements, minecraft:trade_rebalance\"\n").unwrap();
+        let from_hyphen: Config = toml::from_str("initial-enabled-packs = \"minecart_improvements\"").unwrap();
+        assert_eq!(from_list.experiments, ["minecart_improvements", "trade_rebalance"]);
+        assert_eq!(from_game.experiments, ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
+        assert_eq!(from_hyphen.experiments, ["minecart_improvements"]);
+        assert_eq!(crate::gamerules::experiments_of(None, &from_game), ["minecraft:minecart_improvements", "minecraft:trade_rebalance"]);
+        let from_disabled: Config = toml::from_str("initial_disabled_packs = \"vanilla,minecraft:redstone_experiments\"\n").unwrap();
+        let from_disabled_hyphen: Config = toml::from_str("initial-disabled-packs = [\"vanilla\"]\n").unwrap();
+        assert_eq!(from_disabled.disabled_packs, ["vanilla", "minecraft:redstone_experiments"]);
+        assert_eq!(from_disabled_hyphen.disabled_packs, ["vanilla"]);
     }
 
     #[test]

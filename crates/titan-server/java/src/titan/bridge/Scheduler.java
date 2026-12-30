@@ -15,6 +15,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scheduler.BukkitWorker;
 
 /** The game's scheduler: tasks run on the server's tick, or on other threads for the ones that ask. */
 public final class Scheduler {
@@ -22,6 +23,8 @@ public final class Scheduler {
     private static final long NEVER = Long.MAX_VALUE;
     /** Every task there is, and those waiting for their tick, soonest first (its own lock guards that one). */
     private final Map<Integer, Task> tasks = new ConcurrentHashMap<>();
+    /** The tasks between being taken off the queue and finishing their run. */
+    private final Map<Integer, Task> running = new ConcurrentHashMap<>();
     private final PriorityQueue<Task> waiting = new PriorityQueue<>((a, b) -> a.due != b.due ? Long.compare(a.due, b.due) : Integer.compare(a.id, b.id));
     private final ArrayList<Task> due = new ArrayList<>();
     /** The tick the soonest is due on: until then there is nothing to do. */
@@ -43,8 +46,11 @@ public final class Scheduler {
         final long period;
         long due;
         volatile boolean cancelled;
+        volatile io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState state = io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.IDLE;
+        volatile Thread thread;
         // What the plugin is given for it, of whichever kind it asks for.
         private BukkitTask api;
+        private BukkitWorker worker;
         private io.papermc.paper.threadedregions.scheduler.ScheduledTask modern;
         Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> modernWork;
 
@@ -58,6 +64,10 @@ public final class Scheduler {
 
         synchronized BukkitTask api() {
             return api != null ? api : (api = Stub.of(BukkitTask.class, this));
+        }
+
+        synchronized BukkitWorker worker() {
+            return worker != null ? worker : (worker = Stub.of(BukkitWorker.class, this));
         }
 
         synchronized io.papermc.paper.threadedregions.scheduler.ScheduledTask modern() {
@@ -80,13 +90,23 @@ public final class Scheduler {
             return cancelled;
         }
 
-        public void cancel() {
+        /** Both Bukkit's void cancel() and Paper's CancelledState cancel() go through here. */
+        public synchronized io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState cancel() {
+            if (cancelled) {
+                return io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState.CANCELLED_ALREADY;
+            }
+            boolean wasRunning = state == io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.RUNNING;
             cancelled = true;
+            state = wasRunning ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.CANCELLED_RUNNING : io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.CANCELLED;
             if (tasks.remove(id) != null) {
                 synchronized (waiting) {
                     waiting.remove(this);
                 }
             }
+            if (wasRunning) {
+                return period > 0 ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState.NEXT_RUNS_CANCELLED : io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState.ALREADY_EXECUTED;
+            }
+            return io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState.CANCELLED_BY_CALLER;
         }
 
         public Plugin getOwningPlugin() {
@@ -98,10 +118,24 @@ public final class Scheduler {
         }
 
         public io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState getExecutionState() {
-            return cancelled ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.CANCELLED : io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.IDLE;
+            return state;
+        }
+
+        public boolean isCurrentlyRunning() {
+            return state == io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.RUNNING;
+        }
+
+        public Thread getThread() {
+            return thread;
         }
 
         void run() {
+            synchronized (this) {
+                if (cancelled) {
+                    return;
+                }
+                state = io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.RUNNING;
+            }
             try {
                 if (modernWork != null) {
                     modernWork.accept(modern());
@@ -110,6 +144,12 @@ public final class Scheduler {
                 work.accept(api());
             } catch (Throwable t) {
                 Host.failed(owner, "a task", t);
+            } finally {
+                synchronized (this) {
+                    if (!cancelled) {
+                        state = period > 0 ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.IDLE : io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.FINISHED;
+                    }
+                }
             }
         }
     }
@@ -162,12 +202,24 @@ public final class Scheduler {
                 tasks.remove(t.id);
             }
             if (t.async) {
-                others.execute(t::run);
+                others.execute(() -> execute(t));
             } else {
-                t.run();
+                execute(t);
             }
         }
         due.clear();
+    }
+
+    /** Marks a task as running while its work is on the tick or on a worker thread. */
+    private void execute(Task t) {
+        t.thread = Thread.currentThread();
+        running.put(t.id, t);
+        try {
+            t.run();
+        } finally {
+            running.remove(t.id);
+            t.thread = null;
+        }
     }
 
     /**
@@ -222,6 +274,7 @@ public final class Scheduler {
 
     void stop() {
         tasks.clear();
+        running.clear();
         synchronized (waiting) {
             waiting.clear();
             soonest = NEVER;
@@ -258,6 +311,9 @@ public final class Scheduler {
 
     public void cancelTask(int id) {
         Task t = tasks.get(id);
+        if (t == null) {
+            t = running.get(id);
+        }
         if (t != null) {
             t.cancel();
         }
@@ -265,6 +321,11 @@ public final class Scheduler {
 
     public void cancelTasks(Plugin plugin) {
         for (Task t : tasks.values()) {
+            if (t.owner == plugin) {
+                t.cancel();
+            }
+        }
+        for (Task t : running.values()) {
             if (t.owner == plugin) {
                 t.cancel();
             }
@@ -278,7 +339,15 @@ public final class Scheduler {
     }
 
     public java.util.concurrent.Executor getMainThreadExecutor(Plugin p) { return r -> runTask(p, r); }
-    public List<org.bukkit.scheduler.BukkitWorker> getActiveWorkers() { return new ArrayList<>(); }
+    public List<BukkitWorker> getActiveWorkers() {
+        List<BukkitWorker> out = new ArrayList<>();
+        for (Task t : running.values()) {
+            if (t.async) {
+                out.add(t.worker());
+            }
+        }
+        return out;
+    }
     public int scheduleSyncDelayedTask(Plugin p, BukkitRunnable r, long delay) { return runTaskLater(p, r, delay).getTaskId(); }
     public int scheduleSyncDelayedTask(Plugin p, BukkitRunnable r) { return runTask(p, r).getTaskId(); }
     public int scheduleSyncRepeatingTask(Plugin p, BukkitRunnable r, long delay, long period) { return runTaskTimer(p, r, delay, period).getTaskId(); }
@@ -288,13 +357,15 @@ public final class Scheduler {
     }
 
     public boolean isCurrentlyRunning(int id) {
-        return false;
+        return running.containsKey(id);
     }
 
     public List<BukkitTask> getPendingTasks() {
         List<BukkitTask> out = new ArrayList<>();
         for (Task t : tasks.values()) {
-            out.add(t.api());
+            if (!t.cancelled) {
+                out.add(t.api());
+            }
         }
         return out;
     }

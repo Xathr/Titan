@@ -1,20 +1,33 @@
 package titan.proxy;
 
+import com.google.common.io.ByteStreams;
 import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.event.player.PlayerResourcePackStatusEvent;
+import com.velocitypowered.api.network.HandshakeIntent;
+import com.velocitypowered.api.network.ProtocolState;
+import com.velocitypowered.api.network.ProtocolVersion;
 import com.velocitypowered.api.permission.PermissionFunction;
 import com.velocitypowered.api.permission.Tristate;
 import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ServerConnection;
+import com.velocitypowered.api.proxy.messages.PluginMessageEncoder;
+import com.velocitypowered.api.proxy.player.ChatSession;
+import com.velocitypowered.api.proxy.player.ResourcePackInfo;
+import com.velocitypowered.api.proxy.player.TabList;
+import com.velocitypowered.api.proxy.player.TabListEntry;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
 import com.velocitypowered.api.util.GameProfile;
+import com.velocitypowered.api.util.ModInfo;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -30,6 +43,43 @@ public final class People {
 
     static String plain(Component text) {
         return text == null ? "" : WORDS.serialize(text);
+    }
+
+    /** One of what a player is known by, as the proxy writes it: "name=value", "|signature" after it when signed. */
+    static String line(GameProfile.Property one) {
+        return one.getName() + "=" + one.getValue() + (one.getSignature() == null ? "" : "|" + one.getSignature());
+    }
+
+    /** Those back as properties (nothing for a line that is not one). */
+    static List<GameProfile.Property> properties(String[] lines) {
+        List<GameProfile.Property> out = new ArrayList<>();
+        for (String line : lines) {
+            int cut = line.indexOf('=');
+            if (cut <= 0) {
+                continue;
+            }
+            String name = line.substring(0, cut);
+            String rest = line.substring(cut + 1);
+            int bar = rest.indexOf('|');
+            out.add(bar < 0 ? new GameProfile.Property(name, rest, null) : new GameProfile.Property(name, rest.substring(0, bar), rest.substring(bar + 1)));
+        }
+        return out;
+    }
+
+    /** What a player is known by as the proxy last said of them: nothing if they are not there. */
+    private static List<GameProfile.Property> carried(String name) {
+        for (String line : Host.backend.online()) {
+            String[] w = line.split("\t", -1);
+            if (!w[0].startsWith(name + " ")) {
+                continue;
+            }
+            List<GameProfile.Property> out = new ArrayList<>();
+            for (int i = 1; i < w.length; i++) {
+                out.addAll(properties(new String[] {w[i]}));
+            }
+            return out;
+        }
+        return List.of();
     }
 
     /** One line of what the proxy says of who is on: "name uuid server address protocol". */
@@ -56,8 +106,18 @@ public final class People {
     public static final class One {
         final String name;
         final UUID uuid;
+        /** What they are known by besides that (their skin), once asked for. */
+        private volatile List<GameProfile.Property> known;
         /** How their permissions are decided: nobody has any, until a plugin says otherwise as they come in. */
         PermissionFunction permissions = PermissionFunction.ALWAYS_UNDEFINED;
+        /** The tab list header and footer a plugin set, and the entries it added. */
+        private volatile Component header = Component.empty();
+        private volatile Component footer = Component.empty();
+        private volatile Locale locale = Locale.ENGLISH;
+        /** Resource packs a plugin offered and the last one the player accepted. */
+        private volatile ResourcePackInfo pending;
+        private volatile ResourcePackInfo applied;
+        final TabEntries tabs = new TabEntries(this);
         final Player api = Stub.of(Player.class, this);
 
         One(String name, UUID uuid) {
@@ -68,17 +128,64 @@ public final class People {
         public String getUsername() { return name; }
         public UUID getUniqueId() { return uuid; }
         public UUID uuid() { return uuid; }
-        public GameProfile getGameProfile() { return new GameProfile(uuid, name, List.of()); }
-        public List<GameProfile.Property> getGameProfileProperties() { return List.of(); }
-        public Locale getEffectiveLocale() { return Locale.ENGLISH; }
+        public GameProfile getGameProfile() { return new GameProfile(uuid, name, getGameProfileProperties()); }
+        public List<GameProfile.Property> getGameProfileProperties() {
+            List<GameProfile.Property> made = known;
+            if (made == null) {
+                try {
+                    made = carried(name);
+                } catch (Throwable t) {
+                    // A proxy that cannot say has nothing to add.
+                    made = List.of();
+                }
+                known = made;
+            }
+            return made;
+        }
+        public void setGameProfileProperties(List<GameProfile.Property> properties) {
+            known = properties == null ? List.of() : List.copyOf(properties);
+        }
+        public Locale getEffectiveLocale() { return locale; }
+        public void setEffectiveLocale(Locale value) { locale = value == null ? Locale.ENGLISH : value; }
         public boolean isActive() { return line(name) != null; }
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
         public long getPing() { return -1; }
         public String getClientBrand() { return null; }
         public com.velocitypowered.api.proxy.player.PlayerSettings getPlayerSettings() { return Stub.of(com.velocitypowered.api.proxy.player.PlayerSettings.class, new Settings()); }
         public boolean hasSentPlayerSettings() { return true; }
+        public Optional<ModInfo> getModInfo() { return Optional.empty(); }
+        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, byte[] data) {
+            Host.backend.message(name, channel.getId(), data);
+            return true;
+        }
+        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, PluginMessageEncoder encoder) {
+            com.google.common.io.ByteArrayDataOutput data = ByteStreams.newDataOutput();
+            if (encoder != null) {
+                encoder.encode(data);
+            }
+            return sendPluginMessage(channel, data.toByteArray());
+        }
+        public TabList getTabList() { return tabs.api; }
+        public Component getPlayerListHeader() { return header; }
+        public Component getPlayerListFooter() { return footer; }
+        public void clearPlayerListHeaderAndFooter() { tabs.clearHeaderAndFooter(); }
         public InetSocketAddress getRemoteAddress() { String[] w = line(name); return address(w == null ? "0.0.0.0:0" : w[3]); }
         public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
+        public Optional<String> getRawVirtualHost() { return Optional.empty(); }
+        public ProtocolVersion getProtocolVersion() {
+            String[] w = line(name);
+            if (w != null && w.length > 4) {
+                try {
+                    return ProtocolVersion.getProtocolVersion(Integer.parseInt(w[4]));
+                } catch (NumberFormatException e) {
+                    return ProtocolVersion.UNKNOWN;
+                }
+            }
+            return ProtocolVersion.MAXIMUM_VERSION;
+        }
+        public ProtocolState getProtocolState() { return ProtocolState.PLAY; }
+        public HandshakeIntent getHandshakeIntent() { return HandshakeIntent.LOGIN; }
+        public UUID getSessionId() { return uuid; }
         public Tristate getPermissionValue(String permission) { return permissions.getPermissionValue(permission); }
         public boolean hasPermission(String permission) { return getPermissionValue(permission).asBoolean(); }
         public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
@@ -86,6 +193,32 @@ public final class People {
         public void sendRichMessage(String text) { sendMessage(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(text)); }
         public void sendActionBar(Component text) { Host.backend.tell(name, plain(text)); }
         public void disconnect(Component why) { Host.backend.kick(name, plain(why)); }
+
+        public void sendResourcePack(String url) { sendResourcePack(url, null); }
+        public void sendResourcePack(String url, byte[] hash) {
+            sendResourcePackOffer(Stub.of(ResourcePackInfo.class, new Pack(url, hash)));
+        }
+        public void sendResourcePackOffer(ResourcePackInfo offer) { pending = offer; }
+        public ResourcePackInfo getPendingResourcePack() { return pending; }
+        public ResourcePackInfo getAppliedResourcePack() { return applied; }
+        public Collection<ResourcePackInfo> getAppliedResourcePacks() {
+            return applied == null ? List.of() : List.of(applied);
+        }
+        public Collection<ResourcePackInfo> getPendingResourcePacks() {
+            return pending == null ? List.of() : List.of(pending);
+        }
+        /** What the player answered a resource pack offer, so applied and pending packs stay in step. */
+        void answered(PlayerResourcePackStatusEvent.Status status, ResourcePackInfo pack) {
+            if (status == PlayerResourcePackStatusEvent.Status.SUCCESSFUL) {
+                applied = pack == null ? pending : pack;
+                pending = null;
+            } else if (status == PlayerResourcePackStatusEvent.Status.DECLINED
+                    || status == PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD
+                    || status == PlayerResourcePackStatusEvent.Status.INVALID_URL
+                    || status == PlayerResourcePackStatusEvent.Status.DISCARDED) {
+                pending = null;
+            }
+        }
 
         public Optional<ServerConnection> getCurrentServer() {
             String[] w = line(name);
@@ -109,6 +242,98 @@ public final class People {
         public boolean hasChatColors() { return true; }
         public boolean isClientListingAllowed() { return true; }
         public boolean isTextFilteringEnabled() { return false; }
+    }
+
+    /** A resource pack a plugin offered, as Velocity tells plugins about it. */
+    public static final class Pack {
+        final String url;
+        final byte[] hash;
+
+        Pack(String url, byte[] hash) {
+            this.url = url == null ? "" : url;
+            this.hash = hash;
+        }
+
+        public UUID getId() { return UUID.nameUUIDFromBytes(url.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+        public String getUrl() { return url; }
+        public Component getPrompt() { return Component.empty(); }
+        public boolean getShouldForce() { return false; }
+        public byte[] getHash() { return hash; }
+        public ResourcePackInfo.Origin getOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
+        public ResourcePackInfo.Origin getOriginalOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
+    }
+
+    /** A player's tab list: the header and footer plugins set and the entries they add, as far as the proxy keeps them. */
+    public static final class TabEntries {
+        final One who;
+        final Map<UUID, TabListEntry> entries = new LinkedHashMap<>();
+        final TabList api = Stub.of(TabList.class, this);
+
+        TabEntries(One who) { this.who = who; }
+
+        public void setHeaderAndFooter(Component header, Component footer) {
+            who.header = header == null ? Component.empty() : header;
+            who.footer = footer == null ? Component.empty() : footer;
+        }
+        public void clearHeaderAndFooter() { setHeaderAndFooter(Component.empty(), Component.empty()); }
+        public void addEntry(TabListEntry entry) {
+            if (entry == null || entry.getProfile() == null) {
+                return;
+            }
+            entries.put(entry.getProfile().getId(), Stub.behind(entry) instanceof Entry own ? own.api : entry);
+        }
+        public Optional<TabListEntry> removeEntry(UUID id) { return Optional.ofNullable(entries.remove(id)); }
+        public boolean containsEntry(UUID id) { return entries.containsKey(id); }
+        public Optional<TabListEntry> getEntry(UUID id) { return Optional.ofNullable(entries.get(id)); }
+        public Collection<TabListEntry> getEntries() { return List.copyOf(entries.values()); }
+        public void clearAll() { entries.clear(); }
+        public TabListEntry buildEntry(GameProfile profile, Component displayName, int latency, int gameMode,
+                ChatSession session, boolean listed, int listOrder, boolean showHat) {
+            return new Entry(this, profile, displayName, latency, gameMode, session, listed, listOrder, showHat).api;
+        }
+    }
+
+    /** One entry in a player's tab list, whose fields a plugin may change afterwards. */
+    public static final class Entry {
+        final TabEntries list;
+        final GameProfile profile;
+        private Component displayName;
+        private int latency;
+        private int gameMode;
+        private final ChatSession chatSession;
+        private boolean listed;
+        private int listOrder;
+        private boolean showHat;
+        final TabListEntry api = Stub.of(TabListEntry.class, this);
+
+        Entry(TabEntries list, GameProfile profile, Component displayName, int latency, int gameMode,
+                ChatSession session, boolean listed, int listOrder, boolean showHat) {
+            this.list = list;
+            this.profile = profile;
+            this.displayName = displayName;
+            this.latency = latency;
+            this.gameMode = gameMode;
+            this.chatSession = session;
+            this.listed = listed;
+            this.listOrder = listOrder;
+            this.showHat = showHat;
+        }
+
+        public TabList getTabList() { return list.api; }
+        public GameProfile getProfile() { return profile; }
+        public ChatSession getChatSession() { return chatSession; }
+        public Optional<Component> getDisplayNameComponent() { return Optional.ofNullable(displayName); }
+        public TabListEntry setDisplayName(Component name) { displayName = name; return api; }
+        public int getLatency() { return latency; }
+        public TabListEntry setLatency(int value) { latency = value; return api; }
+        public int getGameMode() { return gameMode; }
+        public TabListEntry setGameMode(int value) { gameMode = value; return api; }
+        public boolean isListed() { return listed; }
+        public TabListEntry setListed(boolean value) { listed = value; return api; }
+        public int getListOrder() { return listOrder; }
+        public TabListEntry setListOrder(int value) { listOrder = value; return api; }
+        public boolean isShowHat() { return showHat; }
+        public TabListEntry setShowHat(boolean value) { showHat = value; return api; }
     }
 
     /** Somebody asking for the proxy's entry in the server list: only where they ask from is known. */
@@ -192,7 +417,9 @@ public final class People {
         }
 
         public void sendMessage(Component text) { getPlayersConnected().forEach(p -> p.sendMessage(text)); }
-        public CompletableFuture<?> ping() { return CompletableFuture.failedFuture(new UnsupportedOperationException("Titan Proxy does not ping servers for plugins yet")); }
+        public CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> ping() {
+            return CompletableFuture.completedFuture(Host.serverPing(Host.backend.serverPing(info.getName())));
+        }
         @Override public boolean equals(Object other) { return other instanceof Place p && p.info.equals(info); }
         @Override public int hashCode() { return info.hashCode(); }
         @Override public String toString() { return info.getName(); }
