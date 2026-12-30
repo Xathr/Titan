@@ -41,7 +41,8 @@ pub fn component_from_json(protocol: i32, json: &str) -> Vec<u8> {
 }
 
 /// A component in JSON may be a bare array, which stands for its first entry
-/// with the rest appended; NBT has no such short form.
+/// with the rest appended; NBT has no such short form. `extra` is a list of
+/// components too, each of which has to be a compound once written as NBT.
 fn normal(value: Value) -> Value {
     match value {
         Value::Array(mut items) if !items.is_empty() => {
@@ -51,19 +52,48 @@ fn normal(value: Value) -> Value {
                 other => serde_json::Map::from_iter([("text".to_owned(), other)]),
             };
             if !items.is_empty() {
-                first.insert("extra".to_owned(), Value::Array(items));
+                first.insert("extra".to_owned(), Value::Array(items.into_iter().map(extra_part).collect()));
             }
             Value::Object(first)
         }
         Value::Array(_) | Value::Null => Value::String(String::new()),
+        Value::Object(mut map) => {
+            if let Some(extra) = map.remove("extra") {
+                let items = match extra {
+                    Value::Array(items) => items,
+                    other => vec![other],
+                };
+                map.insert("extra".to_owned(), Value::Array(items.into_iter().map(extra_part).collect()));
+            }
+            Value::Object(map)
+        }
         other => other,
     }
+}
+
+/// One entry of `extra`: in NBT every component is a compound, even when in JSON
+/// it was written as a plain string.
+fn extra_part(value: Value) -> Value {
+    match normal(value) {
+        Value::Object(map) => Value::Object(map),
+        other => Value::Object(serde_json::Map::from_iter([("text".to_owned(), other)])),
+    }
+}
+
+/// Whether a JSON whole number needs NBT's 64-bit tag rather than 32-bit.
+fn big_int(number: &serde_json::Number) -> bool {
+    !number.is_f64() && number.as_i64().is_none_or(|n| n < i32::MIN as i64 || n > i32::MAX as i64)
+}
+
+fn i64_of(number: &serde_json::Number) -> i64 {
+    number.as_i64().or_else(|| number.as_u64().map(|n| n as i64)).unwrap_or(0)
 }
 
 fn tag_of(value: &Value) -> u8 {
     match value {
         Value::Bool(_) => 1,
         Value::Number(n) if n.is_f64() => 6,
+        Value::Number(n) if big_int(n) => 4,
         Value::Number(_) => 3,
         Value::String(_) => 8,
         Value::Array(_) => 9,
@@ -91,6 +121,7 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Bool(b) => out.push(u8::from(*b)),
         Value::Number(n) if n.is_f64() => out.write_f64(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) if big_int(n) => out.write_i64(i64_of(n)),
         Value::Number(n) => out.write_i32(n.as_i64().unwrap_or(0) as i32),
         Value::String(s) => write_nbt_string(out, s),
         Value::Null => write_nbt_string(out, ""),
@@ -101,7 +132,13 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                 Some(tag) => {
                     out.push(tag);
                     out.write_i32(items.len() as i32);
-                    items.iter().for_each(|i| write_payload(out, i));
+                    for i in items {
+                        // A compound (or list) inside a list carries only its tag, not a name.
+                        if tag == 10 || tag == 9 {
+                            out.push(tag);
+                        }
+                        write_payload(out, i);
+                    }
                 }
                 None if items.is_empty() => {
                     out.push(0);
@@ -112,7 +149,10 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                     out.write_i32(items.len() as i32);
                     for item in items {
                         match item {
-                            Value::Object(_) => write_payload(out, item),
+                            Value::Object(_) => {
+                                out.push(10);
+                                write_payload(out, item);
+                            }
                             other => {
                                 out.push(tag_of(other));
                                 write_nbt_string(out, "text");
@@ -216,6 +256,38 @@ mod tests {
         assert!(mixed.windows(7).any(|w| w == [9, 0, 5, b'e', b'x', b't', b'r']));
         assert_eq!(component_from_json(764, "\"bye\"")[1..], *b"\"bye\"");
         assert_eq!(plain_of_json(r#"{"text":"You are ","extra":[{"text":"banned"}]}"#), "You are banned");
+    }
+
+    #[test]
+    fn plugin_components_keep_extra_as_compounds_and_big_numbers() {
+        let nbt = component_from_json(779, r#"{"text":"a","extra":["b","c"],"score":{"value":5000000000}}"#);
+        // The top level is a compound with a list of two compounds in `extra`.
+        let mut expected = vec![10u8];
+        expected.extend([9, 0, 5]);
+        expected.extend(b"extra");
+        expected.extend([10, 0, 0, 0, 2]);
+        expected.extend([10, 8, 0, 4]);
+        expected.extend(b"text");
+        expected.extend([0, 1]);
+        expected.extend(b"b");
+        expected.push(0);
+        expected.extend([10, 8, 0, 4]);
+        expected.extend(b"text");
+        expected.extend([0, 1]);
+        expected.extend(b"c");
+        expected.push(0);
+        expected.extend([10, 0, 5]);
+        expected.extend(b"score");
+        expected.extend([4, 0, 5]);
+        expected.extend(b"value");
+        expected.extend(5_000_000_000i64.to_be_bytes());
+        expected.push(0);
+        expected.extend([8, 0, 4]);
+        expected.extend(b"text");
+        expected.extend([0, 1]);
+        expected.extend(b"a");
+        expected.push(0);
+        assert_eq!(nbt, expected);
     }
 
     #[test]

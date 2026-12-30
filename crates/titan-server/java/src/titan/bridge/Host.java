@@ -12,6 +12,7 @@ import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.World;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
@@ -35,6 +36,8 @@ public final class Host {
     /** The overworld, and all three dimensions with it first. */
     static TitanWorld world;
     static TitanWorld[] worlds;
+    /** Extra named worlds made by plugins, by lowercased name. */
+    static final Map<String, TitanWorld> extraWorlds = new ConcurrentHashMap<>();
     static SimpleCommandMap commands;
     static File folder;
     static volatile boolean stopping;
@@ -480,7 +483,13 @@ public final class Host {
             {org.bukkit.event.block.LeavesDecayEvent.class},
             {org.bukkit.event.block.BlockGrowEvent.class, org.bukkit.event.block.BlockSpreadEvent.class, org.bukkit.event.block.BlockFadeEvent.class},
             {org.bukkit.event.block.BlockFormEvent.class}, {org.bukkit.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class, org.bukkit.event.world.EntitiesLoadEvent.class, org.bukkit.event.world.EntitiesUnloadEvent.class},
-            {org.bukkit.event.block.BlockDamageEvent.class}};
+            {org.bukkit.event.block.BlockDamageEvent.class},
+            {io.papermc.paper.event.player.PlayerStopUsingItemEvent.class}, {com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent.class},
+            {io.papermc.paper.event.player.PlayerFailMoveEvent.class}, {io.papermc.paper.event.block.PlayerShearBlockEvent.class},
+            {io.papermc.paper.event.entity.EntityKnockbackEvent.class, org.bukkit.event.entity.EntityKnockbackEvent.class},
+            {io.papermc.paper.event.entity.EntityMoveEvent.class}, {org.bukkit.event.player.PlayerVelocityEvent.class},
+            {org.bukkit.event.entity.EntityAirChangeEvent.class}, {org.bukkit.event.server.BroadcastMessageEvent.class},
+            {com.destroystokyo.paper.event.block.AnvilDamagedEvent.class}};
         for (int i = 0; i < more.length; i++) {
             for (Class<?> one : more[i]) {
                 if (heard(one.asSubclass(org.bukkit.event.Event.class))) {
@@ -765,6 +774,70 @@ public final class Host {
 
     private static TitanWorld worldOf(String dim) { return worlds[Math.max(0, Math.min(2, Integer.parseInt(dim)))]; }
 
+    /** Titan's three dimensions, plus any extra worlds plugins have made. */
+    static java.util.List<TitanWorld> allWorlds() {
+        java.util.List<TitanWorld> out = new java.util.ArrayList<>(java.util.Arrays.asList(worlds));
+        out.addAll(extraWorlds.values());
+        return out;
+    }
+
+    private static int backingDim(World.Environment env) {
+        return env == World.Environment.NETHER ? 1 : env == World.Environment.THE_END ? 2 : 0;
+    }
+
+    private static org.bukkit.NamespacedKey worldKey(org.bukkit.WorldCreator creator, String name) {
+        org.bukkit.NamespacedKey given = creator.key();
+        if (given != null) {
+            return given;
+        }
+        String safe = name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_.-]", "_");
+        return org.bukkit.NamespacedKey.minecraft(safe.isEmpty() || safe.equals("_") ? "world" : safe);
+    }
+
+    /** Makes (or returns) an extra named world backed by one of Titan's three dimensions. */
+    static TitanWorld createWorld(org.bukkit.WorldCreator creator) {
+        String name = creator.name();
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("A world needs a name");
+        }
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        TitanWorld known = extraWorlds.get(lower);
+        if (known != null) {
+            return known;
+        }
+        org.bukkit.NamespacedKey key = worldKey(creator, name);
+        for (TitanWorld one : allWorlds()) {
+            if (one.getName().equalsIgnoreCase(name) || one.getKey().equals(key)) {
+                return one;
+            }
+        }
+        World.Environment env = creator.environment() == null ? World.Environment.NORMAL : creator.environment();
+        TitanWorld made = new TitanWorld(backingDim(env), name, key, env);
+        extraWorlds.put(lower, made);
+        if (plugins != null) {
+            plugins.callEvent(new org.bukkit.event.world.WorldInitEvent(made.api));
+            plugins.callEvent(new org.bukkit.event.world.WorldLoadEvent(made.api));
+        }
+        return made;
+    }
+
+    /** Unloads an extra world plugins made; Titan's three dimensions stay loaded. */
+    static boolean unloadExtraWorld(World world) {
+        for (java.util.Map.Entry<String, TitanWorld> entry : extraWorlds.entrySet()) {
+            if (entry.getValue().api == world) {
+                if (plugins != null) {
+                    org.bukkit.event.world.WorldUnloadEvent event = new org.bukkit.event.world.WorldUnloadEvent(world);
+                    plugins.callEvent(event);
+                    if (event.isCancelled()) {
+                        return false;
+                    }
+                }
+                return extraWorlds.remove(entry.getKey()) != null;
+            }
+        }
+        return false;
+    }
+
     private static TitanBlock blockOf(TitanWorld in, String[] w, int i) { return new TitanBlock(in, Integer.parseInt(w[i]), Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2])); }
 
     /** An entity from its number, kind (a player's own id, or "-" for none) and place, from word `i` on. */
@@ -818,11 +891,15 @@ public final class Host {
                 }
                 return heardOut(new org.bukkit.event.entity.EntityChangeBlockEvent(it.api, blockOf(in, w, 7).api, new TitanBlockData(w[10]).api));
             }
-            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up" -> {
+            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up", "stop_using_item", "launch_projectile", "fail_move", "velocity" -> {
                 TitanPlayer player = players.get(UUID.fromString(w[0]));
                 return player == null ? null : News.of(player, what, w, about);
             }
-            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out" -> {
+            case "shear_block", "anvil_damaged" -> {
+                TitanPlayer player = players.get(UUID.fromString(w[1]));
+                return player == null ? null : News.of(player, what, w, about);
+            }
+            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out", "knockback", "entity_move", "air_change", "broadcast" -> {
                 return News.of(what, w, about);
             }
             case "trod" -> {

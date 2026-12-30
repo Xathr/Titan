@@ -86,6 +86,7 @@ pub fn start(shared: &Arc<Shared>, dir: &Path) {
             let _ = JAVA.set(java);
             let count = with(|env, host| env.call_static_method(host, "count", "()I", &[])?.i()).unwrap_or(0);
             tracing::info!("Java plugins: {count} running");
+            heard::server_loaded(count.max(0) as usize);
             // (Starting takes a good deal that is not needed after.)
             crate::stats::give_back_memory();
         }
@@ -486,7 +487,7 @@ const FLOW: u64 = 1 << 21;
 pub const CHANGE: u64 = 1 << 22;
 const SIGN: u64 = 1 << 23;
 pub const PICKUP: u64 = 1 << 24;
-// (25 to 43 are in `heard`.)
+// (25 to 43, and 45 to 58, are in `heard`.)
 /// Starting to break a block.
 const DIG: u64 = 1 << 44;
 
@@ -591,8 +592,9 @@ pub fn command(name: &str, line: &str) -> bool {
             None => return false,
         }
     };
+    let Some(line) = heard::command_typed(&id, line) else { return true };
     with(|env, host| {
-        let (id, line) = (text(env, &id)?, text(env, line)?);
+        let (id, line) = (text(env, &id)?, text(env, &line)?);
         env.call_static_method(host, "command", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&id), JValue::Object(&line)])?.z()
     })
     .unwrap_or(false)
@@ -1816,6 +1818,19 @@ pub fn plugin_message(name: &str, channel: &str, data: &[u8]) {
         return;
     }
     let Some(id) = uuid_of(name) else { return };
+    let on = match channel {
+        "minecraft:register" => Some(true),
+        "minecraft:unregister" => Some(false),
+        _ => None,
+    };
+    if let (Some(on), true) = (on, listens(heard::CHANNEL_CHANGED)) {
+        for one in String::from_utf8_lossy(data).split('\0').filter(|s| !s.is_empty()) {
+            heard::channel_changed(id, one, on);
+        }
+    }
+    if heard::plugin_told(id, channel, data) {
+        return;
+    }
     with(|env, host| {
         let (name, channel) = (text(env, &id.to_string())?, text(env, channel)?);
         let bytes = env.byte_array_from_slice(data)?;
@@ -1913,5 +1928,13 @@ mod tests {
         assert!(!command("Nobody", "hello") && details().is_empty());
         tick();
         stop();
+    }
+
+    #[test]
+    fn new_java_events_let_things_pass_when_java_is_off() {
+        assert!(!heard::plugin_told(Uuid::nil(), "minecraft:register", &[1, 2]));
+        assert_eq!(heard::command_typed("", "help"), Some("help".to_owned()));
+        heard::channel_changed(Uuid::nil(), "titan:msg", true);
+        heard::server_loaded(2);
     }
 }

@@ -32,6 +32,21 @@ use crate::{debug, info};
 const S_SUGGEST: i32 = 0x0F;
 const C_SUGGEST: i32 = 0x10;
 
+/// Tab-list and resource-pack packet numbers of the newest game (26.4.1), which
+/// `Ids` does not carry. Only used when the player speaks that version.
+const PLAY_TAB_REMOVE: i32 = 0x47;
+const PLAY_TAB_UPDATE: i32 = 0x48;
+const PLAY_PACK_PUSH: i32 = 0x53;
+const PLAY_PACK_RESPONSE: i32 = 0x32;
+const CONFIG_PACK_PUSH: i32 = 0x09;
+const CONFIG_PACK_RESPONSE: i32 = 0x06;
+
+/// Channels on which a proxy plugin may look at (and suppress) tab-list and
+/// resource-pack packets before they reach the other side. The body is the
+/// packet's own body, so `on_plugin_message` can decide whether to pass it on.
+const TAB_CHANNEL: &str = "titan:tab_list";
+const PACK_CHANNEL: &str = "titan:resource_pack";
+
 /// How long a player may be between servers before they are let go.
 const LIMBO: Duration = Duration::from_secs(30);
 
@@ -166,11 +181,53 @@ fn in_list(wanted: &[i32], id: i32) -> bool {
     wanted.contains(&id)
 }
 
+/// True for a tab-list packet in a player's version: PlayerInfoUpdate /
+/// PlayerInfoRemove (or the single player-info packet before 1.19.3).
+fn is_tab_list(protocol: i32, ids: &Ids, id: i32) -> bool {
+    id == ids.c_player_info
+        || id == ids.c_player_info_remove
+        || id == ids.c_player_info_update
+        || (protocol == crate::ids::NEWEST && (id == PLAY_TAB_REMOVE || id == PLAY_TAB_UPDATE))
+}
+
+/// True for a resource-pack offer from the server in the player's version.
+fn is_pack_push(protocol: i32, phase: Phase, id: i32) -> bool {
+    protocol == crate::ids::NEWEST
+        && (match phase {
+            Phase::Play => id == PLAY_PACK_PUSH,
+            Phase::Configuration => id == CONFIG_PACK_PUSH,
+        })
+}
+
+/// True for the game's answer to a resource-pack offer in the player's version.
+fn is_pack_response(protocol: i32, phase: Phase, id: i32) -> bool {
+    protocol == crate::ids::NEWEST
+        && (match phase {
+            Phase::Play => id == PLAY_PACK_RESPONSE,
+            Phase::Configuration => id == CONFIG_PACK_RESPONSE,
+        })
+}
+
+/// Gives proxy plugins a look at a tab-list or resource-pack packet, so they may
+/// stop it from going on (Velocity's tab list and resource pack strategies).
+fn packet_allowed(session: &Session, channel: &str, body: &[u8]) -> bool {
+    !session.proxy.plugins.plugin_message(&session.proxy, &session.who.name, channel, body)
+}
+
 impl Session {
     async fn serve(&mut self) {
-        match self.candidate() {
-            Some(first) => self.begin(first),
-            None => return,
+        // A plugin (or the console) may have chosen the first server while the
+        // player was still joining: honour that before picking one by the route.
+        while let Ok(what) = self.control.try_recv() {
+            if self.asked(what).await.is_err() {
+                return;
+            }
+        }
+        if self.pending.is_none() {
+            match self.candidate() {
+                Some(first) => self.begin(first),
+                None => return,
+            }
         }
         let mut clock = tokio::time::interval(Duration::from_secs(5));
         loop {
@@ -212,8 +269,8 @@ impl Session {
         let ids = self.ids;
         match self.phase {
             // (And, from the newest games, a question of what may be typed after a Velocity plugin's command.)
-            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id) || (id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && crate::java::running()),
-            Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id),
+            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id) || (id == S_SUGGEST && self.who.protocol == crate::ids::NEWEST && crate::java::running()) || is_pack_response(self.who.protocol, Phase::Play, id),
+            Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id) || is_pack_response(self.who.protocol, Phase::Configuration, id),
         }
     }
 
@@ -303,6 +360,11 @@ impl Session {
                 if self.next.is_some() {
                     return Ok(false);
                 }
+                // How the game answered a resource-pack offer: proxy plugins see
+                // it and may stop it from reaching the server.
+                if is_pack_response(self.who.protocol, Phase::Play, id) {
+                    return Ok(packet_allowed(self, PACK_CHANNEL, body));
+                }
                 if id == ids.s_keep_alive {
                     return Ok(self.last_ping.as_deref() == Some(body));
                 }
@@ -379,6 +441,9 @@ impl Session {
                 Ok(false)
             }
             Phase::Configuration => {
+                if is_pack_response(self.who.protocol, Phase::Configuration, id) {
+                    return Ok(packet_allowed(self, PACK_CHANNEL, body));
+                }
                 if id == ids.sc_finish {
                     self.phase = Phase::Play;
                 } else if id == ids.sc_client_information {
@@ -401,7 +466,7 @@ impl Session {
     async fn backend_data(&mut self) -> Result<(), Gone> {
         let mut run: Option<(usize, usize)> = None;
         loop {
-            let (phase, ids, deep) = (self.phase, self.ids, self.commands_watch > 0);
+            let (phase, ids, deep, protocol) = (self.phase, self.ids, self.commands_watch > 0, self.who.protocol);
             let Some(backend) = self.backend.as_mut() else { break };
             let found = backend.inbound.next_frame().and_then(|frame| match frame {
                 Some(frame) => backend.inbound.peek(frame, deep).map(|peek| Some((frame, peek))),
@@ -420,8 +485,8 @@ impl Session {
                 self.commands_watch -= 1;
             }
             let matters = peek.id.is_some_and(|id| match phase {
-                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands, ids.c_join, ids.c_keep_alive, ids.c_player_info, ids.c_player_info_remove, ids.c_player_info_update], id),
-                Phase::Configuration => id == ids.cc_disconnect,
+                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands, ids.c_join, ids.c_keep_alive], id) || is_tab_list(protocol, ids, id) || is_pack_push(protocol, phase, id),
+                Phase::Configuration => id == ids.cc_disconnect || is_pack_push(protocol, phase, id),
             });
             if matters {
                 let Ok((id, body)) = backend.inbound.packet(frame) else {
@@ -477,7 +542,14 @@ impl Session {
     /// should go on to the game as well.
     async fn backend_packet(&mut self, id: i32, body: Vec<u8>) -> Result<bool, Gone> {
         let ids = self.ids;
-        if self.phase == Phase::Configuration || id == ids.c_disconnect {
+        if self.phase == Phase::Configuration {
+            if is_pack_push(self.who.protocol, Phase::Configuration, id) {
+                return Ok(packet_allowed(self, PACK_CHANNEL, &body));
+            }
+            // Turned out. The reason is already in the form the game reads.
+            return self.backend_lost(Some(body)).await.map(|()| false);
+        }
+        if id == ids.c_disconnect {
             // Turned out. The reason is already in the form the game reads.
             return self.backend_lost(Some(body)).await.map(|()| false);
         }
@@ -506,7 +578,7 @@ impl Session {
             self.last_ping = Some(body);
             return Ok(true);
         }
-        if id == ids.c_player_info || id == ids.c_player_info_remove || id == ids.c_player_info_update {
+        if is_tab_list(self.who.protocol, self.ids, id) {
             let change = crate::legacy::list_change(ids, self.who.protocol, id, &body);
             self.listed.retain(|uuid| !change.removed.contains(uuid));
             for uuid in change.added {
@@ -514,7 +586,12 @@ impl Session {
                     self.listed.push(uuid);
                 }
             }
-            return Ok(true);
+            // Proxy plugins may keep a server's tab list from reaching the game.
+            return Ok(packet_allowed(self, TAB_CHANNEL, &body));
+        }
+        if is_pack_push(self.who.protocol, Phase::Play, id) {
+            // Proxy plugins may allow or suppress a server's resource-pack offer.
+            return Ok(packet_allowed(self, PACK_CHANNEL, &body));
         }
         if id == ids.c_start_configuration {
             self.reconfiguring = true;
@@ -529,9 +606,14 @@ impl Session {
         } else if id == ids.c_payload {
             let mut r = Reader::new(&body);
             if let Ok(channel) = r.read_string(32767) {
+                let data = r.read_bytes(r.remaining()).unwrap_or_default();
                 if is_bungee_channel(&channel) {
-                    let data = r.read_bytes(r.remaining()).unwrap_or_default();
                     self.plugin_request(&channel, data).await?;
+                    return Ok(false);
+                }
+                // Velocity's PluginMessageEvent: a proxy plugin may read or stop
+                // a plugin message coming from the server before the game sees it.
+                if self.proxy.plugins.plugin_message(&self.proxy, &self.who.name, &channel, data) {
                     return Ok(false);
                 }
             }
@@ -1043,5 +1125,89 @@ impl Session {
             backend.outbound.queue(self.ids.s_payload, &body);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::state::{Identity, Player};
+
+    fn session(protocol: i32) -> Session {
+        let (a, b) = tokio::io::duplex(64);
+        let (ar, aw) = tokio::io::split(a);
+        let (_br, _bw) = tokio::io::split(b);
+        let proxy = Arc::new(Proxy::new(Config::default(), std::path::PathBuf::new()));
+        let who = Arc::new(Identity {
+            uuid: uuid::Uuid::nil(),
+            name: "Amy".into(),
+            properties: Vec::new(),
+            addr: "127.0.0.1:12345".parse().unwrap(),
+            protocol,
+            host: "lobby".into(),
+            translated_from: None,
+        });
+        let (tx, control) = unbounded_channel();
+        let player = Arc::new(Player::new(who.clone(), tx));
+        let ids = crate::ids::for_protocol(protocol).unwrap();
+        Session {
+            proxy,
+            player,
+            who,
+            ids,
+            client_in: Inbound::new(ar),
+            client_out: Outbound::new(aw, 4),
+            control,
+            backend: None,
+            next: None,
+            pending: None,
+            phase: Phase::Play,
+            reconfiguring: false,
+            broken: false,
+            bars: Vec::new(),
+            settings: None,
+            brand: None,
+            tried: Vec::new(),
+            limbo: None,
+            commands_watch: 0,
+            legacy: crate::ids::before_configuration(protocol),
+            spawned: false,
+            listed: Vec::new(),
+            last_ping: None,
+            previous: String::new(),
+            held_chat: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tab_list_and_resource_pack_ids_are_recognised_only_for_their_version() {
+        let newest = session(crate::ids::NEWEST);
+        assert!(is_tab_list(newest.who.protocol, newest.ids, PLAY_TAB_UPDATE));
+        assert!(is_tab_list(newest.who.protocol, newest.ids, PLAY_TAB_REMOVE));
+        assert!(is_pack_push(newest.who.protocol, Phase::Play, PLAY_PACK_PUSH));
+        assert!(is_pack_push(newest.who.protocol, Phase::Configuration, CONFIG_PACK_PUSH));
+        assert!(is_pack_response(newest.who.protocol, Phase::Play, PLAY_PACK_RESPONSE));
+        assert!(is_pack_response(newest.who.protocol, Phase::Configuration, CONFIG_PACK_RESPONSE));
+        assert!(!is_pack_push(newest.who.protocol, Phase::Configuration, PLAY_PACK_PUSH));
+        assert!(!is_pack_response(newest.who.protocol, Phase::Play, CONFIG_PACK_RESPONSE));
+        assert!(!is_tab_list(newest.who.protocol, newest.ids, 2));
+        // Older games' tab list comes from `Ids`, and their pack IDs differ.
+        let old = session(763);
+        assert!(is_tab_list(old.who.protocol, old.ids, old.ids.c_player_info_update));
+        assert!(is_tab_list(old.who.protocol, old.ids, old.ids.c_player_info_remove));
+        assert!(!is_pack_push(old.who.protocol, Phase::Play, PLAY_PACK_PUSH));
+        assert!(!is_pack_response(old.who.protocol, Phase::Play, PLAY_PACK_RESPONSE));
+        assert!(packet_allowed(&newest, TAB_CHANNEL, b"body"));
+        assert!(packet_allowed(&newest, PACK_CHANNEL, b"body"));
+    }
+
+    #[test]
+    fn resource_pack_responses_are_inspected_in_both_phases() {
+        let mut session = session(crate::ids::NEWEST);
+        assert!(session.client_packet_matters(PLAY_PACK_RESPONSE));
+        session.phase = Phase::Configuration;
+        assert!(session.client_packet_matters(CONFIG_PACK_RESPONSE));
+        assert!(!session.client_packet_matters(PLAY_PACK_RESPONSE));
     }
 }

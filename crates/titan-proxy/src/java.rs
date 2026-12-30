@@ -18,6 +18,8 @@ use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint, jobjectArray};
 use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM, NativeMethod};
 
+use titan_protocol::packets::login::Property;
+
 use crate::state::{Control, Proxy};
 use crate::{error, info, warn};
 
@@ -114,7 +116,7 @@ fn launch(config: &crate::config::Config, dir: &Path) -> Result<Java, String> {
             Ok(class) => class,
             Err(e) => return Err(told(&mut env, e)),
         };
-        if let Err(e) = env.register_native_methods(&native, &natives()) {
+        if let Err(e) = register_natives(&mut env, &native) {
             return Err(told(&mut env, e));
         }
         let host = match env.find_class("titan/proxy/Host") {
@@ -254,6 +256,83 @@ pub fn joined(proxy: &Proxy, name: &str) -> Option<String> {
             return Ok(None);
         }
         Ok(Some(String::from(env.get_string(&JString::from(refused))?)))
+    })
+    .flatten()
+}
+
+/// The signature of the bridge's profile call, which only a bridge built with it has.
+const PROFILE_SIG: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)[Ljava/lang/String;";
+
+/// Where the bridge was built with the profile call. The bridge is used as it is shipped,
+/// so a proxy newer than its bridge must leave the question be rather than fail.
+static BRIDGE_HAS_PROFILE: OnceLock<bool> = OnceLock::new();
+
+fn bridge_has_profile() -> bool {
+    with(|env, host| {
+        let found = env.get_static_method_id(host, "profile", PROFILE_SIG).is_ok();
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        Ok(found)
+    })
+    .unwrap_or(false)
+}
+
+/// A property as one line for Java: `name=value`, and `|signature` after it when signed.
+fn property_line(name: &str, value: &str, signature: Option<&str>) -> String {
+    match signature {
+        Some(signature) => format!("{name}={value}|{signature}"),
+        None => format!("{name}={value}"),
+    }
+}
+
+/// What plugins make of a player's profile as they come in (Velocity's
+/// `GameProfileRequestEvent`, which a skin plugin uses): the name, id and properties to go on
+/// with. `None` when no plugin listens, when Java is not running, or when the bridge shipped
+/// with the proxy has no such call.
+pub fn profile(name: &str, uuid: uuid::Uuid, properties: &[Property], from: &str, online: bool) -> Option<(String, uuid::Uuid, Vec<Property>)> {
+    if !running() || !*BRIDGE_HAS_PROFILE.get_or_init(bridge_has_profile) {
+        return None;
+    }
+    let lines: Vec<String> = properties.iter().map(|one| property_line(&one.name, &one.value, one.signature.as_deref())).collect();
+    let lines = lines.join("\n");
+    with(|env, host| {
+        let (name, id, from, props) = (env.new_string(name)?, env.new_string(uuid.to_string())?, env.new_string(from)?, env.new_string(lines)?);
+        let given = env
+            .call_static_method(
+                host,
+                "profile",
+                PROFILE_SIG,
+                &[JValue::Object(&name), JValue::Object(&id), JValue::Object(&props), JValue::Object(&from), JValue::Bool(u8::from(online))],
+            )?
+            .l()?;
+        if given.is_null() {
+            return Ok(None);
+        }
+        let made = JObjectArray::from(given);
+        let mut said = Vec::new();
+        for i in 0..env.get_array_length(&made)? {
+            let one = JString::from(env.get_object_array_element(&made, i)?);
+            said.push(String::from(env.get_string(&one)?));
+            let _ = env.delete_local_ref(one);
+        }
+        let mut words = said.into_iter();
+        let Some((made_name, made_id)) = words.next().zip(words.next()) else { return Ok(None) };
+        let Ok(made_id) = uuid::Uuid::parse_str(&made_id) else { return Ok(None) };
+        let made_properties = words
+            .filter_map(|line| {
+                let (name, rest) = line.split_once('=')?;
+                if name.is_empty() {
+                    return None;
+                }
+                let (value, signature) = match rest.split_once('|') {
+                    Some((value, signature)) => (value, Some(signature.to_owned())),
+                    None => (rest, None),
+                };
+                Some(Property { name: name.to_owned(), value: value.to_owned(), signature })
+            })
+            .collect();
+        Ok(Some((made_name, made_id, made_properties)))
     })
     .flatten()
 }
@@ -405,6 +484,21 @@ extern "system" fn native_command<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, l
     }
 }
 
+/// A plugin message from a Velocity plugin, passing through the player to the server
+/// they are on (Velocity's `PluginMessageEvent` in the other direction).
+extern "system" fn native_message<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, channel: JString<'l>, data: jni::objects::JByteArray<'l>) {
+    let (player, channel) = (said(&mut env, &player), said(&mut env, &channel));
+    let len = env.get_array_length(&data).unwrap_or(0);
+    let mut raw = vec![0i8; len as usize];
+    if len > 0 && env.get_byte_array_region(&data, 0, &mut raw).is_err() {
+        return;
+    }
+    let bytes = raw.into_iter().map(|b| b as u8).collect();
+    if let Some(player) = proxy().and_then(|p| p.find(&player)) {
+        player.ask(Control::ToServer(channel, bytes));
+    }
+}
+
 extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) -> jobjectArray {
     let lines: Vec<String> = proxy()
         .map(|p| {
@@ -412,7 +506,10 @@ extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) ->
                 .iter()
                 .map(|one| {
                     let on = one.server();
-                    format!("{} {} {} {} {}", one.identity.name, one.identity.uuid, if on.is_empty() { "-" } else { &on }, one.identity.addr, one.identity.protocol)
+                    // What they are known by beyond their name and id follows, after a tab, so a
+                    // bridge built before it simply reads the five words it knows.
+                    let carried: String = one.identity.properties.iter().map(|one| format!("\t{}", property_line(&one.name, &one.value, one.signature.as_deref()))).collect();
+                    format!("{} {} {} {} {}{carried}", one.identity.name, one.identity.uuid, if on.is_empty() { "-" } else { &on }, one.identity.addr, one.identity.protocol)
                 })
                 .collect()
         })
@@ -449,7 +546,11 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
             "motd" => config.motd.clone(),
             "max_players" => config.max_players.to_string(),
             "online_mode" => config.online_mode.to_string(),
-            _ => String::new(),
+            // Velocity's `RegisteredServer.ping()` reads the last status a server answered with.
+            _ => match name.strip_prefix("ping:") {
+                Some(server) => crate::backend::cached_ping(&p, server).unwrap_or_default(),
+                None => String::new(),
+            },
         }
     });
     env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
@@ -464,12 +565,32 @@ fn natives() -> Vec<NativeMethod> {
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("send", &format!("({S}{S})Z"), native_send as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
+        one("message", &format!("({S}{S}[B)V"), native_message as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("servers", &format!("()[{S}"), native_servers as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
         one("isAdmin", &format!("({S})Z"), native_is_admin as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
     ]
+}
+
+/// Registers only the natives the bridge being used declares. A bridge built before a
+/// method was added lacks it, and `register_native_methods` would fail on the whole set
+/// if asked for one that is not there.
+fn register_natives(env: &mut JNIEnv<'_>, class: &JClass<'_>) -> jni::errors::Result<()> {
+    let known: Vec<NativeMethod> = natives()
+        .into_iter()
+        .filter(|one| {
+            let name = unsafe { std::ffi::CStr::from_ptr(one.name.as_ptr()) }.to_str().unwrap_or("");
+            let sig = unsafe { std::ffi::CStr::from_ptr(one.sig.as_ptr()) }.to_str().unwrap_or("");
+            let there = env.get_method_id(class, name, sig).is_ok();
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            there
+        })
+        .collect();
+    env.register_native_methods(class, &known)
 }
 
 #[cfg(test)]
@@ -492,7 +613,22 @@ mod tests {
     #[test]
     fn nothing_is_asked_of_java_while_it_is_off() {
         assert!(!running() && list().is_empty() && commands().is_empty());
+        assert!(profile("Amy", uuid::Uuid::nil(), &[], "127.0.0.1:25565", false).is_none());
         left(uuid::Uuid::nil());
         stop();
+    }
+
+    #[test]
+    fn native_methods_have_distinct_names_and_descriptors() {
+        let all = natives();
+        let mut names = std::collections::HashSet::new();
+        for one in &all {
+            let name = one.name.to_str().unwrap();
+            let sig = one.sig.to_str().unwrap();
+            assert!(names.insert(name), "declared once: {name}");
+            assert!(sig.starts_with('(') && sig.rsplit_once(')').is_some_and(|(_, ret)| !ret.is_empty()), "{name}: {sig}");
+            assert!(!one.fn_ptr.is_null(), "{name}");
+        }
+        assert!(all.iter().any(|one| one.name.to_str().unwrap() == "message" && one.sig.to_str().unwrap() == "(Ljava/lang/String;Ljava/lang/String;[B)V"));
     }
 }

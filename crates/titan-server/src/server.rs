@@ -68,12 +68,8 @@ impl Server {
         if config.compression_threshold >= 0 {
             info!("Compression on above {} bytes", config.compression_threshold);
         }
-        if console.is_some() {
-            let took = crate::logging::STARTED.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
-            info!("Done ({took:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C saves and stops.");
-        } else {
-            info!("§7Press Ctrl+C to stop and save");
-        }
+        // "Done (...)" is printed in main.rs once the listener and remote ports answer.
+        info!("§7Press Ctrl+C to stop and save");
         self.shared.plugins.start(&self.shared);
         let ticker = match tick::Ticker::start(self.shared.clone()) {
             Ok(ticker) => ticker,

@@ -14,6 +14,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,6 +32,8 @@ public final class Host {
     static Proxy proxy;
     static volatile boolean stopping;
     static final Map<UUID, People.One> players = new ConcurrentHashMap<>();
+    /** Plugin message channels registered by Velocity plugins. */
+    static final Set<String> channels = ConcurrentHashMap.newKeySet();
 
     private Host() { }
 
@@ -124,6 +127,34 @@ public final class Host {
     }
 
     /**
+     * What plugins make of a player's profile as they come in, as Velocity asks before anyone
+     * logs in to a server: their name, id and properties, or null when no plugin listens. A
+     * skin plugin sets the textures this way.
+     */
+    public static String[] profile(String name, String uuid, String properties, String from, boolean online) {
+        if (!events.heard(com.velocitypowered.api.event.player.GameProfileRequestEvent.class)) {
+            return null;
+        }
+        try {
+            com.velocitypowered.api.util.GameProfile was = new com.velocitypowered.api.util.GameProfile(UUID.fromString(uuid), name, People.properties(properties.split("\n", -1)));
+            com.velocitypowered.api.proxy.InboundConnection connection = Stub.of(com.velocitypowered.api.proxy.InboundConnection.class, new People.Asking(from));
+            com.velocitypowered.api.event.player.GameProfileRequestEvent event =
+                events.tell(new com.velocitypowered.api.event.player.GameProfileRequestEvent(connection, was, online));
+            com.velocitypowered.api.util.GameProfile now = event.getGameProfile();
+            List<String> out = new ArrayList<>();
+            out.add(now.getName());
+            out.add(now.getId().toString());
+            for (com.velocitypowered.api.util.GameProfile.Property one : now.getProperties()) {
+                out.add(People.line(one));
+            }
+            return out.toArray(new String[0]);
+        } catch (Throwable t) {
+            failed(null, "asking plugins about " + name + "'s profile", t);
+            return null;
+        }
+    }
+
+    /**
      * The proxy's entry in the game's list of servers, as plugins would have it: the proxy's own
      * (as the JSON the game reads) goes in, and what the plugins made of it comes out. Null
      * when no plugin listens, or one would have no answer given at all.
@@ -186,6 +217,48 @@ public final class Host {
         }
     }
 
+    /** One backend's cached status JSON as Velocity's ServerPing, or a blank one when none is known. */
+    public static com.velocitypowered.api.proxy.server.ServerPing serverPing(String json) {
+        com.velocitypowered.api.proxy.server.ServerPing.Builder made = com.velocitypowered.api.proxy.server.ServerPing.builder()
+            .version(new com.velocitypowered.api.proxy.server.ServerPing.Version(-1, ""))
+            .description(net.kyori.adventure.text.Component.empty());
+        if (json == null || json.isEmpty()) {
+            return made.build();
+        }
+        try {
+            com.google.gson.JsonObject was = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            if (was.has("version")) {
+                com.google.gson.JsonObject version = was.getAsJsonObject("version");
+                made.version(new com.velocitypowered.api.proxy.server.ServerPing.Version(
+                    version.has("protocol") ? version.get("protocol").getAsInt() : -1,
+                    version.has("name") ? version.get("name").getAsString() : ""));
+            }
+            if (was.has("players")) {
+                com.google.gson.JsonObject people = was.getAsJsonObject("players");
+                made.onlinePlayers(people.has("online") ? people.get("online").getAsInt() : 0)
+                    .maximumPlayers(people.has("max") ? people.get("max").getAsInt() : 0);
+                if (people.has("sample")) {
+                    for (com.google.gson.JsonElement one : people.getAsJsonArray("sample")) {
+                        com.google.gson.JsonObject who = one.getAsJsonObject();
+                        made.samplePlayers(new com.velocitypowered.api.proxy.server.ServerPing.SamplePlayer(
+                            who.get("name").getAsString(), UUID.fromString(who.get("id").getAsString())));
+                    }
+                }
+            } else {
+                made.nullPlayers();
+            }
+            if (was.has("description")) {
+                made.description(net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().deserializeFromTree(was.get("description")));
+            }
+            if (was.has("favicon")) {
+                made.favicon(new com.velocitypowered.api.util.Favicon(was.get("favicon").getAsString()));
+            }
+        } catch (Throwable t) {
+            failed(null, "reading a backend server's status", t);
+        }
+        return made.build();
+    }
+
     public static void left(String uuid) {
         People.One player = players.get(UUID.fromString(uuid));
         if (player != null) {
@@ -242,4 +315,10 @@ public final class Host {
         People.One player = uuid.isEmpty() ? null : players.get(UUID.fromString(uuid));
         return commands.complete(player == null ? proxy.console.api : player.api, line).toArray(new String[0]);
     }
+
+    /** Whether a plugin registered a channel for plugin messages. */
+    public static boolean hasChannel(String id) { return channels.contains(id); }
+
+    /** The plugin message channels registered by plugins. */
+    public static String[] channelNames() { return channels.toArray(new String[0]); }
 }

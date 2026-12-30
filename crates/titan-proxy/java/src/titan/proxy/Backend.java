@@ -16,7 +16,7 @@ public interface Backend {
     /** Runs a line as the proxy's console would. */
     void command(String line);
 
-    /** Who is on, each as "name uuid server address protocol" (server "-" while they are on none). */
+    /** Who is on, each as "name uuid server address protocol", then after a tab what each is known by (a skin): "name=value|signature". */
     String[] online();
 
     /** The servers behind the proxy, each as "name address". */
@@ -30,4 +30,12 @@ public interface Backend {
 
     /** A setting or fact of the proxy by name: version, bind, motd, max_players, online_mode. */
     String setting(String name);
+
+    /** The cached status JSON of one backend server, or "" when it has none. */
+    default String serverPing(String server) {
+        return setting("ping:" + server);
+    }
+
+    /** A plugin message from this player to the server they are on. */
+    default void message(String player, String channel, byte[] data) { }
 }
