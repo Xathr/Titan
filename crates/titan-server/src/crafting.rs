@@ -139,6 +139,11 @@ impl Recipe {
         Some((self.made.item?, self.made.count))
     }
 
+    /// How long it takes to cook at the usual speed.
+    pub fn cook_time(&self) -> u32 {
+        if let Kind::Cook { ticks, .. } = self.kind { ticks } else { 0 }
+    }
+
     /// How long it takes to cook, where things cook.
     pub fn cook_ticks(&self) -> u32 {
         match self.kind {

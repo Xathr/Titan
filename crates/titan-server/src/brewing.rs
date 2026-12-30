@@ -9,30 +9,82 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use crate::menu::Stack;
+use crate::nbt::Tag;
+use crate::script::loot::{Case, number};
+use crate::script::packs::to_json;
 use crate::state::Shared;
 
 type Pos = (i32, i32, i32);
 
 /// Ticks a brew takes, and brews in one blaze powder.
-pub const BREW_TICKS: i16 = 400;
-const FUEL_PER_POWDER: i16 = 20;
+pub const BREW_TICKS: i32 = 400;
+const FUEL_PER_POWDER: i32 = 20;
+/// What a stand keeps by name where it is not as usual: how long the brew under way takes, how
+/// many the fuel in it was for, and how many times as fast that brews.
+pub const KEPT: [&str; 3] = ["total_brew_time", "total_fuel", "speed_multiplier"];
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stand {
-    /// Ticks left of the brew under way (0: none).
-    pub brew: i16,
-    pub fuel: i16,
+    /// Ticks left of the brew under way (0: none), and what it began with.
+    pub brew: i32,
+    pub whole_brew: i32,
+    /// Brews left in the fuel, and what it began with.
+    pub fuel: i32,
+    pub whole_fuel: i32,
+    pub speed: f32,
+}
+
+impl Default for Stand {
+    fn default() -> Self {
+        Self { brew: 0, whole_brew: BREW_TICKS, fuel: 0, whole_fuel: FUEL_PER_POWDER, speed: 1.0 }
+    }
 }
 
 impl Stand {
     /// As it is kept with the stand's block.
     pub fn to_mark(self) -> i32 {
-        i32::from(self.fuel) | i32::from(self.brew) << 8
+        self.fuel.clamp(0, 0xFFF) | self.brew.clamp(0, 0x7_FFFF) << 12
     }
 
     pub fn from_mark(mark: i32) -> Self {
-        Self { brew: (mark >> 8).clamp(0, BREW_TICKS.into()) as i16, fuel: (mark & 0xFF) as i16 }
+        Self { brew: mark >> 12 & 0x7_FFFF, fuel: mark & 0xFFF, ..Self::default() }
     }
+
+    fn of(shared: &Shared, pos: Pos) -> Self {
+        let kept = shared.world.entities();
+        let [brew, fuel, speed] = KEPT.map(|k| kept.label(pos, k).as_ref().and_then(crate::script::snbt::number));
+        let stand = Self::from_mark(kept.mark(pos).unwrap_or(0));
+        Self { whole_brew: brew.map_or(BREW_TICKS, |n| n as i32), whole_fuel: fuel.map_or(FUEL_PER_POWDER, |n| n as i32), speed: speed.map_or(1.0, |n| n as f32), ..stand }
+    }
+
+    fn keep(&self, shared: &Shared, pos: Pos, before: &Self) {
+        let kept = shared.world.entities();
+        kept.set_mark(pos, self.to_mark());
+        let usual = Self::default();
+        if self.whole_brew != before.whole_brew {
+            kept.set_label(pos, KEPT[0], (self.whole_brew != usual.whole_brew).then_some(Tag::Int(self.whole_brew)));
+        }
+        if self.whole_fuel != before.whole_fuel {
+            kept.set_label(pos, KEPT[1], (self.whole_fuel != usual.whole_fuel).then_some(Tag::Int(self.whole_fuel)));
+        }
+        if self.speed != before.speed {
+            kept.set_label(pos, KEPT[2], (self.speed != usual.speed).then_some(Tag::Float(self.speed)));
+        }
+    }
+}
+
+/// Whether a stack is fuel for a stand.
+pub fn is_fuel(stack: &Stack) -> bool {
+    crate::iteminfo::has(stack, "brewing_fuel")
+}
+
+/// How many brews a stack is good for, and how many times as fast as usual.
+fn fuel(shared: &Shared, pos: Pos, stack: &Stack) -> Option<(i32, f32)> {
+    let says = crate::iteminfo::component(stack, "brewing_fuel")?;
+    let case = Case { state: shared.world.block_at_resident(pos.0, pos.1, pos.2), ..Case::at(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5)) };
+    let of = |key: &str, or: f64, whole: bool| says.get(key).map_or(or, |t| number(&to_json(t), &case, whole));
+    Some((of("uses", 0.0, true) as i32, of("speed_multiplier", 1.0, false) as f32))
 }
 
 /// A stand at work: how it stands, and the ingredient the brew was started with (0 where
@@ -79,14 +131,15 @@ pub fn tick(shared: &Shared) {
     for pos in positions {
         let _held = entities.hold(&[pos]);
         let Some(mut items) = entities.chest(pos) else { continue };
-        let Working { stand, ingredient: started } = stands.entry(pos).or_insert_with(|| Working { stand: Stand::from_mark(entities.mark(pos).unwrap_or(0)), ingredient: 0 });
+        let Working { stand, ingredient: started } = stands.entry(pos).or_insert_with(|| Working { stand: Stand::of(shared, pos), ingredient: 0 });
         let before = *stand;
         let mut changed = false;
-        // Out of fuel: a blaze powder is used.
-        if stand.fuel <= 0 && crate::container::item_of(&items[4]).and_then(crate::drops::item_name) == Some("blaze_powder")
-            && let Some(power) = crate::happen::tell(crate::happen::Of::BrewFuel, || about![shared.dim, pos.0, pos.1, pos.2, crate::java::looks::item(&items[4]), FUEL_PER_POWDER]).number(FUEL_PER_POWDER)
+        // Out of fuel: a blaze powder is used, or whatever else says it is fuel.
+        if stand.fuel <= 0
+            && let Some((uses, speed)) = fuel(shared, pos, &Stack::from_raw(&items[4]))
+            && let Some(power) = crate::happen::tell(crate::happen::Of::BrewFuel, || about![shared.dim, pos.0, pos.1, pos.2, crate::java::looks::item(&items[4]), uses]).number(uses)
         {
-            stand.fuel = power;
+            (stand.fuel, stand.whole_fuel, stand.speed) = (power, power, speed);
             items[4] = crate::drops::one_less(&items[4]).flatten().unwrap_or_else(|| vec![0]);
             changed = true;
         }
@@ -122,12 +175,13 @@ pub fn tick(shared: &Shared) {
             }
         } else if brewable && stand.fuel > 0 {
             stand.fuel -= 1;
-            stand.brew = BREW_TICKS;
+            stand.brew = (BREW_TICKS as f32 / if stand.speed > 0.0 { stand.speed } else { 1.0 }).ceil() as i32;
+            stand.whole_brew = stand.brew;
             *started = ingredient.unwrap_or(0);
         }
         // (Its fuel is kept as it changes, the time left of a brew now and then.)
         if stand.fuel != before.fuel || stand.brew != before.brew && (stand.brew % 100 == 0 || before.brew == 0) {
-            entities.set_mark(pos, stand.to_mark());
+            stand.keep(shared, pos, &before);
         }
         if changed {
             entities.set_chest(pos, items.clone());

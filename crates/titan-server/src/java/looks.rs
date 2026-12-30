@@ -322,7 +322,7 @@ pub(super) fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<Str
                     home.props.remove(&home, b.id);
                 }
                 Who::Thing => {
-                    crate::things::remove(&home, b.id);
+                    crate::things::dismiss(&home, b.id);
                 }
                 _ => {
                     s.script.drop_marker(b.uuid);

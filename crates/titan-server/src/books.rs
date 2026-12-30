@@ -166,7 +166,7 @@ fn open_lectern(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks: vec![book.to_raw()], carried: EMPTY.to_vec() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: 0, value: page }));
     shared.statistics.one(slot.uuid(), "interact_with_lectern");
-    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0])) });
+    crate::windows::show(shared, slot, hotbar, Window { id, kind: Kind::Lectern(at), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: Some((Vec::new(), [page, 0, 0, 0])) });
 }
 
 /// A button of the lectern's window: a page on or back, one jumped to, or the book taken.
@@ -430,6 +430,10 @@ fn shelf_used(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: 
             (false, true) => "block.shelf.take_item",
             (false, false) => "block.shelf.single_swap",
         };
+        let now = if slot.game_mode() == 1 && taken.is_empty() { &held } else { &taken };
+        if crate::uses::says(now, "use_effects").is_none_or(|t| crate::uses::yes(&t, "interact_vibrations", true)) {
+            crate::vibrations::by(shared, slot, "item_interact_finish");
+        }
         // (Creative players keep what they put on an empty place.)
         if !(slot.game_mode() == 1 && taken.is_empty()) {
             slot.record_stack(36 + i16::from(slot.selected_hotbar()), &taken.to_raw());

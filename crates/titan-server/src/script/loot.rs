@@ -580,8 +580,8 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
             (v["any_of"].is_null() || strings(&v["any_of"]).iter().any(on)) && strings(&v["all_of"]).iter().all(on) && !strings(&v["none_of"]).iter().any(on)
         }
         "slots" => {
-            let have = case.src.map(|src| super::deeds::stacks_of(src, b)).unwrap_or_default();
-            v.as_object().into_iter().flatten().all(|(slot, want)| super::deeds::slot_named(slot).is_ok_and(|slots| slots.iter().filter_map(|s| have.get(s)).any(|s| item(want, s, packs))))
+            let shelf = super::slots::Shelf::Being(b);
+            v.as_object().into_iter().flatten().all(|(slot, want)| case.src.zip(super::slots::named(slot).ok()).is_some_and(|(src, slots)| shelf.look(src, &slots).iter().any(|(_, s)| item(want, s, packs))))
         }
         "components" | "predicates" => v.as_object().into_iter().flatten().all(|(name, want)| {
             // (What a creature is of its kind: `sheep/color`, `frog/variant`.)
@@ -614,28 +614,105 @@ pub fn item(p: &Value, stack: &[u8], packs: &Packs) -> bool {
     if !old_way("components") && !old_way("predicates") {
         return true;
     }
-    let tag = crate::playerdata::item_tag(0, stack);
-    let have = |k: &str| tag.as_ref().and_then(|t| t.get("components")).and_then(|c| c.get(&full(k)));
-    let exact = p["components"].as_object().into_iter().flatten().all(|(k, want)| have(k).is_some_and(|h| snbt::covers(&from_json(want), h)));
     let whole = Stack::from_raw(stack);
-    exact && p["predicates"].as_object().into_iter().flatten().all(|(k, want)| match bare(k) {
+    let have = |k: &str| crate::iteminfo::component(&whole, k);
+    p["components"].as_object().into_iter().flatten().all(|(k, want)| have(k).is_some_and(|h| same_component(bare(k), &from_json(want), &h))) && p["predicates"].as_object().into_iter().flatten().all(|(k, want)| match bare(k) {
         "damage" => {
             let (worn, most) = (f64::from(crate::enchant::damage(&whole)), crate::iteminfo::uses(&whole).map_or(0.0, f64::from));
             most > 0.0 && within(&want["damage"], worn) && within(&want["durability"], most - worn)
         }
         kind @ ("enchantments" | "stored_enchantments") => {
-            let on: Vec<(String, f64)> = match have(kind) {
+            let on: Vec<(String, f64)> = match &have(kind) {
                 Some(Tag::Compound(f)) => f.iter().filter_map(|(n, l)| Some((bare(n).to_owned(), snbt::number(l)?))).collect(),
                 _ => Vec::new(),
             };
             want.as_array().into_iter().flatten().all(|w| on.iter().any(|(n, l)| (w["enchantments"].is_null() || listed(packs, "enchantment", &w["enchantments"], n)) && within(&w["levels"], *l)))
         }
-        "potion_contents" => have("potion_contents").and_then(|c| c.get("potion").or(Some(c))).and_then(Tag::as_str).is_some_and(|n| listed(packs, "potion", want, n)),
-        "custom_data" => nbt_of(want).zip(have("custom_data")).is_some_and(|(w, h)| snbt::covers(&w, h)),
+        "potion_contents" => have("potion_contents").is_some_and(|c| {
+            // (Older packs name the potions alone.)
+            let potions = if want.is_object() { &want["potions"] } else { want };
+            let effect = |w: &Value, e: &crate::effects::Effect| {
+                let name = crate::effects::effect_name(e.id).unwrap_or("");
+                w.as_object().into_iter().flatten().find(|(n, _)| bare(n) == name).is_some_and(|(_, w)| {
+                    let shown = |key: &str, flag: u8, on: bool| w[key].as_bool().is_none_or(|a| a == ((e.how & flag != 0) == on));
+                    within(&w["amplifier"], f64::from(e.amplifier)) && within(&w["duration"], f64::from(e.ticks)) && shown("ambient", crate::effects::Effect::AMBIENT, true) && shown("visible", crate::effects::Effect::UNSEEN, false)
+                })
+            };
+            (potions.is_null() || c.get("potion").unwrap_or(&c).as_str().is_some_and(|n| listed(packs, "potion", potions, n)))
+                && (want["effects"].is_null() || collection(&want["effects"], &crate::effects::effects_of_stack(stack), &effect))
+        }),
+        "custom_data" => nbt_of(want).zip(have("custom_data")).is_some_and(|(w, h)| snbt::covers(&w, &h)),
+        kind @ ("container" | "bundle_contents") => have(kind).is_some_and(|h| {
+            // (Only what is there counts, not the empty places.)
+            let inside: Vec<Vec<u8>> = h.as_list().into_iter().flatten().filter_map(|t| crate::playerdata::item_from_tag(t.get("item").filter(|_| kind == "container").unwrap_or(t))).collect();
+            collection(&want["items"], &inside, &|w, s| item(w, s, packs))
+        }),
+        "firework_explosion" => have(k).is_some_and(|h| explosion(want, &h)),
+        "fireworks" => have(k).is_some_and(|h| {
+            let all: Vec<Tag> = h.get("explosions").and_then(Tag::as_list).unwrap_or(&[]).to_vec();
+            collection(&want["explosions"], &all, &explosion) && within(&want["flight_duration"], h.get("flight_duration").and_then(Tag::as_number).unwrap_or(0.0))
+        }),
+        kind @ ("writable_book_content" | "written_book_content") => have(kind).is_some_and(|h| {
+            // (A page, like the title, may be kept with its filtered text beside it.)
+            let raw = |t: &Tag| t.get("raw").unwrap_or(t).clone();
+            let pages: Vec<Tag> = h.get("pages").and_then(Tag::as_list).unwrap_or(&[]).iter().map(raw).collect();
+            let word = |k: &str| want[k].is_null() || h.get(k).map(raw).is_some_and(|t| t.as_str() == want[k].as_str());
+            collection(&want["pages"], &pages, &|w, page| same(&from_json(w), page))
+                && (kind == "writable_book_content" || word("author") && word("title") && within(&want["generation"], h.get("generation").and_then(Tag::as_number).unwrap_or(0.0)) && flag_is(&want["resolved"], h.get("resolved")))
+        }),
+        "attribute_modifiers" => have(k).is_some_and(|h| {
+            let all: Vec<Tag> = h.as_list().unwrap_or(&[]).to_vec();
+            let word = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_str).map(str::to_owned);
+            collection(&want["modifiers"], &all, &|w, m| {
+                (w["attribute"].is_null() || word(m, "type").is_some_and(|n| listed(packs, "attribute", &w["attribute"], bare(&n))))
+                    && (w["id"].is_null() || w["id"].as_str().map(full) == word(m, "id").map(|i| full(&i)))
+                    && within(&w["amount"], m.get("amount").and_then(Tag::as_number).unwrap_or(0.0))
+                    && (w["operation"].is_null() || w["operation"].as_str() == word(m, "operation").as_deref())
+                    && (w["slot"].is_null() || w["slot"].as_str() == Some(word(m, "slot").as_deref().unwrap_or("any")))
+            })
+        }),
+        "jukebox_playable" => have(k).is_some_and(|h| want["song"].is_null() || h.get("song").unwrap_or(&h).as_str().is_some_and(|s| listed(packs, "jukebox_song", &want["song"], bare(s)))),
+        "villager/variant" => have(k).is_some_and(|h| h.as_str().is_some_and(|n| listed(packs, "villager_type", want, bare(n)))),
         "trim" => have("trim").is_some_and(|t| ["material", "pattern"].iter().all(|k| want[*k].is_null() || t.get(k).and_then(Tag::as_str).is_some_and(|h| strings(&want[*k]).iter().any(|w| bare(w) == bare(h))))),
         // Whether it has the component at all.
         other => want.as_object().is_some_and(serde_json::Map::is_empty) && have(other).is_some(),
     })
+}
+
+/// Whether two pieces of NBT say the same, whatever kinds of numbers they are written with.
+pub fn same(a: &Tag, b: &Tag) -> bool {
+    match (a, b) {
+        (Tag::Compound(x), Tag::Compound(y)) => x.len() == y.len() && x.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))),
+        (Tag::List(x), Tag::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w)),
+        // (What was a whole number to one was a float to the other: 0.1 and 0.1f are the same.)
+        _ => a == b || snbt::number(a).zip(snbt::number(b)).is_some_and(|(x, y)| x == y || x as f32 == y as f32),
+    }
+}
+
+/// Whether a component is just what is asked for, as the game would write both.
+pub fn same_component(name: &str, want: &Tag, have: &Tag) -> bool {
+    let plain = |t: &Tag| {
+        let data = crate::components::from_nbt(Some(&Tag::Compound(vec![(full(name), t.clone())])));
+        crate::components::own(&data, name).flatten()
+    };
+    same(want, have) || plain(want).is_some_and(|w| same(&w, have) || plain(have).is_some_and(|h| same(&w, &h)))
+}
+
+/// Whether a list is as asked: what it `contains`, how many pass each test (`count`) and how
+/// many there are (`size`): the game's `CollectionPredicate`.
+fn collection<T>(want: &Value, all: &[T], fits: &dyn Fn(&Value, &T) -> bool) -> bool {
+    want["contains"].as_array().into_iter().flatten().all(|w| all.iter().any(|t| fits(w, t)))
+        && want["count"].as_array().into_iter().flatten().all(|w| within(&w["count"], all.iter().filter(|t| fits(&w["test"], t)).count() as f64))
+        && within(&want["size"], all.len() as f64)
+}
+
+fn flag_is(want: &Value, have: Option<&Tag>) -> bool {
+    let want = want.as_bool().or_else(|| want.as_f64().map(|n| n != 0.0));
+    want.is_none_or(|w| w == have.and_then(Tag::as_number).is_some_and(|n| n != 0.0))
+}
+
+fn explosion(want: &Value, have: &Tag) -> bool {
+    (want["shape"].is_null() || want["shape"].as_str() == have.get("shape").and_then(Tag::as_str)) && flag_is(&want["has_twinkle"], have.get("has_twinkle")) && flag_is(&want["has_trail"], have.get("has_trail"))
 }
 
 /// The part of a table, pool or entry that says when it is for, in either of its spellings.

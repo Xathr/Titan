@@ -29,6 +29,8 @@ pub struct Packs {
     pub templates: HashMap<String, Vec<u8>>,
     /// Item modifiers.
     modifiers: HashMap<String, Arc<Value>>,
+    /// Slot sources.
+    slots: HashMap<String, Arc<Value>>,
     /// Numbers with a name (`context_int_provider` and `context_float_provider`).
     numbers: HashMap<(bool, String), Arc<Value>>,
     /// Advancements as written, for [`crate::advancements`] to take in.
@@ -37,6 +39,18 @@ pub struct Packs {
     pub others: Vec<(String, String, Value)>,
     /// The experimental features the packs in use turn on (`features.enabled` in `pack.mcmeta`).
     pub feature_flags: Vec<String>,
+}
+
+/// The game's own numbers with a name (`numbers.txt`): what burns how long, what composts.
+pub fn usual_number(whole: bool, id: &str) -> Option<Arc<Value>> {
+    static ALL: std::sync::OnceLock<HashMap<(bool, &'static str), Arc<Value>>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        include_str!("../../data/numbers.txt").lines().filter_map(|l| {
+            let mut p = l.splitn(3, ' ');
+            Some(((p.next()? == "int", p.next()?), Arc::new(serde_json::from_str(p.next()?).ok()?)))
+        }).collect()
+    });
+    all.get(&(whole, id)).cloned()
 }
 
 /// The kinds of tag Titan reads.
@@ -310,6 +324,8 @@ impl Packs {
             self.loot.insert(id, Arc::new(json));
         } else if let Some(id) = name("item_modifier", ".json").or_else(|| name("item_modifiers", ".json")) {
             self.modifiers.insert(id, Arc::new(json));
+        } else if let Some(id) = name("slot_source", ".json") {
+            self.slots.insert(id, Arc::new(json));
         } else if let Some(id) = name("context_int_provider", ".json") {
             self.numbers.insert((true, id), Arc::new(json));
         } else if let Some(id) = name("context_float_provider", ".json") {
@@ -393,8 +409,12 @@ impl Packs {
         self.modifiers.get(&full(id)).cloned()
     }
 
+    pub fn slots(&self, id: &str) -> Option<Arc<Value>> {
+        self.slots.get(&full(id)).cloned()
+    }
+
     pub fn number(&self, whole: bool, id: &str) -> Option<Arc<Value>> {
-        self.numbers.get(&(whole, full(id))).cloned()
+        self.numbers.get(&(whole, full(id))).cloned().or_else(|| usual_number(whole, bare(id)))
     }
 
     /// A predicate by name: a pack's, or one of the game's two about tools.
@@ -403,6 +423,7 @@ impl Packs {
         self.predicates.get(&id).cloned().or_else(|| Some(Arc::new(match id.as_str() {
             "minecraft:tool/can_shear" => serde_json::json!({ "type": "match_tool", "predicate": { "items": "minecraft:shears" } }),
             "minecraft:tool/can_silk_touch" => serde_json::json!({ "type": "match_tool", "predicate": { "predicates": { "minecraft:enchantments": [{ "enchantments": "minecraft:silk_touch", "levels": { "min": 1 } }] } } }),
+            "minecraft:block/fast_cooking" => serde_json::json!({ "type": "match_block", "blocks": ["smoker", "blast_furnace"] }),
             _ => return None,
         })))
     }

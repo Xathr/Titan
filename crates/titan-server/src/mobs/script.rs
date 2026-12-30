@@ -186,7 +186,7 @@ impl Mobs {
     /// Throws a creature, in blocks a tick.
     pub fn fling(&self, id: i32, by: (f64, f64, f64)) {
         self.with(id, |m| {
-            let keeps = 1.0 - m.kind.attr().resist;
+            let keeps = 1.0 - m.marks.own(own::EXPLOSION_KNOCKBACK_RESISTANCE).unwrap_or(0.0);
             m.vel = (m.vel.0 + by.0 * keeps, m.vel.1 + by.1 * keeps, m.vel.2 + by.2 * keeps);
             if m.vel.1 > 0.0 {
                 m.on_ground = false;
@@ -441,19 +441,36 @@ impl Mobs {
         true
     }
 
-    /// What a creature's kind has of an attribute.
+    /// The base a creature has of an attribute now: its own, or else what it was born with.
+    /// (None if it has no such attribute.)
     pub fn usual(&self, id: i32, name: &str) -> Option<f64> {
-        self.with(id, |m| match name {
-            "movement_speed" => Some(m.kind.attr().speed),
-            "max_health" => Some(f64::from(if m.size > 0 { cube_health(m.kind, m.size) } else { m.kind.health() })),
-            "spawn_reinforcements" => Some(m.marks.reinforcements.unwrap_or(0.0)),
-            "tempt_range" => Some(m.marks.tempt.unwrap_or(10.0)),
-            "follow_range" => Some(m.marks.follow.unwrap_or(m.kind.attr().follow)),
-            "knockback_resistance" => Some(m.marks.resist.unwrap_or(m.kind.attr().resist)),
-            "attack_damage" => Some(m.marks.attack.unwrap_or(match m.kind { Kind::Slime => f64::from(m.size), Kind::MagmaCube => f64::from(m.size) + 2.0, kind => kind.attr().attack })),
-            "armor" => Some(m.marks.armor.unwrap_or(if m.kind == Kind::MagmaCube { f64::from(m.size) * 3.0 } else { m.kind.attr().armor })),
-            _ => None,
+        self.with(id, |m| {
+            let own = match name {
+                "movement_speed" => m.marks.speed,
+                "max_health" => m.marks.most_health,
+                "scale" => m.marks.scale,
+                "spawn_reinforcements" => m.marks.reinforcements,
+                "tempt_range" => m.marks.tempt,
+                "jump_strength" => m.marks.jump,
+                "follow_range" => m.marks.follow,
+                "knockback_resistance" => m.marks.resist,
+                "attack_damage" => m.marks.attack,
+                "armor" => m.marks.armor,
+                name => crate::attributes::id_of(name).and_then(|id| m.marks.own(id as u8)),
+            };
+            born(m, name).map(|born| own.unwrap_or(born))
         }).flatten()
+    }
+
+    /// What it was born with of one.
+    pub fn born(&self, id: i32, name: &str) -> Option<f64> {
+        self.with(id, |m| born(m, name)).flatten()
+    }
+
+    /// The creatures that show on locator bars, and from how far (`waypoint_transmit_range`).
+    #[allow(clippy::type_complexity)]
+    pub fn beacons(&self) -> Vec<(Uuid, i32, (f64, f64, f64), f64)> {
+        self.state().list.iter().filter(|m| !m.marks.more.is_empty() && m.dead == 0).filter_map(|m| Some((m.uuid, m.id, m.pos, m.marks.own(own::WAYPOINT_TRANSMIT).filter(|r| *r > 0.0)?))).collect()
     }
 
     /// Gives a creature an attribute of its own.
@@ -470,7 +487,11 @@ impl Mobs {
                 "knockback_resistance" => m.marks.resist = Some(value),
                 "attack_damage" => m.marks.attack = Some(value),
                 "armor" => m.marks.armor = Some(value),
-                _ => return,
+                name => {
+                    let Some(id) = crate::attributes::id_of(name).map(|id| id as u8).filter(|id| born_with(m.kind, *id).is_some()) else { return };
+                    m.marks.more.retain(|a| a.0 != id);
+                    m.marks.more.push((id, value));
+                }
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);
             m.health = m.health.min(m.most_health());
@@ -487,6 +508,21 @@ impl Mobs {
         }).is_some()
     }
 }
+
+fn born(m: &Mob, name: &str) -> Option<f64> {
+    let had = born_with(m.kind, crate::attributes::id_of(name)? as u8)?;
+    // (Cubes go by their size.)
+    Some(match (name, m.kind) {
+        ("max_health", _) if m.size > 0 => f64::from(cube_health(m.kind, m.size)),
+        ("attack_damage", Kind::Slime) => f64::from(m.size),
+        ("attack_damage", Kind::MagmaCube) => f64::from(m.size) + 2.0,
+        ("armor", Kind::MagmaCube) => f64::from(m.size) * 3.0,
+        _ => had,
+    })
+}
+
+/// The attributes that have places of their own in what is marked on a creature.
+pub(super) const KEPT_APART: [&str; 10] = ["movement_speed", "scale", "max_health", "spawn_reinforcements", "tempt_range", "follow_range", "knockback_resistance", "attack_damage", "armor", "jump_strength"];
 
 /// Adds or takes away a tag in a list. False if there was nothing to do.
 pub fn retag(tags: &mut Vec<String>, tag: &str, add: bool) -> bool {

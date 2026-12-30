@@ -1082,8 +1082,8 @@ where
                         }
                         // A spear's thrust.
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::STAB)) && slot.game_mode() != 3 && !vitals.is_dead() {
-                            let recovered = crate::combat::recovered(last_attack.elapsed().as_secs_f32(), slot.attribute("attack_speed") as f32);
-                            if recovered >= 0.9 {
+                            let held = slot.held_stack();
+                            if crate::weapons::ready(&held, last_attack.elapsed().as_secs_f32(), slot.attribute("attack_speed") as f32) && crate::iteminfo::has(&held, "piercing_weapon") {
                                 last_attack = Instant::now();
                                 shared.weapons.thrust(&shared, slot, slot.attribute("attack_damage") as f32);
                             }
@@ -1322,7 +1322,18 @@ where
                     }
                     serverbound::ATTACK => {
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
-                        if slot.game_mode() != 3 && !vitals.is_dead() {
+                        // What pierces strikes only by a thrust, and some must have recovered so far first.
+                        let weapon = slot.held_stack();
+                        let may = !crate::iteminfo::has(&weapon, "piercing_weapon") && crate::weapons::ready(&weapon, last_attack.elapsed().as_secs_f32(), slot.attribute("attack_speed") as f32);
+                        // (One that strikes only from afar does nothing to somebody close by.)
+                        let least = crate::weapons::reach_of(&weapon, slot.game_mode() == 1, 3.0);
+                        let may = may && (least.least - least.margin <= 3.0 || crate::powers::being(&shared, hit.entity_id).is_none_or(|b| {
+                            let (at, half) = (slot.position(), b.size.0 / 2.0);
+                            let off = |a: f64, lo: f64, hi: f64| (lo - a).max(a - hi).max(0.0);
+                            let d = (off(at.0, b.pos.0 - half, b.pos.0 + half), off(at.1 + 1.62, b.pos.1, b.pos.1 + b.size.1), off(at.2, b.pos.2 - half, b.pos.2 + half));
+                            (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt() >= least.least - least.margin - 3.0
+                        }));
+                        if may && slot.game_mode() != 3 && !vitals.is_dead() {
                             let item = slot.held_item().and_then(crate::drops::item_name);
                             // 1.8's rules, for those `old_combat` gives them to: no cooldown, no sweep.
                             let old = match shared.config.old_combat.as_str() {
@@ -1347,8 +1358,8 @@ where
                             let walking = stride.is_some_and(|(_, at, across, on_ground)| on_ground && (at.elapsed() > std::time::Duration::from_millis(100) || across < 0.25));
                             let sweep = !old && full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
                             let me = slot.position();
-                            let weapon = slot.held_stack();
-                            let reach = crate::mobs::ATTACK_REACH + slot.attribute("entity_interaction_range") - 3.0;
+                            let range = crate::weapons::reach_of(&weapon, slot.game_mode() == 1, slot.attribute("entity_interaction_range"));
+                            let reach = crate::mobs::ATTACK_REACH + range.most + range.margin - 3.0;
                             let done = crate::script::select::player_of(&shared, slot.uuid()).map(|me| crate::melee::swing(&shared, &me, hit.entity_id, &crate::melee::Swing { damage, recovered, critical, sprint: sprint_blow, reach, ..crate::melee::Swing::with(&weapon) })).unwrap_or_default();
                             if done.smashed {
                                 vitals.break_fall();
@@ -1614,7 +1625,7 @@ where
                                 crate::mobs::touch::Took::Opened => container::open_mount(&shared, slot, &hotbar, entity),
                                 _ => {}
                             }
-                        } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
+                        } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, &slot.held_stack())).flatten() {
                             // Saddled it (the saddle is used up), or got on.
                             if used && slot.spends() {
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -1874,13 +1885,9 @@ where
                                 }
                                 // The one who rides a camel sets it dashing.
                                 CommandAction::Other(3) => shared.mobs.leaps(&shared, slot.uuid()),
-                                // Starting to glide: only with an elytra on (not worn out), and in the air.
+                                // Starting to glide: only with an elytra (or another glider) on, not worn out, and in the air.
                                 CommandAction::Other(6) => {
-                                    let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
-                                    let elytra = crate::container::item_of(&chest).and_then(crate::drops::item_name) == Some("elytra");
-                                    let stack = crate::menu::Stack::from_raw(&chest);
-                                    let usable = crate::iteminfo::uses(&stack).is_none_or(|max| crate::enchant::damage(&stack) + 1 < max);
-                                    if elytra && usable && !last_move.is_some_and(|(_, on_ground)| on_ground) && !crate::happen::tell(crate::happen::Of::Glide, || about![slot.uuid(), true]).no() {
+                                    if !crate::uses::gliders(&shared, slot).is_empty() && !last_move.is_some_and(|(_, on_ground)| on_ground) && !crate::happen::tell(crate::happen::Of::Glide, || about![slot.uuid(), true]).no() {
                                         slot.set_gliding(true);
                                     }
                                 }
@@ -2516,23 +2523,13 @@ where
                     glide_ticks += 5;
                     if glide_ticks >= 20 {
                         glide_ticks = 0;
-                        if slot.spends() {
-                            let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
-                            let stack = crate::menu::Stack::from_raw(&chest);
-                            let max = crate::iteminfo::uses(&stack).unwrap_or(432);
-                            let worn = match crate::wear::wear(&shared, &chest, 1) {
-                                crate::wear::Wear::Worn(s) => Some(s),
-                                crate::wear::Wear::Broken => Some(crate::enchant::with_damage(&stack, max - 1).to_raw()),
-                                crate::wear::Wear::Same => None,
-                            };
-                            if let Some(new) = worn {
-                                let spent = crate::enchant::damage(&crate::menu::Stack::from_raw(&new)) + 1 >= max;
-                                slot.record_stack(6, &new);
-                                write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: 6, stack: new }).await?;
-                                if spent {
-                                    slot.set_gliding(false);
-                                }
-                            }
+                        // (One of them, if they wear several.)
+                        let all = crate::uses::gliders(&shared, slot);
+                        if let Some(key) = all.get(crate::enchant::chance(all.len().max(1) as u32) as usize) {
+                            crate::wear::change(&shared, slot.uuid(), *key, 1);
+                        }
+                        if crate::uses::gliders(&shared, slot).is_empty() {
+                            slot.set_gliding(false);
                         }
                     }
                 }
@@ -3081,9 +3078,9 @@ fn spyglass_targets(shared: &Shared, slot: &PlayerSlot<'_>) -> Vec<&'static str>
             add(kind);
         }
     }
-    if let Some(head) = shared.fight.dragon_id() {
+    {
         for (id, p, width, height) in shared.fight.boxes() {
-            if !(head..=head + 8).contains(&id) {
+            if !shared.fight.is_of_dragon(id) {
                 continue;
             }
             let half = width * 0.5;
@@ -3105,6 +3102,9 @@ fn show_shield(shared: &Shared, slot: &PlayerSlot<'_>, raised: Option<bool>) {
         Some(off_hand) => 1 | if off_hand { 2 } else { 0 },
         None => 0,
     };
+    if raised.is_some() {
+        crate::uses::used_vibration(shared, slot, &slot.held_stack(), "item_interact_start");
+    }
     shared.players.broadcast_except(frame(&SetEntityData { entity_id: slot.entity_id(), entries: vec![DataEntry::Byte(8, flags)] }), slot.entity_id());
 }
 

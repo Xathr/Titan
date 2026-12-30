@@ -148,6 +148,26 @@ pub struct Build {
     pub on_lava: bool,
     /// Whether its eyes are so low that it swims up from the first of the water (a small one).
     pub low: bool,
+    pub feel: Feel,
+}
+
+/// The lesser attributes that change how a body moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feel {
+    /// How much of its speed it keeps as it bounces off things, and what the friction of the
+    /// ground and of the air are multiplied by.
+    pub bounce: f64,
+    pub friction: f64,
+    pub drag: f64,
+    /// How little water, and slow blocks, hold it up: from 0 (as much as ever) to 1 (not at all).
+    pub wades: f64,
+    pub strides: f64,
+}
+
+impl Default for Feel {
+    fn default() -> Self {
+        Self { bounce: 0.0, friction: 1.0, drag: 1.0, wades: 0.0, strides: 0.0 }
+    }
 }
 
 /// A moving body: where it is and how it is moving, and what it bumped into last.
@@ -562,8 +582,9 @@ impl Ball {
         (1.0 - (1.0 - friction) * by).clamp(0.0, 1.0)
     }
 
-    /// Off what it ran into (the game's `restituteMovementAfterCollisions`).
-    fn bounced(&self, world: &World<'_>, body: &mut Body, gravity: f64, (pos, vel): ((f64, f64, f64), (f64, f64, f64))) {
+    /// Off what it ran into (the game's `restituteMovementAfterCollisions`). `usual` is how much
+    /// speed the air leaves it.
+    fn bounced(&self, world: &World<'_>, body: &mut Body, gravity: f64, usual: f64, (pos, vel): ((f64, f64, f64), (f64, f64, f64))) {
         let went = (body.pos.0 - pos.0, body.pos.1 - pos.1, body.pos.2 - pos.2);
         if (vel.0 - went.0).abs() > 1e-5 {
             body.vel.0 = -vel.0 * self.bounce;
@@ -582,7 +603,7 @@ impl Ball {
             _ => self.bounce,
         };
         let part = went.1 / vel.1;
-        let drag = 1.0 + part * (Self::slowed(0.91, self.drag) - 1.0);
+        let drag = 1.0 + part * (Self::slowed(usual, self.drag) - 1.0);
         body.vel.1 = if keeps > 0.0 { (part * gravity - vel.1) * drag * keeps } else { 0.0 };
     }
 }
@@ -629,6 +650,7 @@ pub fn move_among(world: &World<'_>, body: &mut Body, build: &Build, others: &[A
     }
     let here = world.name(body.pos.0.floor() as i32, body.pos.1.floor() as i32, body.pos.2.floor() as i32);
     let factor = if here == "water" || speed_factor_of(here) != 1.0 { speed_factor_of(here) } else { speed_factor_of(world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32)) };
+    let factor = factor + (1.0 - factor) * build.feel.strides;
     body.vel.0 *= factor;
     body.vel.2 *= factor;
     landed
@@ -697,13 +719,24 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
     let old_y = body.pos.1;
     let falling = body.vel.1 <= 0.0;
     let landed;
+    // One that bounces: a ball, or anything given the bounciness.
+    let feel = build.feel;
+    let (bouncer, usual) = match intent.ball {
+        Some(ball) => (Some(ball), 0.91),
+        None => ((feel.bounce > 0.0).then_some(Ball { bounce: feel.bounce, friction: feel.friction, drag: feel.drag, floats: false }), 0.98),
+    };
     if in_water || in_lava {
-        let drag = if in_water { 0.8 } else { 0.5 };
-        push(body, 0.02, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
+        let (mut drag, mut speed) = (if in_water { 0.8 } else { 0.5 }, 0.02);
+        if in_water && build.feel.wades > 0.0 {
+            let wades = build.feel.wades * if body.on_ground { 1.0 } else { 0.5 };
+            drag += (0.546 - drag) * wades;
+            speed += (intent.speed - speed) * wades;
+        }
+        push(body, speed, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
         let before = (body.pos, body.vel);
         landed = move_among(world, body, build, others);
-        if let Some(ball) = &intent.ball {
-            ball.bounced(world, body, build.gravity, before);
+        if let Some(ball) = bouncer {
+            ball.bounced(world, body, build.gravity, usual, before);
         }
         if in_water {
             body.vel = (body.vel.0 * drag, body.vel.1 * 0.8, body.vel.2 * drag);
@@ -733,9 +766,15 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
         body.fall = 0.0;
     } else {
         let below = world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32);
-        let block_friction = if body.on_ground { friction_of(below) } else { 1.0 };
+        let block_friction = if !body.on_ground {
+            1.0
+        } else if feel.friction == 1.0 {
+            friction_of(below)
+        } else {
+            Ball::slowed(friction_of(below), feel.friction)
+        };
         let speed = if body.on_ground {
-            if block_friction > 0.6 { intent.speed * (0.216 / block_friction.powi(3)) } else { intent.speed }
+            if block_friction > 0.6 || feel.friction != 1.0 { intent.speed * (0.216 / block_friction.max(0.1).powi(3)) } else { intent.speed }
         } else {
             0.02
         };
@@ -747,8 +786,10 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
         }
         let before = (body.pos, body.vel);
         landed = move_among(world, body, build, others);
+        if let Some(ball) = &bouncer {
+            ball.bounced(world, body, build.gravity, usual, before);
+        }
         if let Some(ball) = &intent.ball {
-            ball.bounced(world, body, build.gravity, before);
             let air = Ball::slowed(0.91, ball.drag);
             let across = if block_friction < 1.0 { Ball::slowed(block_friction, ball.friction) } else { 1.0 } * air;
             body.vel = (body.vel.0 * across, (body.vel.1 - build.gravity) * air, body.vel.2 * across);
@@ -758,8 +799,9 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
             body.vel.1 = 0.2;
             body.fall = 0.0;
         }
-        let friction = block_friction * 0.91;
-        body.vel = (body.vel.0 * friction, (body.vel.1 - build.gravity) * 0.98, body.vel.2 * friction);
+        let (across, down) = if feel.drag == 1.0 { (0.91, 0.98) } else { (Ball::slowed(0.91, feel.drag), Ball::slowed(0.98, feel.drag)) };
+        let friction = block_friction * across;
+        body.vel = (body.vel.0 * friction, (body.vel.1 - build.gravity) * down, body.vel.2 * friction);
     }
     landed
 }

@@ -4,6 +4,7 @@ use super::execute::holders;
 use super::select::Range;
 use super::snbt::{self, Reader};
 use super::state::Marker;
+use super::slots::{self, Shelf};
 use super::{Being, Cell, Res, Source, V3, Who, bare, beings, done, end, full, maybe, number, one, players, position, rotation, take, whom, word};
 use crate::nbt::Tag;
 use crate::players::frame;
@@ -102,7 +103,7 @@ fn send(src: &Source, b: &Being, to: V3, rot: Option<(f32, f32)>) {
                     // (What it holds goes with it.)
                     home.world.entities().set_chest(store, Vec::new());
                 }
-                crate::things::remove(&home, b.id);
+                crate::things::dismiss(&home, b.id);
                 if let Tag::Compound(f) = &mut nbt {
                     f.retain(|(k, _)| k != "Pos" && (k != "Rotation" || rot.is_none()));
                     f.extend(rot.map(|r| ("Rotation".to_owned(), Tag::List(vec![Tag::Float(r.0), Tag::Float(r.1)]))));
@@ -190,15 +191,16 @@ pub fn kill(src: &Source, r: &mut Reader<'_>) -> Deed {
                 home.props.remove(&home, b.id);
             }
             Who::Thing => {
-                crate::things::remove(&home, b.id);
+                home.fight.slay(&home, b.id);
             }
         }
     }
     Ok(count(&who, format!("Killed {}", whom(&who))))
 }
 
-/// `[name=nbt,...]` after an item, each with its namespace.
-pub fn components(r: &mut Reader<'_>, bare: bool) -> Res<Vec<(String, Tag)>> {
+/// `[name=nbt,!name,...]` after an item, each with its namespace. (One taken off is written with
+/// a `!` before its name, as the game keeps it.)
+pub fn components(r: &mut Reader<'_>) -> Res<Vec<(String, Tag)>> {
     r.expect('[')?;
     let mut out = Vec::new();
     loop {
@@ -206,24 +208,25 @@ pub fn components(r: &mut Reader<'_>, bare: bool) -> Res<Vec<(String, Tag)>> {
         if r.eat(']') {
             return Ok(out);
         }
+        let off = r.eat('!');
+        r.space();
         let key = r.id();
-        if key.is_empty() {
-            return Err("! An item's components are written [name=value,...]".to_owned());
+        if key.is_empty() || crate::components::number_of(bare(key)).is_none() {
+            return Err(if key.is_empty() { "! An item's components are written [name=value,!name,...]".to_owned() } else { format!("! There is no item component {key}") });
+        }
+        if out.iter().any(|(k, _): &(String, Tag)| k.trim_start_matches('!') == full(key)) {
+            return Err(format!("! The component {key} is there twice"));
         }
         r.space();
-        // A bare name (in an item test: `*[damage]`) asks only that the component is there.
-        if bare && !matches!(r.peek(), Some('=' | '~')) {
-            out.push((full(key), Tag::Compound(Vec::new())));
-            r.space();
+        if off {
+            out.push((format!("!{}", full(key)), Tag::Compound(Vec::new())));
             if !r.eat(',') {
                 r.expect(']')?;
                 return Ok(out);
             }
             continue;
         }
-        if !r.eat('=') {
-            r.expect('~').map_err(|_| "! An item's components are written [name=value,...]".to_owned())?;
-        }
+        r.expect('=').map_err(|_| "! An item's components are written [name=value,!name,...]".to_owned())?;
         r.space();
         out.push((full(key), r.tag()?));
         r.space();
@@ -245,7 +248,7 @@ pub fn item_stack(r: &mut Reader<'_>, count: u32) -> Res<Vec<u8>> {
     if r.peek() != Some('[') {
         return if r.peek().is_some_and(|c| !c.is_whitespace()) { Err(format!("! Not expected after the item: {}", r.rest())) } else { Ok(crate::drops::stack_of(id, count)) };
     }
-    let with = components(r, false)?;
+    let with = components(r)?;
     let tag = crate::nbt::compound([("id", Tag::String(name)), ("count", Tag::Int(count as i32)), ("components", Tag::Compound(with))]);
     crate::playerdata::item_from_tag(&tag).ok_or_else(|| "! That item could not be made".to_owned())
 }
@@ -1173,39 +1176,6 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
         crate::weather::strike(&src.shared, at, false);
         return Ok((1, "Summoned new Lightning Bolt".to_owned()));
     }
-    // A crystal and fangs are not creatures but each has its own place: made where they are put.
-    if bare(kind) == "end_crystal" {
-        if !src.shared.fight.summon_crystal(&src.shared, at) {
-            return Err("! The end_crystal could not be summoned here".to_owned());
-        }
-        return Ok((1, format!("Summoned new End Crystal at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
-    }
-    if bare(kind) == "evoker_fangs" {
-        if !crate::mobs::summon_fangs(&src.shared, at) {
-            return Err("! The evoker_fangs could not be summoned here".to_owned());
-        }
-        return Ok((1, format!("Summoned new Evoker Fangs at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
-    }
-    if bare(kind) == "eye_of_ender" {
-        if !src.shared.eyes.summon(&src.shared, at) {
-            return Err("! The eye_of_ender could not be summoned here".to_owned());
-        }
-        return Ok((1, format!("Summoned new Eye of Ender at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
-    }
-    if bare(kind) == "leash_knot" {
-        if !crate::mobs::summon_knot(&src.shared, at) {
-            return Err("! The leash_knot could not be summoned here".to_owned());
-        }
-        return Ok((1, format!("Summoned new Leash Knot at {:.1} {:.1} {:.1}", at.0, at.1, at.2)));
-    }
-    // The dragon is the end's fight, not a creature: summoning it starts that
-    // fight, in the end only (as the egg does).
-    if bare(kind) == "ender_dragon" {
-        if !src.shared.fight.summon(&src.shared) {
-            return Err("! The ender dragon could not be summoned here".to_owned());
-        }
-        return Ok((1, "Summoned new Ender Dragon".to_owned()));
-    }
     match crate::java::heard::because("COMMAND", || make(src, kind, at, nbt.as_ref())) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),
         Err(line) => Err(line),
@@ -1261,44 +1231,9 @@ pub fn spread(src: &Source, r: &mut Reader<'_>) -> Deed {
     Ok((spots.len() as i32, format!("Spread {} around {:.1}, {:.1}", whom(&who), centre.0, centre.2)))
 }
 
-/// A player's slot by the name commands give it: its window number.
-pub fn slot_named(name: &str) -> Res<Vec<usize>> {
-    let bad = || format!("! There is no slot {name}");
-    let (group, which) = name.split_once('.').map_or((name, None), |(a, b)| (a, Some(b)));
-    let n = |least: usize, count: usize| -> Res<Vec<usize>> {
-        match which {
-            Some("*") => Ok((least..least + count).collect()),
-            Some(i) => i.parse::<usize>().ok().filter(|i| *i < count).map(|i| vec![least + i]).ok_or_else(bad),
-            None => Err(bad()),
-        }
-    };
-    match group {
-        "container" => n(0, 54),
-        "hotbar" => n(100, 9),
-        "inventory" => n(109, 27),
-        "enderchest" => n(200, 27),
-        "contents" => Ok(vec![300]),
-        "weapon" => match which {
-            None | Some("mainhand") => Ok(vec![300]),
-            Some("offhand") => Ok(vec![301]),
-            Some("*") => Ok(vec![300, 301]),
-            _ => Err(bad()),
-        },
-        "armor" => match which {
-            Some("feet") => Ok(vec![302]),
-            Some("legs") => Ok(vec![303]),
-            Some("chest") => Ok(vec![304]),
-            Some("head") => Ok(vec![305]),
-            Some("body") => Ok(vec![306]),
-            Some("*") => Ok((302..=306).collect()),
-            _ => Err(bad()),
-        },
-        "saddle" => Ok(vec![307]),
-        _ => Err(bad()),
-    }
-}
-
-/// The stacks of a block or an entity, by slot number (see [`slot_named`]).
+/// The stacks of an entity: a player's hotbar from 100 and the rest of what they carry from 109,
+/// their ender chest from 200; from 300 what one holds in each hand, wears from the feet up, wears
+/// as an animal, and its saddle; what a vehicle carries from 0.
 pub type Stacks = std::collections::BTreeMap<usize, Vec<u8>>;
 
 pub fn stacks_of(src: &Source, b: &Being) -> Stacks {
@@ -1412,31 +1347,19 @@ pub fn put_block_stack(src: &Source, at: Cell, slot: usize, stack: &[u8]) -> boo
     done
 }
 
-/// `block <place> <slots>` or `entity <target> <slots>`: the stacks there, and which slots are meant.
-pub fn item_slots(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<(Stacks, Vec<usize>)> {
-    let stacks = match kind {
+/// `block <place> <slots>` or `entity <target> <slots>`: the slots meant, with what is in each
+/// (`[0]` for nothing).
+pub fn item_slots(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<Vec<Vec<u8>>> {
+    let find = |shelf: Shelf<'_>, r: &mut Reader<'_>| Ok(shelf.find(src, &slots::read(src, r)?.0).into_iter().map(|(_, stack)| stack).collect());
+    match kind {
         "block" => {
             let at = super::loaded_pos(src, r)?;
-            block_stacks(src, at)?.into_iter().enumerate().filter(|(_, s)| crate::drops::count_of(s) > 0).collect()
+            block_stacks(src, at)?;
+            find(Shelf::Block(at), r)
         }
-        "entity" => stacks_of(src, &one(src, r)?),
-        other => return Err(format!("! {other}? Use block or entity")),
-    };
-    Ok((stacks, slot_named(word(r, "The slot")?)?))
-}
-
-/// `block <place> <slots>` or `entity <target> <slots>`: how many slots there are of those
-/// named, whether or not anything is in them (a chest has 27 of the 54 `container.*` names).
-pub fn slot_count(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<i32> {
-    let most = match kind {
-        "block" => block_stacks(src, super::loaded_pos(src, r)?)?.len(),
-        "entity" => {
-            one(src, r)?;
-            usize::MAX
-        }
-        other => return Err(format!("! {other}? Use block or entity")),
-    };
-    Ok(slot_named(word(r, "The slot")?)?.into_iter().filter(|slot| *slot < most).count() as i32)
+        "entity" => find(Shelf::Being(&one(src, r)?), r),
+        other => Err(format!("! {other}? Use block or entity")),
+    }
 }
 
 /// `/item replace <block|entity> ... <slot> with <item> [count]` or `from ...`.
@@ -1448,92 +1371,77 @@ pub fn item(src: &Source, r: &mut Reader<'_>) -> Deed {
     if !matches!(how, "replace" | "fill" | "override" | "modify") {
         return Err(format!("! {how}? Use replace, fill, override or modify"));
     }
-    let modify = how == "modify";
-    enum To {
-        Block(Cell),
-        Beings(Vec<Being>),
-    }
-    let to = match word(r, "block or entity")? {
-        "block" => To::Block(super::loaded_pos(src, r)?),
-        "entity" => To::Beings(beings(src, r)?),
+    let (block, who) = match word(r, "block or entity")? {
+        "block" => {
+            let at = super::loaded_pos(src, r)?;
+            block_stacks(src, at)?;
+            (at, Vec::new())
+        }
+        "entity" => ((0, 0, 0), beings(src, r)?),
         other => return Err(format!("! {other}? Use block or entity")),
     };
-    let name = word(r, "The slot")?;
-    let slots = slot_named(name)?;
-    if modify {
+    let shelves: Vec<Shelf<'_>> = if who.is_empty() { vec![Shelf::Block(block)] } else { who.iter().map(Shelf::Being).collect() };
+    let (slots, name) = slots::read(src, r)?;
+    let filled = |stack: &[u8]| crate::drops::count_of(stack) > 0;
+    // How many slots of each came to hold something else.
+    let done: Vec<usize> = if how == "modify" {
         r.space();
         let f = super::loot::modifier(src, r.rest())?;
-        return match to {
-            To::Block(at) => {
-                let case = super::loot::Case::of(src);
-                let have = block_stacks(src, at)?;
-                let done = slots.iter().filter(|s| have.get(**s).is_some_and(|old| crate::drops::count_of(old) > 0 && put_block_stack(src, at, **s, &super::loot::change(old, &f, &case)))).count();
-                if done == 0 { Err(format!("! The block there has nothing in slot {name}")) } else { Ok((done as i32, format!("Modified a slot at {}, {}, {}", at.0, at.1, at.2))) }
+        shelves.iter().map(|shelf| {
+            let here = match shelf {
+                Shelf::Being(b) => Source { pos: src.pos, ..src.at(b) },
+                Shelf::Block(_) => src.clone(),
+            };
+            let case = super::loot::Case::of(&here);
+            shelf.find(src, &slots).into_iter().filter(|(spot, old)| filled(old) && shelf.fill(src, spot, &super::loot::change(old, &f, &case))).count()
+        }).collect()
+    } else {
+        let given: Vec<Vec<u8>> = match word(r, "with or from")? {
+            "with" => {
+                let from = r.at;
+                item_stack(r, 1)?;
+                let n: u32 = maybe(r, "The count", 1)?;
+                end(r)?;
+                vec![item_stack(&mut Reader { text: r.text, at: from }, n.clamp(1, 99))?]
             }
-            To::Beings(who) => {
-                let done: Vec<Being> = who.into_iter().filter(|b| {
-                    let have = stacks_of(src, b);
-                    let here = Source { pos: src.pos, ..src.at(b) };
-                    let case = super::loot::Case::of(&here);
-                    slots.iter().filter(|s| have.get(s).is_some_and(|old| crate::drops::count_of(old) > 0 && put_stack(src, b, **s, &super::loot::change(old, &f, &case)))).count() > 0
-                }).collect();
-                if done.is_empty() { Err(format!("! None of them has an item in slot {name}")) } else { Ok(count(&done, format!("Modified a slot on {}", whom(&done)))) }
+            "from" => {
+                let kind = word(r, "block or entity")?;
+                // (The empty ones are passed over; each is changed by a modifier, if one follows.)
+                let mut found = item_slots(src, kind, r)?;
+                found.retain(|stack| filled(stack));
+                if !super::done(r) {
+                    let f = super::loot::modifier(src, r.rest())?;
+                    r.at = r.text.len();
+                    let case = super::loot::Case::of(src);
+                    found = found.iter().map(|stack| super::loot::change(stack, &f, &case)).collect();
+                }
+                if found.is_empty() && how != "override" {
+                    return Err("! The source does not have the specified slots".to_owned());
+                }
+                found
+            }
+            other => return Err(format!("! {other}? Use with or from")),
+        };
+        // What each slot is to hold, by the way asked for; a slot with nothing said of it is left alone.
+        let wanted = |n: usize| -> Option<Vec<u8>> {
+            match how {
+                "fill" => given.get(n % given.len().max(1)).cloned(),
+                "override" => Some(given.get(n).cloned().unwrap_or_else(|| vec![0])),
+                _ => given.get(n).cloned(),
             }
         };
-    }
-    let given: Vec<Vec<u8>> = match word(r, "with or from")? {
-        "with" => {
-            let from = r.at;
-            item_stack(r, 1)?;
-            let n: u32 = maybe(r, "The count", 1)?;
-            end(r)?;
-            vec![item_stack(&mut Reader { text: r.text, at: from }, n.clamp(1, 99))?]
-        }
-        "from" => {
-            let kind = word(r, "block or entity")?;
-            let (stacks, from) = item_slots(src, kind, r)?;
-            // (What is in the slots named, the empty ones passed over; each changed by a modifier, if one follows.)
-            let mut found: Vec<Vec<u8>> = from.iter().filter_map(|s| stacks.get(s)).filter(|stack| crate::drops::count_of(stack) > 0).cloned().collect();
-            if !done(r) {
-                let f = super::loot::modifier(src, r.rest())?;
-                r.at = r.text.len();
-                let case = super::loot::Case::of(src);
-                found = found.iter().map(|stack| super::loot::change(stack, &f, &case)).collect();
-            }
-            if found.is_empty() && how != "override" {
-                return Err("! The source does not have the specified slots".to_owned());
-            }
-            found
-        }
-        other => return Err(format!("! {other}? Use with or from")),
+        shelves.iter().map(|shelf| shelf.find(src, &slots).iter().enumerate().filter(|(n, (spot, _))| wanted(*n).is_some_and(|stack| shelf.fill(src, spot, &stack))).count()).collect()
     };
-    // What each slot is to hold, by the way asked for; a slot with nothing said of it is left alone.
-    let wanted = |n: usize| -> Option<Vec<u8>> {
-        match how {
-            "fill" => given.get(n % given.len().max(1)).cloned(),
-            "override" => Some(given.get(n).cloned().unwrap_or_else(|| vec![0])),
-            _ => given.get(n).cloned(),
-        }
-    };
-    match to {
-        To::Block(at) => {
-            block_stacks(src, at)?;
-            let done = slots.iter().enumerate().filter(|(n, s)| wanted(*n).is_some_and(|stack| put_block_stack(src, at, **s, &stack))).count();
-            if done == 0 { Err(format!("! The block there has no slot {name}")) } else { Ok((done as i32, format!("Replaced {done} slot(s) at {}, {}, {}", at.0, at.1, at.2))) }
-        }
-        To::Beings(who) => {
-            let mut most = 0;
-            let done: Vec<Being> = who
-                .into_iter()
-                .filter(|b| {
-                    let put = slots.iter().enumerate().filter(|(n, s)| wanted(*n).is_some_and(|stack| put_stack(src, b, **s, &stack))).count();
-                    most = most.max(put);
-                    put > 0
-                })
-                .collect();
-            if done.is_empty() { Err(format!("! None of them has a slot {name}")) } else { Ok(count(&done, format!("Replaced {most} slot(s) on {}", whom(&done)))) }
-        }
+    let (did, most) = (if how == "modify" { "Modified" } else { "Replaced" }, done.iter().copied().max().unwrap_or(0));
+    if most == 0 {
+        let what = if how == "modify" { "an item in slot" } else { "a slot" };
+        return Err(if who.is_empty() { format!("! The block there does not have {what} {name}") } else { format!("! None of them has {what} {name}") });
     }
+    if who.is_empty() {
+        return Ok((most as i32, format!("{did} {most} slot(s) at {}, {}, {}", block.0, block.1, block.2)));
+    }
+    let changed: Vec<Being> = who.iter().zip(&done).filter(|(_, n)| **n > 0).map(|(b, _)| b.clone()).collect();
+    Ok(count(&changed, format!("{did} {most} slot(s) on {}", whom(&changed))))
 }
 
 /// `/loot <give|insert|spawn|replace> ... <fish|loot|kill|mine> ...`.
@@ -1547,7 +1455,7 @@ pub fn loot(src: &Source, r: &mut Reader<'_>) -> Deed {
     }
     // A slot, and after it how many from there on are to be filled.
     let run = |r: &mut Reader<'_>| -> Res<Vec<usize>> {
-        let first = *slot_named(word(r, "The slot")?)?.first().ok_or("! There is no such slot")?;
+        let first = *slots::named(word(r, "The slot")?)?.first().ok_or("! There is no such slot")?;
         let from = r.at;
         let n = number::<usize>(r, "The count").unwrap_or_else(|_| {
             r.at = from;
@@ -1618,7 +1526,7 @@ pub fn loot(src: &Source, r: &mut Reader<'_>) -> Deed {
         },
         To::Entity(who, slots) => for b in &who {
             for (i, slot) in slots.iter().enumerate() {
-                put_stack(src, b, *slot, stacks.get(i).unwrap_or(&empty));
+                Shelf::Being(b).put(src, *slot, stacks.get(i).unwrap_or(&empty));
             }
         },
         To::Block(at, slots) => for (i, slot) in slots.iter().enumerate() {

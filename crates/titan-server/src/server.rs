@@ -263,8 +263,8 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     // The creatures each dimension keeps, in its own folder.
     for dim in shared.dimensions() {
         let Some(folder) = dim.folder() else { continue };
-        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).chain(dim.fight.for_the_game()).collect();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.fight.save_bodies(&folder).and_then(|()| dim.mobs.save(&folder)).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
+        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).chain(dim.fight.for_the_game(&dim)).collect();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.fight.save_bodies(&dim, &folder).and_then(|()| dim.mobs.save(&folder)).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }

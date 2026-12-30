@@ -821,7 +821,16 @@ impl Shared {
 
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
-        let changed = self.world.entities().tick_furnaces(self.dim, |p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
+        let middle = |p: (i32, i32, i32)| (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
+        // (What the furnace keeps is not to be asked for: they are held while they burn.)
+        let fuel = |p: (i32, i32, i32), stack: &[u8]| {
+            let case = crate::script::loot::Case { state: self.world.block_at_resident(p.0, p.1, p.2), kept: Some(crate::nbt::Tag::Compound(Vec::new())), ..crate::script::loot::Case::at(self, middle(p)) };
+            crate::smelting::fuel(&crate::menu::Stack::from_raw(stack), &case)
+        };
+        let (changed, spilt) = self.world.entities().tick_furnaces(self.dim, |p| self.world.is_resident(p.0 >> 4, p.2 >> 4), &fuel);
+        for (pos, stack) in spilt {
+            self.drops.spawn(&self.players, self.next_entity_id(), middle(pos), stack);
+        }
         for (pos, lit) in changed {
             if let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) {
                 if let Some(def) = self.world.blocks().def_of(state).filter(|d| crate::container::furnace_kind(&d.name).is_some()) {

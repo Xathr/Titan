@@ -130,7 +130,7 @@ impl Core {
             self.vel = (self.vel.0 * 0.25, self.vel.1 * 0.05, self.vel.2 * 0.25);
         }
         let mut body = Body { pos: self.pos, vel: self.vel, on_ground: self.on_ground, horizontal_collision: false, fall: self.fall, jump_delay: 0 };
-        let landed = physics::move_among(&world, &mut body, &Build { width, height, step, jump: 0.0, gravity: 0.04, on_lava: false, low: false }, others);
+        let landed = physics::move_among(&world, &mut body, &Build { width, height, step, jump: 0.0, gravity: 0.04, on_lava: false, low: false, feel: Default::default() }, others);
         (self.pos, self.vel, self.on_ground, self.bumped, self.fall) = (body.pos, body.vel, body.on_ground, body.horizontal_collision, body.fall);
         if web {
             (self.vel, self.fall) = ((0.0, 0.0, 0.0), 0.0);
@@ -339,7 +339,8 @@ pub trait Keeper {
 
 /// The entity type number of a kind.
 pub fn type_id(kind: &str) -> i32 {
-    KINDS.iter().find(|k| k.0 == kind).map_or(0, |k| k.1)
+    // (A bobber comes only off a rod: it cannot be made by its name.)
+    KINDS.iter().chain(&[("fishing_bobber", BOBBER)]).find(|k| k.0 == kind).map_or(0, |k| k.1)
 }
 
 /// The names of every kind there is.
@@ -354,21 +355,38 @@ const KINDS: &[(&str, i32)] = &[
     ("wither_skull", 153), ("firework_rocket", 54), ("minecart", 88), ("chest_minecart", 25), ("hopper_minecart", 67), ("furnace_minecart", 58), ("tnt_minecart", 139), ("spawner_minecart", 127), ("llama_spit", 121),
     ("command_block_minecart", 29), ("oak_boat", 92), ("spruce_boat", 130), ("birch_boat", 12), ("jungle_boat", 77), ("acacia_boat", 0), ("cherry_boat", 23), ("dark_oak_boat", 34),
     ("pale_oak_boat", 97), ("mangrove_boat", 84), ("poplar_boat", 108), ("bamboo_raft", 9), ("oak_chest_boat", 93), ("spruce_chest_boat", 131), ("birch_chest_boat", 13), ("jungle_chest_boat", 78),
-    ("acacia_chest_boat", 1), ("cherry_chest_boat", 24), ("dark_oak_chest_boat", 35), ("pale_oak_chest_boat", 98), ("mangrove_chest_boat", 85), ("poplar_chest_boat", 109), ("bamboo_chest_raft", 8),
+    ("acacia_chest_boat", 1), ("cherry_chest_boat", 24), ("dark_oak_chest_boat", 35), ("pale_oak_chest_boat", 98), ("mangrove_chest_boat", 85), ("poplar_chest_boat", 109), ("bamboo_chest_raft", 8), ("eye_of_ender", 51), ("ender_dragon", 44), ("end_crystal", 46), ("leash_knot", 79), ("evoker_fangs", 48),
 ];
+
+/// The number of a bobber's entity type.
+pub const BOBBER: i32 = 162;
 
 pub fn named(kind: &str) -> Option<&'static str> {
     KINDS.iter().find(|k| k.0 == kind).map(|k| k.0)
 }
 
-fn keepers(shared: &Shared) -> [&dyn Keeper; 12] {
-    [&shared.drops, &shared.orbs, &shared.primed, &shared.falling, &shared.arrows, &shared.throws, &shared.splashes, &shared.clouds, &shared.omens, &shared.shots, &shared.rockets, &shared.vehicles]
+fn keepers(shared: &Shared) -> [&dyn Keeper; 13] {
+    [&shared.drops, &shared.orbs, &shared.primed, &shared.falling, &shared.arrows, &shared.throws, &shared.splashes, &shared.clouds, &shared.omens, &shared.shots, &shared.rockets, &shared.vehicles, &shared.eyes]
+}
+
+/// All that commands reach: those too that are kept and moved apart from the rest.
+fn all_keepers(shared: &Shared) -> impl Iterator<Item = &dyn Keeper> {
+    keepers(shared).into_iter().chain([&shared.fight as &dyn Keeper, &shared.fishing, &shared.mobs])
 }
 
 /// Runs `f` on the one with this entity id.
 pub fn with<R>(shared: &Shared, id: i32, f: impl FnOnce(&mut dyn Thing) -> R) -> Option<R> {
+    among(keepers(shared).into_iter(), id, f)
+}
+
+/// The same, with the dragon, crystals, knots, fangs and bobbers among them.
+fn with_any<R>(shared: &Shared, id: i32, f: impl FnOnce(&mut dyn Thing) -> R) -> Option<R> {
+    among(all_keepers(shared), id, f)
+}
+
+fn among<'a, R>(keepers: impl Iterator<Item = &'a dyn Keeper>, id: i32, f: impl FnOnce(&mut dyn Thing) -> R) -> Option<R> {
     let (mut f, mut out) = (Some(f), None);
-    for keeper in keepers(shared) {
+    for keeper in keepers {
         keeper.each(&mut |t| {
             if t.core().id == id {
                 out = f.take().map(|f| f(t));
@@ -406,7 +424,7 @@ fn see(t: &dyn Thing, who: &Names) -> Seen {
 pub fn seen(shared: &Shared) -> Vec<Seen> {
     let who = Names::now(shared);
     let mut out = Vec::new();
-    for keeper in keepers(shared) {
+    for keeper in all_keepers(shared) {
         keeper.each(&mut |t| {
             out.push(see(t, &who));
             true
@@ -417,7 +435,7 @@ pub fn seen(shared: &Shared) -> Vec<Seen> {
 
 pub fn seen_one(shared: &Shared, id: i32) -> Option<Seen> {
     let who = Names::now(shared);
-    with(shared, id, |t| see(t, &who))
+    with_any(shared, id, |t| see(t, &who))
 }
 
 /// Shows one to everybody afresh, as it is now.
@@ -459,28 +477,30 @@ fn make(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {
 fn make_as(shared: &Shared, kind: &'static str, id: i32, at: V3, tag: &Tag) -> Option<i32> {
     let who = Names::now(shared);
     let core = Core { id, ..Core::new(shared, at, (0.0, 0.0, 0.0)) };
-    let mut made = false;
-    for keeper in keepers(shared) {
+    let mut made = None;
+    for keeper in all_keepers(shared) {
         let took = keeper.make(shared, kind, core.clone(), &mut |t| {
             t.core_mut().read(tag);
             t.read(shared, &who, tag);
-            made = !(kind == "item" && tag.get("Item").and_then(crate::playerdata::item_from_tag).is_none());
-            if made {
+            // (A dragon has its own idea of its id: those of its parts come after it.)
+            let id = t.core().id;
+            made = (kind != "item" || tag.get("Item").and_then(crate::playerdata::item_from_tag).is_some()).then_some(id);
+            if made.is_some() {
                 show(shared, t);
             }
-            made
+            made.is_some()
         });
         if took {
             break;
         }
     }
-    made.then_some(id)
+    made
 }
 
 /// One as the game writes it, without what only Titan reads.
 pub fn nbt_of(shared: &Shared, id: i32) -> Option<Tag> {
     let who = Names::now(shared);
-    with(shared, id, |t| {
+    with_any(shared, id, |t| {
         let mut f = t.core().write(t.kind());
         f.remove(0);
         t.write(shared, &who, &mut f);
@@ -493,7 +513,7 @@ pub fn nbt_of(shared: &Shared, id: i32) -> Option<Tag> {
 /// Makes one what its NBT says (`/data`).
 pub fn set_nbt(shared: &Shared, id: i32, tag: &Tag) -> bool {
     let who = Names::now(shared);
-    with(shared, id, |t| {
+    with_any(shared, id, |t| {
         let uuid = t.core().uuid;
         t.core_mut().read(tag);
         t.core_mut().uuid = uuid;
@@ -507,7 +527,7 @@ pub fn set_nbt(shared: &Shared, id: i32, tag: &Tag) -> bool {
 
 /// Gives one a tag or takes it off. Whether that changed anything.
 pub fn tag(shared: &Shared, id: i32, tag: &str, add: bool) -> bool {
-    with(shared, id, |t| {
+    with_any(shared, id, |t| {
         let c = t.core_mut();
         let mut tags = c.tags();
         let changed = crate::mobs::script::retag(&mut tags, tag, add);
@@ -523,7 +543,7 @@ pub fn tag(shared: &Shared, id: i32, tag: &str, add: bool) -> bool {
 }
 
 pub fn move_to(shared: &Shared, id: i32, to: V3, rot: Option<(f32, f32)>) -> bool {
-    with(shared, id, |t| {
+    with_any(shared, id, |t| {
         let c = t.core_mut();
         (c.pos, c.on_ground, c.fall) = (to, false, 0.0);
         c.rot = rot.unwrap_or(c.rot);
@@ -550,7 +570,7 @@ pub fn hand_over(here: &Shared, there: &Shared, id: i32, to: V3, turned: bool) -
     let mut tag = nbt_of(here, id)?;
     let (kind, (vx, vy, vz), rot) = with(here, id, |t| (t.kind(), t.core().vel, t.core().rot))?;
     here.vehicles.clear_out(here, id);
-    remove(here, id);
+    dismiss(here, id);
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| !matches!(k.as_str(), "Pos" | "Motion" | "Rotation" | "leash" | "OnGround" | "fall_distance"));
         let doubles = |(x, y, z): V3| Tag::List(vec![Tag::Double(x), Tag::Double(y), Tag::Double(z)]);
@@ -564,7 +584,16 @@ pub fn hand_over(here: &Shared, there: &Shared, id: i32, to: V3, turned: bool) -
 
 /// Takes one away.
 pub fn remove(shared: &Shared, id: i32) -> bool {
-    let gone = keepers(shared).iter().any(|k| k.take(shared, id));
+    taken(shared, id, keepers(shared))
+}
+
+/// The same for all that commands reach.
+pub fn dismiss(shared: &Shared, id: i32) -> bool {
+    taken(shared, id, all_keepers(shared))
+}
+
+fn taken<'a>(shared: &Shared, id: i32, from: impl IntoIterator<Item = &'a dyn Keeper>) -> bool {
+    let gone = from.into_iter().any(|k| k.take(shared, id));
     if gone {
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
     }
@@ -591,6 +620,10 @@ pub struct Names {
 }
 
 impl Names {
+    pub fn nobody() -> Self {
+        Self { players: Vec::new(), creatures: Vec::new() }
+    }
+
     pub fn now(shared: &Shared) -> Self {
         Self { players: shared.players.names_now(), creatures: shared.mobs.names_now() }
     }
@@ -765,9 +798,16 @@ impl Keep {
     }
 }
 
-/// Puts back one that was written down.
+/// Gives a new one all that was written down of it. (For those that belong to nobody.)
+pub fn made_of(shared: &Shared, t: &mut dyn Thing, tag: &Tag) {
+    t.core_mut().read(tag);
+    t.read(shared, &Names::nobody(), tag);
+}
+
+/// Puts back one that was written down. (The dragon and crystals see to themselves.)
 fn take_in(shared: &Shared, t: &Tag) {
-    let Some(kind) = t.get("id").and_then(Tag::as_str).and_then(|n| named(n.trim_start_matches("minecraft:"))) else { return };
+    let kind = t.get("id").and_then(Tag::as_str).and_then(|n| named(n.trim_start_matches("minecraft:")));
+    let Some(kind) = kind.filter(|k| !matches!(*k, "ender_dragon" | "end_crystal" | "leash_knot" | "evoker_fangs")) else { return };
     if t.get("Pos").and_then(Tag::as_list).is_none_or(|p| p.len() != 3) {
         return;
     }
@@ -822,7 +862,8 @@ mod tests {
     fn every_kind_answers_to_commands() {
         let shared = flat();
         let item = crate::script::snbt::parse("{Item:{id:\"minecraft:stone\",count:3},Tags:[\"first\"]}").unwrap();
-        for (kind, number) in KINDS {
+        // (A knot is always in the middle of its block.)
+        for (kind, number) in KINDS.iter().filter(|k| k.0 != "leash_knot") {
             let id = summon(&shared, kind, (4.5, -40.0, 4.5), &item).unwrap_or_else(|| panic!("{kind} is not made"));
             let it = seen_one(&shared, id).unwrap();
             assert_eq!((it.kind, it.tags.as_slice(), it.pos), (*kind, &["first".to_owned()][..], (4.5, -40.0, 4.5)));
@@ -835,7 +876,7 @@ mod tests {
             let it = seen_one(&shared, id).unwrap();
             assert_eq!((it.name.as_deref(), it.tags.as_slice(), it.pos), (Some("Pat"), &["second".to_owned()][..], (5.5, -41.0, 4.5)), "{kind}");
             assert_eq!(seen(&shared).len(), 1);
-            assert!(remove(&shared, id) && !remove(&shared, id), "{kind}");
+            assert!(dismiss(&shared, id) && !dismiss(&shared, id), "{kind}");
         }
     }
 

@@ -115,9 +115,13 @@ pub(super) fn from_game(tag: &crate::nbt::Tag) -> (Vec<Piece>, bool) {
     if let Some(Tag::Compound(slots)) = tag.get("equipment") {
         for (slot, item) in slots {
             let Some(stack) = crate::playerdata::item_from_tag(item).map(|raw| Stack::from_raw(&raw)) else { continue };
-            if slot == "saddle" && crate::drops::item_name(stack.item) == Some("saddle") {
-                saddled = true;
-            } else if let Some(i) = SLOT_NAMES.iter().position(|s| s == slot) {
+            let saddle = slot == "saddle" && crate::uses::says(&stack, "equippable").is_some_and(|how| how.get("slot").and_then(Tag::as_str) == Some("saddle"));
+            saddled |= saddle;
+            // (An ordinary one is not kept as a thing of its own.)
+            if saddle && stack == super::touch::some_of("saddle", 1) {
+                continue;
+            }
+            if let Some(i) = SLOT_NAMES.iter().position(|s| s == slot) {
                 let chance = chances.and_then(|c| c.get(slot)).and_then(crate::script::snbt::number).map_or(USUAL, |c| c as f32);
                 gear.extend(Piece::of(i as u8, stack, chance));
             }
@@ -397,7 +401,7 @@ pub(super) fn dress_from(shared: &Shared, m: &mut Mob, table: &str, chance: f32)
 
 /// The slot an item is worn in by its `equippable` component (`LivingEntity.getEquipmentSlotForItem`),
 /// by Titan's numbers for the game's slot names.
-fn equipped_slot(stack: &Stack) -> Option<u8> {
+pub(super) fn equipped_slot(stack: &Stack) -> Option<u8> {
     let how = crate::uses::says(stack, "equippable")?;
     match how.get("slot")?.as_str()? {
         "mainhand" => Some(MAIN),
@@ -486,7 +490,8 @@ impl Mob {
         // (A shut shulker's comes on top.)
         let own = born + if self.kind == Kind::Shulker && self.burst == 0 { 20.0 } else { 0.0 };
         let (points, toughness) = armor_of(&self.gear);
-        ((own + points).min(30.0), toughness.min(20.0))
+        let born = self.marks.own(super::own::ARMOR_TOUGHNESS).unwrap_or(0.0) as f32;
+        ((own + points).min(30.0), (born + toughness).min(20.0))
     }
 
     pub(super) fn held(&self) -> Option<&Piece> {

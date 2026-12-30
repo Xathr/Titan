@@ -129,8 +129,9 @@ pub enum Rules {
     ShulkerBox,
     /// Any slot not switched off (by bit).
     Crafter(u32),
-    /// A saddle, if it takes one, what goes on the body (how its name ends), and its chest.
-    Mount { saddle: bool, body: Option<&'static str> },
+    /// A saddle, if it takes one, what goes on the body if it wears anything there, and its
+    /// chest; and what kind of creature it is.
+    Mount { saddle: bool, body: bool, kind: &'static str },
 }
 
 #[derive(Debug, Default)]
@@ -264,16 +265,16 @@ impl Menu {
         match (self.rules, i) {
             (Rules::Brewing, 0..=2) => return matches!(name(), "potion" | "splash_potion" | "lingering_potion" | "glass_bottle"),
             (Rules::Brewing, 3) => return crate::brewing::is_ingredient(stack.item),
-            (Rules::Brewing, 4) => return name() == "blaze_powder",
+            (Rules::Brewing, 4) => return crate::brewing::is_fuel(stack),
             (Rules::ShulkerBox, 0..27) => return !name().ends_with("shulker_box"),
-            (Rules::Mount { saddle, .. }, 0) => return saddle && name() == "saddle",
-            (Rules::Mount { body, .. }, 1) => return body.is_some_and(|end| name().ends_with(end)),
+            (Rules::Mount { saddle, kind, .. }, 0) => return saddle && crate::mobs::touch::made_for(kind, stack, "saddle"),
+            (Rules::Mount { body, kind, .. }, 1) => return body && crate::mobs::touch::made_for(kind, stack, "body"),
             (Rules::Crafter(off), 0..9) => return off & 1 << i == 0,
             _ => {}
         }
         match self.kind {
             MenuKind::Inventory if (5..9).contains(&i) => crate::uses::worn_at(stack).is_some_and(|(key, _)| usize::from(key) == i),
-            MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
+            MenuKind::Furnace(_) if i == 1 => crate::smelting::is_fuel(stack) || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             // A beacon is paid with an ingot or a gem.
@@ -632,7 +633,7 @@ impl Menu {
                 _ => {
                     if crate::smelting::cooks(moving.item, place) {
                         self.move_to(&mut moving, 0, 1, false)
-                    } else if crate::smelting::burn_time(moving.item).is_some() {
+                    } else if crate::smelting::is_fuel(&moving) {
                         self.move_to(&mut moving, 1, 2, false)
                     } else if i < 30 {
                         self.move_to(&mut moving, 30, 39, false)
@@ -965,7 +966,7 @@ mod tests {
         slots[18] = Stack::new(item("white_carpet"), 5);
         slots[19] = Stack::new(item("stone"), 64);
         let mut menu = Menu::new(MenuKind::Chest(17), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
-        menu.rules = Rules::Mount { saddle: false, body: Some("_carpet") };
+        menu.rules = Rules::Mount { saddle: false, body: true, kind: "llama" };
         for from in 17..20 {
             menu.click(from, 0, 1);
         }

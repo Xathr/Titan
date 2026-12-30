@@ -2,6 +2,12 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **Items do what their parts say.** Give any item the parts of another and it works like it: your own furnace and brewing fuel, compost, gliders, banner patterns, disguises, spears and lances, reach, how long a weapon takes to recover, the kind of harm it does, what a villager eats, and the sound of it breaking. An item with a part taken away stops doing it.
+- **Saddles and armour of your own for creatures.** Anything made for a creature's saddle, body or armour slot goes on by hand, dispenser or its window, and shears take off what may be shorn off.
+- **Commands find everything.** The ender dragon, end crystals, thrown eyes of ender, leash knots, evoker fangs and fishing bobbers answer to `/kill`, `/tp`, `/data`, `/tag` and the rest. `/attribute` knows every attribute a creature has.
+- **Item tests and parts in commands work whole**: `*[damage]`, `|`, `!`, `~` and `count` in `/clear` and `/execute if items`, `!part` in `/give`, and slot sources in `/item`.
+- **Brewing stands and furnaces show their bars right**, whatever the fuel, and a stack of lava buckets gives its buckets back.
+- **You hear your own tools break.**
 - **Villagers take jobs.** Put a lectern by one without a job and it becomes a librarian; every other workstation works too. Break it, and a villager who has never traded loses the job. Each claims one bed and one workstation, meets the others at the bell, and still knows them after a restart.
 - **Farmers farm.** They sow empty farmland, use bone meal, make it in the composter, bake bread and share food with the hungry.
 - **The warden hears, smells and remembers.** It goes to look where a noise came from, sniffs you out, and gets angrier with each one it notices until it roars and attacks. Sneaking and wool keep you unheard. It goes for creatures too, players first.

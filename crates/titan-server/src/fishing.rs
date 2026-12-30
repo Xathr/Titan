@@ -14,9 +14,9 @@ use uuid::Uuid;
 
 use crate::players::frame;
 use crate::state::Shared;
-use crate::things::{Core, V3};
+use crate::nbt::Tag;
+use crate::things::{Core, Fields, Keeper, Names, Thing, V3};
 
-const BOBBER: i32 = 162;
 /// Where the bobber's "a fish is on" flag is in its entity data.
 const BITING: u8 = 9;
 /// Where a bobber's entity data says what it is hooked in (its entity id and one; 0 for nothing).
@@ -103,7 +103,7 @@ impl Fishing {
         let pos = (eyes.0 - yaw.sin() * 0.3, eyes.1, eyes.2 + yaw.cos() * 0.3);
         let core = Core::new(shared, pos, vel);
         let id = core.id;
-        shared.players.broadcast(frame(&SpawnObject { entity_id: core.id, uuid: core.uuid, kind: BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
+        shared.players.broadcast(frame(&SpawnObject { entity_id: core.id, uuid: core.uuid, kind: crate::things::BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
         crate::sounds::play(shared, "entity.fishing_bobber.throw", sound_source::NEUTRAL, eyes, 0.5, pitched);
         shared.statistics.item(owner.0, crate::statistics::kind::USED, Some(rod.item), 1);
         // (Lure is told in seconds.)
@@ -166,6 +166,57 @@ fn held(shared: &Shared, id: i32) -> Option<(V3, f64)> {
     }
     let who = shared.players.uuid_of_entity(id)?;
     shared.players.solid_bodies().into_iter().find(|p| p.0 == who).map(|p| (p.1, if p.2 { 1.5 } else { 1.8 }))
+}
+
+impl Thing for Bobber {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "fishing_bobber"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        SIZE
+    }
+
+    fn owner(&self) -> (i32, Option<Uuid>) {
+        (self.owner.1, Some(self.owner.0))
+    }
+
+    // (The game writes nothing of its own either: a bobber is never saved.)
+    fn write(&self, _: &Shared, _: &Names, _: &mut Fields) {}
+
+    fn read(&mut self, _: &Shared, _: &Names, _: &Tag) {}
+
+    fn detail(&self) -> i32 {
+        self.owner.1
+    }
+
+    fn looks(&self, _: &mut Vec<DataEntry>) -> u8 {
+        0
+    }
+}
+
+/// Bobbers, for commands. (None is made but by casting.)
+impl Keeper for Fishing {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|b| b.core.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &Shared, _: &'static str, _: Core, _: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        false
+    }
 }
 
 impl Bobber {

@@ -311,7 +311,7 @@ fn players_and_creatures_are_moved_marked_and_changed() {
     assert_eq!(say(&shared, "attribute @e[tag=z,limit=1] attack_damage get"), Ok(3));
     say(&shared, "attribute @e[tag=z,limit=1] armor base set 0").unwrap();
     assert_eq!(say(&shared, "attribute @e[tag=z,limit=1] armor get"), Ok(0));
-    assert!(say(&shared, "attribute @e[tag=c,limit=1] luck get").unwrap_err().contains("Titan does not change"));
+    assert!(say(&shared, "attribute @e[tag=c,limit=1] luck get").unwrap_err().contains("has no attribute"));
     say(&shared, "xp set Amy 5 levels").unwrap();
     say(&shared, "xp add Amy 3").unwrap();
     assert_eq!((say(&shared, "xp query Amy levels"), say(&shared, "xp query Amy points")), (Ok(5), Ok(3)));
@@ -850,7 +850,7 @@ fn a_broken_furnace_lets_out_its_experience() {
     let stack = |n: &str, count| crate::drops::stack_of(crate::drops::item_named(n).unwrap(), count);
     entities.set_furnace_items(p, [stack("raw_gold", 3), stack("coal", 1), vec![0]]);
     for _ in 0..600 {
-        entities.tick_furnaces(0, |_| true);
+        shared.tick_furnaces();
     }
     // Gold is worth one point each.
     shared.edit_block(p, 0).unwrap();
@@ -1027,4 +1027,248 @@ fn light_leaves_barriers_and_fire_behave_as_the_games() {
         crate::building::hit_by_fire(&shared, (x, -60, 0), (9, "small_fireball", (0.0, 0.0, 0.0)), None, 9);
     }
     assert_eq!((blocks.property(at((4, -60, 0)), "lit"), blocks.property(at((6, -60, 0)), "lit"), at((8, -60, 0))), (Some("true"), Some("false"), 0));
+}
+
+/// A command's answer, a test that does not hold being 0.
+fn asked(shared: &Arc<Shared>, line: &str) -> Result<i32, String> {
+    say(shared, line).or_else(|e| if e == "! Test failed" { Ok(0) } else { Err(e) })
+}
+
+/// The dragon, crystals, eyes of ender, knots, fangs and bobbers are found, moved, marked and
+/// taken away like anything else, and `/summon` puts them where it is told.
+#[test]
+fn the_dragon_and_other_odd_ones_answer_to_commands() {
+    let shared = flat(None);
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    for kind in ["ender_dragon", "end_crystal", "eye_of_ender", "evoker_fangs"] {
+        say(&format!("summon {kind} 8.5 -50 8.5 {{Tags:[a]}}")).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(say(&format!("execute if entity @e[type={kind},tag=a,x=8.5,y=-50,z=8.5,distance=..0.1]")), Ok(1), "{kind}");
+        assert_eq!(say(&format!("tag @e[type={kind}] add b")), Ok(1), "{kind}");
+        say(&format!("tp @e[type={kind}] 20.5 -40 8.5")).unwrap();
+        assert_eq!(say("execute if entity @e[tag=b,x=20.5,y=-40,z=8.5,distance=..0.1]"), Ok(1), "{kind}");
+        say(&format!("data merge entity @e[type={kind},limit=1] {{CustomName:\"Odd\"}}")).unwrap();
+        assert_eq!(say("execute if entity @e[name=Odd]"), Ok(1), "{kind}");
+        assert_eq!(say(&format!("kill @e[type={kind}]")), Ok(1), "{kind}");
+        assert_eq!(say(&format!("execute if entity @e[type={kind}]")), Ok(0), "{kind}");
+    }
+    say("summon ender_dragon 8.5 -40 8.5 {Health:50f,DragonPhase:10,Tags:[d]}").unwrap();
+    assert_eq!(say("data get entity @e[tag=d,limit=1] Health"), Ok(50));
+    assert_eq!(say("data get entity @e[tag=d,limit=1] DragonPhase"), Ok(10));
+    // It hangs where it is.
+    for t in 0..40 {
+        shared.fight.tick(&shared, t);
+    }
+    assert_eq!(say("execute if entity @e[tag=d,x=8.5,y=-40,z=8.5,distance=..2]"), Ok(1));
+    say("summon ender_dragon 40 -40 8.5").unwrap();
+    assert_eq!(say("execute if entity @e[type=ender_dragon]"), Ok(2), "as many as are asked for");
+    say("summon end_crystal 8.5 -50 8.5 {ShowBottom:0b,beam_target:[I;1,2,3]}").unwrap();
+    assert_eq!(say("data get entity @e[type=end_crystal,limit=1] beam_target[2]"), Ok(3));
+    // A knot hangs on its fence, whatever is tied there.
+    say("setblock 3 -60 3 oak_fence").unwrap();
+    say("summon leash_knot 3 -60 3 {Tags:[k]}").unwrap();
+    for t in 0..210 {
+        shared.mobs.tick(&shared, t);
+    }
+    assert_eq!(say("execute if entity @e[type=leash_knot,tag=k]"), Ok(1));
+    assert_eq!(say("kill @e[tag=k]"), Ok(1));
+    assert_eq!(say("execute if entity @e[type=leash_knot]"), Ok(0));
+}
+
+/// `/attribute` reaches all a creature has, and they do something.
+#[test]
+fn creatures_have_all_their_attributes() {
+    let shared = flat(None);
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    say("summon zombie 4 -60 4 {Tags:[z]}").unwrap();
+    let had = crate::attributes::ALL.iter().filter(|k| say(&format!("attribute @e[tag=z,limit=1] {} get", k.name)).is_ok()).count();
+    assert_eq!(had, 29);
+    assert_eq!(say("attribute @e[tag=z,limit=1] below_name_distance base get"), Ok(10));
+    // One modifier after another goes on the same base, and a reset brings back what it was born with.
+    say("attribute @e[tag=z,limit=1] follow_range modifier add a:a 5 add_value").unwrap();
+    say("attribute @e[tag=z,limit=1] follow_range modifier add a:b 5 add_value").unwrap();
+    assert_eq!(say("attribute @e[tag=z,limit=1] follow_range get"), Ok(45));
+    say("attribute @e[tag=z,limit=1] follow_range base set 3").unwrap();
+    assert_eq!(say("attribute @e[tag=z,limit=1] follow_range get"), Ok(13));
+    say("attribute @e[tag=z,limit=1] follow_range base reset").unwrap();
+    assert_eq!(say("attribute @e[tag=z,limit=1] follow_range base get"), Ok(35));
+    // They are in its NBT, and read from it.
+    say("attribute @e[tag=z,limit=1] gravity base set 0.02").unwrap();
+    assert_eq!(say("data get entity @e[tag=z,limit=1] attributes[{id:\"minecraft:gravity\"}].base 100"), Ok(2));
+    say("summon pig 8 -60 4 {Tags:[p],attributes:[{id:\"minecraft:safe_fall_distance\",base:100d}]}").unwrap();
+    assert_eq!(say("attribute @e[tag=p,limit=1] safe_fall_distance get"), Ok(100));
+    // Falling from high up hurts one pig and not the other.
+    say("summon pig 12 -40 4 {Tags:[q]}").unwrap();
+    say("tp @e[tag=p] 8 -40 4").unwrap();
+    for t in 0..80 {
+        shared.mobs.tick(&shared, t);
+    }
+    assert_eq!(say("data get entity @e[tag=p,limit=1] Health"), Ok(10));
+    assert_eq!(say("execute if entity @e[tag=q]"), Ok(0));
+}
+
+/// What an item must have is asked with `[...]`: that a component is there at all (what all of
+/// its kind have counts), is just so, or passes a test, or is not; and `!` takes one off.
+#[test]
+fn items_are_asked_for_and_made_by_their_components() {
+    let shared = flat(None);
+    let amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    say("item replace entity Amy weapon with diamond_sword[damage=5,enchantments={sharpness:3}]").unwrap();
+    let held = |ask: &str| say(&format!("execute if items entity Amy weapon {ask}"));
+    for yes in ["*[damage]", "*", "#swords", "*[max_damage=1561]", "*[damage=5]", "*[!food]", "*[food|damage=5]", "*[count=1]", "*[count~{min:1}]", "*[damage~{damage:{max:9}}]", "*[enchantments~[{enchantments:sharpness,levels:{min:2}}]]", "diamond_sword[max_stack_size=1, !damage=4]", "*[enchantments={sharpness:3}]", "*[attribute_modifiers~{modifiers:{contains:[{attribute:attack_damage,amount:{min:6}}]}}]"] {
+        assert_eq!(held(yes), Ok(1), "{yes}");
+    }
+    for no in ["*[food]", "*[!damage]", "*[damage=4]", "*[food|damage=4]", "*[enchantments={sharpness:3,looting:1}]", "*[enchantments={}]", "*[count~{min:2}]", "stick[damage]"] {
+        assert_eq!(held(no), Ok(0), "{no}");
+    }
+    assert!(held("*[nonsense]").is_err());
+    // Without its food a loaf cannot be eaten, and without its size it is one alone.
+    say("item replace entity Amy weapon with bread[!food,!consumable]").unwrap();
+    assert_eq!((held("*[food]"), held("bread[!food]")), (Ok(0), Ok(1)));
+    assert!(say("give Amy bread[!food,food={nutrition:1,saturation:1f}]").is_err(), "said twice");
+    // `/clear` asks in the same way.
+    shared.players.clear_items(amy, &|_| true, None);
+    say("item replace entity Amy container.3 with stick[custom_name=a] 5").unwrap();
+    say("item replace entity Amy inventory.3 with stick 7").unwrap();
+    assert_eq!(say("execute if items entity Amy container.* stick"), Ok(12), "a container's slots are what they carry");
+    let ctx = crate::commands::Context { players: &shared.players, name: "Server", world: &shared.world, position: (0.0, 0.0, 0.0), stats: None, latency: None, server: Some(&shared), op: true, source: None };
+    assert!(crate::admin::clear(&["clear", "Amy", "*[custom_name]"], &ctx).unwrap().contains('5'));
+    assert_eq!(say("execute if items entity Amy container.* stick"), Ok(7));
+}
+
+/// Slots written out: several together, only some of them, so many, and what is in the items there.
+#[test]
+fn slots_can_be_written_out() {
+    let dir = std::env::temp_dir().join(format!("titan-slots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("datapacks/t/data/t/slot_source")).unwrap();
+    std::fs::write(dir.join("datapacks/t/pack.mcmeta"), r#"{"pack":{"description":"","min_format":1,"max_format":999}}"#).unwrap();
+    std::fs::write(dir.join("datapacks/t/data/t/slot_source/sticks.json"), r#"{"type":"filtered","slot_source":{"type":"slot_range","slots":"container.*"},"item_filter":{"items":"stick"}}"#).unwrap();
+    let shared = flat(Some(&dir));
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    say("setblock 2 -60 2 chest").unwrap();
+    say("item replace block 2 -60 2 container.0 with stick 3").unwrap();
+    say("item replace block 2 -60 2 container.5 with stick 4").unwrap();
+    say("item replace block 2 -60 2 container.6 with stone 9").unwrap();
+    let count = |slots: &str, item: &str| say(&format!("execute if items block 2 -60 2 {slots} {item}"));
+    assert_eq!(say("execute if slots block 2 -60 2 container.*"), Ok(27));
+    assert_eq!(count("[{type:slot_range,slots:\"container.0\"},{type:slot_range,slots:\"container.6\"}]", "*"), Ok(12));
+    assert_eq!(count("{type:limit_slots,limit:6,slot_source:{type:slot_range,slots:\"container.*\"}}", "*"), Ok(7));
+    assert_eq!(count("t:sticks", "*"), Ok(7));
+    assert_eq!(count("hotbar.6", "stone"), Ok(9), "it is the same slot by another name");
+    // Only those that pass are changed.
+    assert_eq!(say("item fill block 2 -60 2 t:sticks with diamond 2"), Ok(2));
+    assert_eq!((count("container.*", "diamond"), count("container.*", "stone")), (Ok(4), Ok(9)));
+    // What is in a box in the chest.
+    say("item replace block 2 -60 2 container.9 with shulker_box[container=[{slot:2,item:{id:apple,count:5}}]]").unwrap();
+    let inside = "{type:contents,component:container,slot_source:{type:slot_range,slots:\"container.9\"}}";
+    assert_eq!(count(inside, "apple"), Ok(5));
+    assert_eq!(say(&format!("item replace block 2 -60 2 {{type:filtered,item_filter:{{items:apple}},slot_source:{inside}}} with bread 6")), Ok(1));
+    assert_eq!((count(inside, "apple"), count(inside, "bread")), (Ok(0), Ok(6)));
+    assert!(count("{type:nonsense}", "*").is_err() && count("t:none", "*").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Things made to do what others do, by what they say of themselves: fuel, compost, patterns,
+/// gliders, disguises, saddles and weapons.
+#[test]
+fn items_do_what_their_components_say() {
+    use crate::menu::Stack;
+    let shared = flat(None);
+    let amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let say = |line: &str| asked(&shared, line);
+    let made = |what: &str| {
+        say(&format!("item replace entity Amy weapon with {what}")).unwrap_or_else(|e| panic!("{what}: {e}"));
+        Stack::from_raw(&shared.players.slot_of(amy, 36).unwrap())
+    };
+    let kept = shared.world.entities();
+    let at = (3, -60, 3);
+    // Fuel for a furnace: this long, and four times as fast.
+    say("setblock 3 -60 3 furnace").unwrap();
+    say("item replace block 3 -60 3 container.0 with raw_iron 3").unwrap();
+    say("item replace block 3 -60 3 container.1 with stone[cooking_fuel={burn_time:120,speed_multiplier:4.0f}] 2").unwrap();
+    for _ in 0..101 {
+        shared.tick_furnaces();
+    }
+    let f = kept.furnace(at).unwrap();
+    assert_eq!((f.burn_total, f.cook_total, crate::drops::count_of(&f.items[2]), crate::drops::count_of(&f.items[1])), (120, 50, 2, 1));
+    // The game's own, which burn half as long and cook twice as fast in a blast furnace.
+    say("setblock 3 -60 3 blast_furnace").unwrap();
+    say("item replace block 3 -60 3 container.0 with raw_iron 3").unwrap();
+    say("item replace block 3 -60 3 container.1 with coal 1").unwrap();
+    for _ in 0..101 {
+        shared.tick_furnaces();
+    }
+    let f = kept.furnace(at).unwrap();
+    assert_eq!((f.burn_total, f.cook_total, crate::drops::count_of(&f.items[2])), (800, 100, 1));
+    assert!(!crate::smelting::is_fuel(&made("coal[!cooking_fuel]")));
+    // For a brewing stand.
+    say("setblock 3 -60 3 brewing_stand").unwrap();
+    say("item replace block 3 -60 3 container.0 with potion[potion_contents={potion:water}]").unwrap();
+    say("item replace block 3 -60 3 container.3 with nether_wart").unwrap();
+    say("item replace block 3 -60 3 container.4 with stone[brewing_fuel={uses:3,speed_multiplier:8.0f}]").unwrap();
+    crate::brewing::tick(&shared);
+    let stand = shared.brewing.of(at);
+    assert_eq!((stand.fuel, stand.whole_fuel, stand.brew, stand.whole_brew), (2, 3, 50, 50));
+    for _ in 0..50 {
+        crate::brewing::tick(&shared);
+    }
+    assert_eq!(say("execute if items block 3 -60 3 container.0 *[potion_contents~{potions:awkward}]"), Ok(1));
+    assert_eq!(say("execute if items block 3 -60 3 container.0 *[potion_contents~{potions:water}]"), Ok(0));
+    let strong = made("potion[potion_contents={potion:strong_swiftness}]");
+    assert!(!strong.is_empty());
+    assert_eq!(say("execute if items entity Amy weapon *[potion_contents~{effects:{contains:[{speed:{amplifier:1}}],size:1}}]"), Ok(1));
+    assert_eq!(say("execute if items entity Amy weapon *[potion_contents~{effects:{contains:[{speed:{amplifier:0}}]}}]"), Ok(0));
+    // For a composter: three layers at once.
+    say("setblock 3 -60 3 composter").unwrap();
+    crate::farming::fill_composter(&shared, at, &made("stone[compostable={layers:3}]"));
+    assert_eq!(say("execute if block 3 -60 3 composter[level=3]"), Ok(1));
+    say("setblock 3 -60 3 composter[level=0]").unwrap();
+    crate::farming::fill_composter(&shared, at, &made("beetroot_seeds"));
+    assert_eq!(say("execute if block 3 -60 3 composter[level=1]"), Ok(1), "the first always takes");
+    let mut rose = 0;
+    for _ in 0..400 {
+        let _ = say("setblock 3 -60 3 composter[level=2]");
+        crate::farming::fill_composter(&shared, at, &made("beetroot_seeds"));
+        rose += say("execute if block 3 -60 3 composter[level=3]").unwrap();
+    }
+    assert!((80..=165).contains(&rose), "three in ten: {rose}");
+    // Patterns for a loom.
+    let creeper = crate::config_data::registry_entry_id("banner_pattern", "creeper").unwrap();
+    assert_eq!(crate::station::patterns_for(&made("creeper_banner_pattern")), [creeper]);
+    assert_eq!(crate::station::patterns_for(&made("skull_banner_pattern[provides_banner_patterns=creeper]")), [creeper]);
+    // Something to glide with, where it is worn.
+    let wings = made("stone[glider={},equippable={slot:head}]");
+    assert_eq!((crate::uses::glides(&wings, 5), crate::uses::glides(&wings, 6)), (true, false));
+    assert!(crate::uses::glides(&made("elytra"), 6) && !crate::uses::glides(&made("elytra[!glider]"), 6) && !crate::uses::glides(&made("elytra[damage=431]"), 6));
+    // What some take for one of their own.
+    say("item replace entity Amy armor.head with stone[equippable={slot:head},mob_visibility={targeting_entity_types:[zombie],visibility:0.25f}]").unwrap();
+    let seen = |name: &str| crate::mobs::Mobs::seen_by(&shared, amy, name);
+    assert_eq!((seen("zombie"), seen("skeleton")), (0.25, 1.0));
+    say("item replace entity Amy armor.head with skeleton_skull").unwrap();
+    assert_eq!((seen("zombie"), seen("skeleton")), (1.0, 0.5));
+    // Weapons.
+    let lance = made("stick[attack_range={min_reach:1f,max_reach:9f,hitbox_margin:0f},minimum_attack_charge=0.5f,damage_type=magic]");
+    let reach = crate::weapons::reach_of(&lance, false, 3.0);
+    assert_eq!((reach.least, reach.most, reach.margin), (1.0, 9.0, 0.0));
+    assert!(!crate::weapons::ready(&lance, 0.0, 1.0) && crate::weapons::ready(&lance, 0.3, 1.0) && crate::weapons::ready(&made("stick"), 0.0, 1.0));
+    say("summon pig 0.5 -60 6.5 {Tags:[pig],NoAI:1b}").unwrap();
+    let pig = crate::script::select::others(&shared, Some("pig")).first().map(|b| b.id).unwrap();
+    let me = crate::script::select::player_of(&shared, amy).unwrap();
+    assert!(crate::melee::swing(&shared, &me, pig, &crate::melee::Swing { reach: 12.0, ..crate::melee::Swing::with(&lance) }).hurt);
+    assert_eq!((crate::melee::cause_of(&lance, &me), crate::melee::cause_of(&made("iron_spear"), &me), crate::melee::cause_of(&made("stick"), &me)), ("magic", "spear", "player_attack"));
+    // A saddle, and boots shears take off.
+    let by = |held: &Stack| {
+        let reach = crate::mobs::touch::Reach { who: amy, held, sneaking: false, creative: false };
+        shared.mobs.touch(&shared, &reach, pig).is_some()
+    };
+    assert!(by(&made("bone[equippable={slot:saddle,equip_on_interact:true},custom_name=seat]")));
+    assert_eq!(say("execute if items entity @e[tag=pig] saddle bone[custom_name=seat]"), Ok(1));
+    assert!(!by(&made("bone[equippable={slot:feet,allowed_entities:cow,equip_on_interact:true}]")), "not for pigs");
+    assert!(by(&made("bone[equippable={slot:feet,equip_on_interact:true,can_be_sheared:true}]")));
+    assert!(by(&made("shears")));
+    assert_eq!((say("execute if items entity @e[tag=pig] armor.feet *"), say("execute if items entity @e[tag=pig] saddle *")), (Ok(0), Ok(1)));
 }

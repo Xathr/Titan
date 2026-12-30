@@ -172,9 +172,9 @@ mod tests {
         let at = shared.mobs.with(id, |m| m.pos).unwrap();
         // Two get on with no saddle, and a third does not.
         let who = |n: u128| (Uuid::from_u128(n), 100 + n as i32);
-        assert_eq!(shared.mobs.ride(&shared, who(7), id, None), Some(false));
-        assert_eq!(shared.mobs.ride(&shared, who(8), id, None), Some(false));
-        assert_eq!(shared.mobs.ride(&shared, who(9), id, None), None);
+        assert_eq!(shared.mobs.ride(&shared, who(7), id, &crate::menu::Stack::EMPTY), Some(false));
+        assert_eq!(shared.mobs.ride(&shared, who(8), id, &crate::menu::Stack::EMPTY), Some(false));
+        assert_eq!(shared.mobs.ride(&shared, who(9), id, &crate::menu::Stack::EMPTY), None);
         assert!(shared.mobs.steer(&shared, who(7).0, at, 0.0).is_none(), "nobody steers it bareback");
         shared.mobs.with(id, |m| m.saddled = true);
         run(20);

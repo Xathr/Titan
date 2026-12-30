@@ -454,8 +454,6 @@ fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) 
     m.fuse >= CREEPER_FUSE
 }
 
-/// The fangs' kind of entity.
-const EVOKER_FANGS: i32 = 48;
 /// Where a spellcaster's spell is in its entity data: none, vexes, fangs.
 const ILLAGER_SPELL: u8 = 17;
 
@@ -553,7 +551,7 @@ fn evoker_casts(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), ticks: i64, ve
                                 if top(shared, cell(x), y - 1, cell(z)) >= 16 {
                                     let here = top(shared, cell(x), y, cell(z));
                                     let lift = if here == 0 || here == 255 { 0.0 } else { f64::from(here) / 16.0 };
-                                    fangs.push(Fang { id: shared.next_entity_id(), pos: (x, f64::from(y) + lift, z), warmup: delay, life: 0, owner: m.id });
+                                    fangs.push(Fang { core: crate::things::Core::new(shared, (x, f64::from(y) + lift, z), (0.0, 0.0, 0.0)), warmup: delay, life: 0, owner: m.id });
                                     return;
                                 }
                                 y -= 1;
@@ -2100,12 +2098,83 @@ struct State {
 /// An evoker's fang (the game's EvokerFangs): it waits its delay, snaps up, bites
 /// whoever stands on it eight ticks later for six, and is gone a second after.
 struct Fang {
-    id: i32,
-    pos: (f64, f64, f64),
+    core: crate::things::Core,
     /// Ticks until it snaps (counting on below zero), and its life since.
     warmup: i32,
     life: u8,
     owner: i32,
+}
+
+crate::things::has_core!(Fang);
+
+impl crate::things::Thing for Fang {
+    fn core(&self) -> &crate::things::Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut crate::things::Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "evoker_fangs"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.5, 0.8)
+    }
+
+    fn owner(&self) -> (i32, Option<Uuid>) {
+        (self.owner, None)
+    }
+
+    fn write(&self, _: &Shared, who: &crate::things::Names, f: &mut crate::things::Fields) {
+        f.push(("Warmup".to_owned(), crate::nbt::Tag::Int(self.warmup)));
+        if let Some(owner) = who.uuid(self.owner) {
+            f.push(("Owner".to_owned(), crate::script::uuid_tag(owner)));
+        }
+    }
+
+    fn read(&mut self, _: &Shared, who: &crate::things::Names, t: &crate::nbt::Tag) {
+        self.warmup = crate::things::int(t, "Warmup").unwrap_or(0);
+        self.owner = who.owner(t, "Owner").0;
+    }
+
+    fn looks(&self, _: &mut Vec<DataEntry>) -> u8 {
+        0
+    }
+}
+
+/// Knots of leads and an evoker's fangs, for commands.
+impl crate::things::Keeper for Mobs {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn crate::things::Thing) -> bool) {
+        let mut state = self.state();
+        let State { knots, fangs, .. } = &mut *state;
+        let _ = knots.at.values_mut().all(|k| f(k)) && fangs.iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, shared: &Shared, id: i32) -> bool {
+        let mut state = self.state();
+        let had = state.fangs.len();
+        state.fangs.retain(|f| f.id != id);
+        let gone = state.fangs.len() < had;
+        drop(state);
+        gone || self.cut_knot(shared, id)
+    }
+
+    fn make(&self, _: &Shared, kind: &'static str, core: crate::things::Core, set: &mut dyn FnMut(&mut dyn crate::things::Thing) -> bool) -> bool {
+        match kind {
+            "leash_knot" => self.state().knots.make(core, set),
+            "evoker_fangs" => {
+                let mut f = Fang { core, warmup: 0, life: 0, owner: 0 };
+                if set(&mut f) {
+                    self.state().fangs.push(f);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// A player killed a creature: statistics, scoreboards and advancements count it.
@@ -2192,6 +2261,8 @@ struct Marks {
     resist: Option<f64>,
     attack: Option<f64>,
     armor: Option<f64>,
+    /// The other attributes it has its own of, by their numbers.
+    more: Vec<(u8, f64)>,
 }
 
 /// The switches: their names in a creature's NBT.
@@ -2213,7 +2284,70 @@ const AGE_LOCKED: u16 = 256;
 const LIT: u16 = 512;
 const SCREAMING: u16 = 1024;
 
+/// What a kind of creature is born with of an attribute (none if it has no such attribute), as
+/// the game's `DefaultAttributes` has them.
+fn born_with(kind: Kind, id: u8) -> Option<f64> {
+    static TABLE: std::sync::OnceLock<Vec<Vec<(u8, f64)>>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        // The first line is what every living thing has; the others say where one differs.
+        let mut table = vec![Vec::new(); 130];
+        for line in include_str!("../data/attributes_of.txt").lines().filter(|l| !l.starts_with('#')) {
+            let mut words = line.split_whitespace();
+            let place = match words.next() {
+                Some("*") => 129,
+                Some(name) => match Kind::of_structure(name) {
+                    Some(kind) => kind as usize,
+                    None => continue,
+                },
+                None => continue,
+            };
+            table[place] = words.filter_map(|w| w.split_once('=')).filter_map(|(n, v)| Some((crate::attributes::id_of(n)? as u8, v.parse().ok()?))).collect();
+        }
+        table
+    });
+    [kind as usize, 129].into_iter().find_map(|i| table[i].iter().find(|a| a.0 == id).map(|a| a.1))
+}
+
+/// The numbers of the attributes creatures go by here.
+mod own {
+    pub const AIR_DRAG: u8 = 0;
+    pub const ARMOR_TOUGHNESS: u8 = 2;
+    pub const ATTACK_KNOCKBACK: u8 = 4;
+    pub const BOUNCINESS: u8 = 9;
+    pub const BURNING_TIME: u8 = 10;
+    pub const EXPLOSION_KNOCKBACK_RESISTANCE: u8 = 12;
+    pub const FALL_DAMAGE: u8 = 14;
+    pub const FRICTION: u8 = 17;
+    pub const GRAVITY: u8 = 18;
+    pub const MOVEMENT_EFFICIENCY: u8 = 25;
+    pub const OXYGEN_BONUS: u8 = 28;
+    pub const SAFE_FALL: u8 = 29;
+    pub const STEP_HEIGHT: u8 = 33;
+    pub const WATER_EFFICIENCY: u8 = 37;
+    pub const WAYPOINT_TRANSMIT: u8 = 38;
+}
+
 impl Marks {
+    /// One of the lesser attributes, where it has its own of it.
+    fn own(&self, id: u8) -> Option<f64> {
+        self.more.iter().find(|a| a.0 == id).map(|a| a.1)
+    }
+
+    /// How it moves, where that is changed.
+    fn feel(&self) -> physics::Feel {
+        let usual = physics::Feel::default();
+        if self.more.is_empty() {
+            return usual;
+        }
+        physics::Feel {
+            bounce: self.own(own::BOUNCINESS).unwrap_or(usual.bounce),
+            friction: self.own(own::FRICTION).unwrap_or(usual.friction),
+            drag: self.own(own::AIR_DRAG).unwrap_or(usual.drag),
+            wades: self.own(own::WATER_EFFICIENCY).unwrap_or(usual.wades),
+            strides: self.own(own::MOVEMENT_EFFICIENCY).unwrap_or(usual.strides),
+        }
+    }
+
     /// These, without the attributes that are only what its kind has.
     fn beside(self, kind: Kind) -> Self {
         let attr = kind.attr();
@@ -2227,6 +2361,7 @@ impl Marks {
             resist: self.resist.filter(|v| (v - attr.resist).abs() > 1e-6),
             attack: self.attack.filter(|v| (v - attr.attack).abs() > 1e-6),
             armor: self.armor.filter(|v| (v - attr.armor).abs() > 1e-6),
+            more: self.more.into_iter().filter(|(id, v)| (v - born_with(kind, *id).unwrap_or(f64::NAN)).abs() > 1e-6).collect(),
             ..self
         }
     }
@@ -2241,7 +2376,7 @@ impl Marks {
         if !self.tags.is_empty() {
             out.push(("Tags".to_owned(), Tag::List(self.tags.iter().cloned().map(Tag::String).collect())));
         }
-        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt), ("jump_strength", self.jump), ("follow_range", self.follow), ("knockback_resistance", self.resist), ("attack_damage", self.attack), ("armor", self.armor)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
+        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale), ("spawn_reinforcements", self.reinforcements), ("tempt_range", self.tempt), ("jump_strength", self.jump), ("follow_range", self.follow), ("knockback_resistance", self.resist), ("attack_damage", self.attack), ("armor", self.armor)].into_iter().chain(self.more.iter().map(|(id, v)| (crate::attributes::ALL[usize::from(*id)].name, Some(*v)))).filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double(v?))]))).collect();
         if !own.is_empty() {
             out.push(("attributes".to_owned(), Tag::List(own)));
         }
@@ -2260,7 +2395,15 @@ impl Marks {
         set = if picked { set | PICKS_UP } else { set & !PICKS_UP };
         let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
         let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
-        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range"), jump: own("jump_strength"), follow: own("follow_range"), resist: own("knockback_resistance"), attack: own("attack_damage"), armor: own("armor") }
+        // (The first ten have places of their own.)
+        let more = tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|a| {
+            let name = a.get("id")?.as_str()?.trim_start_matches("minecraft:");
+            let id = crate::attributes::id_of(name).filter(|_| !script::KEPT_APART.contains(&name))? as u8;
+            born_with(kind, id)?;
+            let known = &crate::attributes::ALL[usize::from(id)];
+            Some((id, crate::script::snbt::number(a.get("base")?)?.clamp(known.least, known.most)))
+        }).collect();
+        Self { more, tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale"), reinforcements: own("spawn_reinforcements"), tempt: own("tempt_range"), jump: own("jump_strength"), follow: own("follow_range"), resist: own("knockback_resistance"), attack: own("attack_damage"), armor: own("armor") }
     }
 }
 
@@ -2986,7 +3129,7 @@ impl Kept {
         let name = self.name.as_ref().map_or_else(|| "-".to_owned(), |n| n.bytes().map(|b| format!("{b:02x}")).collect());
         let pack = self.pack.as_ref().map_or_else(|| "-".to_owned(), |p| format!("p{}", p.iter().map(|s| s.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",")));
         let tags = if self.marks.tags.is_empty() { "-".to_owned() } else { self.marks.tags.iter().map(|t| t.bytes().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",") };
-        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt, self.marks.jump, self.marks.follow, self.marks.resist, self.marks.attack, self.marks.armor].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text(self.kind))
+        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale, self.marks.reinforcements, self.marks.tempt, self.marks.jump, self.marks.follow, self.marks.resist, self.marks.attack, self.marks.armor].iter().map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).chain(self.marks.more.iter().map(|(id, v)| format!("{id}={v}"))).collect::<Vec<_>>().join(",")) + &format!(" {}", self.lead.map_or_else(|| "-".to_owned(), leads::End::to_text)) + &format!(" {pack} {}", self.mind.to_text(self.kind))
     }
 
     fn read_extra(&mut self, words: &[&str]) {
@@ -3004,7 +3147,8 @@ impl Kept {
         self.uuid = words.get(7).and_then(|u| Uuid::parse_str(u).ok()).unwrap_or_default();
         let mut own = words.get(10).map(|w| w.split(',').map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).unwrap_or_default().into_iter();
         let mut next = || own.next().flatten();
-        self.marks = Marks { speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), jump: next(), follow: next(), resist: next(), attack: next(), armor: next(), set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
+        let more = words.get(10).map(|w| w.split(',').filter_map(|v| v.split_once('=')).filter_map(|(id, v)| Some((id.parse().ok().filter(|id| usize::from(*id) < crate::attributes::ALL.len())?, v.parse().ok()?))).collect()).unwrap_or_default();
+        self.marks = Marks { more, speed: next(), most_health: next(), scale: next(), reinforcements: next(), tempt: next(), jump: next(), follow: next(), resist: next(), attack: next(), armor: next(), set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
         self.lead = words.get(11).and_then(|w| leads::End::from_text(w));
         let bytes = |h: &str| (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>();
         self.pack = words.get(12).and_then(|w| w.strip_prefix('p')).map(|w| w.split(',').filter(|s| !s.is_empty()).map(|s| bytes(s).unwrap_or_else(|| vec![0])).collect());
@@ -3269,24 +3413,6 @@ fn resin(shared: &Shared, heart: (i32, i32, i32), rng: &mut Rng) -> Option<(i32,
         }
     }
     None
-}
-
-/// `/summon leash_knot`: a knot at a spot, tied to nothing.
-pub fn summon_knot(shared: &Shared, at: (f64, f64, f64)) -> bool {
-    let mut state = shared.mobs.state();
-    state.knots.summon(shared, at)
-}
-
-/// `/summon evoker_fangs`: fangs at a spot, made by nobody (owner 0), that snap up at once.
-pub fn summon_fangs(shared: &Shared, pos: (f64, f64, f64)) -> bool {
-    if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
-        return false;
-    }
-    let mut state = shared.mobs.state();
-    let f = Fang { id: shared.next_entity_id(), pos, warmup: 0, life: 0, owner: 0 };
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SpawnObject { entity_id: f.id, uuid: Uuid::new_v4(), kind: EVOKER_FANGS, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }), cell(pos.0), cell(pos.2));
-    state.fangs.push(f);
-    true
 }
 
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
@@ -3656,10 +3782,10 @@ impl Mobs {
     /// Returns whether the egg was used.
     pub fn use_egg(&self, shared: &Shared, egg: &str, clicked: (i32, i32, i32), beside: (i32, i32, i32)) -> bool {
         let Some(creature) = egg.strip_suffix("_spawn_egg") else { return false };
-        // The dragon is no ordinary creature: its egg starts the end's fight
-        // (in the end only, as in the game).
+        // The dragon is no ordinary creature: it hangs where it came out.
         if creature == "ender_dragon" {
-            return shared.fight.summon(shared);
+            let at = (f64::from(beside.0) + 0.5, f64::from(beside.1), f64::from(beside.2) + 0.5);
+            return crate::things::summon(shared, "ender_dragon", at, &crate::nbt::Tag::Compound(Vec::new())).is_some();
         }
         let Some(kind) = Kind::of_structure(creature) else { return false };
         let blocks = shared.world.blocks();
@@ -3688,7 +3814,7 @@ impl Mobs {
     /// A player right-clicked a creature holding `held`: a saddle goes on one
     /// that takes it, and one that can be ridden is got on (a horse not yet
     /// tamed may throw them off). Returns `Some(used_the_item)` if this was riding.
-    pub fn ride(&self, shared: &Shared, rider: (Uuid, i32), entity_id: i32, held: Option<&str>) -> Option<bool> {
+    pub fn ride(&self, shared: &Shared, rider: (Uuid, i32), entity_id: i32, held: &crate::menu::Stack) -> Option<bool> {
         let mut state = self.state();
         if state.list.iter().any(|m| m.rider.is_some_and(|r| r.0 == rider.0) || m.passengers.iter().any(|p| p.0 == rider.0)) {
             return None;
@@ -3697,26 +3823,16 @@ impl Mobs {
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && m.kind.rideable() && (m.kind != Kind::SkeletonHorse || m.tamed))?;
         let horse = m.kind.tamed_by_riding();
         // A happy ghast takes a harness (of any colour) where others take a saddle.
-        let fits = if m.kind == Kind::HappyGhast { held.is_some_and(|h| h.ends_with("_harness")) } else { held == Some("saddle") };
-        if fits && m.kind == Kind::HappyGhast {
-            if let Some(name) = held.and_then(crate::drops::item_named).and_then(crate::drops::item_name) {
-                m.gear.retain(|g| g.0 != BODY_SLOT);
-                m.gear.push((BODY_SLOT, name).into());
-            }
-        }
+        let (slot, at) = if m.kind == Kind::HappyGhast { ("body", BODY_SLOT) } else { ("saddle", SADDLE_SLOT) };
+        let fits = touch::suits(m.kind, held, slot) && crate::uses::says(held, "equippable").is_some_and(|how| crate::uses::yes(&how, "equip_on_interact", false));
         let wild = !m.tamed && (horse || m.kind == Kind::Nautilus || m.kind == Kind::ZombieNautilus);
         if fits && !m.saddled && !wild {
-            m.saddled = true;
-            m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
-            shared.players.broadcast_near(frame(&saddle_packet(m)), cell(m.pos.0), cell(m.pos.2));
-            if let Some(sound) = crate::sounds::id(m.kind.saddle_sound()) {
-                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 0.5, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-            }
+            touch::put_on(shared, m, at, crate::menu::Stack { count: 1, ..held.clone() });
             return Some(true);
         }
         // A harnessed happy ghast takes three more riders behind the one who steers.
         // (And a camel one, saddled or not.)
-        if m.rider.is_some() && (camel::is(m.kind) && m.passengers.is_empty() || m.kind == Kind::HappyGhast && m.saddled && m.passengers.len() < 3 && held.is_none_or(|h| !h.ends_with("_harness"))) {
+        if m.rider.is_some() && (camel::is(m.kind) && m.passengers.is_empty() || m.kind == Kind::HappyGhast && m.saddled && m.passengers.len() < 3 && !fits) {
             m.passengers.push(rider);
             shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: riders_of(m) }));
             return Some(false);
@@ -4657,7 +4773,8 @@ impl Mobs {
         }
         // Creatures that ride other creatures, once both have been shown.
         let state = self.state();
-        state.knots.join_packets(out)?;
+        state.knots.join_packets(out);
+        state.fangs.iter().for_each(|f| crate::things::Thing::show(f, out));
         for m in state.list.iter().filter(|m| m.dead == 0) {
             if let Some(mount) = m.mount.filter(|mount| state.list.iter().any(|o| o.id == *mount && o.dead == 0)) {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: mount, passengers: vec![m.id] })?;
@@ -5131,8 +5248,8 @@ impl Mobs {
             if (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                 fallen = Some(script::fallen(m, cause, behind));
                 worn = std::mem::take(&mut m.gear);
-                if m.saddled && m.kind != Kind::HappyGhast {
-                    worn.extend(Piece::of(SADDLE_SLOT, crate::drops::item_named("saddle").map_or(crate::menu::Stack::EMPTY, |i| crate::menu::Stack::new(i, 1)), gear::KEPT));
+                if m.saddled && m.kind != Kind::HappyGhast && !worn.iter().any(|g| g.0 == SADDLE_SLOT) {
+                    worn.extend(Piece::of(SADDLE_SLOT, touch::some_of("saddle", 1), gear::KEPT));
                 }
                 for stack in m.pack.take().filter(|_| m.kind != Kind::Villager).into_iter().flatten().filter(|s| crate::container::item_of(s).is_some()) {
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), m.pos, stack);
@@ -6603,6 +6720,12 @@ impl Mobs {
                                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
                                     copper::heard(shared, m, if m.kind == Kind::Hoglin { "entity.hoglin.attack" } else { "entity.zoglin.attack" });
                                 }
+                                // (Knocked back by the blow, and then again by how hard it knocks.)
+                                let thrust = m.thrust();
+                                if thrust > 0.0 {
+                                    let more = (0.2 + thrust) / 0.4;
+                                    push = (push.0 * more, push.1 * more);
+                                }
                                 if ways::killer(m) {
                                     copper::heard(shared, m, "entity.rabbit.attack");
                                 }
@@ -6769,7 +6892,9 @@ impl Mobs {
         }
         // Fangs: shown as they come, snapping, biting and gone as the game's do.
         for f in &new_fangs {
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::SpawnObject { entity_id: f.id, uuid: Uuid::new_v4(), kind: EVOKER_FANGS, x: f.pos.0, y: f.pos.1, z: f.pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }), cell(f.pos.0), cell(f.pos.2));
+            let mut out = Vec::new();
+            crate::things::Thing::show(f, &mut out);
+            shared.players.broadcast_near(out.into(), cell(f.pos.0), cell(f.pos.2));
         }
         fangs.extend(new_fangs);
         let mut fang_gone = Vec::new();
@@ -7030,7 +7155,8 @@ impl Mobs {
             let victim = weapon.as_ref().and_then(|_| crate::powers::being(shared, id));
             let strike = victim.zip(weapon.as_ref()).map(|(victim, weapon)| crate::powers::Strike { cause, victim, by: by.and_then(|b| crate::powers::being(shared, b)), direct: None, weapon });
             let damage = strike.as_ref().map_or(damage, |s| s.weigh(shared, "damage", f64::from(damage)) as f32);
-            let push = strike.as_ref().map_or(0.0, |s| s.weigh(shared, "knockback", 0.0) / 2.0);
+            let own = by.filter(|_| cause == "mob_attack").and_then(|b| self.with(b, |m| m.thrust())).unwrap_or(0.0);
+            let push = strike.as_ref().map_or(own, |s| s.weigh(shared, "knockback", own * 2.0) / 2.0);
             self.struck(shared, id, &Wound { from, by: None, cause, damage, reach: f64::MAX, push, weapon: weapon.as_ref(), direct: None, other: by });
         }
         let mut eaten = Vec::new();
@@ -7299,6 +7425,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     // The game's MoveControl: turned towards the next point by up to 90 degrees a
     // tick and walking at its speed; jumping when that point is up more than a
     // step close by, or when it stands in something low it cannot step out of.
+    let step = m.marks.own(own::STEP_HEIGHT).unwrap_or(attr.step);
     let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), drifts: !m.kind.swims_free(), strafe: None, ball: cube::ball(m).or_else(|| breeze::bounding(m)) };
     if let Some((gx, gy, gz, speed)) = wanted {
         let (xd, yd, zd) = (gx - m.pos.0, gy - m.pos.1, gz - m.pos.2);
@@ -7311,7 +7438,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let top = f64::from(physics::top_of(s)) / 16.0;
                 top > 0.0 && m.pos.1 < f64::from(cell(m.pos.1)) + top && !name.ends_with("_door") && !name.ends_with("_fence")
             });
-            if (yd > attr.step && xd * xd + zd * zd < attr.width.max(1.0)) || inside {
+            if (yd > step && xd * xd + zd * zd < attr.width.max(1.0)) || inside {
                 intent.jump = true;
             }
         }
@@ -7350,9 +7477,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if intent.ball.is_some() {
         (intent.speed, intent.jump, intent.strafe) = (0.0, false, None);
     }
-    let small = if m.kind == Kind::SulfurCube && m.baby > 0 { 0.5 } else { 1.0 };
+    let small = if m.kind == Kind::SulfurCube && m.baby > 0 { 0.5 } else { 1.0 } * m.marks.scale.unwrap_or(1.0);
+    // (Jump boost adds a tenth for each level.)
+    let springs = m.view.under.iter().find(|e| e.id == crate::effects::id::JUMP_BOOST).map_or(0.0, |e| 0.1 * (f64::from(e.amplifier) + 1.0));
     let low = breath::eyes(m) < 0.4;
-    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { attr.step }, jump: hop.unwrap_or(attr.jump), gravity: attr.gravity, on_lava: strider, low };
+    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { step }, jump: hop.unwrap_or(m.marks.jump.unwrap_or(attr.jump)) + springs, gravity: m.marks.own(own::GRAVITY).unwrap_or(attr.gravity), on_lava: strider, low, feel: m.marks.feel() };
     // In water (or lava) deep enough it keeps its head up (the game's FloatGoal);
     // zombies, skeletons and golems sink and walk along the bottom.
     if !strider && floats(m.kind) && intent.ball.is_none() {
@@ -7403,6 +7532,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         if !m.kind.falls_softly() && !cube::full(m) {
             let ground = shared.world.block_at_resident(cell(m.pos.0), cell(m.pos.1 - 0.01), cell(m.pos.2)).map_or(crate::vitals::Landing::HARD, |s| crate::vitals::Landing::on(shared.world.blocks(), s));
             let (safe, multiplier, less) = m.kind.falls();
+            let (safe, multiplier) = (m.marks.own(own::SAFE_FALL).unwrap_or(safe), m.marks.own(own::FALL_DAMAGE).unwrap_or(multiplier));
             let harm = ground.hurts(fall, safe, multiplier) - less;
             if harm > 0.0 {
                 voice::thud(shared, m, harm);
@@ -8105,6 +8235,7 @@ fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
         return;
     }
     // (Marked first: the flags sent are read from it.)
+    let ticks = m.marks.own(own::BURNING_TIME).map_or(ticks, |share| (f64::from(ticks) * share).ceil() as u16);
     let lit = m.burning == 0 && ticks > 0;
     m.burning = m.burning.max(ticks);
     if lit {
@@ -8286,7 +8417,7 @@ fn fly_wither(shared: &Shared, m: &mut Mob) {
     }
     let a = m.kind.attr();
     let world = physics::World { shared, on_lava: false };
-    let build = physics::Build { width: a.width, height: a.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
+    let build = physics::Build { width: a.width, height: a.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false, feel: Default::default() };
     let mut body = physics::Body { pos: m.pos, vel, on_ground: false, ..Default::default() };
     physics::move_body(&world, &mut body, &build);
     m.pos = body.pos;
@@ -8988,7 +9119,7 @@ fn fly_bat(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.vel.0 -= sin * 0.01;
     m.vel.2 += cos * 0.01;
     let attr = m.kind.attr();
-    let build = physics::Build { width: attr.width, height: attr.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
+    let build = physics::Build { width: attr.width, height: attr.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false, feel: Default::default() };
     let mut body = physics::Body { pos: m.pos, vel: m.vel, ..Default::default() };
     physics::move_body(&physics::World { shared, on_lava: false }, &mut body, &build);
     m.pos = body.pos;
@@ -9137,7 +9268,7 @@ fn fly_phantom(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let attr = m.kind.attr();
     let grow = 1.0 + 0.15 * f64::from(m.size);
     let world = physics::World { shared, on_lava: false };
-    let build = physics::Build { width: attr.width * grow, height: attr.height * grow, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
+    let build = physics::Build { width: attr.width * grow, height: attr.height * grow, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false, feel: Default::default() };
     let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: false, ..Default::default() };
     physics::move_body(&world, &mut body, &build);
     if body.horizontal_collision {
@@ -10794,6 +10925,14 @@ impl Mob {
         (self.marks.speed.unwrap_or(kind_speed) - freeze::drag(self)).max(0.0) * pace
     }
 
+    /// How much further its blows knock (half its `attack_knockback`). A hoglin's throw is its own.
+    fn thrust(&self) -> f64 {
+        if matches!(self.kind, Kind::Hoglin | Kind::Zoglin) {
+            return 0.0;
+        }
+        self.marks.own(own::ATTACK_KNOCKBACK).or_else(|| born_with(self.kind, own::ATTACK_KNOCKBACK)).unwrap_or(0.0) / 2.0
+    }
+
     /// Its knockback resistance: its own where set, else its kind's.
     fn resist(&self) -> f64 {
         self.marks.resist.unwrap_or(self.kind.attr().resist)
@@ -11201,8 +11340,9 @@ fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError
     if m.tamed {
         titan_protocol::encode_typed(out, &tame_data(m))?;
     }
-    if let Some(scale) = m.marks.scale {
-        out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+    let told: Vec<crate::effects::Attribute> = m.marks.scale.map(|scale| (30, scale, Vec::new())).into_iter().chain(m.marks.more.iter().filter(|a| crate::attributes::ALL[usize::from(a.0)].told).map(|a| (i32::from(a.0), a.1, Vec::new()))).collect();
+    if !told.is_empty() {
+        out.extend(crate::effects::attribute_packet(m.id, &told));
     }
     if m.kind == Kind::Mannequin {
         titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: mannequin_data(m) })?;
@@ -11322,12 +11462,10 @@ fn tame_data(m: &Mob) -> SetEntityData {
 fn saddle_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
     // A happy ghast wears its harness on its body.
     if m.kind == Kind::HappyGhast {
-        let name = m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or("white_harness", |g| g.1);
-        let harness = if m.saddled { crate::drops::item_named(name).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
-        return titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(BODY_SLOT, harness)] };
+        let harness = m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or_else(|| touch::some_of("white_harness", 1), Piece::stack);
+        return titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(BODY_SLOT, if m.saddled { harness.to_raw() } else { vec![0] })] };
     }
-    let saddle = if m.saddled { crate::drops::item_named("saddle").map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
-    titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(SADDLE_SLOT, saddle)] }
+    titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(SADDLE_SLOT, touch::saddle_of(m).to_raw())] }
 }
 
 /// How filling a wolf's food is (its nutrition), if it is wolf food (the game's
@@ -12042,24 +12180,24 @@ pub(crate) mod tests {
         shared.mobs.state().list.extend([pig, horse]);
         let rider = (Uuid::from_u128(9), 99);
         // A pig needs a saddle first.
-        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, None), None);
-        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, Some("saddle")), Some(true));
-        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, None), Some(false));
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, &crate::menu::Stack::EMPTY), None);
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, &touch::some_of("saddle", 1)), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, &crate::menu::Stack::EMPTY), Some(false));
         assert!(shared.mobs.ridden_by(rider.0).is_some());
         assert!(shared.mobs.steer(&shared, rider.0, (3.0, -60.0, 2.0), 90.0).is_some());
         assert_eq!(shared.mobs.ridden_by(rider.0), Some((3.0, -60.0, 2.0)));
         assert_eq!(shared.mobs.dismount(&shared, rider.0), Some((3.0, -59.8, 2.0)));
         // A wild horse takes no saddle, but riding it again and again tames it.
-        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, Some("saddle")), Some(false));
+        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, &touch::some_of("saddle", 1)), Some(false));
         let mut tries = 1;
         while !shared.mobs.state().list.iter().any(|m| m.id == horse_id && m.tamed) {
             shared.mobs.dismount(&shared, rider.0);
-            shared.mobs.ride(&shared, rider, horse_id, None);
+            shared.mobs.ride(&shared, rider, horse_id, &crate::menu::Stack::EMPTY);
             tries += 1;
             assert!(tries < 40);
         }
         shared.mobs.dismount(&shared, rider.0);
-        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, Some("saddle")), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, &touch::some_of("saddle", 1)), Some(true));
     }
 
     #[test]
@@ -12424,7 +12562,7 @@ pub(crate) mod tests {
             let speed = gait_speed(m, gait);
             let world = physics::World { shared: &shared, on_lava: false };
             let a = m.kind.attr();
-            let build = physics::Build { width: a.width, height: a.height, step: a.step, jump: a.jump, gravity: a.gravity, on_lava: false, low: false };
+            let build = physics::Build { width: a.width, height: a.height, step: a.step, jump: a.jump, gravity: a.gravity, on_lava: false, low: false, feel: Default::default() };
             let mut body = physics::Body { pos: (0.5, -60.0, 0.5), on_ground: true, ..Default::default() };
             let mut last = body.pos.0;
             let mut pace = 0.0;
@@ -12787,10 +12925,10 @@ pub(crate) mod tests {
         let ghast = make(&shared, Kind::HappyGhast, (0.5, -55.0, 0.5), None, &mut rng);
         let id = ghast.id;
         shared.mobs.state().list.push(Mob { baby: 0, ..ghast });
-        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, Some("saddle")), None, "not a saddle");
-        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, Some("blue_harness")), Some(true));
-        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, None), Some(false));
-        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.gear.contains(&(BODY_SLOT, "blue_harness").into())));
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, &touch::some_of("saddle", 1)), None, "not a saddle");
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, &touch::some_of("blue_harness", 1)), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, &crate::menu::Stack::EMPTY), Some(false));
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.gear.iter().any(|g| (g.0, g.1) == (BODY_SLOT, "blue_harness"))));
     }
 
     #[test]
@@ -12881,11 +13019,11 @@ pub(crate) mod tests {
         let id = g.id;
         shared.mobs.state().list.push(Mob { baby: 0, ..g });
         let who = |n: u128| (Uuid::from_u128(n), 100 + n as i32);
-        assert_eq!(shared.mobs.ride(&shared, who(1), id, Some("red_harness")), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, who(1), id, &touch::some_of("red_harness", 1)), Some(true));
         for n in 1..=4 {
-            assert_eq!(shared.mobs.ride(&shared, who(n), id, None), Some(false), "rider {n}");
+            assert_eq!(shared.mobs.ride(&shared, who(n), id, &crate::menu::Stack::EMPTY), Some(false), "rider {n}");
         }
-        assert_eq!(shared.mobs.ride(&shared, who(5), id, None), None, "four at most");
+        assert_eq!(shared.mobs.ride(&shared, who(5), id, &crate::menu::Stack::EMPTY), None, "four at most");
         assert!(shared.mobs.ridden_by(Uuid::from_u128(4)).is_some());
         // The one steering gets off: the next takes over.
         shared.mobs.dismount(&shared, Uuid::from_u128(1));

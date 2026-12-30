@@ -17,6 +17,7 @@ pub mod packs;
 pub mod rich;
 pub mod select;
 mod sequences;
+pub mod slots;
 pub mod snbt;
 mod state;
 pub mod template;

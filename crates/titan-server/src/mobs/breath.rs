@@ -23,7 +23,7 @@ fn smothers(shared: &Shared, at: (i32, i32, i32)) -> bool {
 
 /// How high its eyes are: a young one's are half way down.
 pub(super) fn eyes(m: &Mob) -> f64 {
-    m.kind.attr().eye * if m.baby > 0 { 0.5 } else { 1.0 }
+    m.kind.attr().eye * if m.baby > 0 { 0.5 } else { 1.0 } * m.marks.scale.unwrap_or(1.0)
 }
 
 pub(super) fn tick(shared: &Shared, m: &mut Mob, ticks: i64, blows: &mut Vec<Blow>) {
@@ -39,7 +39,11 @@ pub(super) fn tick(shared: &Shared, m: &mut Mob, ticks: i64, blows: &mut Vec<Blo
     if !under || m.view.wanting > 0 && m.kind == Kind::Dolphin && !water_at(shared, eye.0, eye.1 + 1, eye.2) {
         m.view.wanting = if m.kind == Kind::Dolphin { 0 } else { m.view.wanting.min(most).saturating_sub(4) };
     } else if !at_home(m) && !m.view.under.iter().any(|e| Some(e.id) == crate::effects::effect_id("water_breathing")) {
-        m.view.wanting += 1;
+        // (More oxygen: a breath lasts longer, by chance.)
+        let bonus = m.marks.own(own::OXYGEN_BONUS).unwrap_or(0.0);
+        if bonus <= 0.0 || shared.drops.roll() < 1.0 / (bonus + 1.0) {
+            m.view.wanting += 1;
+        }
         // A dolphin comes up in time.
         if m.kind == Kind::Dolphin && m.view.wanting > most - 140 {
             m.view.ways.drive = Some(((at.0, at.1 + 8.0, at.2), 1.0));

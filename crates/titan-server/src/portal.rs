@@ -10,7 +10,9 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::nbt::Tag;
 use crate::state::Shared;
+use crate::things::{Core, Fields, Keeper, Names, Thing, has_core};
 
 type Pos = (i32, i32, i32);
 
@@ -557,16 +559,81 @@ pub struct Eyes {
 }
 
 struct Eye {
-    id: i32,
-    pos: (f64, f64, f64),
+    core: Core,
+    /// The eye it is, as an item.
+    stack: Vec<u8>,
     /// Where it flies to, if anyone told it.
     target: Option<(f64, f64, f64)>,
-    vel: (f64, f64, f64),
     age: u32,
     survives: bool,
 }
 
+has_core!(Eye);
+
+impl Thing for Eye {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "eye_of_ender"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.25, 0.25)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        crate::things::item_field(f, "Item", &self.stack);
+    }
+
+    fn read(&mut self, _: &Shared, _: &Names, t: &Tag) {
+        self.stack = crate::things::item(t, "Item").unwrap_or_else(eye);
+    }
+
+    fn looks(&self, out: &mut Vec<titan_protocol::packets::play::DataEntry>) -> u8 {
+        out.push(titan_protocol::packets::play::DataEntry::Raw(8, crate::things::serial::STACK, self.stack.clone()));
+        0
+    }
+}
+
+fn eye() -> Vec<u8> {
+    crate::drops::item_named("ender_eye").map_or_else(|| vec![0], |eye| crate::drops::stack_of(eye, 1))
+}
+
+impl Keeper for Eyes {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    /// (One a command makes was never told where to go: it hangs where it is for four seconds
+    /// and breaks.)
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if kind != "eye_of_ender" {
+            return false;
+        }
+        let mut t = Eye { core, stack: eye(), target: None, age: 0, survives: false };
+        if set(&mut t) {
+            self.list().push(t);
+        }
+        true
+    }
+}
+
 impl Eyes {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<Eye>> {
+        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Throws an eye from `eyes` towards the stronghold nearest it. Returns
     /// false if the world has none (the eye is kept).
     pub fn throw(&self, shared: &Shared, eyes: (f64, f64, f64)) -> bool {
@@ -575,36 +642,18 @@ impl Eyes {
         let far = dx.hypot(dz);
         // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
         let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
-        let id = shared.next_entity_id();
         let pos = eyes;
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-        if let Some(eye) = crate::drops::item_named("ender_eye") {
-            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
-        }
         sound(shared, "entity.ender_eye.launch", (pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
         let survives = shared.drops.roll() < 0.8;
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos, target: Some(target), vel: (0.0, 0.0, 0.0), age: 0, survives });
-        true
-    }
-
-    /// `/summon eye_of_ender`: an eye that was never told where to go. It hangs where it is
-    /// for four seconds and breaks.
-    pub fn summon(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
-        if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
-            return false;
-        }
-        let id = shared.next_entity_id();
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-        if let Some(eye) = crate::drops::item_named("ender_eye") {
-            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
-        }
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos: at, target: None, vel: (0.0, 0.0, 0.0), age: 0, survives: false });
+        let mut thrown = Eye { core: Core::new(shared, pos, (0.0, 0.0, 0.0)), stack: eye(), target: Some(target), age: 0, survives };
+        crate::things::born(shared, &mut thrown);
+        self.list().push(thrown);
         true
     }
 
     /// One tick: eyes drift towards their mark, rising, and come down at the end.
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = self.list();
         if list.is_empty() {
             return;
         }
@@ -641,9 +690,7 @@ impl Eyes {
             shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![e.id] }));
             let at = (e.pos.0.floor() as i32, e.pos.1.floor() as i32, e.pos.2.floor() as i32);
             if e.survives {
-                if let Some(eye) = crate::drops::item_named("ender_eye") {
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), e.pos, crate::drops::stack_of(eye, 1));
-                }
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), e.pos, e.stack.clone());
             } else {
                 // It breaks: its particles and sound.
                 shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2003, pos: at, data: 0 }), at.0, at.2);

@@ -5,14 +5,14 @@
 //! only while something is tied to it, so it is never saved by itself.
 
 use super::*;
+use crate::things::{Core, Fields, Names, Thing, has_core};
 use crate::vehicles::Vehicle;
 use std::collections::HashMap;
-use titan_protocol::packets::play::{SetEntityLink, SpawnObject};
+use titan_protocol::packets::play::SetEntityLink;
 
 type Pos = (i32, i32, i32);
 type V3 = (f64, f64, f64);
 
-const LEASH_KNOT: i32 = 79;
 /// How long a lead can be before it pulls, and before it breaks; a ghast's are longer.
 const SLACK: (f64, f64) = (6.0, 12.0);
 const GHAST_SLACK: (f64, f64) = (10.0, 16.0);
@@ -107,42 +107,76 @@ pub enum Used {
     Shears,
 }
 
-/// The knots on fences, with their entity ids.
+/// A knot on a fence.
+pub(super) struct Knot {
+    core: Core,
+    /// Whether anything was ever tied to it: with the last of that it goes.
+    used: bool,
+}
+
+has_core!(Knot);
+
+impl Thing for Knot {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "leash_knot"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        KNOT_SIZE
+    }
+
+    fn write(&self, _: &Shared, _: &Names, _: &mut Fields) {}
+
+    fn read(&mut self, _: &Shared, _: &Names, _: &crate::nbt::Tag) {}
+
+    fn looks(&self, _: &mut Vec<DataEntry>) -> u8 {
+        0
+    }
+}
+
+/// The knots on fences.
 #[derive(Default)]
 pub(super) struct Knots {
-    at: HashMap<Pos, (i32, Uuid)>,
+    pub at: HashMap<Pos, Knot>,
     /// Where the players holding leads were a tick ago.
     players: HashMap<Uuid, V3>,
 }
 
 impl Knots {
     fn tie(&mut self, shared: &Shared, pos: Pos) -> i32 {
-        self.at
-            .entry(pos)
-            .or_insert_with(|| {
-                let knot = (shared.next_entity_id(), Uuid::new_v4());
-                shared.players.broadcast(frame(&spawn(pos, knot)));
-                knot
-            })
-            .0
+        let knot = self.at.entry(pos).or_insert_with(|| {
+            let knot = Knot { core: Core::new(shared, knot_spot(pos), (0.0, 0.0, 0.0)), used: true };
+            let mut out = Vec::new();
+            knot.show(&mut out);
+            shared.players.broadcast(out.into());
+            knot
+        });
+        knot.used = true;
+        knot.id
     }
 
     /// `/summon leash_knot`: a knot in the block a spot is in. Off a fence it comes undone.
-    pub(super) fn summon(&mut self, shared: &Shared, at: V3) -> bool {
-        let sound = at.0.is_finite() && at.1.is_finite() && at.2.is_finite();
-        if sound {
-            self.tie(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32));
+    pub(super) fn make(&mut self, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let mut knot = Knot { core, used: false };
+        // (Commands may have given it another place: it hangs in the block that is in.)
+        let at = knot.cell();
+        knot.core.pos = knot_spot(at);
+        if set(&mut knot) {
+            self.at.insert(knot.cell(), knot);
         }
-        sound
     }
 
-    pub(super) fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
-        self.at.iter().try_for_each(|(pos, knot)| titan_protocol::encode_typed(out, &spawn(*pos, *knot)))
+    pub(super) fn join_packets(&self, out: &mut Vec<u8>) {
+        self.at.values().for_each(|knot| knot.show(out));
     }
-}
-
-fn spawn((x, y, z): Pos, (entity_id, uuid): (i32, Uuid)) -> SpawnObject {
-    SpawnObject { entity_id, uuid, kind: LEASH_KNOT, x: f64::from(x), y: f64::from(y), z: f64::from(z), data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }
 }
 
 fn knot_spot((x, y, z): Pos) -> V3 {
@@ -361,9 +395,9 @@ pub(super) fn tick(shared: &Shared, list: &mut [Mob], knots: &mut Knots, ticks: 
             tow(shared, v, &held, knots, &mut used, drops);
         }
     }
-    let loose: Vec<i32> = knots.at.iter().filter(|(p, _)| !used.contains(p)).map(|(_, k)| k.0).collect();
+    let loose: Vec<i32> = knots.at.iter().filter(|(p, k)| k.used && !used.contains(p)).map(|(_, k)| k.id).collect();
     if !loose.is_empty() {
-        knots.at.retain(|p, _| used.contains(p));
+        knots.at.retain(|p, k| !k.used || used.contains(p));
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: loose }));
     }
 }
@@ -447,7 +481,7 @@ fn moor_all(shared: &Shared, from: End, (to, id): (End, i32), spot: V3, height: 
 
 /// A knot comes off its fence, and all that is tied to it is free.
 fn untie(shared: &Shared, list: &mut [Mob], knots: &mut Knots, pos: Pos) {
-    let Some((id, _)) = knots.at.remove(&pos) else { return };
+    let Some(Knot { core: Core { id, .. }, .. }) = knots.at.remove(&pos) else { return };
     hears(shared, "item.lead.untied", knot_spot(pos));
     let drops = shared.rules.on(crate::gamerules::rule::ENTITY_DROPS);
     for m in list.iter_mut().filter(|m| m.view.lead.as_ref().is_some_and(|l| l.to == End::Fence(pos))) {
@@ -492,7 +526,7 @@ pub(super) fn links(state: &State, players: &crate::players::Players, boats: &[(
 
 fn holder_id(state: &State, players: &crate::players::Players, boats: &[(i32, Uuid)], m: &Mob) -> Option<i32> {
     match m.view.lead.as_ref()?.to {
-        End::Fence(pos) => state.knots.at.get(&pos).map(|k| k.0),
+        End::Fence(pos) => state.knots.at.get(&pos).map(|k| k.id),
         End::Being(id) => state.list.iter().find(|o| o.uuid == id && o.dead == 0).map(|o| o.id).or_else(|| players.entity_id_of(id)).or_else(|| boats.iter().find(|b| b.1 == id).map(|b| b.0)),
     }
 }
@@ -553,7 +587,7 @@ impl Mobs {
     pub fn cut_knot(&self, shared: &Shared, id: i32) -> bool {
         let mut state = self.state();
         let State { list, knots, .. } = &mut *state;
-        let Some(pos) = knots.at.iter().find(|(_, k)| k.0 == id).map(|(p, _)| *p) else { return false };
+        let Some(pos) = knots.at.iter().find(|(_, k)| k.id == id).map(|(p, _)| *p) else { return false };
         untie(shared, list, knots, pos);
         true
     }
@@ -564,7 +598,7 @@ impl Mobs {
         let mut state = self.state();
         let State { list, knots, .. } = &mut *state;
         let me = End::Being(who);
-        if let Some(pos) = knots.at.iter().find(|(_, k)| k.0 == target).map(|(p, _)| *p) {
+        if let Some(pos) = knots.at.iter().find(|(_, k)| k.id == target).map(|(p, _)| *p) {
             let (spot, there) = (knot_spot(pos), End::Fence(pos));
             if held == Some("shears") && !sneaking {
                 shears(shared, spot);

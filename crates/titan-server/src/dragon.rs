@@ -12,18 +12,21 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{BossChange, BossEvent, DataEntry, DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SetEntityData, SpawnMob, SpawnObject, Title};
+use titan_protocol::packets::play::{BossChange, BossEvent, DataEntry, DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SetEntityData, Title};
 use uuid::Uuid;
 
 use crate::nbt::Tag;
 use crate::players::frame;
 use crate::state::Shared;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing, has_core};
+use titan_protocol::WriteExt;
 
-const DRAGON_TYPE: i32 = 44;
-const CRYSTAL_TYPE: i32 = 46;
 /// Where a living creature's health is in its entity data, and the dragon's phase.
 const HEALTH: u8 = 9;
 const PHASE: u8 = 16;
+/// Where a crystal's beam is in its entity data, and the data type of that; its slab comes next.
+const BEAM: u8 = 8;
+const MAYBE_POSITION: i32 = 11;
 const MAX_HEALTH: f32 = 200.0;
 /// The boss bar's id: one fight, one bar.
 const BAR: Uuid = Uuid::from_u128(0xD7A6_0000_0000_4000_8000_0000_0000_0001);
@@ -49,6 +52,8 @@ enum Phase {
     /// Straight at where a player was.
     Charging,
     Dying,
+    /// Where it is, as one a command or an egg made stays.
+    Hovering,
 }
 
 impl Phase {
@@ -65,22 +70,36 @@ impl Phase {
             Phase::Roaring => 7,
             Phase::Charging => 8,
             Phase::Dying => 9,
+            Phase::Hovering => 10,
+        }
+    }
+
+    /// The phase it goes on in, by the number it was kept as.
+    fn kept(number: i32) -> Phase {
+        match number {
+            9 => Phase::Dying,
+            2 => Phase::Approach,
+            3 => Phase::Landing,
+            4 => Phase::Takeoff,
+            5..=7 => Phase::Scanning,
+            10 => Phase::Hovering,
+            _ => Phase::Holding,
         }
     }
 
     fn sits(self) -> bool {
-        matches!(self, Phase::Flaming | Phase::Scanning | Phase::Roaring)
+        matches!(self, Phase::Flaming | Phase::Scanning | Phase::Roaring | Phase::Hovering)
     }
 }
 
 type V3 = (f64, f64, f64);
 
 struct Dragon {
-    id: i32,
-    uuid: Uuid,
-    pos: V3,
-    vel: V3,
-    yaw: f32,
+    core: Core,
+    /// Whether it is the one the fight is about, with a bar over it.
+    fights: bool,
+    /// It does nothing (`NoAI`).
+    still: bool,
     /// How fast it turns.
     turn: f32,
     health: f32,
@@ -106,23 +125,12 @@ struct Dragon {
 impl Dragon {
     fn new(shared: &Shared, pos: V3) -> Dragon {
         let id = shared.reserve_entity_ids(1 + PARTS);
-        Dragon { id, uuid: Uuid::new_v4(), pos, vel: (0.0, 0.0, 0.0), yaw: 0.0, turn: 0.0, health: MAX_HEALTH, phase: Phase::Holding, clock: 0, fading: 0, goal: None, clockwise: false, ready: 0, flames: 0, sat_through: 0.0, breath: None, crystal: None, sore: 0 }
-    }
-
-    /// As the game keeps it.
-    fn tag(&self) -> Tag {
-        body_tag("minecraft:ender_dragon", self.uuid, self.pos, vec![
-            ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(0.0)])),
-            ("Health", Tag::Float(self.health)),
-            ("DragonPhase", Tag::Int(self.phase.number())),
-            ("DragonDeathTime", Tag::Int(self.fading as i32)),
-            ("SittingDamageReceived", Tag::Float(self.sat_through)),
-        ])
+        Dragon { core: Core::with_id(id, pos, (0.0, 0.0, 0.0)), fights: true, still: false, turn: 0.0, health: MAX_HEALTH, phase: Phase::Holding, clock: 0, fading: 0, goal: None, clockwise: false, ready: 0, flames: 0, sat_through: 0.0, breath: None, crystal: None, sore: 0 }
     }
 
     /// Which way it faces. (Its model faces the other way to other creatures'.)
     fn ahead(&self) -> (f64, f64) {
-        let (sin, cos) = f64::from(self.yaw).to_radians().sin_cos();
+        let (sin, cos) = f64::from(self.rot.0).to_radians().sin_cos();
         (sin, -cos)
     }
 
@@ -143,14 +151,64 @@ impl Dragon {
         ]
     }
 
+    /// One tick of it. True once it has died away.
+    fn turn(&mut self, shared: &Shared, crystals: &[Crystal], targets: &[(Uuid, V3)], perch: Option<V3>, rng: &mut u64, ticks: i64) -> bool {
+        let d = self;
+        if d.still && d.phase != Phase::Dying {
+            return false;
+        }
+        think(shared, d, crystals.len(), targets, perch, rng);
+        let walled = d.fading == 0 && breaks_through(shared, d, rng);
+        if d.fading > 0 {
+            d.pos.1 += 0.1;
+        } else {
+            d.fly(walled);
+        }
+        if d.phase != Phase::Dying {
+            // The crystal nearest it heals it, a point every half second.
+            if roll(rng) < 0.1 {
+                let near = |c: &&Crystal| (c.pos.0 - d.pos.0).abs() < 41.0 && (c.pos.2 - d.pos.2).abs() < 41.0 && (-34.0..40.0).contains(&(c.pos.1 - d.pos.1));
+                d.crystal = crystals.iter().filter(near).min_by(|a, b| away2(a.pos, d.pos).total_cmp(&away2(b.pos, d.pos))).map(|c| c.id);
+            }
+            if d.crystal.is_some_and(|id| crystals.iter().any(|c| c.id == id)) && ticks % 10 == 0 && d.health < MAX_HEALTH {
+                d.health = (d.health + 1.0).min(MAX_HEALTH);
+                show_health(shared, d);
+            }
+            d.sore = d.sore.saturating_sub(1);
+            if d.sore == 0 {
+                batter(shared, d, targets);
+            }
+        }
+        shared.players.broadcast(frame(&EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.rot.0, pitch: 0.0, head_yaw: d.rot.0, on_ground: false }));
+        // How fast it goes sets how fast its wings beat in players' games: never told, they beat
+        // as if it stood still, a dozen times too fast.
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: d.id, velocity: d.vel }));
+        if d.fading > 0 {
+            // It breaks up in bursts of light: big ones at the end.
+            if d.fading % 10 == 0 {
+                let spread = (8.0 * roll(rng) - 4.0, 4.0 * roll(rng) - 2.0, 8.0 * roll(rng) - 4.0);
+                let kind = if d.fading > DEATH_TICKS - 20 { "explosion_emitter" } else { "explosion" };
+                crate::particles::show(shared, kind, (d.pos.0 + spread.0, d.pos.1 + 2.0 + spread.1, d.pos.2 + spread.2), (0.0, 0.0, 0.0), 0.0, 1);
+            }
+            d.fading += 1;
+            return d.fading > DEATH_TICKS;
+        }
+        false
+    }
+
+    /// It breathes no more.
+    fn rests(&mut self, shared: &Shared) {
+        if let Some(cloud) = self.breath.take() {
+            shared.clouds.remove(shared, cloud);
+        }
+    }
+
     fn turn_to(&mut self, shared: &Shared, phase: Phase) {
         if self.phase == Phase::Dying {
             return;
         }
-        if self.phase == Phase::Flaming && phase != Phase::Flaming
-            && let Some(cloud) = self.breath.take()
-        {
-            shared.clouds.remove(shared, cloud);
+        if self.phase == Phase::Flaming && phase != Phase::Flaming {
+            self.rests(shared);
         }
         (self.phase, self.clock, self.goal, self.ready) = (phase, 0, None, 0);
         shared.players.broadcast(frame(&SetEntityData { entity_id: self.id, entries: vec![DataEntry::Int(PHASE, phase.number())] }));
@@ -181,6 +239,7 @@ impl Dragon {
         let (climb, eager) = match self.phase {
             Phase::Landing => (1.5, true),
             Phase::Charging | Phase::Dying => (3.0, false),
+            Phase::Hovering => (1.0, false),
             _ => (0.6, false),
         };
         let d = (goal.0 - self.pos.0, goal.1 - self.pos.1, goal.2 - self.pos.2);
@@ -200,9 +259,9 @@ impl Dragon {
             let speed = self.vel.0.hypot(self.vel.2) + 1.0;
             let most = speed.min(40.0);
             let quick = if eager { most / speed } else { 0.7 / most / speed };
-            let off = wrap(180.0 - d.0.atan2(d.2).to_degrees() as f32 - self.yaw).clamp(-50.0, 50.0);
+            let off = wrap(180.0 - d.0.atan2(d.2).to_degrees() as f32 - self.rot.0).clamp(-50.0, 50.0);
             self.turn = self.turn * 0.8 + off * quick as f32;
-            self.yaw = wrap(self.yaw + self.turn * 0.1);
+            self.rot.0 = wrap(self.rot.0 + self.turn * 0.1);
         }
         let span = 2.0 / (far2 + 1.0);
         let push = 0.06 * (dot * span + (1.0 - span));
@@ -231,26 +290,120 @@ fn away2(a: V3, b: V3) -> f64 {
 }
 
 struct Crystal {
-    id: i32,
-    uuid: Uuid,
-    pos: (f64, f64, f64),
+    core: Core,
+    /// Where its beam goes, and whether it stands on its slab of bedrock.
+    beam: Option<(i32, i32, i32)>,
+    slab: bool,
 }
+
+has_core!(Dragon);
+has_core!(Crystal);
 
 fn id_tag(uuid: Uuid) -> Tag {
     let n = uuid.as_u128();
     Tag::IntArray(vec![(n >> 96) as i32, (n >> 64) as i32, (n >> 32) as i32, n as i32])
 }
 
-fn body_tag(id: &str, uuid: Uuid, pos: V3, own: Vec<(&str, Tag)>) -> Tag {
-    let place = Tag::List([pos.0, pos.1, pos.2].map(Tag::Double).to_vec());
-    let all = [("id", Tag::String(id.to_owned())), ("UUID", id_tag(uuid)), ("Pos", place)].into_iter().chain(own);
-    Tag::Compound(all.map(|(k, v)| (k.to_owned(), v)).collect())
+/// One as the game keeps it.
+fn tag(shared: &Shared, t: &dyn Thing) -> Tag {
+    // (Neither says whose it is.)
+    things::whole(shared, &Names::nobody(), t)
 }
 
 impl Crystal {
-    /// As the game keeps it.
-    fn tag(&self) -> Tag {
-        body_tag("minecraft:end_crystal", self.uuid, self.pos, vec![("ShowBottom", Tag::Byte(1))])
+    fn new(shared: &Shared, pos: V3) -> Self {
+        Self { core: Core::new(shared, pos, (0.0, 0.0, 0.0)), beam: None, slab: true }
+    }
+}
+
+impl Thing for Crystal {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "end_crystal"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (2.0, 2.0)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        if let Some((x, y, z)) = self.beam {
+            f.push(("beam_target".to_owned(), Tag::IntArray(vec![x, y, z])));
+        }
+        f.push(("ShowBottom".to_owned(), Tag::Byte(i8::from(self.slab))));
+    }
+
+    fn read(&mut self, _: &Shared, _: &Names, t: &Tag) {
+        self.beam = match t.get("beam_target") {
+            Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+            Some(Tag::List(l)) if l.len() == 3 => l.iter().map(Tag::as_int).collect::<Option<Vec<i32>>>().map(|p| (p[0], p[1], p[2])),
+            _ => None,
+        };
+        self.slab = t.get("ShowBottom").and_then(Tag::as_number).is_none_or(|n| n != 0.0);
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        if let Some((x, y, z)) = self.beam {
+            let mut to = vec![1];
+            to.write_i64(titan_protocol::packets::play::pack_position(x, y, z));
+            out.push(DataEntry::Raw(BEAM, MAYBE_POSITION, to));
+        }
+        if !self.slab {
+            out.push(DataEntry::Bool(BEAM + 1, false));
+        }
+        0
+    }
+}
+
+impl Thing for Dragon {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "ender_dragon"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (16.0, 8.0)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        f.push(("Health".to_owned(), Tag::Float(self.health)));
+        f.push(("DragonPhase".to_owned(), Tag::Int(self.phase.number())));
+        f.push(("DragonDeathTime".to_owned(), Tag::Int(self.fading as i32)));
+        f.push(("SittingDamageReceived".to_owned(), Tag::Float(self.sat_through)));
+        if self.still {
+            f.push(("NoAI".to_owned(), Tag::Byte(1)));
+        }
+    }
+
+    fn read(&mut self, _: &Shared, _: &Names, t: &Tag) {
+        let number = |key: &str| t.get(key).and_then(Tag::as_number).filter(|n| n.is_finite());
+        self.rot = (wrap(self.rot.0), 0.0);
+        self.health = number("Health").map_or(MAX_HEALTH, |h| h as f32).clamp(1.0, MAX_HEALTH);
+        self.fading = number("DragonDeathTime").map_or(0, |n| n as u32).min(DEATH_TICKS);
+        self.sat_through = number("SittingDamageReceived").map_or(0.0, |n| n as f32);
+        self.still = number("NoAI").is_some_and(|n| n != 0.0);
+        if let Some(phase) = number("DragonPhase").map(|n| n as i32).filter(|n| *n != self.phase.number()) {
+            (self.phase, self.clock, self.goal, self.ready) = (Phase::kept(phase), 0, None, 0);
+        }
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.extend([DataEntry::Float(HEALTH, self.health), DataEntry::Int(PHASE, self.phase.number())]);
+        0
     }
 }
 
@@ -272,10 +425,91 @@ struct State {
     /// How many gateways the dragon's deaths have opened.
     gateways: u32,
     dragon: Option<Dragon>,
+    /// Dragons that commands and eggs made, which no fight is about.
+    loose: Vec<Dragon>,
     crystals: Vec<Crystal>,
     rng: u64,
     /// Ticks until a dragon called back by four crystals rises.
     respawn: u32,
+}
+
+impl State {
+    fn dragons(&self) -> impl Iterator<Item = &Dragon> {
+        self.dragon.iter().chain(&self.loose)
+    }
+
+    fn dragons_mut(&mut self) -> impl Iterator<Item = &mut Dragon> {
+        self.dragon.iter_mut().chain(&mut self.loose)
+    }
+}
+
+/// Dragons and crystals, for commands. (The fight's own comes first.)
+impl Keeper for Fight {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let mut state = self.state();
+        let _ = state.dragons_mut().all(|d| f(d)) && state.crystals.iter_mut().all(|c| f(c));
+    }
+
+    fn take(&self, shared: &Shared, id: i32) -> bool {
+        let mut state = self.state();
+        let found = state.dragons_mut().find(|d| d.id == id).map(|d| {
+            d.rests(shared);
+            d.fights
+        });
+        if let Some(fights) = found {
+            if fights {
+                state.dragon = None;
+                shared.players.broadcast(frame(&Fight::leave_packet()));
+            }
+            state.loose.retain(|d| d.id != id);
+            return true;
+        }
+        state.crystals.iter().position(|c| c.id == id).map(|i| state.crystals.remove(i)).is_some()
+    }
+
+    fn make(&self, shared: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if !matches!(kind, "ender_dragon" | "end_crystal") {
+            return false;
+        }
+        let mut state = self.state();
+        self.load(&mut state);
+        if kind == "end_crystal" {
+            let mut c = Crystal { core, beam: None, slab: true };
+            if set(&mut c) {
+                state.crystals.push(c);
+            }
+        } else {
+            let mut d = Dragon { fights: false, phase: Phase::Hovering, ..Dragon::new(shared, core.pos) };
+            d.core = Core { id: d.id, ..core };
+            if set(&mut d) {
+                state.loose.push(d);
+            }
+        }
+        true
+    }
+}
+
+/// A turn of the dragons no fight is about.
+fn loose(shared: &Shared, state: &mut State, ticks: i64) {
+    if state.loose.is_empty() {
+        return;
+    }
+    let targets = shared.players.targets();
+    let perch = if shared.dim == 2 { podium_top(shared) } else { top_at(shared, 0, 0) }.map(|top| (0.5, f64::from(top) + 1.0, 0.5));
+    let State { loose, crystals, rng, .. } = state;
+    let mut gone = Vec::new();
+    loose.retain_mut(|d| {
+        let over = d.turn(shared, crystals, &targets, perch, rng, ticks);
+        if over {
+            shared.players.broadcast(frame(&EntityEvent { entity_id: d.id, event: 3 }));
+            shared.orbs.drop_xp(shared, d.pos, 500);
+            gone.push(d.id);
+        }
+        !over
+    });
+    if !gone.is_empty() {
+        shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+    }
 }
 
 #[derive(Default)]
@@ -374,23 +608,26 @@ impl Fight {
     }
 
     /// The dragon and the crystals, as the game keeps them among its creatures: the chunk, and what they are.
-    pub fn for_the_game(&self) -> Vec<((i32, i32), Tag)> {
+    pub fn for_the_game(&self, shared: &Shared) -> Vec<((i32, i32), Tag)> {
         let state = self.state();
         let chunk = |p: V3| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4);
-        state.dragon.iter().map(|d| (chunk(d.pos), d.tag())).chain(state.crystals.iter().map(|c| (chunk(c.pos), c.tag()))).collect()
+        state.dragons().map(|d| (chunk(d.pos), tag(shared, d))).chain(state.crystals.iter().map(|c| (chunk(c.pos), tag(shared, c)))).collect()
     }
 
     /// Writes where the dragon and the crystals are, if that is not what was last written.
-    pub fn save_bodies(&self, dir: &std::path::Path) -> std::io::Result<()> {
+    pub fn save_bodies(&self, shared: &Shared, dir: &std::path::Path) -> std::io::Result<()> {
         let data = {
             let state = self.state();
             let file = dir.join(BODIES);
-            if !state.woken || state.dragon.is_none() && state.crystals.is_empty() && !file.exists() {
+            if !state.woken || state.dragons().next().is_none() && state.crystals.is_empty() && !file.exists() {
                 return Ok(());
             }
-            let crystals = state.crystals.iter().map(Crystal::tag).collect();
+            let crystals = state.crystals.iter().map(|c| tag(shared, c)).collect();
             let mut data = vec![("respawn".to_owned(), Tag::Int(state.respawn as i32)), ("crystals".to_owned(), Tag::List(crystals))];
-            data.extend(state.dragon.as_ref().map(|d| ("dragon".to_owned(), d.tag())));
+            data.extend(state.dragon.as_ref().map(|d| ("dragon".to_owned(), tag(shared, d))));
+            if !state.loose.is_empty() {
+                data.push(("loose".to_owned(), Tag::List(state.loose.iter().map(|d| tag(shared, d)).collect())));
+            }
             Tag::Compound(data)
         };
         let bytes = crate::nbt::write_root(&data);
@@ -410,10 +647,11 @@ impl Fight {
         }
         state.woken = true;
         let Some(dir) = shared.folder() else { return };
-        let mut found = Vec::new();
+        let (mut found, mut loose) = (Vec::new(), Vec::new());
         if let Some(data) = crate::nbt::read_data(&dir.join(BODIES)) {
             state.respawn = data.get("respawn").and_then(Tag::as_int).map_or(0, |n| n.clamp(0, 200) as u32);
             found.extend(data.get("dragon").cloned());
+            loose.extend(data.get("loose").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
             found.extend(data.get("crystals").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
         } else if !dir.join("creatures.txt").exists() {
             for entry in std::fs::read_dir(crate::layout::land(&dir).join("entities")).into_iter().flatten().flatten() {
@@ -427,48 +665,42 @@ impl Fight {
             }
         }
         for t in &found {
-            let numbers = |key: &str| t.get(key).and_then(Tag::as_list).map(|l| l.iter().filter_map(Tag::as_number).collect::<Vec<f64>>()).filter(|l| l.iter().all(|n| n.is_finite()));
-            let Some(&[x, y, z]) = numbers("Pos").as_deref() else { continue };
-            let uuid = match t.get("UUID") {
-                Some(Tag::IntArray(n)) if n.len() == 4 => Uuid::from_u128(n.iter().fold(0, |all, n| all << 32 | u128::from(*n as u32))),
-                _ => Uuid::new_v4(),
-            };
+            if t.get("Pos").and_then(Tag::as_list).is_none_or(|p| p.len() != 3) {
+                continue;
+            }
             if t.get("id").and_then(Tag::as_str) == Some("minecraft:end_crystal") {
-                let c = Crystal { id: shared.next_entity_id(), uuid, pos: (x, y, z) };
-                shared.players.broadcast(frame(&crystal_spawn(&c)));
+                let mut c = Crystal::new(shared, (0.0, 0.0, 0.0));
+                things::made_of(shared, &mut c, t);
+                shared.players.broadcast(shown(&c));
                 state.crystals.push(c);
             } else if shared.dim == 2 && !state.killed && state.dragon.is_none() {
-                let number = |key: &str| t.get(key).and_then(Tag::as_number);
-                let mut d = Dragon::new(shared, (x, y, z));
-                d.uuid = uuid;
-                d.health = number("Health").map_or(MAX_HEALTH, |h| h as f32).clamp(1.0, MAX_HEALTH);
-                d.yaw = numbers("Rotation").and_then(|r| r.first().copied()).map_or(0.0, |y| wrap(y as f32));
-                d.fading = number("DragonDeathTime").map_or(0, |n| n as u32).min(DEATH_TICKS);
-                d.sat_through = number("SittingDamageReceived").map_or(0.0, |n| n as f32);
-                d.phase = match number("DragonPhase").map_or(0, |n| n as i32) {
-                    9 => Phase::Dying,
-                    2 => Phase::Approach,
-                    3 => Phase::Landing,
-                    4 => Phase::Takeoff,
-                    5..=7 => Phase::Scanning,
-                    _ => Phase::Holding,
-                };
+                let mut d = Dragon::new(shared, (0.0, 0.0, 0.0));
+                things::made_of(shared, &mut d, t);
                 rises(shared, &d);
                 state.dragon = Some(d);
+            } else {
+                loose.push(t.clone());
             }
+        }
+        for t in &loose {
+            let mut d = Dragon { fights: false, ..Dragon::new(shared, (0.0, 0.0, 0.0)) };
+            things::made_of(shared, &mut d, t);
+            rises(shared, &d);
+            state.loose.push(d);
         }
     }
 
     /// What a player arriving in the end is shown: the dragon, its bar and the crystals.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         let state = self.state();
-        if let Some(d) = &state.dragon {
-            titan_protocol::encode_typed(out, &SpawnMob { entity_id: d.id, uuid: d.uuid, kind: DRAGON_TYPE, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw })?;
-            titan_protocol::encode_typed(out, &SetEntityData { entity_id: d.id, entries: vec![DataEntry::Float(HEALTH, d.health), DataEntry::Int(PHASE, d.phase.number())] })?;
-            titan_protocol::encode_typed(out, &bar_add(d.health))?;
+        for d in state.dragons() {
+            d.show(out);
+            if d.fights {
+                titan_protocol::encode_typed(out, &bar_add(d.health))?;
+            }
         }
         for c in &state.crystals {
-            titan_protocol::encode_typed(out, &crystal_spawn(c))?;
+            c.show(out);
         }
         Ok(())
     }
@@ -493,8 +725,8 @@ impl Fight {
         if state.crystals.iter().any(|c| (c.pos.0 - pos.0).abs() < 1.0 && (c.pos.1 - pos.1).abs() < 1.0 && (c.pos.2 - pos.2).abs() < 1.0) {
             return false;
         }
-        let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
-        shared.players.broadcast(frame(&crystal_spawn(&c)));
+        let c = Crystal::new(shared, pos);
+        shared.players.broadcast(shown(&c));
         state.crystals.push(c);
         if shared.dim == 2 && state.killed && state.dragon.is_none() && state.respawn == 0 {
             if let Some(top) = podium_top(shared) {
@@ -507,44 +739,38 @@ impl Fight {
         true
     }
 
-    /// `/summon end_crystal`: a crystal where it is put, with nothing under it needed.
-    pub fn summon_crystal(&self, shared: &Shared, pos: (f64, f64, f64)) -> bool {
-        if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
-            return false;
-        }
+    /// `/kill` of a dragon or a crystal. (The one the fight is about is beaten with that.)
+    pub fn slay(&self, shared: &Shared, id: i32) -> bool {
         let mut state = self.state();
-        self.load(&mut state);
-        let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
-        shared.players.broadcast(frame(&crystal_spawn(&c)));
-        state.crystals.push(c);
-        true
+        if state.dragon.as_ref().is_some_and(|d| d.id == id) {
+            if let Some(d) = state.dragon.as_mut() {
+                d.rests(shared);
+            }
+            finish(shared, &mut state, false);
+            self.save(&state);
+            return true;
+        }
+        if let Some(i) = state.crystals.iter().position(|c| c.id == id) {
+            let crystal = state.crystals.remove(i);
+            mourn(shared, &mut state, &crystal, None);
+            return true;
+        }
+        drop(state);
+        things::dismiss(shared, id)
     }
 
-    /// An ender dragon spawn egg used in the end: the fight starts at once,
-    /// as it would when a player first arrives. False when one is already
-    /// running (or waiting to be called back by four crystals).
-    pub fn summon(&self, shared: &Shared) -> bool {
-        if shared.dim != 2 {
-            return false;
-        }
-        let mut state = self.state();
-        self.load(&mut state);
-        if state.dragon.is_some() || state.respawn > 0 {
-            return false;
-        }
-        state.killed = false;
-        begin(shared, &mut state);
-        self.save(&state);
-        true
-    }
-
-    /// One tick of the fight (in the end only).
     pub fn tick(&self, shared: &Shared, ticks: i64) {
-        if shared.dim != 2 {
-            // (Crystals stand in the other dimensions too.)
-            return self.wake(shared, &mut self.state());
-        }
         let players = shared.players.positions();
+        if shared.dim != 2 {
+            // (Crystals stand in the other dimensions too, and dragons may be made there.)
+            let mut state = self.state();
+            self.load(&mut state);
+            self.wake(shared, &mut state);
+            if !players.is_empty() {
+                loose(shared, &mut state, ticks);
+            }
+            return;
+        }
         let mut state = self.state();
         self.load(&mut state);
         self.wake(shared, &mut state);
@@ -579,50 +805,24 @@ impl Fight {
             }
         }
         if !state.killed && state.dragon.is_none() {
-            begin(shared, &mut state);
+            // (Any dragon that is about already will do.)
+            if state.loose.is_empty() {
+                begin(shared, &mut state);
+            } else {
+                let mut d = state.loose.remove(0);
+                d.fights = true;
+                shared.players.broadcast(frame(&bar_add(d.health)));
+                state.dragon = Some(d);
+            }
         }
+        loose(shared, &mut state, ticks);
         let State { dragon, crystals, rng, .. } = &mut *state;
         let Some(d) = dragon.as_mut() else { return };
         let targets = shared.players.targets();
         let perch = podium_top(shared).map(|top| (0.5, f64::from(top) + 1.0, 0.5));
-        think(shared, d, crystals.len(), &targets, perch, rng);
-        let walled = d.fading == 0 && breaks_through(shared, d, rng);
-        if d.fading > 0 {
-            d.pos.1 += 0.1;
-        } else {
-            d.fly(walled);
-        }
-        if d.phase != Phase::Dying {
-            // The crystal nearest it heals it, a point every half second.
-            if roll(rng) < 0.1 {
-                let near = |c: &&Crystal| (c.pos.0 - d.pos.0).abs() < 41.0 && (c.pos.2 - d.pos.2).abs() < 41.0 && (-34.0..40.0).contains(&(c.pos.1 - d.pos.1));
-                d.crystal = crystals.iter().filter(near).min_by(|a, b| away2(a.pos, d.pos).total_cmp(&away2(b.pos, d.pos))).map(|c| c.id);
-            }
-            if d.crystal.is_some_and(|id| crystals.iter().any(|c| c.id == id)) && ticks % 10 == 0 && d.health < MAX_HEALTH {
-                d.health = (d.health + 1.0).min(MAX_HEALTH);
-                show_health(shared, d);
-            }
-            d.sore = d.sore.saturating_sub(1);
-            if d.sore == 0 {
-                batter(shared, d, &targets);
-            }
-        }
-        shared.players.broadcast(frame(&EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw, pitch: 0.0, head_yaw: d.yaw, on_ground: false }));
-        // How fast it goes sets how fast its wings beat in players' games: never told, they beat
-        // as if it stood still, a dozen times too fast.
-        shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: d.id, velocity: d.vel }));
-        if d.fading > 0 {
-            // It breaks up in bursts of light: big ones at the end.
-            if d.fading % 10 == 0 {
-                let spread = (8.0 * roll(rng) - 4.0, 4.0 * roll(rng) - 2.0, 8.0 * roll(rng) - 4.0);
-                let kind = if d.fading > DEATH_TICKS - 20 { "explosion_emitter" } else { "explosion" };
-                crate::particles::show(shared, kind, (d.pos.0 + spread.0, d.pos.1 + 2.0 + spread.1, d.pos.2 + spread.2), (0.0, 0.0, 0.0), 0.0, 1);
-            }
-            d.fading += 1;
-            if d.fading > DEATH_TICKS {
-                finish(shared, &mut state);
-                self.save(&state);
-            }
+        if d.turn(shared, crystals, &targets, perch, rng, ticks) {
+            finish(shared, &mut state, true);
+            self.save(&state);
         }
     }
 
@@ -630,18 +830,18 @@ impl Fight {
     /// entity ids, where they are, and how wide and high.
     pub fn boxes(&self) -> Vec<(i32, V3, f64, f64)> {
         let state = self.state();
-        let parts = state.dragon.iter().filter(|d| d.phase != Phase::Dying).flat_map(|d| d.parts().map(|p| (d.id + p.0, p.1, p.2, p.3)));
+        let parts = state.dragons().filter(|d| d.phase != Phase::Dying).flat_map(|d| d.parts().map(|p| (d.id + p.0, p.1, p.2, p.3)));
         parts.chain(state.crystals.iter().map(|c| (c.id, c.pos, 2.0, 2.0))).collect()
     }
 
     /// Whether this is the dragon.
     pub fn is(&self, entity_id: i32) -> bool {
-        entity_id != 0 && self.state().dragon.as_ref().is_some_and(|d| d.id == entity_id)
+        entity_id != 0 && self.state().dragons().any(|d| d.id == entity_id)
     }
 
-    /// The dragon's own entity id, if it is out and not yet dying.
-    pub fn dragon_id(&self) -> Option<i32> {
-        self.state().dragon.as_ref().filter(|d| d.phase != Phase::Dying).map(|d| d.id)
+    /// Whether this is a dragon that is not yet dying, or a part of one.
+    pub fn is_of_dragon(&self, id: i32) -> bool {
+        self.state().dragons().any(|d| d.phase != Phase::Dying && (d.id..=d.id + PARTS).contains(&id))
     }
 
     /// Something hit one of [`Self::boxes`]. `None` if it is none of them, else whether it was hurt.
@@ -655,9 +855,9 @@ impl Fight {
             crate::explosion::explode_by(shared, crystal.pos, 6.0, crate::explosion::By::Block, by);
             return Some(true);
         }
-        let d = state.dragon.as_mut()?;
-        if !(d.id..=d.id + PARTS).contains(&entity_id) || d.phase == Phase::Dying {
-            return None;
+        let d = state.dragons_mut().find(|d| (d.id..=d.id + PARTS).contains(&entity_id) && d.phase != Phase::Dying)?;
+        if d.flag("Invulnerable") {
+            return Some(false);
         }
         // Arrows do nothing to it while it sits; and only players hurt it.
         if (arrow && d.phase.sits()) || by.is_none() {
@@ -674,17 +874,18 @@ impl Fight {
             let crystal = state.crystals.remove(i);
             mourn(shared, &mut state, &crystal, by);
         }
-        let Some(d) = state.dragon.as_mut().filter(|d| d.phase != Phase::Dying) else { return };
+        for d in state.dragons_mut().filter(|d| d.phase != Phase::Dying && !d.flag("Invulnerable")) {
         let most = d.parts().into_iter().filter_map(|(part, at, width, height)| Some((part, caught(at, height * 0.85, width, height)?))).max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((part, damage)) = most {
             wound(shared, d, by, matches!(part, 1 | 2), damage);
+        }
         }
     }
 
     /// A player hit `entity_id` (with `damage`, from `from`). Returns whether it
     /// was the dragon (any part of it) or a crystal.
     pub fn attack(&self, shared: &Shared, by: (Uuid, i32), from: V3, entity_id: i32, damage: f32) -> bool {
-        let far = self.state().dragon.as_ref().is_some_and(|d| (d.id..=d.id + PARTS).contains(&entity_id) && away2(d.pos, from) > 14.0 * 14.0);
+        let far = self.state().dragons().any(|d| (d.id..=d.id + PARTS).contains(&entity_id) && away2(d.pos, from) > 14.0 * 14.0);
         far || self.shot(shared, entity_id, Some(by), damage, false).is_some()
     }
 }
@@ -711,6 +912,7 @@ fn think(shared: &Shared, d: &mut Dragon, crystals: usize, targets: &[(Uuid, V3)
             d.goal = Some(d.next_point(shared, crystals, rng));
         }
         Phase::Holding => {}
+        Phase::Hovering => d.goal = d.goal.or(Some(d.pos)),
         Phase::Strafing(who) => {
             let Some((_, at)) = targets.iter().find(|t| t.0 == who) else { return d.turn_to(shared, Phase::Holding) };
             let far = (at.0 - d.pos.0).hypot(at.2 - d.pos.2);
@@ -763,10 +965,10 @@ fn think(shared: &Shared, d: &mut Dragon, crystals: usize, targets: &[(Uuid, V3)
                 }
                 let head = d.parts()[0].1;
                 let to = (at.0 - head.0, at.2 - head.2);
-                let off = wrap(180.0 - to.0.atan2(to.1).to_degrees() as f32 - d.yaw).clamp(-100.0, 100.0);
+                let off = wrap(180.0 - to.0.atan2(to.1).to_degrees() as f32 - d.rot.0).clamp(-100.0, 100.0);
                 let far = to.0.hypot(to.1) as f32 + 1.0;
                 d.turn = d.turn * 0.8 + off * (0.7 / far.min(40.0) / far);
-                d.yaw = wrap(d.yaw + d.turn);
+                d.rot.0 = wrap(d.rot.0 + d.turn);
             } else if d.clock >= 100 {
                 match nearest(d.pos).filter(|t| away2(t.1, d.pos) < 22500.0) {
                     Some((_, at)) => {
@@ -937,13 +1139,17 @@ fn bar_add(health: f32) -> BossEvent {
     BossEvent { id: BAR, change: BossChange::Add { title: Title::Key("entity.minecraft.ender_dragon".to_owned()), progress: health / MAX_HEALTH, color: 5, notches: 0, flags: 2 | 4 } }
 }
 
-fn crystal_spawn(c: &Crystal) -> SpawnObject {
-    SpawnObject { entity_id: c.id, uuid: c.uuid, kind: CRYSTAL_TYPE, x: c.pos.0, y: c.pos.1, z: c.pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }
+fn shown(t: &dyn Thing) -> crate::players::Frame {
+    let mut out = Vec::new();
+    t.show(&mut out);
+    out.into()
 }
 
 fn show_health(shared: &Shared, d: &Dragon) {
     shared.players.broadcast(frame(&SetEntityData { entity_id: d.id, entries: vec![DataEntry::Float(HEALTH, d.health)] }));
-    shared.players.broadcast(frame(&BossEvent { id: BAR, change: BossChange::Progress(d.health / MAX_HEALTH) }));
+    if d.fights {
+        shared.players.broadcast(frame(&BossEvent { id: BAR, change: BossChange::Progress(d.health / MAX_HEALTH) }));
+    }
 }
 
 /// The top of the exit portal's pillar, if it is built.
@@ -951,11 +1157,12 @@ fn podium_top(shared: &Shared) -> Option<i32> {
     (1..128).rev().find(|&y| shared.world.block_at_resident(0, y, 0).is_some_and(|s| shared.world.blocks().name_of(s) == "bedrock"))
 }
 
-/// Shows a dragon to everybody in the end.
+/// Shows a dragon to everybody.
 fn rises(shared: &Shared, d: &Dragon) {
-    shared.players.broadcast(frame(&SpawnMob { entity_id: d.id, uuid: d.uuid, kind: DRAGON_TYPE, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw }));
-    shared.players.broadcast(frame(&SetEntityData { entity_id: d.id, entries: vec![DataEntry::Float(HEALTH, d.health), DataEntry::Int(PHASE, d.phase.number())] }));
-    shared.players.broadcast(frame(&bar_add(d.health)));
+    shared.players.broadcast(shown(d));
+    if d.fights {
+        shared.players.broadcast(frame(&bar_add(d.health)));
+    }
 }
 
 /// The dragon rises over the island; the crystals light on the spikes.
@@ -966,23 +1173,25 @@ fn begin(shared: &Shared, state: &mut State) {
     for spike in titan_worldgen::feature::end_spikes(shared.world.seed() as i64) {
         let pos = (f64::from(spike.x) + 0.5, f64::from(spike.height + 1), f64::from(spike.z) + 0.5);
         if !state.crystals.iter().any(|c| away2(c.pos, pos) < 4.0) {
-            let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
-            shared.players.broadcast(frame(&crystal_spawn(&c)));
+            let c = Crystal::new(shared, pos);
+            shared.players.broadcast(shown(&c));
             state.crystals.push(c);
         }
     }
 }
 
 /// The dragon is dead: it goes, the portal opens, the egg and a gateway appear,
-/// and everyone near is given its experience.
-fn finish(shared: &Shared, state: &mut State) {
+/// and everyone near is given its experience (none if a command did it: `falls`).
+fn finish(shared: &Shared, state: &mut State, falls: bool) {
     let Some(d) = state.dragon.take() else { return };
     shared.players.broadcast(frame(&EntityEvent { entity_id: d.id, event: 3 }));
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![d.id] }));
     shared.players.broadcast(frame(&BossEvent { id: BAR, change: BossChange::Remove }));
     let first = !state.before;
     // Its experience falls as orbs where it died.
-    shared.orbs.drop_xp(shared, d.pos, if first { 12_000 } else { 500 });
+    if falls {
+        shared.orbs.drop_xp(shared, d.pos, if first { 12_000 } else { 500 });
+    }
     (state.killed, state.before) = (true, true);
     let blocks = shared.world.blocks();
     if let Some(top) = podium_top(shared) {
@@ -1158,7 +1367,7 @@ mod tests {
         assert!(end.fight.attack(&end, (Uuid::nil(), 0), (0.0, 128.0, 0.0), id + 1, 500.0));
         assert!(end.fight.state().dragon.as_ref().unwrap().phase == Phase::Dying);
         assert!(!end.fight.attack(&end, (Uuid::nil(), 0), (0.0, 128.0, 0.0), id + 1, 5.0), "no more hits while dying");
-        finish(&end, &mut end.fight.state());
+        finish(&end, &mut end.fight.state(), true);
         assert!(end.fight.beaten());
         assert_eq!(name((2, top - 3, 0)), "end_portal");
         assert_eq!(name((0, top + 1, 0)), "dragon_egg");
@@ -1179,7 +1388,7 @@ mod tests {
             let mut state = end.fight.state();
             state.killed = false;
             begin(&end, &mut state);
-            finish(&end, &mut state);
+            finish(&end, &mut state, true);
         }
         assert_eq!(name((0, top + 1, 0)), "air");
     }
@@ -1200,19 +1409,19 @@ mod tests {
             (overworld, end)
         };
         let (overworld, end) = start();
-        assert!(overworld.fight.summon_crystal(&overworld, (4.5, 70.0, 4.5)));
+        assert!(crate::things::summon(&overworld, "end_crystal", (4.5, 70.0, 4.5), &Tag::Compound(Vec::new())).is_some());
         let uuid = {
             let mut state = end.fight.state();
             begin(&end, &mut state);
             state.crystals.truncate(3);
             let d = state.dragon.as_mut().unwrap();
-            (d.health, d.pos, d.yaw) = (77.0, (20.0, 90.0, -30.0), 45.0);
+            (d.health, d.pos, d.rot.0) = (77.0, (20.0, 90.0, -30.0), 45.0);
             d.uuid
         };
         let save = |dim: &Shared| {
             let folder = dim.folder().unwrap();
-            dim.fight.save_bodies(&folder).unwrap();
-            dim.mobs.save_for_the_game(&folder, dim.fight.for_the_game()).unwrap();
+            dim.fight.save_bodies(dim, &folder).unwrap();
+            dim.mobs.save_for_the_game(&folder, dim.fight.for_the_game(dim)).unwrap();
         };
         save(&overworld);
         save(&end);
@@ -1229,7 +1438,7 @@ mod tests {
             let state = end.fight.state();
             assert_eq!(state.crystals.len(), 3, "those broken stay broken");
             let d = state.dragon.as_ref().unwrap();
-            assert_eq!((d.uuid, d.health, d.pos, d.yaw), (uuid, 77.0, (20.0, 90.0, -30.0), 45.0));
+            assert_eq!((d.uuid, d.health, d.pos, d.rot.0), (uuid, 77.0, (20.0, 90.0, -30.0), 45.0));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1262,9 +1471,9 @@ mod tests {
             }
             if d.breath.is_some() && breath.is_none() {
                 breath = d.breath;
-                assert!(crate::things::seen(&end).iter().any(|t| Some(t.id) == breath && t.kind == "area_effect_cloud"));
                 let id = d.id;
                 drop(state);
+                assert!(crate::things::seen(&end).iter().any(|t| Some(t.id) == breath && t.kind == "area_effect_cloud"));
                 assert_eq!(end.fight.shot(&end, id + 1, Some(who), 8.0, true), Some(false), "arrows bounce off");
                 assert!(end.fight.attack(&end, who, perch, id + 1, 8.0));
             }

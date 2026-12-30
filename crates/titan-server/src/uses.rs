@@ -1,10 +1,8 @@
 //! What an item does by its data rather than by its kind: eating and drinking, what is left
 //! over, how long it rests, what it is worn as, what it saves from. A stack may say so itself
-//! (`/give @s stick[consumable={}]`); where it does not, `item_uses.txt` has what the game's own
-//! items say.
+//! (`/give @s stick[consumable={}]`); where it does not, it goes by what all of its kind have.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::effects::Effect;
@@ -14,32 +12,44 @@ use crate::players::PlayerSlot;
 use crate::script::snbt::{entries, number, parse};
 use crate::state::Shared;
 
-/// What a kind of item says where the stack does not.
-fn usual(item: i32, what: &str) -> Option<&'static Tag> {
-    static USUAL: OnceLock<HashMap<i32, Vec<(&'static str, Tag)>>> = OnceLock::new();
-    let all = USUAL.get_or_init(|| {
-        let mut all: HashMap<i32, Vec<(&'static str, Tag)>> = HashMap::new();
-        for line in include_str!("../data/item_uses.txt").lines() {
-            let mut words = line.splitn(3, ' ');
-            let (Some(what), Some(items), Some(value)) = (words.next(), words.next(), words.next().and_then(|v| parse(v).ok())) else { continue };
-            for item in items.split(',').filter_map(crate::drops::item_named) {
-                all.entry(item).or_default().push((what, value.clone()));
-            }
-        }
-        all
-    });
-    all.get(&item)?.iter().find(|(k, _)| *k == what).map(|(_, v)| v)
-}
-
 /// What a stack says about something (`consumable`, `tool`), by itself or by its kind.
 pub fn says(stack: &Stack, what: &str) -> Option<Tag> {
     if stack.is_empty() {
         return None;
     }
-    match crate::components::own(&stack.data, what) {
-        Some(own) => own,
-        None => usual(stack.item, what).cloned(),
+    crate::iteminfo::component(stack, what)
+}
+
+/// Starting or finishing to use something, for sculk to hear, if it is a thing that makes one
+/// (`ItemStack.causeUseVibration`).
+pub fn used_vibration(shared: &Shared, slot: &PlayerSlot<'_>, stack: &Stack, event: &'static str) {
+    if says(stack, "use_effects").is_some_and(|t| yes(&t, "interact_vibrations", true)) {
+        crate::vibrations::by(shared, slot, event);
     }
+}
+
+/// Whether somebody can glide with this in the slot (by the numbers of the player's own window):
+/// it is a glider, worn there, and not about to break (`LivingEntity.canGlideUsing`).
+pub fn glides(stack: &Stack, key: u8) -> bool {
+    crate::iteminfo::has(stack, "glider")
+        && says(stack, "equippable").and_then(|how| how.get("slot")?.as_str().map(|s| s == slot_name(key))).unwrap_or(false)
+        && crate::iteminfo::uses(stack).is_none_or(|max| crate::enchant::damage(stack) + 1 < max)
+}
+
+fn slot_name(key: u8) -> &'static str {
+    match key {
+        5 => "head",
+        6 => "chest",
+        7 => "legs",
+        8 => "feet",
+        45 => "offhand",
+        _ => "mainhand",
+    }
+}
+
+/// The slots of a player that hold something to glide with.
+pub fn gliders(shared: &Shared, slot: &PlayerSlot<'_>) -> Vec<u8> {
+    [36 + slot.selected_hotbar(), 45, 8, 7, 6, 5].into_iter().filter(|key| shared.players.slot_of(slot.uuid(), *key).is_some_and(|raw| glides(&Stack::from_raw(&raw), *key))).collect()
 }
 
 fn float(tag: &Tag, key: &str, or: f32) -> f32 {
@@ -120,7 +130,7 @@ impl Eating {
         shared.statistics.item(who, crate::statistics::kind::USED, Some(self.stack.item), 1);
         let name = crate::drops::item_name(self.stack.item).unwrap_or("");
         crate::vibrations::by(shared, slot, if self.drunk { "drink" } else { "eat" });
-        crate::vibrations::by(shared, slot, "item_interact_finish");
+        used_vibration(shared, slot, &self.stack, "item_interact_finish");
         crate::advancements::award(shared, who, "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
         if let Some(food) = crate::iteminfo::food(&self.stack) {
             vitals.eat(food.nutrition, food.saturation);

@@ -135,11 +135,11 @@ impl<'s> Store<'s> {
             Kind::ShulkerBox => !name.ends_with("shulker_box"),
             Kind::Furnace => match slot {
                 0 => true,
-                1 => item_of(stack).and_then(crate::smelting::burn_time).is_some() || name == "bucket" && name_of(&self.slots[1]) != "bucket",
+                1 => crate::smelting::is_fuel(&Stack::from_raw(stack)) || name == "bucket" && name_of(&self.slots[1]) != "bucket",
                 _ => false,
             },
             Kind::BrewingStand => match slot {
-                4 => name == "blaze_powder",
+                4 => crate::brewing::is_fuel(&Stack::from_raw(stack)),
                 3 => item_of(stack).is_some_and(crate::brewing::is_ingredient),
                 _ => matches!(name, "potion" | "splash_potion" | "lingering_potion" | "glass_bottle") && item_of(&self.slots[slot]).is_none(),
             },
@@ -157,7 +157,7 @@ impl<'s> Store<'s> {
             }
             Kind::Bookshelf => item_of(&self.slots[slot]).is_none() && crate::script::packs::in_tag("item", "bookshelf_books", name),
             Kind::Jukebox => item_of(&self.slots[slot]).is_none() && crate::blockuse::takes(self.shared, self.parts[0].0, stack),
-            Kind::Composter(_) => crate::farming::compost_chance(name).is_some(),
+            Kind::Composter(_) => crate::farming::composts(&Stack::from_raw(stack)),
         }
     }
 
@@ -221,7 +221,7 @@ impl<'s> Store<'s> {
             }
             Kind::Composter(8) => crate::farming::empty_composter(self.shared, first),
             Kind::Composter(_) => {
-                crate::farming::fill_composter(self.shared, first, name_of(&self.slots[0]));
+                crate::farming::fill_composter(self.shared, first, &Stack::from_raw(&self.slots[0]));
             }
             _ => {
                 let mut slots = self.slots.into_iter();

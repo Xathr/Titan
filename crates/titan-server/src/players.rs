@@ -1267,14 +1267,13 @@ impl Players {
         }
     }
 
-    /// Takes items out of a player's inventory: every item, or only those of `item`,
+    /// Takes items out of a player's inventory: those that `fits` says are meant,
     /// up to `most` of them. Returns how many were (or, with `most` 0, would be) taken.
-    pub fn clear_items(&self, uuid: Uuid, item: Option<i32>, most: Option<u32>) -> u32 {
+    pub fn clear_items(&self, uuid: Uuid, fits: &dyn Fn(&[u8]) -> bool, most: Option<u32>) -> u32 {
         let found: Vec<(u8, Vec<u8>)> = self.members().get(&uuid).map(|m| m.slots.iter().filter(|(k, _)| inventory_index(**k).is_some()).map(|(k, v)| (*k, v.clone())).collect()).unwrap_or_default();
         let mut taken = 0u32;
         for (key, stack) in found {
-            let Some(kind) = crate::container::item_of(&stack) else { continue };
-            if item.is_some_and(|i| i != kind) {
+            if crate::container::item_of(&stack).is_none() || !fits(&stack) {
                 continue;
             }
             let count = crate::drops::count_of(&stack);
@@ -1327,15 +1326,21 @@ impl Players {
     }
 
     /// The players creatures notice less than others: how plain each is (1 for in full view), from
-    /// being invisible and how much of them their armour gives away; and a creature's head they wear.
-    pub fn veils(&self) -> std::collections::HashMap<Uuid, (f64, Option<&'static str>)> {
-        let worn = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
+    /// being invisible and how much of them their armour gives away; and what they wear that some creatures take for one of their own.
+    pub fn veils(&self) -> std::collections::HashMap<Uuid, (f64, Vec<crate::nbt::Tag>)> {
+        // (Only what is worn where it belongs disguises.)
+        let mask = |m: &Member, key: u8| {
+            let stack = crate::menu::Stack::from_raw(m.slots.get(&key).filter(|raw| raw.len() > 1)?);
+            let says = crate::uses::says(&stack, "mob_visibility")?;
+            crate::uses::worn_at(&stack).is_some_and(|(at, _)| at == key).then_some(says)
+        };
+        let worn = |m: &Member, key: u8| m.slots.get(&key).is_some_and(|raw| crate::container::item_of(raw).is_some());
         self.members().iter().filter_map(|(id, m)| {
-            let head = worn(m, 5).filter(|h| h.ends_with("_head") || h.ends_with("_skull"));
+            let masks: Vec<_> = [5, 6, 7, 8, 45].into_iter().filter_map(|key| mask(m, key)).collect();
             let hidden = m.look.invisible || m.look.veiled;
-            (hidden || head.is_some()).then(|| {
-                let covered = (5..=8).filter(|s| worn(m, *s).is_some()).count() as f64 / 4.0;
-                (*id, (if hidden { 0.7 * covered.max(0.1) } else { 1.0 }, head))
+            (hidden || !masks.is_empty()).then(|| {
+                let covered = (5..=8).filter(|s| worn(m, *s)).count() as f64 / 4.0;
+                (*id, (if hidden { 0.7 * covered.max(0.1) } else { 1.0 }, masks))
             })
         }).collect()
     }

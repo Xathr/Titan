@@ -3,6 +3,9 @@
 use titan_protocol::packets::play::{LevelEvent, SystemChat, UseItemOn};
 
 use crate::players::{PlayerSlot, frame};
+use crate::menu::Stack;
+use crate::script::loot::{Case, number};
+use crate::script::packs::to_json;
 use crate::state::Shared;
 
 type Pos = (i32, i32, i32);
@@ -30,60 +33,36 @@ pub fn play(shared: &Shared, name: &str, pos: Pos) {
     }
 }
 
-/// A small number that differs every time, for chances.
-fn roll(shared: &Shared, pos: Pos, salt: u64) -> u64 {
-    let mut x = (shared.world_ticks() as u64) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((pos.0 as u64) << 40) ^ ((pos.1 as u64) << 20) ^ (pos.2 as u64);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    x ^= x >> 33;
-    x
-}
-
 /// Whether there is water within four blocks of farmland at `pos` (level with it or one above).
 pub fn water_near(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
     (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at_resident(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
 }
 
-/// The chance something put in a composter raises its level (the game's `compostable` data).
-pub fn compost_chance(item: &str) -> Option<f64> {
-    static LISTS: std::sync::OnceLock<std::collections::HashMap<&'static str, f64>> = std::sync::OnceLock::new();
-    let lists = LISTS.get_or_init(|| {
-        let mut all = std::collections::HashMap::new();
-        for line in include_str!("../data/compostable.txt").lines() {
-            let mut words = line.split(' ');
-            let chance = match words.next() {
-                Some("low") => 0.3,
-                Some("low_medium") => 0.5,
-                Some("medium") => 0.65,
-                Some("medium_high") => 0.85,
-                _ => 1.0,
-            };
-            all.extend(words.map(|w| (w, chance)));
-        }
-        all
-    });
-    lists.get(item).copied()
+/// Whether something can go into a composter.
+pub fn composts(stack: &Stack) -> bool {
+    crate::iteminfo::has(stack, "compostable")
 }
 
 /// Something goes into a composter, which may raise its level.
-pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
+pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &Stack) {
     let rose = into_composter(shared, at, held);
     shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
 }
 
 /// As [`fill_composter`], with nobody told: whether its level rose.
-pub fn into_composter(shared: &Shared, at: (i32, i32, i32), held: &str) -> bool {
+pub fn into_composter(shared: &Shared, at: (i32, i32, i32), held: &Stack) -> bool {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return false };
-    let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return false };
-    // The first always takes.
-    let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
-    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&crate::drops::item_named(held).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1))), u8::from(rose)]).number(u8::from(rose)).unwrap_or(0) > 0 && level < 7;
+    let (Some(level), Some(says)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), crate::iteminfo::component(held, "compostable")) else { return false };
+    let case = Case { state: Some(state), ..Case::at(shared, (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5)) };
+    let layers = if level < 7 { says.get("layers").map_or(0, |l| number(&to_json(l), &case, true) as i32) } else { 0 };
+    let rose = crate::happen::tell(crate::happen::Of::Compost, || about![shared.dim, at.0, at.1, at.2, crate::java::looks::item(&held.to_raw()), u8::from(layers > 0)]).number(u8::from(layers > 0)).unwrap_or(0) > 0 && level < 7;
     if rose {
-        let _ = shared.edit_block(at, blocks.changed(state, &[("level", &(level + 1).to_string())]));
+        let now = (level + layers.max(1)).min(7);
+        let _ = shared.edit_block(at, blocks.changed(state, &[("level", &now.to_string())]));
         // A seventh level is ready a second later.
-        if level + 1 == 7 {
+        if now == 7 {
             shared.schedule(20, at);
         }
     }
@@ -149,12 +128,15 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 play(shared, "block.composter.empty", click.pos);
                 return Some(true);
             }
-            compost_chance(held)?;
+            let stack = slot.held_stack();
+            if !composts(&stack) {
+                return None;
+            }
             if level >= 7 {
                 return Some(true);
             }
             use_up();
-            fill_composter(shared, click.pos, held);
+            fill_composter(shared, click.pos, &stack);
             Some(true)
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {

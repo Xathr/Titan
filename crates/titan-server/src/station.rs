@@ -92,8 +92,13 @@ pub fn patterns_for(item: &Stack) -> Vec<i32> {
     let tag = if item.is_empty() {
         "no_item_required".to_owned()
     } else {
-        match crate::drops::item_name(item.item).and_then(|n| n.strip_suffix("_banner_pattern")) {
-            Some(name) => format!("pattern_item/{name}"),
+        // (One pattern, several, or a list with a name.)
+        match crate::uses::says(item, "provides_banner_patterns") {
+            Some(crate::nbt::Tag::String(one)) if one.starts_with('#') => crate::script::bare(one.trim_start_matches('#')).to_owned(),
+            Some(set) => {
+                let one = |t: &crate::nbt::Tag| t.as_str().and_then(|n| crate::config_data::registry_entry_id("banner_pattern", crate::script::bare(n)));
+                return set.as_list().map_or_else(|| one(&set).into_iter().collect(), |l| l.iter().filter_map(one).collect());
+            }
             None => return Vec::new(),
         }
     };
@@ -115,7 +120,7 @@ pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
     match (station, i) {
         (Station::Loom, 0) => name.ends_with("_banner"),
         (Station::Loom, 1) => crate::crafting::dye(item.item).is_some(),
-        (Station::Loom, _) => name.ends_with("_banner_pattern"),
+        (Station::Loom, _) => crate::script::packs::in_tag("item", "loom_patterns", name) && crate::iteminfo::has(item, "provides_banner_patterns"),
         (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
         (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
         (Station::Smithing, _) => crate::crafting::table().smithed_with(i, item),

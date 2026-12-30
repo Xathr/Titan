@@ -310,7 +310,7 @@ fn composts(shared: &Shared, m: &Mob, work: Pos) {
         let mut rose = false;
         for _ in 0..20 {
             let Some(seed) = shared.mobs.with(id, |m| SPARE.into_iter().find(|s| count(m, s) > 10).inspect(|s| take(m, s, 1))).flatten() else { break };
-            rose |= crate::farming::into_composter(shared, work, seed);
+            rose |= crate::farming::into_composter(shared, work, &super::touch::some_of(seed, 1));
             let level = shared.world.block_at_resident(work.0, work.1, work.2).and_then(|s| shared.world.blocks().property(s, "level"));
             if matches!(level, None | Some("7" | "8")) {
                 break;
@@ -606,17 +606,7 @@ fn room(m: &Mob, stack: &[u8]) -> u32 {
 
 /// What one of an item feeds a villager (the `villager_food` component).
 fn feeds_by(stack: &[u8]) -> i32 {
-    let own = crate::menu::Stack::from_raw(stack);
-    if own.data.len() > 2
-        && let Some((_, v)) = crate::components::to_nbt(&own.data).iter().find(|(k, _)| k == "minecraft:villager_food")
-    {
-        return v.get("nutrition").and_then(crate::nbt::Tag::as_int).unwrap_or(0).max(0);
-    }
-    match crate::container::item_of(stack).and_then(crate::drops::item_name) {
-        Some("bread") => 4,
-        Some("carrot" | "potato" | "beetroot") => 1,
-        _ => 0,
-    }
+    crate::uses::says(&crate::menu::Stack::from_raw(stack), "villager_food").and_then(|v| v.get("nutrition")?.as_int()).unwrap_or(0).max(0)
 }
 
 /// The food in its pockets, in points.

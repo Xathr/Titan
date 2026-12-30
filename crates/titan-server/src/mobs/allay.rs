@@ -236,7 +236,7 @@ pub(super) fn fly(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     }
     let world = physics::World { shared, on_lava: false };
     let mut body = physics::Body { pos: m.pos, vel: m.vel, ..Default::default() };
-    let build = physics::Build { width: 0.35, height: 0.6, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false };
+    let build = physics::Build { width: 0.35, height: 0.6, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false, low: false, feel: Default::default() };
     physics::move_body(&world, &mut body, &build);
     // Something in its way: over it.
     if body.horizontal_collision && goal.is_some() {

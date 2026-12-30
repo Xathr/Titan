@@ -704,8 +704,8 @@ pub struct Window {
     pub grid: Vec<Vec<u8>>,
     /// What a furnace window last showed: its three slots and four progress values.
     pub shown: Option<([Vec<u8>; 3], [i16; 4])>,
-    /// What a brewing stand's window last showed: its five slots, brew time and fuel.
-    pub stand: Option<(Vec<Vec<u8>>, [i16; 2])>,
+    /// What a brewing stand's window last showed: its five slots, and how far along the brew and its fuel are.
+    pub stand: Option<(Vec<Vec<u8>>, [i16; 4])>,
 }
 
 
@@ -970,8 +970,8 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
     {
         let Some(items) = shared.world.entities().chest(pos) else { return out };
         let stand = shared.brewing.of(pos);
-        let data = [stand.brew, stand.fuel];
-        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-1, -1]));
+        let data = [stand.brew, stand.fuel, stand.whole_brew, stand.whole_fuel].map(|n| n.clamp(0, i32::from(i16::MAX)) as i16);
+        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-1; 4]));
         for (i, stack) in items.iter().enumerate() {
             if shown_items.get(i) != Some(stack) {
                 if let Some(s) = shown_items.get_mut(i) {
@@ -992,7 +992,7 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
     if let Kind::Lectern(at) = window.kind {
         match crate::books::lectern_page(shared, at) {
             Some(page) => {
-                let shown = window.stand.get_or_insert_with(|| (Vec::new(), [0, 0]));
+                let shown = window.stand.get_or_insert_with(|| (Vec::new(), [0; 4]));
                 if shown.1[0] != page {
                     shown.1[0] = page;
                     let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: 0, value: page });
@@ -1016,7 +1016,7 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
             return out;
         };
         let song = if let Kind::Chest(parts) = &window.kind { playlist_at(shared, parts) } else { None };
-        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-2, -1]));
+        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-2, -1, 0, 0]));
         for (i, stack) in items.iter().enumerate() {
             if shown_items.get(i) != Some(stack) {
                 let _ = titan_protocol::encode_typed(&mut out, &ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: stack.clone() });
@@ -1153,7 +1153,7 @@ fn click_through(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, cl
         Some(Kind::Lectern(_)) => return true,
         Some(Kind::Mount(entity)) => match shared.mobs.mount_store(*entity) {
             Some(mount) if by_mount(slot, mount.pos) => {
-                mounted = Some(crate::menu::Rules::Mount { saddle: mount.saddle, body: mount.body });
+                mounted = Some(crate::menu::Rules::Mount { saddle: mount.saddle, body: mount.body, kind: mount.kind });
                 kept = mount.stacks;
                 (MenuKind::Chest(kept.len()), Vec::new())
             }
