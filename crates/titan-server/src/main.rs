@@ -43,6 +43,7 @@ mod leaves;
 mod lang;
 mod leveldat;
 mod iteminfo;
+mod live;
 mod locator;
 mod land;
 mod light;
@@ -54,6 +55,7 @@ mod wire;
 mod logging;
 mod login;
 mod lz4;
+mod manage;
 mod nature;
 mod nbt;
 mod orbs;
@@ -77,6 +79,7 @@ mod trials;
 mod plugins;
 mod unzip;
 mod updates;
+mod places;
 mod placement;
 mod playerdata;
 mod dragon;
@@ -109,6 +112,7 @@ mod advancements;
 mod spawns;
 mod genstore;
 mod vaults;
+mod vibrations;
 mod vehicles;
 mod portal;
 mod props;
@@ -118,6 +122,7 @@ mod smelting;
 mod sounds;
 mod state;
 mod steps;
+mod sight;
 mod signed;
 mod suggest;
 mod support;
@@ -217,6 +222,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    config::kept_in(std::path::Path::new(CONFIG_PATH));
 
     if let Err(err) = lang::load_or_create(&PathBuf::from("lang.toml")) {
         error!("{err}");

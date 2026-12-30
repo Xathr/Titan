@@ -61,6 +61,9 @@ fn random_seed() -> u64 {
     (nanos ^ (u64::from(std::process::id()) << 40)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
 }
 
+/// Somebody in a bed, and where its head is.
+pub type InBed = (uuid::Uuid, (i32, i32, i32));
+
 /// Everything about one dimension (the overworld or the nether), and what all
 /// dimensions share (the settings, the clock, the players, the plugins).
 pub struct Shared {
@@ -68,6 +71,8 @@ pub struct Shared {
     pub dim: u8,
     like: u8,
     pub config: Arc<Config>,
+    /// The settings that can change while the server runs.
+    pub live: Arc<crate::live::Live>,
     pub config_data: Arc<ConfigData>,
     pub conduct: Arc<crate::conduct::Conduct>,
     pub world: World,
@@ -85,9 +90,15 @@ pub struct Shared {
     /// The nether portals of this dimension.
     pub portals: crate::portal::Portals,
     pub crossings: crate::crossing::Crossings,
+    /// Who was in which bed (its head) when last looked at.
+    pub beds: std::sync::Mutex<Vec<InBed>>,
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    /// The beds, bells and workstations villagers live by.
+    pub places: crate::places::Places,
+    /// What there is to be heard.
+    pub vibrations: crate::vibrations::Vibrations,
     /// Who is writing on which sign.
     writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
     /// Blocks that may have lost what held them.
@@ -116,6 +127,8 @@ pub struct Shared {
     pub vaults: crate::vaults::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
+    /// What is too far from which player to be shown to them here.
+    pub sight: crate::sight::Sight,
     /// Who shows on whose locator bar, in every dimension.
     pub locator: Arc<crate::locator::Locator>,
     /// Sculk shriekers, their warnings, and the warden they call.
@@ -261,6 +274,8 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            places: Default::default(),
+            vibrations: Default::default(),
             loose: Default::default(),
             light_dirty: Default::default(),
             trials: Default::default(),
@@ -292,6 +307,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            sight: Default::default(),
             locator: Default::default(),
             sculk: Default::default(),
             geysers: Default::default(),
@@ -331,10 +347,12 @@ impl Shared {
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             crossings: Default::default(),
+            beds: Default::default(),
             players,
             drops: crate::drops::Drops::default(),
             lids: std::sync::Mutex::default(),
             mobs,
+            live: Arc::new(crate::live::Live::of(&config)),
             config: Arc::new(config),
             config_data: Arc::new(config_data),
             conduct,
@@ -412,6 +430,8 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            places: Default::default(),
+            vibrations: Default::default(),
             loose: Default::default(),
             light_dirty: Default::default(),
             trials: Default::default(),
@@ -443,6 +463,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            sight: Default::default(),
             locator: self.locator.clone(),
             sculk: Default::default(),
             geysers: Default::default(),
@@ -470,6 +491,7 @@ impl Shared {
             kept: OnceLock::new(),
             portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
             crossings: Default::default(),
+            beds: Default::default(),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
             lids: std::sync::Mutex::default(),
@@ -482,6 +504,7 @@ impl Shared {
                 mobs
             },
             config: self.config.clone(),
+            live: self.live.clone(),
             config_data: self.config_data.clone(),
             conduct: self.conduct.clone(),
             world,
@@ -629,7 +652,8 @@ impl Shared {
             self.redstone.changed_from(self, pos, old, state);
             crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
-            self.redstone.vibration_at(self, pos, old, state);
+            crate::vibrations::block(self, pos, old, state);
+            self.places.changed(self, pos, old, state);
         }
         changed.len()
     }
@@ -644,7 +668,8 @@ impl Shared {
                 crate::fluid::touch(self, pos);
                 self.redstone.changed_from(self, pos, old, state);
                 crate::support::changed(self, pos, old, state);
-                self.redstone.vibration_at(self, pos, old, state);
+                crate::vibrations::block(self, pos, old, state);
+                self.places.changed(self, pos, old, state);
                 if self.world.light_changed(old, state) {
                     lit.push(pos);
                 }
@@ -715,7 +740,7 @@ impl Shared {
             BUSY.store(false, std::sync::atomic::Ordering::Release);
             return;
         }
-        let reach = f64::from(i32::from(self.config.view_distance) + 2) * 16.0;
+        let reach = f64::from(i32::from(self.live.view_distance()) + 2) * 16.0;
         let mut sent = 0;
         let mut now = Vec::new();
         for (cx, cz) in due {
@@ -804,7 +829,16 @@ impl Shared {
 
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
-        let changed = self.world.entities().tick_furnaces(self.dim, |p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
+        let middle = |p: (i32, i32, i32)| (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
+        // (What the furnace keeps is not to be asked for: they are held while they burn.)
+        let fuel = |p: (i32, i32, i32), stack: &[u8]| {
+            let case = crate::script::loot::Case { state: self.world.block_at_resident(p.0, p.1, p.2), kept: Some(crate::nbt::Tag::Compound(Vec::new())), ..crate::script::loot::Case::at(self, middle(p)) };
+            crate::smelting::fuel(&crate::menu::Stack::from_raw(stack), &case)
+        };
+        let (changed, spilt) = self.world.entities().tick_furnaces(self.dim, |p| self.world.is_resident(p.0 >> 4, p.2 >> 4), &fuel);
+        for (pos, stack) in spilt {
+            self.drops.spawn(&self.players, self.next_entity_id(), middle(pos), stack);
+        }
         for (pos, lit) in changed {
             if let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) {
                 if let Some(def) = self.world.blocks().def_of(state).filter(|d| crate::container::furnace_kind(&d.name).is_some()) {
@@ -932,7 +966,8 @@ impl Shared {
             crate::happen::later(crate::happen::Of::Block, || about![self.dim, pos.0, pos.1, pos.2, self.world.blocks().describe(old), self.world.blocks().describe(state)]);
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
-            self.redstone.vibration_at(self, pos, old, state);
+            crate::vibrations::block(self, pos, old, state);
+            self.places.changed(self, pos, old, state);
             crate::support::changed(self, pos, old, state);
             crate::conduit::placed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);

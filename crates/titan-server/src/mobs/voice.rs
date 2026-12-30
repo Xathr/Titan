@@ -35,6 +35,9 @@ pub(super) fn from_game(tag: &crate::nbt::Tag) -> Option<u8> {
 
 /// One of a creature's own sounds ("ambient", "hurt", "death", "step"), if it makes one.
 pub(super) fn says(m: &Mob, what: &str) -> Option<i32> {
+    if m.kind == Kind::Warden && what == "ambient" {
+        return warden::mutters(m).and_then(crate::sounds::id);
+    }
     if let Some((list, voice)) = voices(m.kind).zip(voice(m.kind, m.uuid, m.view.voice)) {
         if let Some((_, theirs)) = crate::extras::of(list).find(|(n, _)| *n == voice) {
             let set = [if m.baby > 0 { "baby_sounds" } else { "adult_sounds" }].iter().map(|k| &theirs[*k]).find(|v| v.is_object()).unwrap_or(theirs);
@@ -65,6 +68,9 @@ pub(super) fn says(m: &Mob, what: &str) -> Option<i32> {
 /// What it says now and then, by its mood.
 pub(super) fn idle(m: &Mob, rng: &mut Rng) -> Option<i32> {
     let what = match m.kind {
+        // (A bat at rest is mostly quiet.)
+        Kind::Bat if m.view.ways.hangs && rng.next() % 4 != 0 => return None,
+        Kind::Sniffer if sniffing::quiet(m) => return None,
         Kind::Wolf if m.angry > 0 => "growl",
         Kind::Wolf if rng.next() % 3 == 0 => if m.tamed && m.health < 20.0 { "whine" } else { "pant" },
         Kind::Cat if !m.tamed => "stray_ambient",

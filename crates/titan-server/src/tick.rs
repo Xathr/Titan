@@ -157,7 +157,7 @@ async fn run(shared: Arc<Shared>) {
             }
             empty += 1;
         }
-        let most = shared.config.pause_when_empty_seconds;
+        let most = shared.live.pause_when_empty_seconds();
         if most > 0 && empty > u64::from(most) * 20 {
             tracing::info!("Server empty for {most} seconds, pausing");
             beat.resting.store(true, Ordering::Relaxed);
@@ -250,6 +250,7 @@ async fn run(shared: Arc<Shared>) {
             crate::attributes::tick(&dim);
             crate::powers::tick(&dim);
             dim.weapons.tick(&dim);
+            dim.sight.look(&dim, ticks);
         }
         shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
@@ -361,6 +362,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
         lap.mark("raids");
         crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
+        crate::farming::see_beds(shared);
         if ticks % 20 == 0 {
             crate::farming::pass_night(shared);
         }
@@ -437,7 +439,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap<'_>) {
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
             // Saved chunks nobody is near are let go of; they are read again when needed.
-            let radius = i32::from(shared.config.view_distance) + 2;
+            let radius = i32::from(shared.live.view_distance()) + 2;
             for dim in shared.dimensions() {
                 let mut near = dim.players.positions();
                 near.extend(dim.script.forced(dim.dim).iter().map(|c| (f64::from(c.0) * 16.0 + 8.0, 0.0, f64::from(c.1) * 16.0 + 8.0)));

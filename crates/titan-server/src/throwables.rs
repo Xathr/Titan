@@ -75,6 +75,8 @@ struct Thrown {
     age: u32,
     /// Where it was a tick ago.
     was: (f64, f64, f64),
+    /// The creature it flew back off, which it does not hit again.
+    turned: Option<i32>,
 }
 
 crate::things::has_core!(Thrown);
@@ -150,19 +152,20 @@ impl Throwables {
     }
 
     fn send(&self, shared: &Shared, core: Core, kind: Kind, thrower: (Uuid, i32), stack: Vec<u8>) {
-        let mut thrown = Thrown { was: core.pos, core, kind, thrower, stack, age: 0 };
+        let mut thrown = Thrown { was: core.pos, core, kind, thrower, stack, age: 0, turned: None };
         things::born(shared, &mut thrown);
         self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
 
     /// One tick: throws fly and fall, and land on what is in their way.
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
-        if list.is_empty() {
+        if self.list.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;
         }
-        let blocks = shared.world.blocks();
+        // (Asked before the throws are held: the dragon looks at them while it is held itself.)
         let bodies = crate::arrows::everything(shared);
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let blocks = shared.world.blocks();
         let mut landed = Vec::new();
         // Pearls go with whoever threw them.
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
@@ -195,6 +198,8 @@ impl Throwables {
             let ridden = if t.age > 4 { None } else { shared.mount_of(t.thrower.0).map(|m| m.0) };
             let spared = [t.thrower.1, ridden.unwrap_or(t.thrower.1)];
             let spared = if t.age > 4 || t.thrower.1 == 0 { &[][..] } else { &spared[..] };
+            let turned = t.turned.map(|id| [id]);
+            let spared = turned.as_ref().map_or(spared, |id| &id[..]);
             match crate::arrows::first_met(shared, t.pos, t.vel, t.age, &bodies, spared) {
                 Some((what, at)) => {
                     t.pos = at;
@@ -212,7 +217,14 @@ impl Throwables {
             done.push((list.swap_remove(i), what));
         }
         drop(list);
-        for (t, what) in done {
+        for (mut t, what) in done {
+            // A breeze turns it back, at half its speed.
+            if let Landed::Creature(id) = what && shared.mobs.turns_back(shared, id) {
+                (t.vel, t.turned) = ((-t.vel.0 * 0.5, -t.vel.1 * 0.5, -t.vel.2 * 0.5), Some(id));
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: t.id, velocity: t.vel }), t.pos.0.floor() as i32, t.pos.2.floor() as i32);
+                self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+                continue;
+            }
             let (victim, block) = match what {
                 Landed::Block(cell) => (None, Some(cell)),
                 Landed::Player(uuid) => (shared.players.entity_id_of(uuid), None),
@@ -239,7 +251,7 @@ impl Keeper for Throwables {
 
     fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
         let Some(kind) = [Kind::Snowball, Kind::Ice, Kind::Egg, Kind::Pearl, Kind::Bottle].into_iter().find(|k| k.name() == kind) else { return false };
-        let mut t = Thrown { was: core.pos, core, kind, thrower: (Uuid::nil(), 0), stack: vec![0], age: 0 };
+        let mut t = Thrown { was: core.pos, core, kind, thrower: (Uuid::nil(), 0), stack: vec![0], age: 0, turned: None };
         if set(&mut t) {
             self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
         }
@@ -333,6 +345,7 @@ fn pearl_lands(shared: &Shared, t: &Thrown) {
         crate::particles::show(shared, "portal", (at.0, at.1 + 0.5, at.2), (0.5, 1.0, 0.5), 0.3, 32);
     }
     shared.players.teleport(&name, to);
+    crate::vibrations::emit(shared, "teleport", was, crate::vibrations::Who::Player(t.thrower.0));
     if let Some(sound) = crate::sounds::id("entity.player.teleport") {
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: to, volume: 1.0, pitch: 1.0 }), to.0.floor() as i32, to.2.floor() as i32);
     }

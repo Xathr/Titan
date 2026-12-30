@@ -152,13 +152,28 @@ pub fn fit(shared: &Shared, placement: &mut Placement, clicked: Pos, cursor: [f3
 /// What the block just put down does to those round it.
 pub fn after(shared: &Shared, pos: Pos, state: u16) {
     let blocks = shared.world.blocks();
-    let name = blocks.name_of(state);
-    if crate::vehicles::is_rail(name) {
-        let shape = blocks.property(state, "shape").unwrap_or("north_south");
-        Rail::new(shared, pos, state).place(crate::redstone::fed(shared, pos), true, shape);
-    } else if blocks.property(state, "thickness").is_some() {
+    // (Rails have met those beside them as they came: see `rail_laid`.)
+    if blocks.property(state, "thickness").is_some() {
         taper(shared, pos);
     }
+}
+
+/// A rail has come to be at `pos`, by whatever way: it meets those round it, and they it.
+pub fn rail_laid(shared: &Shared, pos: Pos) {
+    turn(shared, pos, true);
+}
+
+/// Something that gives power changed near a plain rail: where three meet, it is a set of points.
+pub fn switched(shared: &Shared, pos: Pos) {
+    if [NORTH, SOUTH, WEST, EAST].iter().filter(|d| Rail::near(shared, add(pos, **d)).is_some()).count() == 3 {
+        turn(shared, pos, false);
+    }
+}
+
+fn turn(shared: &Shared, pos: Pos, first: bool) {
+    let state = state_at(shared, pos);
+    let Some(shape) = shared.world.blocks().property(state, "shape").filter(|_| is_rail(shared, pos)) else { return };
+    Rail::new(shared, pos, state).place(crate::redstone::fed(shared, pos), first, shape);
 }
 
 /// The spikes above and below a place taper anew to their tips, after one of them changed.

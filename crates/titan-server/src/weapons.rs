@@ -15,8 +15,11 @@ use crate::arrows::{Launch, Pickup, Vec3};
 use crate::menu::Stack;
 use crate::players::{PlayerSlot, frame};
 use crate::powers::{highest_of_list, of_item};
+use crate::nbt::Tag;
+use crate::script::snbt::number;
 use crate::script::{Being, Who, select};
 use crate::state::Shared;
+use crate::uses::{says, sound_of};
 
 const ARROWS: [&str; 3] = ["arrow", "spectral_arrow", "tipped_arrow"];
 /// The living entity's flags: using an item, with the other hand, spinning with a trident.
@@ -46,41 +49,85 @@ pub struct Weapons {
     spins: Mutex<HashMap<Uuid, Spin>>,
 }
 
-/// A spear's numbers (`KineticWeapon`): ticks before it bites and the longest it unseats, throws
-/// back and hurts after that, the speed it unseats at, and how speed turns to harm.
-struct Spear {
-    delay: i32,
-    unseats: (i32, f64),
-    throws: i32,
-    hurts: i32,
-    harm: f64,
+/// When something carried does one thing to those it meets (`KineticWeapon.Condition`): for so
+/// many ticks, at such a speed, and closing on them so fast.
+pub struct When {
+    pub ticks: i32,
+    speed: f64,
+    closing: f64,
 }
 
-/// How fast a spear must be carried to throw back, and close to hurt.
-const THROWS_AT: f64 = 5.1;
-const HURTS_AT: f64 = 4.6;
+impl When {
+    pub fn holds(&self, ticks: i32, speed: f64, closing: f64) -> bool {
+        ticks <= self.ticks && speed >= self.speed && closing >= self.closing
+    }
+}
+
+/// What strikes whatever it is carried into, as spears do (`kinetic_weapon`): the ticks before
+/// it bites, how long one it struck is let be, when it unseats, throws back and hurts, and how
+/// speed turns to harm.
+pub struct Spear {
+    pub delay: i32,
+    pub rests: i32,
+    pub unseats: Option<When>,
+    pub throws: Option<When>,
+    pub hurts: Option<When>,
+    pub harm: f64,
+}
 
 /// A trident is thrown once it has been drawn for ten ticks (`TridentItem.THROW_THRESHOLD_TIME`).
 fn trident_drawn(ticks: f64) -> bool {
     ticks.round() >= 10.0
 }
 
-fn spear(item: &str) -> Option<Spear> {
-    let (delay, unseats, throws, hurts, harm) = match item.strip_suffix("_spear")? {
-        "wooden" => (15, (100, 14.0), 200, 300, 0.7),
-        "stone" => (14, (90, 13.0), 180, 275, 0.82),
-        "copper" => (13, (80, 12.0), 165, 250, 0.82),
-        "iron" => (12, (50, 11.0), 135, 225, 0.95),
-        "golden" => (14, (70, 13.0), 170, 275, 0.7),
-        "diamond" => (10, (60, 10.0), 130, 200, 1.075),
-        "netherite" => (8, (50, 9.0), 110, 175, 1.2),
-        _ => return None,
-    };
-    Some(Spear { delay, unseats, throws, hurts, harm })
+fn count(t: &Tag, key: &str, or: f64) -> f64 {
+    t.get(key).and_then(number).unwrap_or(or)
 }
 
-fn spear_sound(item: &str, what: &str) -> String {
-    format!("item.{}.{what}", if item == "wooden_spear" { "spear_wood" } else { "spear" })
+pub fn spear(stack: &Stack) -> Option<Spear> {
+    let says = says(stack, "kinetic_weapon")?;
+    let when = |key: &str| says.get(key).map(|t| When { ticks: count(t, "max_duration_ticks", 0.0) as i32, speed: count(t, "min_speed", 0.0), closing: count(t, "min_relative_speed", 0.0) });
+    Some(Spear {
+        delay: count(&says, "delay_ticks", 0.0) as i32,
+        rests: count(&says, "contact_cooldown_ticks", 10.0) as i32,
+        unseats: when("dismount_conditions"),
+        throws: when("knockback_conditions"),
+        hurts: when("damage_conditions"),
+        harm: count(&says, "damage_multiplier", 1.0),
+    })
+}
+
+/// The sound a weapon's data names under a key.
+fn sound_in(says: &Tag, key: &str) -> Option<String> {
+    sound_of(says.get(key))
+}
+
+/// How near and how far something in hand strikes, and how much wider than they are it finds
+/// them (`AttackRange`). `reach` is how far a player reaches without one.
+pub struct Reach {
+    pub least: f64,
+    pub most: f64,
+    pub margin: f64,
+}
+
+pub fn reach_of(stack: &Stack, creative: bool, reach: f64) -> Reach {
+    let Some(says) = says(stack, "attack_range") else { return Reach { least: 0.0, most: reach, margin: 0.0 } };
+    let (least, most) = if creative { (count(&says, "min_creative_reach", 0.0), count(&says, "max_creative_reach", 5.0)) } else { (count(&says, "min_reach", 0.0), count(&says, "max_reach", 3.0)) };
+    Reach { least, most, margin: count(&says, "hitbox_margin", 0.3) }
+}
+
+/// How near, how far and how much wider something strikes in a creature's hand, if it says.
+pub fn mob_reach(stack: &Stack) -> Option<(f64, f64, f64)> {
+    let says = says(stack, "attack_range")?;
+    let much = count(&says, "mob_factor", 1.0);
+    Some((count(&says, "min_reach", 0.0) * much, count(&says, "max_reach", 3.0) * much, count(&says, "hitbox_margin", 0.3)))
+}
+
+/// Whether a weapon has recovered as far as it must before it can strike again
+/// (`Player.cannotAttackWithItem`, which lets it be a quarter of a second early).
+pub fn ready(stack: &Stack, seconds: f32, attack_speed: f32) -> bool {
+    let needs = says(stack, "minimum_attack_charge").as_ref().and_then(number).unwrap_or(0.0) as f32;
+    needs <= 0.0 || (seconds * 20.0 + 5.0) * attack_speed / 20.0 >= needs
 }
 
 fn look(yaw: f32, pitch: f32) -> Vec3 {
@@ -181,14 +228,21 @@ impl Weapons {
                 creative || ammunition(shared, who, true, slot.selected_hotbar(), false).is_some()
             }
             "trident" => !nearly_broken(&stack) && (of_item(shared, &stack, "trident_spin_attack_strength", 0.0, None) <= 0.0 || soaked(shared, slot.position())),
-            name if spear(name).is_some() => {
-                crate::sounds::play(shared, &spear_sound(name, "use"), sound_source::PLAYERS, slot.position(), 1.0, 1.0);
+            // (What is eaten, worn or held up as a shield does that instead.)
+            _ => {
+                let Some(kinetic) = says(&stack, "kinetic_weapon") else { return false };
+                if says(&stack, "consumable").is_some() || says(&stack, "blocks_attacks").is_some() || says(&stack, "equippable").is_some_and(|how| crate::uses::yes(&how, "swappable", true)) {
+                    return false;
+                }
+                if let Some(sound) = sound_in(&kinetic, "sound") {
+                    crate::sounds::play(shared, &sound, sound_source::PLAYERS, slot.position(), 1.0, 1.0);
+                }
                 true
             }
-            _ => return false,
         };
         if may {
             self.users().insert(who, Using { entity_id: slot.entity_id(), key, item: stack.item, since: Instant::now(), heard: 0, struck: HashMap::new() });
+            crate::uses::used_vibration(shared, slot, &stack, "item_interact_start");
             self.show(shared, slot.entity_id(), if off_hand { 3 } else { 1 }, false);
         }
         true
@@ -376,7 +430,7 @@ impl Weapons {
             let name = name_in(&stack);
             if name == "crossbow" {
                 self.wind(shared, who);
-            } else if let Some(s) = spear(name) {
+            } else if let Some(s) = spear(&stack) {
                 self.carry(shared, &me, &stack, &s);
             }
         }
@@ -427,21 +481,20 @@ impl Weapons {
         let speed = along(me.goes.speed);
         let mut struck = false;
         let mut hits: Vec<i32> = Vec::new();
-        for victim in reached(shared, me) {
+        for victim in reached(shared, me, stack) {
             {
                 let mut users = self.users();
                 let Some(u) = users.get_mut(&me.uuid) else { return };
-                // (The same one is not struck again for half a second.)
-                if u.struck.get(&victim.id).is_some_and(|t| t.elapsed().as_secs_f64() < 0.5) {
+                // (The same one is not struck again for a while.)
+                if u.struck.get(&victim.id).is_some_and(|t| t.elapsed().as_secs_f64() * 20.0 < f64::from(s.rests)) {
                     continue;
                 }
                 u.struck.insert(victim.id, Instant::now());
             }
             let theirs = if victim.who == Who::Player { victim.goes.speed } else { shared.mobs.speed_of(victim.id) };
             let closing = (speed - along(theirs)).max(0.0);
-            let unseats = ticks <= s.unseats.0 && speed >= s.unseats.1;
-            let throws = ticks <= s.throws && speed >= THROWS_AT;
-            let hurts = ticks <= s.hurts && closing >= HURTS_AT;
+            let now = |when: &Option<When>| when.as_ref().is_some_and(|w| w.holds(ticks, speed, closing));
+            let (unseats, throws, hurts) = (now(&s.unseats), now(&s.throws), now(&s.hurts));
             if unseats || throws || hurts {
                 let damage = 1.0 + (closing * s.harm).floor() as f32;
                 if stab(shared, me, &victim, stack, damage, hurts, throws, unseats) {
@@ -460,16 +513,18 @@ impl Weapons {
         }
     }
 
-    /// A quick thrust with a spear, through everyone in its way (`PiercingWeapon.attack`).
+    /// A quick thrust with a spear, or whatever else pierces, through everyone in its way
+    /// (`PiercingWeapon.attack`).
     /// Whether it was one, and hit somebody.
     pub fn thrust(&self, shared: &Shared, slot: &PlayerSlot<'_>, damage: f32) -> bool {
         let stack = slot.held_stack();
-        let name = name_in(&stack);
-        let Some(me) = select::player_of(shared, slot.uuid()).filter(|_| spear(name).is_some()) else { return false };
+        let Some(pierces) = says(&stack, "piercing_weapon") else { return false };
+        let Some(me) = select::player_of(shared, slot.uuid()) else { return false };
+        let (throws, unseats) = (crate::uses::yes(&pierces, "deals_knockback", true), crate::uses::yes(&pierces, "dismounts", false));
         let mut struck = false;
         let mut hits: Vec<i32> = Vec::new();
-        for victim in reached(shared, &me) {
-            if stab(shared, &me, &victim, &stack, damage, true, true, false) {
+        for victim in reached(shared, &me, &stack) {
+            if stab(shared, &me, &victim, &stack, damage, true, throws, unseats) {
                 struck = true;
                 if !hits.contains(&victim.id) {
                     hits.push(victim.id);
@@ -480,19 +535,22 @@ impl Weapons {
             crate::advancements::award(shared, slot.uuid(), "spear_mobs", &crate::advancements::Event { amount: Some(hits.len() as f64), ..Default::default() });
         }
         crate::powers::thrust(shared, me.id, &stack);
-        if struck {
-            crate::sounds::play(shared, &spear_sound(name, "hit"), sound_source::PLAYERS, me.pos, 1.0, 1.0);
+        if let Some(sound) = sound_in(&pierces, "hit_sound").filter(|_| struck) {
+            crate::sounds::play(shared, &sound, sound_source::PLAYERS, me.pos, 1.0, 1.0);
         }
-        shared.players.broadcast_except(frame(&titan_protocol::packets::play::Sound { sound: crate::sounds::id(&spear_sound(name, "attack")).unwrap_or(0), source: sound_source::PLAYERS, pos: me.pos, volume: 1.0, pitch: 1.0 }), me.id);
+        // (The one who thrusts hears it from their own game.)
+        if let Some(sound) = sound_in(&pierces, "sound").and_then(|n| crate::sounds::id(&n)) {
+            shared.players.broadcast_except(frame(&titan_protocol::packets::play::Sound { sound, source: sound_source::PLAYERS, pos: me.pos, volume: 1.0, pitch: 1.0 }), me.id);
+        }
         struck
     }
 }
 
-/// Everyone a spear held out reaches: between two and four and a half blocks along the way its
-/// holder looks, up to the first block in the way.
-fn reached(shared: &Shared, me: &Being) -> Vec<Being> {
+/// Everyone a spear held out reaches: as far as it does (two to four and a half blocks, for the
+/// game's own) along the way its holder looks, up to the first block in the way.
+fn reached(shared: &Shared, me: &Being, weapon: &Stack) -> Vec<Being> {
     let (from, way) = (eyes(me), look(me.rot.0, me.rot.1));
-    let (least, most, margin) = (2.0, if me.mode == 1 { 6.5 } else { 4.5 }, 0.125);
+    let Reach { least, most, margin } = reach_of(weapon, me.mode == 1, shared.players.attribute(me.uuid, "entity_interaction_range"));
     let line = (way.0 * most, way.1 * most, way.2 * most);
     let wall = crate::arrows::blocked(shared, from, line).map_or(1.0, |b| b.0);
     let mut all: Vec<Being> = shared.mobs.near_line(from, line).into_iter().filter_map(|id| crate::powers::being(shared, id)).collect();
@@ -610,7 +668,7 @@ mod tests {
             me
         };
         let stack = Stack::new(crate::drops::item_named("diamond_spear").unwrap(), 1);
-        assert_eq!(reached(&shared, &me(0.0)).len(), 1);
+        assert_eq!(reached(&shared, &me(0.0), &stack).len(), 1);
         let held_out = |ticks: u64| {
             let since = Instant::now().checked_sub(std::time::Duration::from_millis(ticks * 50)).unwrap();
             shared.weapons.users().insert(who, Using { entity_id: 0, key: 36, item: stack.item, since, heard: 0, struck: HashMap::new() });
@@ -619,7 +677,7 @@ mod tests {
         // Not yet ready, then too slow, then at a horse's gallop: 8 blocks a second.
         for (ticks, speed, takes) in [(5, 0.4, 0.0), (20, 0.1, 0.0), (20, 0.4, 9.0)] {
             held_out(ticks);
-            shared.weapons.carry(&shared, &me(speed), &stack, &spear("diamond_spear").unwrap());
+            shared.weapons.carry(&shared, &me(speed), &stack, &spear(&stack).unwrap());
             assert_eq!(shared.mobs.seen_health(cow), Some(full - takes));
         }
     }

@@ -60,7 +60,6 @@ pub fn change(shared: &Shared, who: uuid::Uuid, key: u8, by: i32) -> Wear {
         Wear::Same => {}
         Wear::Worn(stack) => shared.players.set_worn(who, key, stack),
         Wear::Broken => {
-            shared.players.set_worn(who, key, &[0]);
             crate::happen::tell(crate::happen::Of::ItemBreak, || about![who, key, crate::java::looks::item(&was)]);
             shared.statistics.item(who, crate::statistics::kind::BROKEN, crate::container::item_of(&was), 1);
             // Which thing broke: the one in hand, the off hand's, or a piece of armour.
@@ -72,6 +71,8 @@ pub fn change(shared: &Shared, who: uuid::Uuid, key: u8, by: i32) -> Wear {
             if let Some(entity_id) = shared.players.entity_id_of(who) {
                 shared.players.broadcast(crate::players::frame(&EntityEvent { entity_id, event }));
             }
+            // (Only now: their games look at what is there for the sound and the bits of it.)
+            shared.players.set_worn(who, key, &[0]);
         }
     }
     done

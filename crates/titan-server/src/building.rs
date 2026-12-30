@@ -120,7 +120,7 @@ fn resync(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
 /// Whether a block is in the protected square round the world's spawn and this player is
 /// not an operator (`spawn_protection`; as in the game, only once there is an operator).
 pub fn guarded(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
-    let reach = i64::from(shared.config.spawn_protection);
+    let reach = i64::from(shared.live.spawn_protection());
     if reach == 0 || shared.dim != 0 || crate::access::is_op(slot.name()) || !crate::access::any_ops() {
         return false;
     }
@@ -211,6 +211,7 @@ pub fn finish_dig(shared: &Shared, slot: &PlayerSlot<'_>) {
 
 /// Handles the digging packet.
 pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerAction) {
+    crate::vibrations::handled(shared, action.pos, slot.uuid());
     // Adventure and spectator players cannot break blocks; survival players
     // break them when their own digging finishes, creative players at once.
     let mode = slot.game_mode();
@@ -385,6 +386,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     let _ = shared.take_block(head);
                 }
             }
+            // (And a piston with its head, or with what it is still putting out.)
+            if let Some(state) = old.filter(|_| allowed && mode == 1) {
+                if let Some((base, _)) = crate::support::piston_of(shared, pos, state) {
+                    let _ = shared.take_block(base);
+                }
+            }
             // Shears take a string away without a tug on its hooks.
             if let Some(string) = old.filter(|s| allowed && shared.world.blocks().name_of(*s) == "tripwire" && slot.held_item().and_then(crate::drops::item_name) == Some("shears")) {
                 let _ = shared.edit_block(pos, shared.world.blocks().changed(string, &[("disarmed", "true")]));
@@ -453,6 +460,11 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     crate::advancements::award(shared, slot.uuid(), "bee_nest_destroyed", &crate::advancements::Event { item: held_name, block: Some((blocks, state)), amount: Some(bee_count as f64), silk_touch, ..Default::default() });
                 }
                 if mode == 0 {
+                    // What the tool gets nothing of tires nobody, and counts for nothing (`Block.playerDestroy`).
+                    let harvested = old.is_some_and(|s| crate::mining::can_harvest(shared.world.blocks().name_of(s), &slot.held_stack()));
+                    if harvested {
+                        shared.players.tire(slot.uuid(), 0.005);
+                    }
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
                     // Of turtle eggs only one breaks: the rest are still there.
                     if let Some(eggs) = old.filter(|s| shared.world.blocks().name_of(*s) == "turtle_egg") {
@@ -464,7 +476,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     if old.is_none_or(|s| crate::mining::takes_time(shared.world.blocks().name_of(s))) {
                         wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     }
-                    if let Some(block) = old.and_then(crate::statistics::block_id) {
+                    if let Some(block) = old.filter(|_| harvested).and_then(crate::statistics::block_id) {
                         shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
                     }
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
@@ -782,6 +794,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     && shared.edit_block(ray.hit, left).is_ok()
                 {
                     others_hear(shared, slot, fill_sound(full), ray.hit);
+                    crate::vibrations::at_block(shared, "fluid_pickup", ray.hit, crate::vibrations::Who::Player(slot.uuid()));
                     crate::support::settle(shared);
                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                     // The empty bucket becomes a full one.
@@ -817,6 +830,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 } else if let Some(target) = before {
                     let there = state_at(target).unwrap_or(0);
                     if pour(shared, target, there, kind) {
+                        crate::vibrations::at_block(shared, "fluid_place", target, crate::vibrations::Who::Player(slot.uuid()));
                         if animal.is_some() {
                             shared.mobs.out_of_bucket(shared, target, &slot.held_stack());
                         } else {
@@ -1016,6 +1030,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let (item_before, block_before) = (slot.held_item().and_then(crate::drops::item_name), shared.world.block_at(click.pos.0, click.pos.1, click.pos.2));
     // (A jukebox takes the record from the hand, so whether it was playable is asked before.)
     let playable = crate::blockuse::song_of(&slot.held_stack()).is_some();
+    crate::vibrations::handled(shared, click.pos, slot.uuid());
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     // (Where a plugin lets the block be used but not the item, a bed is still slept in; what else is done here takes something in hand.)
     let served = opened || block_first && reaches && (!empty_handed || clicked.ends_with("_bed")) && crate::farming::use_block(shared, slot, click);
@@ -1031,7 +1046,13 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_water_bottle(shared, slot, click));
+    let used = served || (crate::farming::use_on(shared, slot, click) || [use_spawn_egg, use_vehicle, use_frame, use_crystal].into_iter().any(|puts| {
+        let put = puts(shared, slot, click);
+        if put {
+            crate::vibrations::at_block(shared, "entity_place", click.pos, crate::vibrations::Who::Player(slot.uuid()));
+        }
+        put
+    }) || use_water_bottle(shared, slot, click));
     let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
     if used || opened {
@@ -1905,6 +1926,28 @@ mod tests {
         write_on(&shared, &a, at, true);
         shared.players.teleport("First", (90.0, -59.0, 6.5));
         assert!(!being_written(&shared, &b, at), "whoever left is done with it");
+    }
+
+    /// In creative a piston's base goes with its head and leaves nothing.
+    #[test]
+    fn a_pistons_head_broken_in_creative_takes_the_base_and_drops_nothing() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(7), "Maker", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        for (mode, left) in [(1, 0), (0, 1)] {
+            shared.players.set_game_mode_for_tests(slot.uuid(), mode);
+            for (pos, spec) in [((2, -60, 0), "piston[extended=true,facing=up]"), ((2, -59, 0), "piston_head[facing=up,short=false,type=normal]")] {
+                shared.edit_unseen(&[(pos, shared.world.blocks().parse_state(spec).unwrap())]);
+            }
+            if mode == 1 {
+                handle_action(&shared, &slot, &PlayerAction { action: BlockAction::StartDestroy, pos: (2, -59, 0), face: 1, sequence: 1 });
+            } else {
+                shared.take_block((2, -59, 0)).unwrap();
+            }
+            assert_eq!((shared.world.block_at(2, -60, 0), shared.world.block_at(2, -59, 0)), (Some(0), Some(0)));
+            assert_eq!(shared.drops.swept().len(), left);
+        }
     }
 
     #[test]

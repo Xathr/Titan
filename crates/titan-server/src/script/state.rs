@@ -105,9 +105,6 @@ impl TickRate {
     }
 }
 
-/// The attributes `/attribute` can change on a creature. (Players have them all.)
-const OF_CREATURES: [&str; 10] = ["movement_speed", "scale", "max_health", "name_tag_distance", "spawn_reinforcements", "tempt_range", "follow_range", "knockback_resistance", "attack_damage", "armor"];
-
 #[derive(Default)]
 struct Kept {
     /// Attributes changed, by who and which.
@@ -742,20 +739,22 @@ pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32
     if !matches!(b.who, super::Who::Player | super::Who::Creature) {
         return Err(format!("! {} is not a valid entity for this command", b.name));
     }
-    if !player && !OF_CREATURES.contains(&name) {
-        return Err(format!("! Titan does not change {name} on creatures (it does: {})", OF_CREATURES.join(", ")));
-    }
     if player && matches!(name, "flying_speed" | "follow_range" | "spawn_reinforcements" | "tempt_range") {
         return Err(format!("! Entity {} has no attribute {name}", b.name));
     }
     let home = b.home(src);
-    let usual = if player { known.usual } else { home.mobs.usual(b.id, name).unwrap_or(known.usual) };
     let script = &src.shared.script;
     let own = script.kept().attributes.get(&b.uuid).and_then(|a| a.get(&which)).cloned().unwrap_or_default();
+    // (One changed only by what is laid on it shows that already.)
+    let had = if own.base.is_none() && !own.laid.is_empty() { home.mobs.born(b.id, name) } else { home.mobs.usual(b.id, name) };
+    let usual = if player { known.usual } else { had.ok_or_else(|| format!("! Entity {} has no attribute {name}", b.name))? };
     // What a player wears, holds and is under is laid on too.
     let now = if player { home.players.instance(b.uuid, which).unwrap_or_else(|| own.clone()) } else { own.clone() };
     let scaled = |r: &mut Reader<'_>, v: f64| -> Res<i32> { Ok((v * super::maybe(r, "The scale", 1.0f64)?) as i32) };
     let mut new = own.clone();
+    // (What a creature has is kept with it as it comes to, so its base is written down here.)
+    let fixed = if player { None } else { Some(usual) };
+    new.base = new.base.or(fixed);
     let line = match word(r, "get, base or modifier")? {
         "get" => {
             let v = now.value(usual).clamp(known.least, known.most);
@@ -775,8 +774,9 @@ pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32
                 format!("Base value for attribute {name} for entity {} set to {v}", b.name)
             }
             "reset" => {
-                new.base = None;
-                format!("Base value for attribute {name} for entity {} reset to default {usual}", b.name)
+                let born = if player { None } else { home.mobs.born(b.id, name) };
+                new.base = born;
+                format!("Base value for attribute {name} for entity {} reset to default {}", b.name, born.unwrap_or(usual))
             }
             other => return Err(format!("! {other}? Use get, set or reset")),
         },

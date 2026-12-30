@@ -10,7 +10,9 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::nbt::Tag;
 use crate::state::Shared;
+use crate::things::{Core, Fields, Keeper, Names, Thing, has_core};
 
 type Pos = (i32, i32, i32);
 
@@ -269,7 +271,7 @@ pub fn destination(here: &Shared, there: &Shared, from: (f64, f64, f64)) -> (f64
 }
 
 /// The axis of the portal the player stands in, so the new one faces the same way.
-fn nearby_axis(shared: &Shared, feet: (f64, f64, f64)) -> char {
+pub fn nearby_axis(shared: &Shared, feet: (f64, f64, f64)) -> char {
     let (x, y, z) = (feet.0.floor() as i32, feet.1.floor() as i32, feet.2.floor() as i32);
     shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().property(s, "axis")).map_or('x', |a| a.chars().next().unwrap_or('x'))
 }
@@ -430,6 +432,46 @@ pub fn in_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
     [feet.1, feet.1 + 1.0].iter().any(|y| shared.world.block_at_resident(x, y.floor() as i32, z).is_some_and(|s| shared.world.blocks().name_of(s) == "end_gateway"))
 }
 
+/// Where the gateway a body is in goes, if it was told where (`TheEndGatewayBlockEntity.getPortalPosition`).
+/// May read land in, so it is for a blocking thread.
+pub fn gateway_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let (to, exact) = told_exit(shared, feet)?;
+    let blocks = shared.world.blocks();
+    let whole = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| crate::physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]] && blocks.name_of(s) != "bedrock");
+    let mut on = to;
+    if !exact {
+        // On the highest ground within five blocks.
+        let (low, high) = shared.limits();
+        let mut best: Option<Pos> = None;
+        for x in to.0 - 5..=to.0 + 5 {
+            for z in to.2 - 5..=to.2 + 5 {
+                if (x, z) != (to.0, to.2) {
+                    let floor = best.map_or(low, |b| b.1 + 1);
+                    best = (floor..=high).rev().map(|y| (x, y, z)).find(|p| whole(*p)).or(best);
+                }
+            }
+        }
+        on = best.unwrap_or((to.0, to.1 + 2, to.2));
+        on.1 += 1;
+    }
+    Some((f64::from(on.0) + 0.5, f64::from(on.1), f64::from(on.2) + 0.5))
+}
+
+fn told_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(Pos, bool)> {
+    let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    let at = [feet.1, feet.1 + 1.0].map(|y| (x, y.floor() as i32, z)).into_iter().find(|p| name_at(shared, *p) == "end_gateway")?;
+    let told = shared.world.entities().shown(at)?;
+    let field = |k: &str| told.data.iter().find(|(key, _)| key == k).map(|(_, t)| t);
+    let to: Vec<i32> = field("exit_portal").map(crate::script::snbt::entries)?.iter().filter_map(crate::nbt::Tag::as_int).collect();
+    let &[x, y, z] = to.as_slice() else { return None };
+    (x.abs() < 30_000_000 && z.abs() < 30_000_000 && y.abs() < 20_000_000).then(|| ((x, y, z), field("ExactTeleport").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0)))
+}
+
+/// Whether a body is in a gateway that goes somewhere: any in the end, one told where elsewhere.
+pub fn by_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
+    in_gateway(shared, feet) && (shared.dim == 2 || told_exit(shared, feet).is_some())
+}
+
 /// Whether the player's body is in an end portal.
 pub fn in_end_portal(shared: &Shared, feet: (f64, f64, f64)) -> bool {
     let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
@@ -517,16 +559,81 @@ pub struct Eyes {
 }
 
 struct Eye {
-    id: i32,
-    pos: (f64, f64, f64),
+    core: Core,
+    /// The eye it is, as an item.
+    stack: Vec<u8>,
     /// Where it flies to, if anyone told it.
     target: Option<(f64, f64, f64)>,
-    vel: (f64, f64, f64),
     age: u32,
     survives: bool,
 }
 
+has_core!(Eye);
+
+impl Thing for Eye {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        "eye_of_ender"
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.25, 0.25)
+    }
+
+    fn write(&self, _: &Shared, _: &Names, f: &mut Fields) {
+        crate::things::item_field(f, "Item", &self.stack);
+    }
+
+    fn read(&mut self, _: &Shared, _: &Names, t: &Tag) {
+        self.stack = crate::things::item(t, "Item").unwrap_or_else(eye);
+    }
+
+    fn looks(&self, out: &mut Vec<titan_protocol::packets::play::DataEntry>) -> u8 {
+        out.push(titan_protocol::packets::play::DataEntry::Raw(8, crate::things::serial::STACK, self.stack.clone()));
+        0
+    }
+}
+
+fn eye() -> Vec<u8> {
+    crate::drops::item_named("ender_eye").map_or_else(|| vec![0], |eye| crate::drops::stack_of(eye, 1))
+}
+
+impl Keeper for Eyes {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list().iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &Shared, id: i32) -> bool {
+        let mut list = self.list();
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    /// (One a command makes was never told where to go: it hangs where it is for four seconds
+    /// and breaks.)
+    fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        if kind != "eye_of_ender" {
+            return false;
+        }
+        let mut t = Eye { core, stack: eye(), target: None, age: 0, survives: false };
+        if set(&mut t) {
+            self.list().push(t);
+        }
+        true
+    }
+}
+
 impl Eyes {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<Eye>> {
+        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Throws an eye from `eyes` towards the stronghold nearest it. Returns
     /// false if the world has none (the eye is kept).
     pub fn throw(&self, shared: &Shared, eyes: (f64, f64, f64)) -> bool {
@@ -535,36 +642,18 @@ impl Eyes {
         let far = dx.hypot(dz);
         // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
         let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
-        let id = shared.next_entity_id();
         let pos = eyes;
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-        if let Some(eye) = crate::drops::item_named("ender_eye") {
-            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
-        }
         sound(shared, "entity.ender_eye.launch", (pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
         let survives = shared.drops.roll() < 0.8;
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos, target: Some(target), vel: (0.0, 0.0, 0.0), age: 0, survives });
-        true
-    }
-
-    /// `/summon eye_of_ender`: an eye that was never told where to go. It hangs where it is
-    /// for four seconds and breaks.
-    pub fn summon(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
-        if !at.0.is_finite() || !at.1.is_finite() || !at.2.is_finite() {
-            return false;
-        }
-        let id = shared.next_entity_id();
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
-        if let Some(eye) = crate::drops::item_named("ender_eye") {
-            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
-        }
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos: at, target: None, vel: (0.0, 0.0, 0.0), age: 0, survives: false });
+        let mut thrown = Eye { core: Core::new(shared, pos, (0.0, 0.0, 0.0)), stack: eye(), target: Some(target), age: 0, survives };
+        crate::things::born(shared, &mut thrown);
+        self.list().push(thrown);
         true
     }
 
     /// One tick: eyes drift towards their mark, rising, and come down at the end.
     pub fn tick(&self, shared: &Shared) {
-        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = self.list();
         if list.is_empty() {
             return;
         }
@@ -601,9 +690,7 @@ impl Eyes {
             shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![e.id] }));
             let at = (e.pos.0.floor() as i32, e.pos.1.floor() as i32, e.pos.2.floor() as i32);
             if e.survives {
-                if let Some(eye) = crate::drops::item_named("ender_eye") {
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), e.pos, crate::drops::stack_of(eye, 1));
-                }
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), e.pos, e.stack.clone());
             } else {
                 // It breaks: its particles and sound.
                 shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2003, pos: at, data: 0 }), at.0, at.2);
@@ -638,6 +725,88 @@ mod ring_tests {
             crate::redstone::tick(&shared, now);
         }
         assert_eq!((name(30, -59, 30), name(29, -59, 31), name(31, -59, 29)), ("end_portal", "end_portal", "end_portal"));
+    }
+
+    fn run(shared: &std::sync::Arc<crate::state::Shared>, ticks: i64) {
+        for _ in 0..ticks {
+            let now = shared.advance_world();
+            shared.run_scheduled(now);
+            crate::support::settle(shared);
+            crate::redstone::tick(shared, now);
+            crate::hopper::tick(shared, now);
+        }
+    }
+
+    /// Fire a command puts in a frame lights it, as lightning's does; elsewhere it burns, and
+    /// in thin air it is gone.
+    #[test]
+    fn fire_from_a_command_lights_a_portal() {
+        let shared = flat(None);
+        let name = |x: i32, y: i32, z: i32| shared.world.blocks().name_of(shared.world.block_at(x, y, z).unwrap());
+        for x in [10, 30] {
+            say(&shared, &format!("fill {x} -60 10 {} -56 10 obsidian", x + 3)).unwrap();
+            say(&shared, &format!("fill {} -59 10 {} -57 10 air", x + 1, x + 2)).unwrap();
+        }
+        say(&shared, "setblock 11 -59 10 fire").unwrap();
+        assert_eq!((name(11, -59, 10), name(12, -57, 10)), ("nether_portal", "nether_portal"));
+        assert!(crate::fire::put(&shared, (32, -59, 10), "LIGHTNING"));
+        assert_eq!(name(31, -58, 10), "nether_portal");
+        say(&shared, "setblock 20 -60 20 fire").unwrap();
+        let _ = say(&shared, "setblock 20 -50 20 fire");
+        assert_eq!((name(20, -60, 20), name(20, -50, 20)), ("fire", "air"));
+    }
+
+    /// Rails a command puts down meet, and power switches the points where three do.
+    #[test]
+    fn rails_from_a_command_join_and_a_lever_switches_the_points() {
+        let shared = flat(None);
+        let shape = |x: i32, z: i32| shared.world.blocks().property(shared.world.block_at(x, -60, z).unwrap(), "shape").unwrap_or("none").to_owned();
+        say(&shared, "setblock 10 -60 10 rail").unwrap();
+        say(&shared, "setblock 11 -60 10 rail").unwrap();
+        assert_eq!((shape(10, 10), shape(11, 10)), ("east_west".to_owned(), "east_west".to_owned()));
+        // A third one, to the south: a corner, and which turns on the lever.
+        say(&shared, "setblock 9 -60 10 rail").unwrap();
+        say(&shared, "setblock 10 -60 11 rail").unwrap();
+        run(&shared, 4);
+        assert_eq!(shape(10, 10), "east_west", "it had both its ends");
+        say(&shared, "setblock 10 -60 9 stone").unwrap();
+        run(&shared, 4);
+        assert_eq!(shape(10, 10), "east_west", "a plain block changes nothing");
+        say(&shared, "setblock 10 -60 9 redstone_block").unwrap();
+        run(&shared, 4);
+        let on = shape(10, 10);
+        say(&shared, "setblock 10 -60 9 air").unwrap();
+        run(&shared, 4);
+        assert_eq!((on.as_str(), shape(10, 10).as_str()), ("south_west", "south_east"));
+    }
+
+    #[test]
+    fn a_hopper_fills_a_bookshelf_nobody_has_touched() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -60 10 chiseled_bookshelf[facing=north]").unwrap();
+        say(&shared, "setblock 10 -59 10 hopper[facing=down]{Items:[{Slot:0b,id:\"minecraft:book\",count:3}]}").unwrap();
+        run(&shared, 40);
+        let state = shared.world.block_at(10, -60, 10).unwrap();
+        for i in 0..3 {
+            assert_eq!(shared.world.blocks().property(state, &format!("slot_{i}_occupied")), Some("true"), "place {i}");
+        }
+    }
+
+    #[test]
+    fn a_gateway_goes_where_a_command_told_it() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -58 10 end_gateway").unwrap();
+        let feet = (10.5, -58.0, 10.5);
+        assert!(!super::by_gateway(&shared, feet), "it goes nowhere outside the end");
+        say(&shared, "setblock 10 -58 10 air").unwrap();
+        say(&shared, "setblock 10 -58 10 end_gateway{exit_portal:[I;200,-40,300],ExactTeleport:1b}").unwrap();
+        assert!(super::by_gateway(&shared, feet));
+        assert_eq!(super::gateway_exit(&shared, feet), Some((200.5, -40.0, 300.5)));
+        // Not to the very block: on the highest ground near it.
+        say(&shared, "data merge block 10 -58 10 {ExactTeleport:0b}").unwrap();
+        say(&shared, "forceload add 200 300").unwrap();
+        say(&shared, "setblock 203 -50 301 stone").unwrap();
+        assert_eq!(super::gateway_exit(&shared, feet), Some((203.5, -49.0, 301.5)));
     }
 
     /// In a stronghold the game made: the frames that came without an eye get one, and the portal opens.

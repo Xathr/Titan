@@ -387,8 +387,24 @@ fn armadillo(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind
 /// The six sides, by the game's numbers for them: down, up, north, south, west, east.
 const SIDES: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
+/// Whether a shulker can sit at `at` against one of its sides: a whole face there, and room to
+/// open away from it.
+pub(super) fn holds(shared: &Shared, at: (i32, i32, i32), side: usize) -> bool {
+    let Some(d) = SIDES.get(side) else { return false };
+    let state = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2);
+    // (Where it does not know what is there, it stays.)
+    let (Some(here), Some(wall), Some(open)) = (state(at), state((at.0 + d.0, at.1 + d.1, at.2 + d.2)), state((at.0 - d.0, at.1 - d.1, at.2 - d.2))) else { return true };
+    shared.world.blocks().is_air(here) && crate::support::sturdy(wall, (-d.0, -d.1, -d.2)) && physics::boxes_of(open).is_empty()
+}
+
+/// A shulker sits against another side.
+pub(super) fn faces(shared: &Shared, m: &mut Mob, side: u8) {
+    m.view.quirk.face = side;
+    shows(shared, m, vec![DataEntry::Raw(SHULKER_FACE.0, SHULKER_FACE.1, vec![side])]);
+}
+
 /// Somewhere else within eight blocks, against whatever side there is to hold on to. Five tries.
-fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
+pub(super) fn teleport(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
     let blocks = shared.world.blocks();
     let old = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
     let (low, _) = shared.limits();
@@ -576,6 +592,20 @@ fn drop_horn(shared: &Shared, m: &mut Mob, rng: &mut Rng) -> bool {
 }
 
 // ---- Llamas (`Llama.spit`) ----
+
+/// Whether it is about to spit at somebody.
+pub(super) fn spits(m: &Mob) -> bool {
+    m.view.quirk.spit_at.is_some()
+}
+
+/// It will spit at them in so many ticks.
+pub(super) fn spits_at(m: &mut Mob, who: super::foes::By, wait: u8) {
+    m.view.quirk.spit_at = Some(match who {
+        super::foes::By::Player(who) => Foe::Player(who),
+        super::foes::By::Creature(id, ..) => Foe::Creature(id),
+    });
+    m.view.quirk.spit_in = wait;
+}
 
 /// It spits once at what hurt it, if that is still within twenty blocks, and then lets it be.
 fn llama(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], _blows: &mut Vec<Blow>) -> bool {
@@ -1266,13 +1296,16 @@ mod tests {
         shared.mobs.summon(&shared, "axolotl", (30.5, -60.0, 30.5));
         let id = with(&shared, Kind::Axolotl, |m| m.id);
         let who = Uuid::from_u128(1);
+        let mut played = 0;
         for _ in 0..100 {
             with(&shared, Kind::Axolotl, |m| (m.health, m.hurt, m.view.quirk.limp) = (10.0, 0, 0));
             let _ = shared.mobs.harm(&shared, id, 1.0, "lava", None, None);
             assert_eq!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp), 0, "not from the world");
             with(&shared, Kind::Axolotl, |m| m.hurt = 0);
             let _ = shared.mobs.harm(&shared, id, 1.0, "player_attack", Some((who, 99)), None);
+            played += usize::from(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0);
         }
-        assert!(with(&shared, Kind::Axolotl, |m| m.view.quirk.limp) > 0, "it plays dead when hurt by a player");
+        // (A chance in nine or so each time.)
+        assert!((1..60).contains(&played), "it plays dead when hurt by a player");
     }
 }

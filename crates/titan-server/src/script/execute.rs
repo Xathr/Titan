@@ -363,24 +363,92 @@ impl Wanted {
 pub type ItemTest = Box<dyn Fn(&[u8]) -> bool>;
 
 /// An item as a command asks for one: `stone`, `#logs`, `*`, with or without `[...]` after it.
-pub fn item_test(src: &Source, r: &mut Reader<'_>) -> Res<ItemTest> {
+pub fn item_test(shared: &crate::state::Shared, r: &mut Reader<'_>) -> Res<ItemTest> {
     r.space();
     let any = r.eat('*');
     let id = if any { String::new() } else { r.id().to_owned() };
     let items: Vec<i32> = match id.strip_prefix('#') {
         _ if any => Vec::new(),
-        Some(tag) => super::packs::item_tag(&src.shared, tag).ok_or_else(|| format!("! There is no item tag {id}"))?,
+        Some(tag) => super::packs::item_tag(shared, tag).ok_or_else(|| format!("! There is no item tag {id}"))?,
         None => vec![crate::drops::item_named(super::bare(&id)).ok_or_else(|| format!("! There is no item called {id}"))?],
     };
-    let with = if r.peek() == Some('[') { super::deeds::components(r, true)? } else { Vec::new() };
+    // `[a=1,!b,c~{...}|d]`: all of the parts between commas hold, each where any of those
+    // between its bars does.
+    let mut all: Vec<Vec<Part>> = Vec::new();
+    if r.eat('[') {
+        r.space();
+        while !r.eat(']') {
+            let mut any = vec![part(r)?];
+            r.space();
+            while r.eat('|') {
+                any.push(part(r)?);
+                r.space();
+            }
+            all.push(any);
+            if !r.eat(',') {
+                r.expect(']')?;
+                break;
+            }
+            r.space();
+        }
+    }
+    let packs = shared.script.packs();
     Ok(Box::new(move |stack| {
-        crate::container::item_of(stack).is_some_and(|i| any || items.contains(&i))
-            && (with.is_empty() || {
-                let have = crate::playerdata::item_tag(0, stack).and_then(|t| t.get("components").cloned()).unwrap_or_else(|| Tag::Compound(Vec::new()));
-                // A bare name (an empty compound) only asks that the component is there at all.
-                with.iter().all(|(k, v)| have.get(k).is_some_and(|h| matches!(v, Tag::Compound(c) if c.is_empty()) || super::snbt::covers(v, h) || super::snbt::number(v).is_some_and(|n| super::snbt::number(h) == Some(n))))
-            })
+        crate::container::item_of(stack).is_some_and(|i| any || items.contains(&i)) && all.iter().all(|parts| parts.iter().any(|p| p.off != p.holds(stack, &packs)))
     }))
+}
+
+/// One thing asked of an item.
+struct Part {
+    /// With a `!` before it: it must not hold.
+    off: bool,
+    name: String,
+    ask: Ask,
+}
+
+enum Ask {
+    /// The component is there.
+    Is,
+    /// It is just this (`=`).
+    Equal(Tag),
+    /// It passes this test (`~`).
+    Like(serde_json::Value),
+}
+
+fn part(r: &mut Reader<'_>) -> Res<Part> {
+    r.space();
+    let off = r.eat('!');
+    r.space();
+    let name = super::bare(r.id()).to_owned();
+    r.space();
+    let known = name == "count" || crate::components::number_of(&name).is_some();
+    let ask = match r.peek() {
+        _ if name.is_empty() || !known => return Err(format!("! There is no item component {name}")),
+        Some('=') => {
+            r.eat('=');
+            Ask::Equal(r.tag()?)
+        }
+        Some('~') => {
+            r.eat('~');
+            Ask::Like(super::packs::to_json(&r.tag()?))
+        }
+        _ => Ask::Is,
+    };
+    Ok(Part { off, name, ask })
+}
+
+impl Part {
+    fn holds(&self, stack: &[u8], packs: &super::packs::Packs) -> bool {
+        use serde_json::json;
+        let whole = crate::menu::Stack::from_raw(stack);
+        match &self.ask {
+            Ask::Is => self.name == "count" || crate::iteminfo::has(&whole, &self.name),
+            Ask::Equal(want) if self.name == "count" => super::loot::item(&json!({ "count": super::packs::to_json(want) }), stack, packs),
+            Ask::Equal(want) => crate::iteminfo::component(&whole, &self.name).is_some_and(|have| super::loot::same_component(&self.name, want, &have)),
+            Ask::Like(want) if self.name == "count" => super::loot::item(&json!({ "count": want }), stack, packs),
+            Ask::Like(want) => super::loot::item(&json!({ "predicates": { &*self.name: want } }), stack, packs),
+        }
+    }
 }
 
 /// What `if` asks: how many there are of it (0 where it does not hold).
@@ -456,15 +524,15 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
         }
         "items" => {
             let kind = word(r, "block or entity")?;
-            let (stacks, slots) = super::deeds::item_slots(src, kind, r)?;
-            let fits = item_test(src, r)?;
-            Ok(slots.iter().filter_map(|s| stacks.get(s)).filter(|s| fits(s)).map(|s| crate::drops::count_of(s) as i32).sum())
+            let stacks = super::deeds::item_slots(src, kind, r)?;
+            let fits = item_test(&src.shared, r)?;
+            Ok(stacks.iter().filter(|s| crate::drops::count_of(s) > 0 && fits(s)).map(|s| crate::drops::count_of(s) as i32).sum())
         }
         // `if slots <block <pos>|entity <who>> <slots>`: how many slots there are of those named
         // (`ExecuteCommand.countSlots`), whether or not anything is in them.
         "slots" => {
             let kind = word(r, "block or entity")?;
-            super::deeds::slot_count(src, kind, r)
+            Ok(super::deeds::item_slots(src, kind, r)?.len() as i32)
         }
         "predicate" => {
             // A predicate written out there and then, or a data pack's by name.

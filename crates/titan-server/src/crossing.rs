@@ -85,7 +85,8 @@ fn gate_at(shared: &Shared, at: V3, width: f64, height: f64) -> Option<(Gate, V3
 /// Every tick: sends on whoever is in a portal, and moves those whose way is ready.
 pub fn tick(shared: &Arc<Shared>) {
     let here = &shared.crossings;
-    for ready in std::mem::take(&mut *here.ready.lock().unwrap_or_else(|e| e.into_inner())) {
+    let ready = std::mem::take(&mut *here.ready.lock().unwrap_or_else(|e| e.into_inner()));
+    for ready in ready {
         here.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&ready.0);
         cross(shared, ready);
     }
@@ -127,7 +128,7 @@ pub fn tick(shared: &Arc<Shared>) {
             Gate::Nether if shared.dim < 2 => 1 - shared.dim,
             Gate::End if shared.dim == 2 => 0,
             Gate::End => 2,
-            Gate::Gateway if shared.dim == 2 => 2,
+            Gate::Gateway if crate::portal::by_gateway(shared, spot) => shared.dim,
             _ => continue,
         };
         if !here.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {

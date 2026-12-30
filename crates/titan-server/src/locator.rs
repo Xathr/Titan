@@ -69,10 +69,17 @@ impl Locator {
     pub fn tick(&self, shared: &Shared, now: i64) {
         let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = if shared.rules.on(crate::gamerules::rule::LOCATOR_BAR) { shared.players.seen_by_all() } else { Vec::new() };
+        // Creatures show too, where they were given a range to be seen from. (They see nothing.)
+        let players = seen.len();
+        if players > 0 {
+            for (uuid, id, pos, transmits) in shared.mobs.beacons() {
+                seen.push(Seen { uuid, id, name: uuid.to_string(), dim: shared.dim, pos, spectator: false, hidden: false, transmits, receives: 0.0 });
+            }
+        }
         if seen.len() < 2 && shown.is_empty() {
             return;
         }
-        for s in &mut seen {
+        for s in seen.iter_mut().take(players) {
             s.transmits = shared.players.attribute(s.uuid, "waypoint_transmit_range");
             s.receives = shared.players.attribute(s.uuid, "waypoint_receive_range");
         }
@@ -88,10 +95,10 @@ impl Locator {
             stays
         });
         let icons: Vec<Icon> = seen.iter().map(|s| icon_of(shared, s)).collect();
-        let radius = i32::from(shared.config.view_distance);
-        let turns = seen.len().div_ceil(BARS_A_TICK).max(1);
+        let radius = i32::from(shared.live.view_distance());
+        let turns = players.div_ceil(BARS_A_TICK).max(1);
         let turn = now.rem_euclid(turns as i64) as usize;
-        for to in seen.iter().skip(turn).step_by(turns) {
+        for to in seen.iter().take(players).skip(turn).step_by(turns) {
             for (from, icon) in seen.iter().zip(&icons) {
                 if from.uuid == to.uuid {
                     continue;

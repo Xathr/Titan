@@ -11,6 +11,14 @@ use std::sync::{Mutex, OnceLock};
 use titan_protocol::{Encode, Packet, WriteExt};
 use uuid::Uuid;
 
+/// What the recipes' hidden advancements come after.
+const RECIPES: &str = "recipes/root";
+
+/// Whether a recipe's advancement has a criterion of this name (any one of them is enough).
+fn recipe_part(id: &str, name: &str) -> bool {
+    if id == RECIPES { name == "impossible" } else { name.starts_with("has_") || matches!(name, "unlock_right_away" | "in_water") }
+}
+
 /// What a criterion asks, flattened from the game's conditions.
 #[derive(Debug, serde::Deserialize)]
 struct Criterion {
@@ -564,6 +572,11 @@ impl Advancements {
         let Ok(text) = std::fs::read_to_string(dir.join(format!("{player}.json"))) else { return Progress::new() };
         let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&text) else { return Progress::new() };
         root.into_iter()
+            .filter(|(id, _)| {
+                // (A recipe's own is not kept: see `recipebook::advanced`.)
+                let id = id.trim_start_matches("minecraft:");
+                id == RECIPES || !id.starts_with("recipes/") || self.known(id)
+            })
             .filter_map(|(id, v)| {
                 let criteria = v["criteria"].as_object()?.iter().filter_map(|(c, when)| Some((c.clone(), when.as_i64()?))).collect();
                 Some((id.trim_start_matches("minecraft:").to_owned(), criteria))
@@ -583,7 +596,7 @@ impl Advancements {
             let root: serde_json::Map<String, serde_json::Value> = progress
                 .iter()
                 .map(|(id, criteria)| {
-                    let done = self.all().iter().find(|a| a.id == *id).is_some_and(|a| done(a, criteria));
+                    let done = id == RECIPES || self.all().iter().find(|a| a.id == *id).is_some_and(|a| done(a, criteria));
                     (full(id), serde_json::json!({ "criteria": criteria, "done": done }))
                 })
                 .collect();
@@ -593,14 +606,30 @@ impl Advancements {
         }
     }
 
-    pub fn known(&self, id: &str) -> bool {
+    fn known(&self, id: &str) -> bool {
         self.all().iter().any(|a| a.id == id)
+    }
+
+    /// Whether there is an advancement of this name, the recipes' hidden ones too.
+    pub fn there(&self, id: &str) -> bool {
+        self.known(id) || id == RECIPES || crate::recipebook::advanced(id).is_some()
     }
 
     /// An advancement with those before it, after it or both (every one there is, for no name).
     pub fn branch(&self, id: &str, before: bool, after: bool) -> Vec<String> {
+        // (Those a data pack has written anew are among the others.)
+        let recipes = || std::iter::once(RECIPES.to_owned()).chain(crate::recipebook::advancements()).filter(|r| !self.known(r));
         if id.is_empty() {
-            return self.all().iter().map(|a| a.id.clone()).collect();
+            return self.all().iter().map(|a| a.id.clone()).chain(recipes()).collect();
+        }
+        if !self.known(id) {
+            let mut out = vec![id.to_owned()];
+            if id == RECIPES && after {
+                out.extend(recipes().skip(1));
+            } else if id != RECIPES && before {
+                out.push(RECIPES.to_owned());
+            }
+            return out;
         }
         let parent = |id: &str| self.all().iter().find(|a| a.id == id).and_then(|a| a.parent.as_deref());
         let mut out = vec![id.to_owned()];
@@ -623,12 +652,20 @@ impl Advancements {
     }
 
     /// Whether a player has an advancement (`None` where there is none of that name).
-    pub fn has(&self, player: Uuid, id: &str) -> Option<bool> {
-        let a = self.all().iter().find(|a| a.id == id)?;
+    pub fn has(&self, shared: &crate::state::Shared, player: Uuid, id: &str) -> Option<bool> {
+        let Some(a) = self.all().iter().find(|a| a.id == id) else {
+            if id == RECIPES {
+                return Some(self.with_player(player, |p| p.contains_key(id)));
+            }
+            return Some(crate::recipebook::advanced_by(shared, player, &*crate::recipebook::advanced(id)?));
+        };
         Some(self.with_player(player, |p| p.get(id).is_some_and(|met| done(a, met))))
     }
 
-    pub fn has_part(&self, player: Uuid, id: &str, criterion: &str) -> bool {
+    pub fn has_part(&self, shared: &crate::state::Shared, player: Uuid, id: &str, criterion: &str) -> bool {
+        if id.starts_with("recipes/") && !self.known(id) {
+            return recipe_part(id, criterion) && self.has(shared, player, id) == Some(true);
+        }
         self.with_player(player, |p| p.get(id).is_some_and(|met| met.contains_key(criterion)))
     }
 
@@ -735,6 +772,18 @@ impl Advancements {
 /// the player did. Returns how many changed.
 pub fn change(shared: &crate::state::Shared, player: Uuid, ids: &[String], criterion: Option<&str>, grant: bool) -> usize {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    // The recipes' hidden ones, which no game is told of.
+    let mut hidden = 0;
+    if ids.iter().any(|id| id.starts_with("recipes/")) {
+        let asked: Vec<&String> = ids.iter().filter(|id| id.starts_with("recipes/") && criterion.is_none_or(|c| recipe_part(id, c)) && !shared.advancements.known(id)).collect();
+        let recipes: Vec<_> = asked.iter().filter_map(|id| crate::recipebook::advanced(id)).collect();
+        hidden += crate::recipebook::advance(shared, player, &recipes, grant);
+        if asked.iter().any(|id| *id == RECIPES) && shared.advancements.has(shared, player, RECIPES) != Some(grant) {
+            shared.advancements.with_player(player, |p| if grant { drop(p.insert(RECIPES.to_owned(), BTreeMap::from([("impossible".to_owned(), now)]))) } else { drop(p.remove(RECIPES)) });
+            shared.advancements.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(player);
+            hidden += 1;
+        }
+    }
     let changed: Vec<&'static Advancement> = shared.advancements.with_player(player, |progress| {
         shared.advancements.all().iter().filter(|a| ids.contains(&a.id)).filter(|a| {
             let met = progress.entry(a.id.clone()).or_default();
@@ -755,7 +804,7 @@ pub fn change(shared: &crate::state::Shared, player: Uuid, ids: &[String], crite
     });
     completed(shared);
     if changed.is_empty() {
-        return 0;
+        return hidden;
     }
     shared.advancements.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(player);
     let mut body = Vec::new();
@@ -770,7 +819,7 @@ pub fn change(shared: &crate::state::Shared, player: Uuid, ids: &[String], crite
     if let Some(id) = shared.players.entity_id_of(player) {
         shared.players.send_to(id, crate::players::frame(&Update(body)));
     }
-    changed.len()
+    changed.len() + hidden
 }
 
 /// Something happened to a player: grants what it earns and tells them.

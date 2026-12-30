@@ -367,7 +367,7 @@ fn times(n: u32, odds: u32) -> u32 {
 /// Snow, ice and lightning in the chunks round each player.
 fn near_players(shared: &Shared) {
     let speed = shared.rules.number(rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u32;
-    let reach = i32::from(shared.config.view_distance).clamp(2, NEAR);
+    let reach = i32::from(shared.live.view_distance()).clamp(2, NEAR);
     let wide = (2 * reach + 1) as u32;
     let thunder = shared.weather() == 2;
     let chunks: Vec<(i32, i32)> = shared.players.positions().iter().map(|p| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4)).collect();
@@ -514,6 +514,7 @@ pub fn strike(shared: &Shared, at: V3, harmless: bool) -> i32 {
     if crate::happen::tell(crate::happen::Of::Lightning, || about![shared.dim, at.0, at.1, at.2, harmless]).no() {
         return id;
     }
+    crate::vibrations::emit(shared, "lightning_strike", at, crate::vibrations::Who::Nobody);
     shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: LIGHTNING_BOLT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
     locked(&shared.skies.bolts).push(Bolt { dim: shared.dim, id, at, life: 2, flashes: chance(3) + 1, harmless, hit: Vec::new(), blocks_set_on_fire: 0 });
     id

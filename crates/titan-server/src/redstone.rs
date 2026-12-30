@@ -16,6 +16,7 @@
 //! schedule, so a clock or a long line runs at the game's speed.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
 use crate::players::frame;
@@ -71,6 +72,22 @@ thread_local! {
     static SETTLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Whether this thread takes a piston's head away to draw it in: the piston stays.
+    static DRAWING_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn drawing_in() -> bool {
+    DRAWING_IN.get()
+}
+
+/// Takes the head at `at` out of the way, for its piston to draw in.
+fn take_in(shared: &Shared, at: Pos) {
+    DRAWING_IN.set(true);
+    shared.edit_unseen(&[(at, 0)]);
+    DRAWING_IN.set(false);
+}
+
 /// Changes wires without the redstone round them looked at again for it.
 fn settling(work: impl FnOnce()) {
     SETTLING.set(true);
@@ -112,6 +129,8 @@ enum Role {
     /// Crafts what its grid holds when powered.
     Crafter,
     Rail,
+    /// A plain rail, which power switches where three meet.
+    Track,
     /// Gives power while a minecart is on it.
     Detector,
     Bell,
@@ -161,6 +180,7 @@ impl Role {
             "crafter" => Role::Crafter,
             "powered_rail" | "activator_rail" => Role::Rail,
             "detector_rail" => Role::Detector,
+            "rail" => Role::Track,
             "bell" => Role::Bell,
             n if (n.ends_with("_head") || n.ends_with("_skull")) && n != "piston_head" => Role::Head,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
@@ -183,9 +203,14 @@ impl Role {
         }
     }
 
+    /// Parts that can give power (`isSignalSource`).
+    fn gives(self) -> bool {
+        matches!(self, Role::Wire | Role::Torch | Role::WallTorch | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::RedstoneBlock | Role::Repeater | Role::Comparator | Role::Observer | Role::Daylight | Role::Detector | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest | Role::Hook)
+    }
+
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
+        !matches!(self, Role::None | Role::Conductor | Role::Track | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
     }
 }
 
@@ -194,6 +219,8 @@ impl Role {
 pub struct Redstone {
     /// Where blocks changed since redstone was last looked at.
     dirty: Mutex<Vec<Pos>>,
+    /// How many parts have been looked at since redstone last came to rest.
+    chained: std::sync::atomic::AtomicU64,
     /// Each block state's role, worked out once.
     roles: OnceLock<Vec<Role>>,
     /// Changes that cannot alter any power (water flowing, leaves, grass spreading):
@@ -207,9 +234,6 @@ pub struct Redstone {
     detectors: Mutex<BTreeSet<Pos>>,
     /// Sculk sensors, which listen for vibrations.
     sensors: Mutex<BTreeSet<Pos>>,
-    /// Where players and creatures were last tick, with player ids (their steps make vibrations).
-    #[allow(clippy::type_complexity)]
-    walkers: Mutex<Vec<(Option<uuid::Uuid>, (f64, f64, f64))>>,
     /// What each creaking heart gives a comparator, for those whose creaking is about.
     hearts: Mutex<HashMap<Pos, u8>>,
     /// The frequency of the last thing each sensor heard, which is what it gives a comparator.
@@ -217,6 +241,8 @@ pub struct Redstone {
     /// Strings cut since redstone was last looked at, and the hooks still pulled by that, until when.
     cut: Mutex<Vec<Pos>>,
     tugged: Mutex<HashMap<Pos, i64>>,
+    /// Where something that gives power went since redstone was last looked at.
+    ended: Mutex<Vec<Pos>>,
     /// How many have each trapped chest open.
     openers: Mutex<HashMap<Pos, u8>>,
     /// How soon each redstone torch toggled, and how long ago it did so: a torch pulsing
@@ -324,6 +350,9 @@ impl Redstone {
             (0..blocks.states()).map(|s| plain_to_redstone(blocks.name_of(s as u16), roles.get(s as usize).copied().unwrap_or(Role::None))).collect()
         });
         let at = |s: u16| usize::from(s);
+        if roles.get(at(old)).is_some_and(|r| r.gives()) && !roles.get(at(new)).is_some_and(|r| r.gives()) {
+            self.ended.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+        }
         let string = |s: u16| roles.get(at(s)) == Some(&Role::Tripwire);
         if string(old) && !string(new) && shared.world.blocks().property(old, "disarmed") != Some("true") {
             self.cut.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
@@ -341,29 +370,61 @@ impl Redstone {
         }
     }
 
-    /// A block changed at `pos` from `old` to `new`: sensors hear it as a
-    /// vibration, of the frequency its kind gives (placing is 13, breaking 12,
-    /// and changing a block's state 11). Pure fluid movement is not heard.
-    pub fn vibration_at(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
-        let blocks = shared.world.blocks();
-        let (from, to) = (blocks.name_of(old), blocks.name_of(new));
-        if from == to || (matches!(from, "water" | "lava") && matches!(to, "water" | "lava" | "air")) || matches!(to, "water" | "lava") {
-            return;
+    /// The frequency of what a sensor heard last.
+    #[cfg(test)]
+    pub fn output_heard(&self, p: Pos) -> u8 {
+        self.last_heard.lock().unwrap().get(&p).copied().unwrap_or(0)
+    }
+
+    /// Whether there is any sculk sensor about.
+    pub fn has_sensors(&self) -> bool {
+        !self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// The sculk sensors that listen now, and how far each hears: a calibrated one twice as far.
+    pub fn listening(&self, shared: &Shared) -> Vec<(Pos, f64)> {
+        let sensors: Vec<Pos> = self.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+        let v = View::new(shared);
+        let mut lost = Vec::new();
+        let found = sensors
+            .into_iter()
+            .filter_map(|p| {
+                let state = v.state(p)?;
+                if v.role(p) != Role::Sensor {
+                    lost.push(p);
+                    return None;
+                }
+                let reach = if shared.world.blocks().name_of(state) == "calibrated_sculk_sensor" { 16.0 } else { 8.0 };
+                v.is(p, "sculk_sensor_phase", "inactive").then_some((p, reach))
+            })
+            .collect();
+        for p in lost {
+            self.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
         }
-        let frequency = if to == "air" || from == "air" {
-            if to == "air" { 12 } else { 13 }
-        } else {
-            11
-        };
-        if self.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && !crate::overlays::wanted(crate::overlays::kind::EVENTS) {
-            return;
+        found
+    }
+
+    /// The one frequency a calibrated sensor hears: the strength of the power on its amethyst
+    /// side. With none there it hears all.
+    pub fn tuned(&self, shared: &Shared, p: Pos) -> Option<u8> {
+        let v = View::new(shared);
+        v.state(p).filter(|s| shared.world.blocks().name_of(*s) == "calibrated_sculk_sensor")?;
+        Some(v.power_from(p, v.facing(p)?, true)).filter(|w| *w > 0)
+    }
+
+    /// A vibration came to a sensor from so far off. Whether it goes off.
+    pub fn goes_off(&self, shared: &Shared, p: Pos, far: f64, frequency: u8) -> bool {
+        let v = View::new(shared);
+        if v.role(p) != Role::Sensor || !v.is(p, "sculk_sensor_phase", "inactive") {
+            return false;
         }
-        // (Not the redstone working itself, nor the land growing: only what is built or broken.)
-        let view = View::new(shared);
-        if !matches!(view.role(pos), Role::None | Role::Conductor) || crate::world::growing() {
-            return;
-        }
-        vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), frequency);
+        let calibrated = v.state(p).is_some_and(|s| shared.world.blocks().name_of(s) == "calibrated_sculk_sensor");
+        let power = (15 - (15.0 / if calibrated { 16.0 } else { 8.0 } * far).floor() as i32).max(1);
+        self.last_heard.lock().unwrap_or_else(|e| e.into_inner()).insert(p, frequency);
+        v.set(p, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
+        sound(shared, "block.sculk_sensor.clicking", p, 1.0, 1.0);
+        shared.schedule(if calibrated { 10 } else { 30 }, p);
+        true
     }
 
     fn role_table(&self, shared: &Shared) -> &[Role] {
@@ -625,6 +686,7 @@ pub fn placed(shared: &Shared, p: Pos, state: u16) -> u16 {
 
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
+    crate::vibrations::tick(shared, ticks);
     step_carries(shared, ticks);
     arrivals(shared, ticks);
     let view = View::new(shared);
@@ -642,10 +704,20 @@ pub fn tick(shared: &Shared, ticks: i64) {
     loop {
         let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
         if batch.is_empty() {
+            shared.redstone.chained.store(0, Ordering::Relaxed);
             break;
         }
         let mut seen = std::collections::HashSet::new();
+        let ended = std::mem::take(&mut *shared.redstone.ended.lock().unwrap_or_else(|e| e.into_inner()));
         for (i, &pos) in batch.iter().enumerate() {
+            let chained = shared.redstone.chained.load(Ordering::Relaxed);
+            if u64::try_from(shared.config.max_chained_neighbor_updates).is_ok_and(|most| chained >= most) {
+                tracing::error!("Too many chained neighbor updates. Skipping the rest. First skipped position: {}, {}, {}", pos.0, pos.1, pos.2);
+                shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                shared.redstone.chained.store(0, Ordering::Relaxed);
+                return;
+            }
+            let before = done;
             if done >= UPDATES_PER_TICK {
                 // Too much for one tick: the rest wait for the next.
                 shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&batch[i..]);
@@ -667,6 +739,9 @@ pub fn tick(shared: &Shared, ticks: i64) {
                         if role == Role::Sensor {
                             shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
                         }
+                        if role == Role::Track && (view.role(pos).gives() || ended.contains(&pos)) {
+                            crate::fitting::switched(shared, p);
+                        }
                         if role.reacts() && seen.insert(p) {
                             update(&view, p);
                             if role == Role::Wire && new_wire {
@@ -677,6 +752,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
                     }
                 }
             }
+            shared.redstone.chained.fetch_add((done - before) as u64, Ordering::Relaxed);
         }
     }
     if ticks % 20 == 0 {
@@ -958,70 +1034,6 @@ fn hooks_of(v: &View<'_>, p: Pos) -> Vec<Pos> {
 /// A sculk sensor found where the world was made (an ancient city's), to listen from now on.
 pub fn add_sensor(shared: &Shared, pos: Pos) {
     shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
-}
-
-/// Something moved or changed at `at`: sculk sensors within reach that are
-/// listening go off, stronger the nearer (`SculkSensorBlock`). What made it
-/// decides the vibration's frequency: a block placed or broken is 13 or 12, a
-/// player or creature stepping is 1, one taking a hit is 7, and a container
-/// or door opening is 10, closing 9. A calibrated sensor powered on its
-/// amethyst side hears only the vibration whose frequency matches that
-/// signal's strength, as in the game.
-fn vibration(v: &View<'_>, at: (f64, f64, f64), frequency: u8) {
-    crate::overlays::heard(v.shared, at, frequency);
-    if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        return;
-    }
-    let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    let blocks = v.shared.world.blocks();
-    let tagged = |p: Pos, tag: &str| v.state(p).is_some_and(|s| crate::script::packs::in_tag("block", tag, blocks.name_of(s)));
-    // What happens on wool or a carpet makes no sound a sensor hears.
-    let source = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-    if tagged(source, "dampens_vibrations") || tagged((source.0, (at.1 - 0.2).floor() as i32, source.2), "dampens_vibrations") {
-        return;
-    }
-    for s in sensors {
-        let calibrated = v.state(s).is_some_and(|st| blocks.name_of(st) == "calibrated_sculk_sensor");
-        // A calibrated sensor hears twice as far, and waits half as long.
-        let reach = if calibrated { 16.0 } else { 8.0 };
-        let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
-        if !(0.5..=reach).contains(&distance) {
-            continue;
-        }
-        if v.role(s) != Role::Sensor {
-            v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&s);
-            continue;
-        }
-        if !v.is(s, "sculk_sensor_phase", "inactive") {
-            continue;
-        }
-        // A calibrated sensor powered on its amethyst side hears only the
-        // vibration whose frequency matches that signal's strength; with no
-        // power on that side it hears everything.
-        if calibrated && let Some(facing) = v.facing(s) {
-            let wanted = v.power_from(s, facing, true);
-            if wanted > 0 && wanted != frequency {
-                continue;
-            }
-        }
-        // Wool anywhere on the way between the two stops it.
-        let to = (f64::from(s.0) + 0.5, f64::from(s.1) + 0.5, f64::from(s.2) + 0.5);
-        let steps = (distance * 4.0).ceil() as i32;
-        let muffled = (1..steps).any(|i| {
-            let t = f64::from(i) / f64::from(steps);
-            let p = ((at.0 + (to.0 - at.0) * t).floor() as i32, (at.1 + (to.1 - at.1) * t).floor() as i32, (at.2 + (to.2 - at.2) * t).floor() as i32);
-            p != s && tagged(p, "occludes_vibration_signals")
-        });
-        if muffled {
-            continue;
-        }
-        let power = (15 - (distance / reach * 15.0).floor() as i32).max(1);
-        v.shared.redstone.last_heard.lock().unwrap_or_else(|e| e.into_inner()).insert(s, frequency);
-        v.set(s, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
-        sound(v.shared, "block.sculk_sensor.clicking", s, 1.0, 1.0);
-        v.shared.sculk.heard(s);
-        v.shared.schedule(if calibrated { 10 } else { 30 }, s);
-    }
 }
 
 /// An arrow (or other shot) struck the block at `cell`, at `hit`: a target
@@ -1772,7 +1784,7 @@ fn retract(v: &View<'_>, p: Pos) {
             if drawn_in(v, two, face) {
                 // (The head is out of the way first, as the game takes it away before it looks.)
                 if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
-                    shared.edit_unseen(&[(head, 0)]);
+                    take_in(shared, head);
                 }
                 if let Some(moves) = resolve(v, p, face, false) {
                     start_move(v, moves, neg(face), face, Some((p, at_rest, at_rest)), p);
@@ -1784,7 +1796,7 @@ fn retract(v: &View<'_>, p: Pos) {
     if !drawn {
         start_move(v, (Vec::new(), Vec::new()), neg(face), face, Some((p, at_rest, at_rest)), p);
         if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
-            shared.edit_unseen(&[(head, 0)]);
+            take_in(shared, head);
         }
     }
     sound(shared, "block.piston.contract", p, 0.5, 0.65);
@@ -1828,6 +1840,7 @@ pub fn play_note(shared: &Shared, p: Pos) {
     let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
     let Some(note) = crate::happen::tell(crate::happen::Of::Note, || about![shared.dim, p.0, p.1, p.2, instrument, note]).number(note) else { return };
     shared.mobs.note_played(p);
+    crate::vibrations::at_block(shared, "note_block_play", p, crate::vibrations::Who::Nobody);
     let source = titan_protocol::packets::play::sound_source::RECORDS;
     let middle = (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
     match instrument {
@@ -2034,66 +2047,13 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
     }
 }
 
-/// A sneaking player's step is quiet: a listening sculk sensor or warden that
-/// would have heard it reports `avoid_vibration` for them instead.
-fn sneak_step(v: &View<'_>, player: uuid::Uuid, at: (f64, f64, f64)) {
-    if v.shared.mobs.nearby(at, 16.0).iter().any(|(_, kind, _)| *kind == "warden") {
-        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
-        return;
-    }
-    let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    let blocks = v.shared.world.blocks();
-    for s in sensors {
-        let calibrated = v.state(s).is_some_and(|st| blocks.name_of(st) == "calibrated_sculk_sensor");
-        let reach = if calibrated { 16.0 } else { 8.0 };
-        let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
-        if !(0.5..=reach).contains(&distance) {
-            continue;
-        }
-        if v.role(s) != Role::Sensor {
-            v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&s);
-            continue;
-        }
-        if !v.is(s, "sculk_sensor_phase", "inactive") {
-            continue;
-        }
-        crate::advancements::award(v.shared, player, "avoid_vibration", &Default::default());
-        return;
-    }
-}
-
 /// Pressure plates under players, creatures and things go down.
 fn plates(v: &View<'_>, ticks: i64) {
-    let bodies = v.shared.players.solid_bodies();
     for at in v.shared.players.positions() {
         crate::nature::changing::stood_on(v.shared, at, None);
     }
-    #[allow(clippy::type_complexity)]
-    let mut walkers: Vec<(Option<uuid::Uuid>, bool, (f64, f64, f64))> = bodies.iter().map(|(id, at, sneaking)| (Some(*id), *sneaking, *at)).collect();
     for (kind, at) in v.shared.mobs.walking() {
         crate::nature::changing::stood_on(v.shared, at, Some(kind));
-        walkers.push((None, false, at));
-    }
-    // Steps make vibrations, heard by sculk sensors; a sneaking player's are quiet.
-    if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        let now: Vec<(Option<uuid::Uuid>, (f64, f64, f64))> = walkers.iter().map(|(id, _, at)| (*id, *at)).collect();
-        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), now);
-        for (id, sneaking, at) in &walkers {
-            let close = |b: &(f64, f64, f64)| (b.0 - at.0).hypot(b.2 - at.2) <= 0.05 && (b.1 - at.1).abs() <= 0.05;
-            let moved = !before.is_empty()
-                && match *id {
-                    Some(player) => !before.iter().any(|(b, old)| *b == Some(player) && close(old)),
-                    None => before.iter().all(|(_, old)| !close(old)),
-                };
-            if !moved {
-                continue;
-            }
-            if let (Some(player), true) = (*id, *sneaking) {
-                sneak_step(v, player, *at);
-            } else {
-                vibration(v, *at, 1);
-            }
-        }
     }
     for p in v.shared.vehicles.carts() {
         if v.role(p) == Role::Detector && !v.is(p, "powered", "true") {
@@ -2183,6 +2143,7 @@ fn craft(v: &View<'_>, p: Pos) {
         Some("west") => (-1, 0, 0),
         _ => (1, 0, 0),
     };
+    let held = shared.world.entities().hold(&[p]);
     let Some(mut items) = shared.world.entities().chest(p) else { return };
     items.resize(9, crate::blockentity::EMPTY.to_vec());
     let grid: Vec<crate::menu::Stack> = items.iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
@@ -2204,6 +2165,7 @@ fn craft(v: &View<'_>, p: Pos) {
         *slot = crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec());
     }
     shared.world.entities().set_chest(p, items);
+    drop(held);
     let front = add(p, face);
     let mut thrown = false;
     for made in out.iter().map(crate::menu::Stack::to_raw) {
@@ -2507,6 +2469,39 @@ mod tests {
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
     }
 
+    /// Neither half of a piston that is out stays without the other (`PistonHeadBlock`), and one
+    /// drawing in keeps its base.
+    #[test]
+    fn a_piston_that_is_out_goes_as_a_whole() {
+        for (kind, gone) in [("piston", (0, Y, 0)), ("piston", (1, Y, 0)), ("sticky_piston", (0, Y, 0)), ("sticky_piston", (1, Y, 0))] {
+            let shared = flat();
+            put(&shared, (0, Y, 0), &format!("{kind}[extended=false,facing=east]"));
+            put(&shared, (0, Y, 1), "redstone_block");
+            run(&shared, 8);
+            assert!(name(&shared, (1, Y, 0)).starts_with("piston_head"));
+            shared.take_block(gone).unwrap();
+            crate::support::settle(&shared);
+            run(&shared, 8);
+            assert_eq!((name(&shared, (0, Y, 0)), name(&shared, (1, Y, 0))), ("air".to_owned(), "air".to_owned()), "{kind}, {gone:?} broken");
+        }
+        // Another block's going does nothing to it, and it draws in whole.
+        for kind in ["piston", "sticky_piston"] {
+            let shared = flat();
+            put(&shared, (0, Y, 0), &format!("{kind}[extended=false,facing=up]"));
+            put(&shared, (0, Y + 2, 0), "stone");
+            put(&shared, (0, Y, 1), "redstone_block");
+            run(&shared, 8);
+            shared.edit_block((0, Y + 2, 0), 0).unwrap();
+            crate::support::settle(&shared);
+            assert!(name(&shared, (0, Y + 1, 0)).starts_with("piston_head"), "{kind}");
+            shared.edit_block((0, Y, 1), 0).unwrap();
+            run(&shared, 8);
+            crate::support::settle(&shared);
+            assert!(name(&shared, (0, Y, 0)).starts_with(&format!("{kind}[extended=false")), "{kind} {}", name(&shared, (0, Y, 0)));
+            assert_eq!(name(&shared, (0, Y + 1, 0)), "air");
+        }
+    }
+
     #[test]
     fn a_pistons_blocks_are_three_ticks_on_their_way() {
         let shared = flat();
@@ -2687,20 +2682,20 @@ mod tests {
         put(&shared, (10, Y, 0), "sculk_sensor[power=0,sculk_sensor_phase=inactive,waterlogged=false]");
         run(&shared, 2);
         put(&shared, (13, Y, 0), "stone");
-        run(&shared, 2);
+        run(&shared, 6);
         let s = name(&shared, (10, Y, 0));
         assert!(s.contains("phase=active") && !s.contains("power=0"), "{s}");
         run(&shared, 45);
         assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "{}", name(&shared, (10, Y, 0)));
         // Wool put down makes no sound, and muffles what happens behind it; from another side the sensor still hears.
         put(&shared, (11, Y, 0), "white_wool");
-        run(&shared, 2);
+        run(&shared, 6);
         assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "wool is silent");
         shared.edit_block((13, Y, 0), 0).unwrap();
-        run(&shared, 2);
+        run(&shared, 6);
         assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "behind the wool");
         put(&shared, (10, Y, 3), "stone");
-        run(&shared, 2);
+        run(&shared, 6);
         assert!(name(&shared, (10, Y, 0)).contains("phase=active"));
     }
 

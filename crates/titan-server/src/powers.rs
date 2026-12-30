@@ -475,7 +475,7 @@ fn particle_options(shared: &Shared, p: &Value) -> Vec<u8> {
 }
 
 /// The damage type a pack names.
-fn harm_named(name: &str) -> Option<&'static str> {
+pub fn harm_named(name: &str) -> Option<&'static str> {
     crate::script::deeds::harm_named(name).ok()
 }
 

@@ -116,6 +116,7 @@ pub fn tick(shared: &Shared, now: i64) {
     let lying = shared.drops.cells();
     // A hopper minecart takes in from the container above it and the items lying where it is.
     for (at, store) in carts {
+        let _held = entities.hold(&[store]);
         let Some(mut own) = entities.chest(store) else { continue };
         let above = (at.0.floor() as i32, at.1.floor() as i32 + 1, at.2.floor() as i32);
         if suck_in(shared, &mut own, above, &lying).1 {
@@ -129,6 +130,7 @@ pub fn tick(shared: &Shared, now: i64) {
         if blocks.property(state, "enabled") == Some("false") || waits.iter().any(|w| w.0 == pos) {
             continue;
         }
+        let _held = entities.hold(&[pos]);
         let Some(mut own) = entities.chest(pos) else { continue };
         let mut moved = false;
         // Pass one on to what the spout points at.

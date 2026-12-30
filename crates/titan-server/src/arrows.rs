@@ -217,7 +217,14 @@ pub fn scattered(shared: &Shared, dir: Vec3, power: f64, off: f64) -> Vec3 {
 }
 
 /// Lets an arrow or trident fly.
-pub fn send(shared: &Shared, what: Launch) {
+pub fn send(shared: &Shared, mut what: Launch) {
+    // (One that is not really there is no use to anyone but in creative.)
+    if let (Some(_), real) = crate::components::without(&what.stack, "intangible_projectile") {
+        what.stack = real;
+        if what.owner != 0 {
+            what.pickup = Pickup::Creative;
+        }
+    }
     let core = Core::new(shared, what.from, what.vel).facing(turned(what.vel));
     let id = core.id;
     let kind = Kind::of(&what.stack);
@@ -566,6 +573,13 @@ impl Arrow {
     fn hits(&mut self, shared: &Shared, body: &Body) -> Option<bool> {
         if crate::java::heard::landed(shared, (self.id, self.kind.name(), self.pos), self.owner, Some(body.id), None) {
             return None;
+        }
+        // A breeze turns it back, at half its speed.
+        if shared.mobs.turns_back(shared, body.id) {
+            self.been.push(body.id);
+            self.vel = (-self.vel.0 * 0.5, -self.vel.1 * 0.5, -self.vel.2 * 0.5);
+            self.sync(shared);
+            return Some(true);
         }
         let trident = self.kind == Kind::Trident;
         let cause = if trident { "trident" } else { "arrow" };

@@ -340,10 +340,18 @@ impl Look {
     }
 }
 
+/// A number no move the server makes of a player has had yet: their game answers with it.
+pub fn next_teleport() -> i32 {
+    static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & i32::MAX
+}
+
 struct Member {
     name: String,
     /// Whose eyes a spectator sees through, by entity id.
     camera: Option<i32>,
+    /// How many chunks far they see.
+    sight: i32,
     game_mode: i32,
     entity_id: i32,
     /// True once the player is in the world and visible to others.
@@ -383,10 +391,18 @@ struct Member {
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
-    xp: u32,
+    xp: crate::xp::Experience,
+    /// Whether a level was come to that others hear of.
+    levelled: bool,
+    /// What the offers of an enchanting table come of.
+    enchant_seed: i32,
+    /// Which way they looked as they lay down in the bed they come back to.
+    bed_look: (f32, f32),
     xp_changed: bool,
     /// Whether the server has moved the player (`teleport`) since their connection last looked.
-    put: bool,
+    put: Option<i32>,
+    /// Whether they let the server list show their name.
+    listed: bool,
     /// Inventory slots the server changed that the client has not been shown.
     slots_changed: Vec<u8>,
     /// Where the player comes back to after dying, once they have slept.
@@ -459,7 +475,7 @@ pub fn idle_minutes() -> u32 {
     IDLE_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
+pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), crate::xp::Experience);
 
 /// A player as the locator bar knows them.
 pub struct Seen {
@@ -545,7 +561,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), mount: self.mount.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { seen_credits: self.seen_credits, died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, enchant_seed: self.enchant_seed, selected: self.selected, bed_look: self.bed_look, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), mount: self.mount.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -604,11 +620,13 @@ struct Everyone {
     members: Mutex<HashMap<Uuid, Member>>,
     tx: broadcast::Sender<Message>,
     wake: Notify,
-    max: usize,
+    max: std::sync::atomic::AtomicUsize,
     /// Game mode of a player with no saved data.
     default_mode: std::sync::atomic::AtomicI32,
     /// Whether everyone who joins gets the default mode, whatever they left in.
     force_mode: std::sync::atomic::AtomicBool,
+    /// Who (by entity id) is not to see what, for a plugin.
+    hidden: Mutex<std::collections::HashSet<(i32, i32)>>,
     spawn: Mutex<(f64, f64, f64)>,
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
@@ -662,6 +680,11 @@ impl Players {
         let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None, chat: None });
     }
 
+    /// Sends something a player said, to everyone or to one: whoever turned chat off is spared it.
+    pub fn say(&self, only: Option<i32>, frame: Frame) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only, near: None, not_near: None, dim: None, chat: Some(Arc::new(crate::signed::Said::Plain)) });
+    }
+
     /// Tells games that check signatures a player's key, and keeps it for those who join later.
     pub fn set_chat_session(&self, uuid: Uuid, session: Arc<titan_protocol::packets::play::ChatSession>) {
         match self.members().get_mut(&uuid) {
@@ -693,6 +716,11 @@ impl Players {
         self.members().get(&uuid).map_or(0, |m| m.dim)
     }
 
+    /// The game mode given to players joining for the first time.
+    pub fn default_game_mode(&self) -> i32 {
+        self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Sets the game mode given to players joining for the first time.
     pub fn set_default_game_mode(&self, mode: i32) {
         self.inner.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
@@ -704,7 +732,7 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max: max.into(), default_mode: std::sync::atomic::AtomicI32::new(1), force_mode: Default::default(), hidden: Default::default(), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
@@ -764,7 +792,11 @@ impl Players {
     }
 
     pub fn max(&self) -> usize {
-        self.inner.max
+        self.inner.max.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_max(&self, most: usize) {
+        self.inner.max.store(most, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Changes the game mode of the player called `name` (any letter case):
@@ -794,10 +826,16 @@ impl Players {
 
     /// Tells a player what they may do, at the speeds `/speed` gave them.
     pub(crate) fn send_abilities(&self, entity_id: i32) {
+        if let Some(abilities) = self.abilities(entity_id) {
+            self.send_to(entity_id, abilities);
+        }
+    }
+
+    fn abilities(&self, entity_id: i32) -> Option<Frame> {
         use titan_protocol::packets::play::PlayerAbilities;
         let abilities = {
             let members = self.members();
-            let Some(member) = members.values().find(|m| m.entity_id == entity_id) else { return };
+            let member = members.values().find(|m| m.entity_id == entity_id)?;
             let mut a = PlayerAbilities::for_game_mode(member.game_mode);
             a.may_fly |= member.granted_flight;
             a.flying = a.may_fly && member.flying;
@@ -807,7 +845,7 @@ impl Players {
             a.flying_speed = member.sheet.value("flying_speed") as f32 * 0.125 * member.fly_speed;
             a
         };
-        self.send_to(entity_id, frame(&abilities));
+        Some(frame(&abilities))
     }
 
     /// Sets how fast a player walks and/or flies (1 is the usual speed).
@@ -889,20 +927,33 @@ impl Players {
     }
 
     /// Gets those in this dimension out of bed whose bed (its head) is one `of` these. Returns
-    /// each sleeper's entity id and the bed they were in.
-    pub fn wake_where(&self, of: impl Fn(&(i32, i32, i32)) -> bool) -> Vec<(i32, (i32, i32, i32))> {
+    /// who slept and the bed they were in.
+    pub fn wake_where(&self, of: impl Fn(&(i32, i32, i32)) -> bool) -> Vec<(Uuid, (i32, i32, i32))> {
         // (Which beds is asked with nobody's list held on to.)
         let beds: Vec<(i32, i32, i32)> = self.members().values().filter(|m| self.sees(m)).filter_map(|m| m.look.sleeping).collect();
         let beds: Vec<(i32, i32, i32)> = beds.into_iter().filter(|b| of(b)).collect();
-        let mut woken = Vec::new();
-        if !beds.is_empty() {
-            let mut members = self.members();
-            for m in members.values_mut().filter(|m| m.look.sleeping.is_some_and(|b| beds.contains(&b)) && self.sees(m)) {
-                woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
-                m.asleep_since = None;
-            }
+        if beds.is_empty() { Vec::new() } else { self.rouse(|_, m| self.sees(m) && m.look.sleeping.is_some_and(|b| beds.contains(&b))) }
+    }
+
+    /// Gets one player out of bed, if they are in one: hurt, or moved out of it. (Their bed is
+    /// made free by [`crate::farming::see_beds`].)
+    pub fn wake(&self, uuid: Uuid) -> bool {
+        !self.rouse(|id, _| *id == uuid).is_empty()
+    }
+
+    /// Those in bed in this dimension: who, and the head of their bed.
+    pub fn abed(&self) -> Vec<(Uuid, (i32, i32, i32))> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).filter_map(|(id, m)| Some((*id, m.look.sleeping?))).collect()
+    }
+
+    fn rouse(&self, whom: impl Fn(&Uuid, &Member) -> bool) -> Vec<(Uuid, (i32, i32, i32))> {
+        let (mut woken, mut ids) = (Vec::new(), Vec::new());
+        for (id, m) in self.members().iter_mut().filter(|(id, m)| m.look.sleeping.is_some() && whom(id, m)) {
+            ids.push(m.entity_id);
+            woken.push((*id, m.look.sleeping.take().unwrap_or_default()));
+            m.asleep_since = None;
         }
-        for &(entity_id, _) in &woken {
+        for entity_id in ids {
             self.broadcast(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Pose(entity_data::POSE_STANDING), DataEntry::SleepingAt(None)] }));
             self.broadcast(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::WAKE_UP }));
         }
@@ -947,6 +998,11 @@ impl Players {
         self.members().get(&uuid).map(|m| m.health)
     }
 
+    /// Which way a player looks (yaw, pitch).
+    pub fn look_at(&self, uuid: Uuid) -> Option<(f32, f32)> {
+        self.members().get(&uuid).map(|m| (m.motion.yaw, m.motion.pitch))
+    }
+
     /// Moves a player, turning them too if told.
     pub fn place(&self, uuid: Uuid, to: (f64, f64, f64), look: Option<(f32, f32)>) {
         let Some(name) = self.name_of_uuid(uuid) else { return };
@@ -954,13 +1010,14 @@ impl Players {
             self.teleport(&name, to);
             return;
         };
+        let teleport_id = next_teleport();
         let id = {
             let mut members = self.members();
             let Some(m) = members.get_mut(&uuid) else { return };
-            (m.motion.x, m.motion.y, m.motion.z, m.motion.yaw, m.motion.pitch, m.put) = (to.0, to.1, to.2, yaw, pitch, true);
+            (m.motion.x, m.motion.y, m.motion.z, m.motion.yaw, m.motion.pitch, m.put) = (to.0, to.1, to.2, yaw, pitch, Some(teleport_id));
             m.entity_id
         };
-        self.send_to(id, frame(&titan_protocol::packets::play::SyncPlayerPosition { teleport_id: 900, x: to.0, y: to.1, z: to.2, yaw, pitch, keep_look: false }));
+        self.send_to(id, frame(&titan_protocol::packets::play::SyncPlayerPosition { teleport_id, x: to.0, y: to.1, z: to.2, yaw, pitch, keep_look: false }));
     }
 
     /// Turns a player where they stand: to a look, or to face something, which their own game
@@ -975,10 +1032,11 @@ impl Players {
         self.send_to(id, at.map_or_else(|| frame(&titan_protocol::packets::play::TurnPlayer { yaw, pitch }), |at| frame(&at)));
     }
 
-    /// Sets how much experience a player has in all.
-    pub fn set_xp(&self, uuid: Uuid, points: u32) {
+    /// Changes a player's experience; their connection tells them. `how` says whether a level was
+    /// come to that is told of with a sound.
+    pub fn change_xp(&self, uuid: Uuid, how: impl FnOnce(&mut crate::xp::Experience) -> bool) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            m.xp = points;
+            m.levelled |= how(&mut m.xp);
             m.xp_changed = true;
         }
     }
@@ -1041,6 +1099,12 @@ impl Players {
     /// Everyone here that can be pushed: who, where, and whether they are crouching.
     pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// Everyone who may be heard moving about. (Who rides something does not walk.)
+    pub fn movers(&self) -> Vec<crate::vibrations::Mover> {
+        let on = |m: &Member| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0 && !m.flying;
+        self.members().iter().filter(|(_, m)| on(m)).map(|(id, m)| crate::vibrations::Mover { id: m.entity_id, who: crate::vibrations::Who::Player(*id), at: (m.motion.x, m.motion.y, m.motion.z), grounded: m.motion.on_ground, gliding: m.look.gliding, sneaking: m.look.sneaking, flaps: false }).collect()
     }
 
     /// Everyone who presses what they stand on, with how tall they are as they stand.
@@ -1169,9 +1233,9 @@ impl Players {
         let yes = |b: bool| u8::from(b);
         Some(format!(
             "{} {} {} {} {} {} {} {} {} {} {} {} {}",
-            crate::xp::level_of(m.xp),
-            crate::xp::progress_of(m.xp),
-            m.xp,
+            m.xp.level,
+            m.xp.bar,
+            m.xp.total,
             yes(m.look.sneaking),
             yes(m.look.sprinting),
             yes(m.look.gliding),
@@ -1208,6 +1272,7 @@ impl Players {
         let Some(m) = members.get_mut(&uuid) else { return false };
         m.bed = Some(at);
         m.spawn_forced = true;
+        m.bed_look = (0.0, 0.0);
         m.bed_dim = dim;
         true
     }
@@ -1249,14 +1314,13 @@ impl Players {
         }
     }
 
-    /// Takes items out of a player's inventory: every item, or only those of `item`,
+    /// Takes items out of a player's inventory: those that `fits` says are meant,
     /// up to `most` of them. Returns how many were (or, with `most` 0, would be) taken.
-    pub fn clear_items(&self, uuid: Uuid, item: Option<i32>, most: Option<u32>) -> u32 {
+    pub fn clear_items(&self, uuid: Uuid, fits: &dyn Fn(&[u8]) -> bool, most: Option<u32>) -> u32 {
         let found: Vec<(u8, Vec<u8>)> = self.members().get(&uuid).map(|m| m.slots.iter().filter(|(k, _)| inventory_index(**k).is_some()).map(|(k, v)| (*k, v.clone())).collect()).unwrap_or_default();
         let mut taken = 0u32;
         for (key, stack) in found {
-            let Some(kind) = crate::container::item_of(&stack) else { continue };
-            if item.is_some_and(|i| i != kind) {
+            if crate::container::item_of(&stack).is_none() || !fits(&stack) {
                 continue;
             }
             let count = crate::drops::count_of(&stack);
@@ -1281,9 +1345,9 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, m.entity_id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
-    /// Up to `most` of those online, by name and id.
+    /// Up to `most` of those online, by name and id (or without either, for those who would not be shown).
     pub fn sample(&self, most: usize) -> Vec<(String, Uuid)> {
-        self.members().iter().filter(|(_, m)| m.announced && m.game_mode != 3).take(most).map(|(id, m)| (m.name.clone(), *id)).collect()
+        self.members().iter().filter(|(_, m)| m.announced).take(most).map(|(id, m)| if m.listed { (m.name.clone(), *id) } else { ("Anonymous Player".to_owned(), Uuid::nil()) }).collect()
     }
 
     #[cfg(test)]
@@ -1306,6 +1370,26 @@ impl Players {
     /// The players creeping about: creatures notice them from less far off.
     pub fn sneaking(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()
+    }
+
+    /// The players creatures notice less than others: how plain each is (1 for in full view), from
+    /// being invisible and how much of them their armour gives away; and what they wear that some creatures take for one of their own.
+    pub fn veils(&self) -> std::collections::HashMap<Uuid, (f64, Vec<crate::nbt::Tag>)> {
+        // (Only what is worn where it belongs disguises.)
+        let mask = |m: &Member, key: u8| {
+            let stack = crate::menu::Stack::from_raw(m.slots.get(&key).filter(|raw| raw.len() > 1)?);
+            let says = crate::uses::says(&stack, "mob_visibility")?;
+            crate::uses::worn_at(&stack).is_some_and(|(at, _)| at == key).then_some(says)
+        };
+        let worn = |m: &Member, key: u8| m.slots.get(&key).is_some_and(|raw| crate::container::item_of(raw).is_some());
+        self.members().iter().filter_map(|(id, m)| {
+            let masks: Vec<_> = [5, 6, 7, 8, 45].into_iter().filter_map(|key| mask(m, key)).collect();
+            let hidden = m.look.invisible || m.look.veiled;
+            (hidden || !masks.is_empty()).then(|| {
+                let covered = (5..=8).filter(|s| worn(m, *s)).count() as f64 / 4.0;
+                (*id, (if hidden { 0.7 * covered.max(0.1) } else { 1.0 }, masks))
+            })
+        }).collect()
     }
 
     pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {
@@ -1345,10 +1429,7 @@ impl Players {
     /// Gives a player experience points; their connection tells them. (What they have that
     /// mends with it takes its share first: `powers::award_xp`.)
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            m.xp = m.xp.saturating_add(amount);
-            m.xp_changed = true;
-        }
+        self.change_xp(uuid, |xp| xp.give(amount.min(i32::MAX as u32) as i32));
     }
 
     /// The player with this entity id who can be hurt, and where they stand.
@@ -1496,6 +1577,7 @@ impl Players {
         let frames = {
             let members = self.members();
             let Some(m) = members.get(&uuid) else { return };
+            self.hide(viewer, m.entity_id, !seen);
             if seen {
                 let entry = PlayerListEntry { uuid, name: m.name.clone(), game_mode: m.game_mode, properties: m.properties.clone() };
                 let spawn = SpawnPlayer { entity_id: m.entity_id, uuid, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch };
@@ -1706,17 +1788,18 @@ impl Players {
     /// Moves a player. Returns their name as spelt, or `None` if nobody is called that.
     pub fn teleport(&self, name: &str, (x, y, z): (f64, f64, f64)) -> Option<String> {
         use titan_protocol::packets::play::SyncPlayerPosition;
-        static NEXT_TELEPORT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1000);
+        let teleport_id = next_teleport();
+        // (Whoever is in bed is out of it first: their game puts them beside it.)
+        self.rouse(|_, m| m.announced && m.name.eq_ignore_ascii_case(name));
         let (entity_id, real) = {
             let mut members = self.members();
             let member = members.values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
             member.motion.x = x;
             member.motion.y = y;
             member.motion.z = z;
-            member.put = true;
+            member.put = Some(teleport_id);
             (member.entity_id, member.name.clone())
         };
-        let teleport_id = NEXT_TELEPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.send_to(entity_id, frame(&SyncPlayerPosition { teleport_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }));
         Some(real)
     }
@@ -1728,7 +1811,7 @@ impl Players {
             if crate::physics::in_top((m.motion.x, m.motion.y, m.motion.z), 0.3, block) {
                 let by = f64::from(block.1 + 1) - m.motion.y;
                 m.motion.y += by;
-                m.put = true;
+                m.put = Some(901);
                 lifted.push((m.entity_id, by));
             }
         }
@@ -1776,6 +1859,11 @@ impl Players {
         let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None, chat: None });
     }
 
+    /// The same, but only while they are in this dimension.
+    pub fn send_here(&self, entity_id: i32, frame: Frame) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: self.dim, chat: None });
+    }
+
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
     pub fn nearest_taker(&self, pos: (f64, f64, f64), xz: f64, dy: (f64, f64)) -> Option<(Uuid, i32)> {
         let members = self.members();
@@ -1802,6 +1890,11 @@ impl Players {
     /// Puts a stack in the player's inventory. False (and nothing is) if there is no room for all of it.
     pub fn give(&self, uuid: Uuid, stack: &[u8]) -> bool {
         self.put_in(uuid, stack, true) == Some(0)
+    }
+
+    /// Puts back what was theirs: how many of it there is no room for.
+    pub fn put_back(&self, uuid: Uuid, stack: &[u8]) -> u32 {
+        self.put_in(uuid, stack, false).unwrap_or_else(|| crate::drops::count_of(stack))
     }
 
     /// Puts as much of a stack in the player's inventory as there is room for: how many of it
@@ -1888,11 +1981,47 @@ impl Players {
         })
     }
 
-    /// Tells every viewer about players who moved since the last tick.
+    /// The players here, as those who look at what is round them.
+    pub fn viewers(&self) -> Vec<crate::sight::Viewer> {
+        self.members().values().filter(|m| m.announced && self.sees(m)).map(|m| crate::sight::Viewer { id: m.entity_id, at: (m.motion.x, m.motion.z), sight: m.sight }).collect()
+    }
+
+    /// How many chunks far a player sees from now on.
+    pub fn set_sight(&self, uuid: Uuid, chunks: i32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.sight = chunks;
+        }
+    }
+
+    /// Who is not to see what.
+    pub fn hidden(&self) -> std::collections::HashSet<(i32, i32)> {
+        self.inner.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Keeps something from being shown to a player again, or no longer.
+    pub fn hide(&self, viewer: i32, entity: i32, on: bool) {
+        let mut hidden = self.inner.hidden.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            hidden.insert((viewer, entity));
+        } else {
+            hidden.remove(&(viewer, entity));
+        }
+    }
+
+    /// The players themselves, for whoever may have come near them.
+    pub fn looked_at(&self, look: &mut crate::sight::Look) {
+        for (id, m) in self.members().iter().filter(|(_, m)| m.announced && self.sees(m)) {
+            let spawn = SpawnPlayer { entity_id: m.entity_id, uuid: *id, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch };
+            look.at(m.entity_id, crate::sight::far("player"), (m.motion.x, m.motion.z), &mut |out| out.extend_from_slice(&arrival(&spawn, m)));
+        }
+    }
+
+    /// Tells viewers near about players who moved since the last tick.
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim), chat: None });
+                let near = Some((member.motion.x.floor() as i32 >> 4, member.motion.z.floor() as i32 >> 4));
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near, not_near: None, dim: Some(member.dim), chat: None });
             }
         }
     }
@@ -1916,13 +2045,15 @@ impl Players {
         if members.contains_key(&uuid) {
             return Err(JoinError::AlreadyOnline);
         }
-        if members.len() >= self.inner.max {
-            return Err(JoinError::Full(self.inner.max));
+        // (Some operators come in all the same.)
+        if members.len() >= self.max() && !crate::access::operator(name).is_some_and(|o| o.2) {
+            return Err(JoinError::Full(self.max()));
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let spawn = self.spawn();
         let mut motion = Motion::at(spawn.0, spawn.1, spawn.2);
-        let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
+        let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), crate::xp::Experience::default());
+        let (mut selected, mut enchant_seed, mut bed_look) = (0, 0, (0.0, 0.0));
         let mut bed = None;
         let mut spawn_forced = false;
         let mut seen_credits = false;
@@ -1958,6 +2089,7 @@ impl Players {
             }
             slots = data.slots.into_iter().collect();
             xp = data.xp;
+            (selected, enchant_seed, bed_look) = (data.selected, data.enchant_seed, data.bed_look);
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
             seen_credits = data.seen_credits;
@@ -1973,6 +2105,7 @@ impl Players {
             uuid,
             Member {
                 camera: None,
+                sight: 32,
                 name: name.to_owned(),
                 game_mode,
                 entity_id,
@@ -1988,7 +2121,7 @@ impl Players {
                 fly_speed: 1.0,
                 flying: false,
                 slots,
-                selected: 0,
+                selected,
                 blow: None,
                 flung: None,
                 fell: 0.0,
@@ -1997,8 +2130,12 @@ impl Players {
                 explosion_impact: None,
                 travel: None,
                 xp,
+                levelled: false,
+                enchant_seed: if enchant_seed == 0 { crate::enchant::chance(u32::MAX) as i32 } else { enchant_seed },
+                bed_look,
                 xp_changed: false,
-                put: false,
+                put: None,
+                listed: true,
                 slots_changed: Vec::new(),
                 bed,
                 spawn_forced,
@@ -2293,6 +2430,11 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or(1.0, |m| m.dig_speed)
     }
 
+    /// How many chunks far they see from now on.
+    pub fn set_sight(&self, chunks: i32) {
+        self.players.set_sight(self.uuid, chunks);
+    }
+
     pub fn set_dig_speed(&self, speed: f32) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.dig_speed = speed;
@@ -2343,22 +2485,42 @@ impl PlayerSlot<'_> {
         changed.into_iter().map(|k| (k, m.slots.get(&k).cloned().unwrap_or_else(|| vec![0]))).collect()
     }
 
-    /// Whether the server has moved the player since this was last asked (their moves
-    /// until the game has taken that in are from where they were).
-    pub fn take_put(&self) -> bool {
-        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.put))
+    /// The number of the move, if the server has moved the player since this was last asked
+    /// (their moves until the game has taken that in are from where they were).
+    pub fn take_put(&self) -> Option<i32> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.put.take())
     }
 
-    /// The player's experience total if it changed since the client was told.
-    pub fn take_xp_change(&self) -> Option<u32> {
+    /// The player's experience if it changed since the client was told, and whether they came to
+    /// a level that others hear of.
+    pub fn take_xp_change(&self) -> Option<(crate::xp::Experience, bool)> {
         let mut members = self.players.members();
         let m = members.get_mut(&self.uuid)?;
-        std::mem::take(&mut m.xp_changed).then_some(m.xp)
+        std::mem::take(&mut m.xp_changed).then_some((m.xp, std::mem::take(&mut m.levelled)))
     }
 
-    /// The player's experience total.
-    pub fn xp(&self) -> u32 {
-        self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
+    /// The player's experience.
+    pub fn xp(&self) -> crate::xp::Experience {
+        self.players.members().get(&self.uuid).map(|m| m.xp).unwrap_or_default()
+    }
+
+    /// What an enchanting table's offers come of for this player.
+    pub fn enchant_seed(&self) -> i32 {
+        self.players.members().get(&self.uuid).map_or(0, |m| m.enchant_seed)
+    }
+
+    /// They enchanted something: the next offers are others.
+    pub fn new_enchant_seed(&self) -> i32 {
+        let seed = crate::enchant::chance(u32::MAX) as i32;
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.enchant_seed = seed;
+        }
+        seed
+    }
+
+    /// Which way they looked as they lay down in the bed they come back to.
+    pub fn bed_look(&self) -> (f32, f32) {
+        self.players.members().get(&self.uuid).map_or((0.0, 0.0), |m| m.bed_look)
     }
 
     /// The bed or respawn anchor they come back to, and the dimension it is in.
@@ -2367,6 +2529,7 @@ impl PlayerSlot<'_> {
             m.bed = bed;
             m.bed_dim = dim;
             m.spawn_forced = false;
+            m.bed_look = (crate::script::wrap(m.motion.yaw), m.motion.pitch.clamp(-90.0, 90.0));
         }
     }
 
@@ -2410,18 +2573,16 @@ impl PlayerSlot<'_> {
 
     /// Spends levels (at an anvil or an enchanting table). How full the bar is stays as it was.
     pub fn take_levels(&self, levels: u32) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.xp = crate::xp::less(m.xp, levels);
-            m.xp_changed = true;
-        }
+        self.players.change_xp(self.uuid, |xp| xp.give_levels(-(levels.min(i32::MAX as u32) as i32)));
     }
 
-    /// Back to no experience (after dying).
-    pub fn reset_xp(&self) {
-        if let Some(m) = self.players.members().get_mut(&self.uuid) {
-            m.xp = 0;
-            m.xp_changed = true;
-        }
+    /// Back to no experience (after dying); the score, which the death screen tells, only once
+    /// they come back to life.
+    pub fn reset_xp(&self, score: bool) {
+        self.players.change_xp(self.uuid, |xp| {
+            *xp = crate::xp::Experience { score: if score { 0 } else { xp.score }, ..Default::default() };
+            false
+        });
     }
 
     /// Armour points and toughness of what the player wears.
@@ -2648,6 +2809,18 @@ impl PlayerSlot<'_> {
 
     /// The player started or stopped sprinting.
     /// The player started or stopped flying (double-tapping jump in creative).
+    /// Whether they may fly: by their game mode, or because a plugin lets them.
+    pub fn may_fly(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.granted_flight || matches!(m.game_mode, 1 | 3))
+    }
+
+    /// Whether the server list may show their name.
+    pub fn set_listed(&self, listed: bool) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.listed = listed;
+        }
+    }
+
     pub fn set_flying(&self, flying: bool) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.flying = flying;
@@ -2742,15 +2915,16 @@ impl PlayerSlot<'_> {
 
     /// The player is moving to another dimension, to `pos`: the players there
     /// are to see them, and those they leave no longer.
-    pub fn change_dim(&self, dim: u8, pos: (f64, f64, f64)) -> Vec<Peer> {
+    pub fn change_dim(&self, dim: u8, pos: (f64, f64, f64), (yaw, pitch): (f32, f32)) -> Vec<Peer> {
+        self.players.wake(self.uuid);
         let mut members = self.players.members();
         let Some(me) = members.get_mut(&self.uuid) else { return Vec::new() };
         let old = me.dim;
         me.dim = dim;
-        me.motion = Motion::at(pos.0, pos.1, pos.2);
+        me.motion = Motion { yaw, pitch, base_yaw: yaw, base_pitch: pitch, ..Motion::at(pos.0, pos.1, pos.2) };
         let gone = frame(&RemoveEntities { entity_ids: vec![self.entity_id] });
         let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old), chat: None });
-        let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
+        let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw, pitch };
         let there = self.players.in_dim(dim);
         there.broadcast_except(arrival(&spawn, me), self.entity_id);
         members
@@ -2878,6 +3052,11 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or((0.0, 0.0), |m| (m.motion.yaw, m.motion.pitch))
     }
 
+    /// What tells their game what they may do.
+    pub fn abilities(&self) -> Frame {
+        self.players.abilities(self.entity_id).unwrap_or_default()
+    }
+
     /// Records where the client says the player now is. Other players are
     /// told on the next tick.
     pub fn apply_move(&self, mv: &PlayerMove) {
@@ -2962,7 +3141,7 @@ fn arrival(spawn: &SpawnPlayer, me: &Member) -> Frame {
         spawn: spawn.clone(),
         data: SetEntityData { entity_id: me.entity_id, entries: me.look.entries() },
         equipment: me.equipment(),
-        attributes: None,
+        attributes: crate::attributes::seen_packet(&me.sheet, me.entity_id),
         here: true,
     };
     peer.show(&mut out).expect("encodes");
@@ -2982,12 +3161,14 @@ impl Drop for PlayerSlot<'_> {
                 }
             }
         }
+        self.players.inner.hidden.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.0 != self.entity_id && h.1 != self.entity_id);
         if announced {
             let secs = self.joined.elapsed().as_secs();
             let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };
             info!("§c- §f{}§r left the game after {played}§7 ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
             self.players.broadcast_everywhere(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast_everywhere(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
+            crate::manage::player("players/left", &self.name, self.uuid);
             if !crate::java::listens(crate::java::QUIT) {
                 self.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_left", &[("name", &self.name)]), "yellow")));
             }

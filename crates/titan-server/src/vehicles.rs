@@ -399,6 +399,20 @@ impl Vehicles {
         Some((store, if v.kind == "hopper_minecart" { "hopper" } else { "barrel" }, title))
     }
 
+    /// Whether the vehicle whose things are kept at `at` is still there, and so near somebody's eyes.
+    pub fn store_within(&self, at: Pos, eyes: (f64, f64, f64), reach: f64) -> bool {
+        self.list().iter().find(|v| at.1 == STORE_Y && v.store == Some(at.0)).is_some_and(|v| {
+            let area = v.area(v.size());
+            let off = |a: f64, i: usize| (area.min[i] - a).max(a - area.max[i]).max(0.0);
+            off(eyes.0, 0).powi(2) + off(eyes.1, 1).powi(2) + off(eyes.2, 2).powi(2) <= reach * reach
+        })
+    }
+
+    /// Whether that is where a vehicle's things are kept, and no block.
+    pub fn is_store(at: Pos) -> bool {
+        at.1 == STORE_Y
+    }
+
     /// The vehicle whose things are kept there, if any's are.
     pub fn storing(&self, at: Pos) -> Option<i32> {
         (at.1 == STORE_Y).then(|| self.list().iter().find(|v| v.store == Some(at.0)).map(|v| v.id)).flatten()

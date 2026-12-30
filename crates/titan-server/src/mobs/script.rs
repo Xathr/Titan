@@ -35,6 +35,33 @@ fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
     Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name: m.name.clone(), pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
 }
 
+/// Drops what a creature that died leaves: what its table says, and a wither its star.
+pub(super) fn leave(shared: &Shared, f: &crate::script::loot::Fallen, at: (f64, f64, f64)) {
+    for stack in crate::script::loot::creature(shared, f) {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+    }
+    if let Some(star) = crate::drops::item_named("nether_star").filter(|_| f.seen.kind == "wither") {
+        shared.drops.spawn_lasting(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(star, 1));
+    }
+}
+
+/// Where somebody the wither killed stood grows a wither rose, or one lies there
+/// (`LivingEntity.createWitherRose`). Nothing may be held of the creatures.
+pub(crate) fn rose(shared: &Shared, killer: i32, at: (f64, f64, f64)) {
+    if !shared.mobs.seen_one(killer).is_some_and(|m| m.kind == "wither") {
+        return;
+    }
+    let (blocks, pos) = (shared.world.blocks(), (cell(at.0), cell(at.1), cell(at.2)));
+    let Some(rose) = blocks.state_of("wither_rose") else { return };
+    let air = shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.name_of(s).ends_with("air"));
+    if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) && air && crate::support::may_stand(shared, pos, rose) && shared.edit_block(pos, rose).is_ok() {
+        return;
+    }
+    if let Some(item) = crate::drops::item_named("wither_rose") {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, 1));
+    }
+}
+
 /// A creature that has just died, for its loot.
 pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>) -> crate::script::loot::Fallen {
     crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by }
@@ -176,7 +203,7 @@ impl Mobs {
     /// Throws a creature, in blocks a tick.
     pub fn fling(&self, id: i32, by: (f64, f64, f64)) {
         self.with(id, |m| {
-            let keeps = 1.0 - m.kind.attr().resist;
+            let keeps = 1.0 - m.marks.own(own::EXPLOSION_KNOCKBACK_RESISTANCE).unwrap_or(0.0);
             m.vel = (m.vel.0 + by.0 * keeps, m.vel.1 + by.1 * keeps, m.vel.2 + by.2 * keeps);
             if m.vel.1 > 0.0 {
                 m.on_ground = false;
@@ -431,19 +458,36 @@ impl Mobs {
         true
     }
 
-    /// What a creature's kind has of an attribute.
+    /// The base a creature has of an attribute now: its own, or else what it was born with.
+    /// (None if it has no such attribute.)
     pub fn usual(&self, id: i32, name: &str) -> Option<f64> {
-        self.with(id, |m| match name {
-            "movement_speed" => Some(m.kind.attr().speed),
-            "max_health" => Some(f64::from(if m.size > 0 { cube_health(m.kind, m.size) } else { m.kind.health() })),
-            "spawn_reinforcements" => Some(m.marks.reinforcements.unwrap_or(0.0)),
-            "tempt_range" => Some(m.marks.tempt.unwrap_or(10.0)),
-            "follow_range" => Some(m.marks.follow.unwrap_or(m.kind.attr().follow)),
-            "knockback_resistance" => Some(m.marks.resist.unwrap_or(m.kind.attr().resist)),
-            "attack_damage" => Some(m.marks.attack.unwrap_or(match m.kind { Kind::Slime => f64::from(m.size), Kind::MagmaCube => f64::from(m.size) + 2.0, kind => kind.attr().attack })),
-            "armor" => Some(m.marks.armor.unwrap_or(if m.kind == Kind::MagmaCube { f64::from(m.size) * 3.0 } else { m.kind.attr().armor })),
-            _ => None,
+        self.with(id, |m| {
+            let own = match name {
+                "movement_speed" => m.marks.speed,
+                "max_health" => m.marks.most_health,
+                "scale" => m.marks.scale,
+                "spawn_reinforcements" => m.marks.reinforcements,
+                "tempt_range" => m.marks.tempt,
+                "jump_strength" => m.marks.jump,
+                "follow_range" => m.marks.follow,
+                "knockback_resistance" => m.marks.resist,
+                "attack_damage" => m.marks.attack,
+                "armor" => m.marks.armor,
+                name => crate::attributes::id_of(name).and_then(|id| m.marks.own(id as u8)),
+            };
+            born(m, name).map(|born| own.unwrap_or(born))
         }).flatten()
+    }
+
+    /// What it was born with of one.
+    pub fn born(&self, id: i32, name: &str) -> Option<f64> {
+        self.with(id, |m| born(m, name)).flatten()
+    }
+
+    /// The creatures that show on locator bars, and from how far (`waypoint_transmit_range`).
+    #[allow(clippy::type_complexity)]
+    pub fn beacons(&self) -> Vec<(Uuid, i32, (f64, f64, f64), f64)> {
+        self.state().list.iter().filter(|m| !m.marks.more.is_empty() && m.dead == 0).filter_map(|m| Some((m.uuid, m.id, m.pos, m.marks.own(own::WAYPOINT_TRANSMIT).filter(|r| *r > 0.0)?))).collect()
     }
 
     /// Gives a creature an attribute of its own.
@@ -460,7 +504,11 @@ impl Mobs {
                 "knockback_resistance" => m.marks.resist = Some(value),
                 "attack_damage" => m.marks.attack = Some(value),
                 "armor" => m.marks.armor = Some(value),
-                _ => return,
+                name => {
+                    let Some(id) = crate::attributes::id_of(name).map(|id| id as u8).filter(|id| born_with(m.kind, *id).is_some()) else { return };
+                    m.marks.more.retain(|a| a.0 != id);
+                    m.marks.more.push((id, value));
+                }
             }
             m.marks = std::mem::take(&mut m.marks).beside(m.kind);
             m.health = m.health.min(m.most_health());
@@ -477,6 +525,21 @@ impl Mobs {
         }).is_some()
     }
 }
+
+fn born(m: &Mob, name: &str) -> Option<f64> {
+    let had = born_with(m.kind, crate::attributes::id_of(name)? as u8)?;
+    // (Cubes go by their size.)
+    Some(match (name, m.kind) {
+        ("max_health", _) if m.size > 0 => f64::from(cube_health(m.kind, m.size)),
+        ("attack_damage", Kind::Slime) => f64::from(m.size),
+        ("attack_damage", Kind::MagmaCube) => f64::from(m.size) + 2.0,
+        ("armor", Kind::MagmaCube) => f64::from(m.size) * 3.0,
+        _ => had,
+    })
+}
+
+/// The attributes that have places of their own in what is marked on a creature.
+pub(super) const KEPT_APART: [&str; 10] = ["movement_speed", "scale", "max_health", "spawn_reinforcements", "tempt_range", "follow_range", "knockback_resistance", "attack_damage", "armor", "jump_strength"];
 
 /// Adds or takes away a tag in a list. False if there was nothing to do.
 pub fn retag(tags: &mut Vec<String>, tag: &str, add: bool) -> bool {
@@ -545,6 +608,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         m.pack = k.pack;
         k.mind.put(m);
         (m.gear, m.saddled, m.sheared, m.owner, m.baby, m.name, m.collar) = (k.gear, k.saddled, k.sheared, k.owner, k.baby, k.name, k.collar);
+        ways::named(m);
         if k.lead != m.view.lead.as_ref().map(|l| l.to) {
             if k.lead.is_none() {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityLink { entity: m.id, holder: None }));
@@ -593,6 +657,9 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
         entries.push(DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried));
     }
     entries.extend(quirks::data(m));
+    entries.extend(ways::data(m));
+    entries.extend(sniffing::data(m));
+    entries.extend(camel::data(m));
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

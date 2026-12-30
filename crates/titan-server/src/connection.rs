@@ -55,7 +55,7 @@ pub async fn handle(mut stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>
     let _ = stream.set_nodelay(true);
     // A game older than 1.7 asks the server list in the protocol that came before the handshake.
     // It is answered as the game's own server answers it (it cannot then join).
-    if (shared.config.old_server_list && shared.config.server_list) && crate::status::serve_legacy_ping(&mut stream, &shared.config, shared.players.online()).await {
+    if (shared.config.old_server_list && shared.live.server_list()) && crate::status::serve_legacy_ping(&mut stream, &shared.live, shared.players.max(), shared.players.online()).await {
         trace!(%peer, "legacy server-list ping answered");
         return;
     }
@@ -156,8 +156,8 @@ where
 
     match handshake.intent {
         // (Not answered at all: the server shows as offline.)
-        Intent::Status if !shared.config.server_list => Ok(()),
-        Intent::Transfer if !shared.config.accept_transfers => {
+        Intent::Status if !shared.live.server_list() => Ok(()),
+        Intent::Transfer if !shared.live.accept_transfers() => {
             write_typed(w, &LoginDisconnect::plain("Server does not accept transfers")).await?;
             finish(r, w).await
         }
@@ -178,7 +178,7 @@ where
             StatusRequest::ID if !answered_status => {
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
-                let json = status_json(&shared.config, shared.players.online(), &shared.players.sample(12));
+                let json = status_json(&shared.config, &shared.live, shared.players.max(), shared.players.online(), &shared.players.sample(12));
                 let Some(json) = crate::java::heard::asked_after(json, peer) else { return Ok(()) };
                 write_typed(w, &StatusResponse { json }).await?;
             }
@@ -214,6 +214,7 @@ where
     if packet.id != LoginStart::ID {
         return Err(ConnectionError::UnexpectedPacket(packet.id));
     }
+    crate::manage::activity();
     let start: LoginStart = packet.decode()?;
     if !is_valid_name(&start.name) {
         write_typed(w, &LoginDisconnect::plain("Invalid player name.")).await?;

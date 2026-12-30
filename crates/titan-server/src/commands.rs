@@ -582,7 +582,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             let Some(mode) = command.split_whitespace().nth(1).and_then(|m| modes.iter().position(|n| n.eq_ignore_ascii_case(m))) else { return vec!["! Usage: /defaultgamemode <survival|creative|adventure|spectator>".to_owned()] };
             ctx.players.set_default_game_mode(mode as i32);
             // (With `force_gamemode`, those who are on are put in it too.)
-            if let Some(shared) = ctx.server.filter(|s| s.config.force_gamemode) {
+            if let Some(shared) = ctx.server.filter(|s| s.live.force_gamemode()) {
                 for player in shared.players.names() {
                     run(&format!("gamemode {} {player}", modes[mode]), &Context { op: true, name: CONSOLE, players: ctx.players, world: ctx.world, position: ctx.position, stats: ctx.stats, latency: None, server: ctx.server, source: None });
                 }
@@ -599,6 +599,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "setidletimeout" => match command.split_whitespace().nth(1).and_then(|m| m.parse::<u32>().ok()) {
             Some(minutes) => {
                 crate::players::set_idle_minutes(minutes);
+                crate::config::keep(|c| c.player_idle_timeout = minutes);
                 vec![if minutes > 0 { format!("The player idle timeout is now §a{minutes}§r minute(s)") } else { "Players are no longer kicked for being idle".to_owned() }]
             }
             None => vec!["! Usage: /setidletimeout <minutes>".to_owned()],
@@ -1053,7 +1054,7 @@ fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => crate::lang::tr("banned"),
         text => text.to_owned(),
     };
-    match crate::access::ban(crate::access::List::Banned, &spelt, given) {
+    match crate::access::ban(crate::access::List::Banned, &spelt, given, ctx.name) {
         Ok(changed) => {
             ctx.players.kick(&spelt, &reason);
             vec![if changed { format!("Banned §f{spelt}§r: {reason}") } else { format!("! {spelt} is already banned") }]
@@ -1074,7 +1075,7 @@ fn ban_ip(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => crate::lang::tr("banned"),
         text => text.to_owned(),
     };
-    match crate::access::ban(crate::access::List::BannedIps, &ip.to_string(), given) {
+    match crate::access::ban(crate::access::List::BannedIps, &ip.to_string(), given, ctx.name) {
         Ok(true) => {
             let gone = ctx.players.joined_from(ip);
             for name in &gone {
@@ -1107,7 +1108,7 @@ fn team_message(command: &str, ctx: &Context<'_>) -> Vec<String> {
         if let Some((id, _)) = ctx.players.entity_of(member) {
             match &signed {
                 Some(line) => ctx.players.send_signed(Some(id), plain.clone(), line.clone()),
-                None => ctx.players.send_to(id, plain.clone()),
+                None => ctx.players.say(Some(id), plain.clone()),
             }
         }
     }
@@ -1146,6 +1147,15 @@ fn pardon(command: &str) -> Vec<String> {
     }
 }
 
+/// Sends away whoever is on and not on the whitelist, while that is on and `enforce_whitelist` too.
+pub fn kick_unlisted(server: &crate::state::Shared) {
+    if crate::access::whitelist_on() && server.live.enforce_whitelist() {
+        for name in server.players.names().iter().filter(|n| !crate::access::is_whitelisted(n)) {
+            server.players.kick(name, &crate::lang::tr("not_whitelisted"));
+        }
+    }
+}
+
 fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
     use crate::access::List;
     // (`/whitelist add @a` puts everyone who is on now onto it.)
@@ -1158,33 +1168,36 @@ fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
         ["on"] => {
             crate::access::set_whitelist(true);
             crate::happen::tell(crate::happen::Of::Whitelist, || about![true]);
+            crate::config::keep(|c| c.whitelist = true);
             // Those online who are not on it go, if the server is set to do that.
-            if ctx.server.is_none_or(|s| s.config.enforce_whitelist) {
-                for name in ctx.players.names() {
-                    if !crate::access::is_whitelisted(&name) {
-                        ctx.players.kick(&name, &crate::lang::tr("not_whitelisted"));
-                    }
-                }
-            }
-            vec!["The whitelist is now §aon§r. §7(Until the server stops; set whitelist = true in titan.toml to keep it on.)".to_owned()]
+            ctx.server.iter().for_each(|s| kick_unlisted(s));
+            vec!["The whitelist is now §aon§r".to_owned()]
         }
         ["off"] => {
             crate::access::set_whitelist(false);
             crate::happen::tell(crate::happen::Of::Whitelist, || about![false]);
-            vec!["The whitelist is now §coff§r. §7(Until the server stops; titan.toml decides at the next start.)".to_owned()]
+            crate::config::keep(|c| c.whitelist = false);
+            vec!["The whitelist is now §coff§r".to_owned()]
         }
         ["list"] => {
             let names = crate::access::names_on(List::Whitelist);
             vec![format!("The whitelist is {} and has §a{}§r player{}: §f{}", if crate::access::whitelist_on() { "§aon§r" } else { "§coff§r" }, names.len(), if names.len() == 1 { "" } else { "s" }, names.join("§r, §f"))]
         }
         ["reload"] => match crate::access::reload() {
-            Ok(()) => vec!["Read whitelist.txt again".to_owned()],
+            Ok(()) => {
+                ctx.server.iter().for_each(|s| kick_unlisted(s));
+                vec!["Read whitelist.txt again".to_owned()]
+            }
             Err(err) => vec![format!("! {err}")],
         },
         [verb @ ("add" | "remove"), _] => {
             let adding = *verb == "add";
             let who = words[1];
-            match crate::access::set(List::Whitelist, who, adding) {
+            let done = crate::access::set(List::Whitelist, who, adding);
+            if !adding && done == Ok(true) {
+                ctx.server.iter().for_each(|s| kick_unlisted(s));
+            }
+            match done {
                 Ok(true) => vec![if adding { format!("Added §f{who}§r to the whitelist") } else { format!("Removed §f{who}§r from the whitelist") }],
                 Ok(false) => vec![if adding { format!("! {who} is already on the whitelist") } else { format!("! {who} is not on the whitelist") }],
                 Err(err) => vec![format!("! {err}")],
@@ -1230,7 +1243,7 @@ fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 ctx.players.send_signed(Some(me), mine, crate::signed::Line { kind: "msg_command_outgoing", target: Some(spelt.clone()), ..line });
                 signed = true;
             }
-            _ => ctx.players.send_to(entity_id, plain),
+            _ => ctx.players.say(Some(entity_id), plain),
         }
         spelt
     };
@@ -1662,8 +1675,8 @@ fn version(ctx: &Context<'_>) -> Vec<String> {
         who.extend(names.iter().take(10).map(|n| format!("§8- §f{}", n.replace('§', ""))));
         who.extend((more > 0).then(|| format!("§8and {more} more")));
         who.push("§8Click for the list of players".to_owned());
-        lines.push(format!("§7Players:§r {}", rich(&format!("§f{}§r of {}", ctx.players.online(), config.max_players), &who, "run:/list")));
-        let world = [format!("§7Kind of world: §f{}", config.world_type), format!("§7View distance: §f{} chunks", config.view_distance), format!("§7Simulation distance: §f{} chunks", config.simulation_distance), format!("§7Difficulty: §f{}", server.rules.difficulty_name())];
+        lines.push(format!("§7Players:§r {}", rich(&format!("§f{}§r of {}", ctx.players.online(), server.players.max()), &who, "run:/list")));
+        let world = [format!("§7Kind of world: §f{}", config.world_type), format!("§7View distance: §f{} chunks", server.live.view_distance()), format!("§7Simulation distance: §f{} chunks", server.live.simulation_distance()), format!("§7Difficulty: §f{}", server.rules.difficulty_name())];
         lines.push(format!("§7World:§r {}", rich(&format!("§f{}", config.world_type), &world, "")));
         let plugins = server.plugins.names();
         let java = crate::java::details();
@@ -1795,7 +1808,7 @@ fn system(shared: &crate::state::Shared) -> String {
     lines.extend(crate::stats::process_memory().map(|(now, peak)| format!("Memory: {} in use, {} at most", mebibytes(now), mebibytes(peak))));
     lines.push(format!("CPUs: {}", std::thread::available_parallelism().map_or(1, usize::from)));
     lines.push("Server Running: true".to_owned());
-    lines.push(format!("All players: {} / {}; {}", names.len(), shared.config.max_players, names.join(", ")));
+    lines.push(format!("All players: {} / {}; {}", names.len(), shared.players.max(), names.join(", ")));
     lines.push(format!("Enabled Feature Flags: {}", [vec!["minecraft:vanilla".to_owned()], shared.rules.experiments(&packs.feature_flags)].concat().join(", ")));
     lines.push(format!("World Seed: {}", shared.world.seed() as i64));
     lines.push("Is Modded: Definitely; Server brand changed to 'Titan'".to_owned());

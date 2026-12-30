@@ -109,7 +109,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
         let (x, z) = (f64::from(x * 16 + 8), f64::from(z * 16 + 8));
         players.iter().any(|p| (p.0 - x).powi(2) + (p.2 - z).powi(2) < 128.0 * 128.0)
     };
-    shared.world.dwell().pass(shared.world.residents(&shared.world.chunks_near(&players, 8.min(i32::from(shared.config.simulation_distance)))).into_iter().filter(|c| near(*c)));
+    shared.world.dwell().pass(shared.world.residents(&shared.world.chunks_near(&players, 8.min(i32::from(shared.live.simulation_distance())))).into_iter().filter(|c| near(*c)));
 }
 
 /// How hard the game is at a spot (`getEffectiveDifficulty`): from nothing in peaceful to 6.75,

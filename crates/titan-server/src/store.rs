@@ -41,6 +41,8 @@ pub struct Store<'s> {
     pub slots: Vec<Vec<u8>>,
     kind: Kind,
     changed: bool,
+    /// No click changes it while it is open here.
+    _held: crate::blockentity::Held<'s>,
 }
 
 fn name_of(stack: &[u8]) -> &'static str {
@@ -51,7 +53,8 @@ impl<'s> Store<'s> {
     /// The container at a place: a block's, or that of a minecart or boat there.
     pub fn at(shared: &'s Shared, pos: Pos) -> Option<Self> {
         let kept = shared.world.entities();
-        let whole = |kind: Kind, slots: Vec<Vec<u8>>| Self { shared, parts: vec![(pos, slots.len())], slots, kind, changed: false };
+        let held = kept.hold(&[pos]);
+        let whole = |kind: Kind, slots: Vec<Vec<u8>>| Self { shared, parts: vec![(pos, slots.len())], slots, kind, changed: false, _held: held };
         let blocks = shared.world.blocks();
         let state = shared.world.block_at_resident(pos.0, pos.1, pos.2);
         let name = state.map_or("", |s| blocks.name_of(s));
@@ -66,7 +69,9 @@ impl<'s> Store<'s> {
         if crate::container::is_chest(name) {
             let mut store = whole(Kind::Plain, Vec::new());
             store.parts.clear();
-            for part in crate::container::chest_parts(shared, pos).unwrap_or_else(|| vec![pos]) {
+            let parts = crate::container::chest_parts(shared, pos).unwrap_or_else(|| vec![pos]);
+            store._held = kept.hold(&parts);
+            for part in parts {
                 shared.world.fill_loot(shared, part, crate::blockentity::CHEST_SLOTS);
                 kept.create_chest(part);
                 let slots = kept.chest(part)?;
@@ -81,6 +86,10 @@ impl<'s> Store<'s> {
         if let Some((slots, _, _)) = crate::container::box_of(name).filter(|_| name != "lectern") {
             shared.world.fill_store(shared, pos, slots);
         }
+        // (One nobody has touched yet has nothing kept for it.)
+        if name == "chiseled_bookshelf" {
+            kept.create_box(pos, 6);
+        }
         if let Some(slots) = kept.chest(pos) {
             let kind = match name {
                 "crafter" => Kind::Crafter(kept.switched_off(pos) as u32),
@@ -93,8 +102,9 @@ impl<'s> Store<'s> {
             return Some(whole(kind, slots));
         }
         let cart = shared.vehicles.store_at(pos)?;
+        let held = kept.hold(&[cart]);
         let slots = kept.chest(cart)?;
-        Some(Self { parts: vec![(cart, slots.len())], ..whole(Kind::Plain, slots) })
+        Some(Self { shared, parts: vec![(cart, slots.len())], slots, kind: Kind::Plain, changed: false, _held: held })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -125,11 +135,11 @@ impl<'s> Store<'s> {
             Kind::ShulkerBox => !name.ends_with("shulker_box"),
             Kind::Furnace => match slot {
                 0 => true,
-                1 => item_of(stack).and_then(crate::smelting::burn_time).is_some() || name == "bucket" && name_of(&self.slots[1]) != "bucket",
+                1 => crate::smelting::is_fuel(&Stack::from_raw(stack)) || name == "bucket" && name_of(&self.slots[1]) != "bucket",
                 _ => false,
             },
             Kind::BrewingStand => match slot {
-                4 => name == "blaze_powder",
+                4 => crate::brewing::is_fuel(&Stack::from_raw(stack)),
                 3 => item_of(stack).is_some_and(crate::brewing::is_ingredient),
                 _ => matches!(name, "potion" | "splash_potion" | "lingering_potion" | "glass_bottle") && item_of(&self.slots[slot]).is_none(),
             },
@@ -147,7 +157,7 @@ impl<'s> Store<'s> {
             }
             Kind::Bookshelf => item_of(&self.slots[slot]).is_none() && crate::script::packs::in_tag("item", "bookshelf_books", name),
             Kind::Jukebox => item_of(&self.slots[slot]).is_none() && crate::blockuse::takes(self.shared, self.parts[0].0, stack),
-            Kind::Composter(_) => crate::farming::compost_chance(name).is_some(),
+            Kind::Composter(_) => crate::farming::composts(&Stack::from_raw(stack)),
         }
     }
 
@@ -211,7 +221,7 @@ impl<'s> Store<'s> {
             }
             Kind::Composter(8) => crate::farming::empty_composter(self.shared, first),
             Kind::Composter(_) => {
-                crate::farming::fill_composter(self.shared, first, name_of(&self.slots[0]));
+                crate::farming::fill_composter(self.shared, first, &Stack::from_raw(&self.slots[0]));
             }
             _ => {
                 let mut slots = self.slots.into_iter();

@@ -151,35 +151,51 @@ fn nautilus(kind: Kind) -> bool {
 }
 
 /// Whether a kind can have a chest put on it.
-fn carries_chest(kind: Kind) -> bool {
+pub(super) fn carries_chest(kind: Kind) -> bool {
     matches!(kind, Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama)
 }
 
-/// How the names of what a kind wears on its body end.
-pub(super) fn body_wear(kind: Kind) -> Option<&'static str> {
-    Some(match kind {
-        Kind::Horse | Kind::ZombieHorse => "_horse_armor",
-        Kind::Llama | Kind::TraderLlama => "_carpet",
-        Kind::Nautilus | Kind::ZombieNautilus => "_nautilus_armor",
-        Kind::Wolf => "wolf_armor",
-        Kind::HappyGhast => "_harness",
-        _ => return None,
-    })
+/// Whether a kind wears something on its body.
+pub(super) fn body_wear(kind: Kind) -> bool {
+    matches!(kind, Kind::Horse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama | Kind::Nautilus | Kind::ZombieNautilus | Kind::Wolf | Kind::HappyGhast)
 }
 
 fn takes_saddle(kind: Kind) -> bool {
     matches!(kind, Kind::Horse | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Donkey | Kind::Mule | Kind::Pig | Kind::Strider | Kind::Camel | Kind::CamelHusk) || nautilus(kind)
 }
 
-/// The sounds of body wear going on and coming off.
-fn wear_sounds(name: &str) -> (&'static str, &'static str) {
-    match name {
-        "saddle" => ("entity.horse.saddle", "item.saddle.unequip"),
-        "wolf_armor" => ("item.armor.equip_wolf", "item.armor.unequip_wolf"),
-        n if n.ends_with("_carpet") => ("entity.llama.swag", "item.llama_carpet.unequip"),
-        n if n.ends_with("_harness") => ("entity.happy_ghast.equip", "entity.happy_ghast.unequip"),
-        n if n.ends_with("_nautilus_armor") => ("item.armor.equip_nautilus", "item.armor.unequip_nautilus"),
-        _ => ("entity.horse.armor", "item.horse_armor.unequip"),
+/// Whether something is made to go in a slot (`body`, `saddle`) of this kind
+/// (`LivingEntity.isEquippableInSlot`).
+pub(super) fn suits(kind: Kind, stack: &Stack, slot: &str) -> bool {
+    made_for(kind.name(), stack, slot)
+}
+
+pub fn made_for(kind: &str, stack: &Stack, slot: &str) -> bool {
+    crate::uses::says(stack, "equippable").is_some_and(|how| how.get("slot").and_then(Tag::as_str) == Some(slot) && how.get("allowed_entities").is_none_or(|set| crate::uses::among(set, "entity_type", kind)))
+}
+
+/// The saddle it wears: an ordinary one, unless it was given something else for one.
+pub(super) fn saddle_of(m: &Mob) -> Stack {
+    if !m.saddled || m.kind == Kind::HappyGhast {
+        return Stack::EMPTY;
+    }
+    m.gear.iter().find(|g| g.0 == SADDLE_SLOT).map_or_else(|| some_of("saddle", 1), Piece::stack)
+}
+
+/// Whether a kind has room for something in that slot now (`canUseSlot`, and nothing there yet).
+fn room_in(m: &Mob, slot: u8) -> bool {
+    let trained = if matches!(slot, BODY_SLOT | SADDLE_SLOT) { m.baby == 0 && (m.tamed || !(horse(m.kind) || nautilus(m.kind))) } else { true };
+    trained && !m.gear.iter().any(|g| g.0 == slot) && !(slot == SADDLE_SLOT && m.saddled)
+}
+
+/// The sound of something going on a creature, by what it says.
+fn sounds_on(shared: &Shared, m: &Mob, slot: u8, stack: &Stack) {
+    // (A pig's, a strider's and a camel's saddle have their own.)
+    if slot == SADDLE_SLOT && !horse(m.kind) && !nautilus(m.kind) && takes_saddle(m.kind) {
+        return heard(shared, m, m.kind.saddle_sound());
+    }
+    if let Some(sound) = crate::uses::says(stack, "equippable").and_then(|how| crate::uses::sound_of(how.get("equip_sound"))) {
+        heard(shared, m, &sound);
     }
 }
 
@@ -194,7 +210,7 @@ pub(super) fn strength(look: i32) -> i32 {
 /// Columns of three in a creature's pack.
 fn columns(m: &Mob) -> usize {
     match m.kind {
-        _ if m.pack.is_none() => 0,
+        _ if m.pack.is_none() || !carries_chest(m.kind) => 0,
         Kind::Llama | Kind::TraderLlama => strength(m.look) as usize,
         _ => 5,
     }
@@ -265,15 +281,19 @@ pub(super) fn some_of(name: &str, count: i32) -> Stack {
     crate::drops::item_named(name).map_or(Stack::EMPTY, |i| Stack::new(i, count))
 }
 
-/// Puts something on its body or its saddle on, to be kept if it dies.
-fn put_on(shared: &Shared, m: &mut Mob, name: &str, one: Stack) {
-    if name == "saddle" {
+/// Puts something on a creature, to be kept if it dies, with the sound of it.
+pub(super) fn put_on(shared: &Shared, m: &mut Mob, slot: u8, one: Stack) {
+    sounds_on(shared, m, slot, &one);
+    m.gear.retain(|g| g.0 != slot);
+    let plain = slot == SADDLE_SLOT && one == some_of("saddle", 1);
+    if !plain {
+        m.gear.extend(Piece::of(slot, one, gear::KEPT));
+    }
+    if slot == SADDLE_SLOT && takes_saddle(m.kind) {
         m.saddled = true;
         shared.players.broadcast(frame(&saddle_packet(m)));
     } else {
-        m.gear.retain(|g| g.0 != BODY_SLOT);
-        m.gear.extend(Piece::of(BODY_SLOT, one, gear::KEPT));
-        if m.kind == Kind::HappyGhast {
+        if m.kind == Kind::HappyGhast && slot == BODY_SLOT {
             m.saddled = true;
         }
         script::show_gear(shared, m, &[]);
@@ -282,31 +302,31 @@ fn put_on(shared: &Shared, m: &mut Mob, name: &str, one: Stack) {
     m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
 }
 
-/// Takes the first thing shears can take off it, by the slots' order: body, then saddle.
-fn undress(shared: &Shared, m: &mut Mob, creative: bool) -> bool {
-    let body = m.gear.iter().position(|g| g.0 == BODY_SLOT && g.1 != "sulfur_cube").filter(|_| m.kind != Kind::SulfurCube);
-    let (off, sound) = if let Some(i) = body {
-        let stack = m.gear[i].stack();
-        if crate::enchant::level(&stack, "binding_curse") > 0 && !creative {
-            return false;
-        }
-        m.gear.remove(i);
-        if m.kind == Kind::HappyGhast {
-            m.saddled = false;
-        }
-        script::show_gear(shared, m, &[BODY_SLOT]);
-        let sound = wear_sounds(crate::drops::item_name(stack.item).unwrap_or("")).1;
-        (stack, sound)
-    } else if m.saddled && takes_saddle(m.kind) {
+/// Takes the first thing shears can take off it, by the slots' order: what it was
+/// (`Mob.attemptToShearEquipment`).
+fn undress(shared: &Shared, m: &mut Mob, creative: bool) -> Option<Stack> {
+    const NAMES: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle"];
+    let (slot, off, how) = (0..8u8).find_map(|slot| {
+        let stack = if slot == SADDLE_SLOT && m.saddled { saddle_of(m) } else { m.gear.iter().find(|g| g.0 == slot).map_or(Stack::EMPTY, Piece::stack) };
+        let how = crate::uses::says(&stack, "equippable")?;
+        let fits = how.get("slot").and_then(Tag::as_str) == Some(NAMES[usize::from(slot)]) && crate::uses::yes(&how, "can_be_sheared", false);
+        (fits && (creative || !crate::powers::has(&stack, "prevent_armor_change"))).then_some((slot, stack, how))
+    })?;
+    m.gear.retain(|g| g.0 != slot);
+    if slot == SADDLE_SLOT && m.saddled {
         m.saddled = false;
         shared.players.broadcast(frame(&saddle_packet(m)));
-        (some_of("saddle", 1), "item.saddle.unequip")
     } else {
-        return false;
-    };
-    drop_at(shared, m, m.kind.attr().height, off);
-    heard(shared, m, sound);
-    true
+        if m.kind == Kind::HappyGhast && slot == BODY_SLOT {
+            m.saddled = false;
+        }
+        script::show_gear(shared, m, &[slot]);
+    }
+    drop_at(shared, m, m.kind.attr().height, off.clone());
+    if let Some(sound) = crate::uses::sound_of(how.get("shearing_sound")) {
+        heard(shared, m, &sound);
+    }
+    Some(off)
 }
 
 /// What shears take from it. (The wool, mushrooms and pumpkin; not what it wears.)
@@ -418,6 +438,25 @@ impl Mobs {
     /// A player used what they hold (or their bare hand) on a creature. `None` if it does
     /// nothing to it that is told here.
     pub fn touch(&self, shared: &Shared, by: &Reach<'_>, entity: i32) -> Option<Took> {
+        self.touched(shared, by, entity).or_else(|| self.dressed_by_hand(shared, by.held, entity).then_some(Took::One))
+    }
+
+    /// What says so is put on whoever it is used on, where they have nothing yet
+    /// (`Equippable.equipOnTarget`).
+    fn dressed_by_hand(&self, shared: &Shared, held: &Stack, entity: i32) -> bool {
+        let Some(how) = crate::uses::says(held, "equippable").filter(|how| crate::uses::yes(how, "equip_on_interact", false)) else { return false };
+        let (Some(slot), Some(at)) = (how.get("slot").and_then(Tag::as_str), gear::equipped_slot(held)) else { return false };
+        self.with(entity, |m| {
+            // (Nobody rides a saddled one off with a harness in hand: see `ride`.)
+            let may = m.dead == 0 && suits(m.kind, held, slot) && room_in(m, at);
+            if may {
+                put_on(shared, m, at, Stack { count: 1, ..held.clone() });
+            }
+            may
+        }).unwrap_or(false)
+    }
+
+    fn touched(&self, shared: &Shared, by: &Reach<'_>, entity: i32) -> Option<Took> {
         let mut state = self.state();
         let State { list, rng, lovers, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity && m.dead == 0)?;
@@ -429,11 +468,8 @@ impl Mobs {
         let ridden = m.rider.is_some();
         // What it wears comes off with shears.
         let may_undress = if m.kind == Kind::Wolf { mine } else { !ridden };
-        if name == "shears" && !by.sneaking && may_undress && undress(shared, m, by.creative) {
-            // Shearing a wolf's armour off it is `player_sheared_equipment`.
-            if m.kind == Kind::Wolf {
-                shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some("wolf"), variety: None, item: Some("wolf_armor"), baby: m.baby != 0, passenger: None });
-            }
+        if let Some(off) = (name == "shears" && !by.sneaking && may_undress).then(|| undress(shared, m, by.creative)).flatten() {
+            shared.mobs.did(super::Deed { who: by.who, trigger: "player_sheared_equipment", creature: Some(m.kind.name()), variety: None, item: crate::drops::item_name(off.item), baby: m.baby != 0, passenger: None });
             return Some(Took::Wear(1));
         }
         if name == "golden_dandelion" && (!grown || m.kind == Kind::Tadpole) && m.kind.grows() && !crate::script::packs::in_tag("entity_type", "cannot_be_age_locked", m.kind.name()) {
@@ -547,9 +583,8 @@ impl Mobs {
             Kind::Wolf if m.tamed && mine && grown => {
                 let worn = m.gear.iter().position(|g| g.0 == BODY_SLOT);
                 match worn {
-                    None if name == "wolf_armor" => {
-                        put_on(shared, m, name, one());
-                        heard(shared, m, "item.armor.equip_wolf");
+                    None if suits(m.kind, held, "body") => {
+                        put_on(shared, m, BODY_SLOT, one());
                         Some(Took::One)
                     }
                     Some(i) if name == "armadillo_scute" && m.sitting => {
@@ -570,9 +605,8 @@ impl Mobs {
                     _ => None,
                 }
             }
-            Kind::HappyGhast if grown && name.ends_with("_harness") && !m.saddled => {
-                put_on(shared, m, name, one());
-                heard(shared, m, wear_sounds(name).0);
+            Kind::HappyGhast if grown && suits(m.kind, held, "body") && !m.saddled => {
+                put_on(shared, m, BODY_SLOT, one());
                 Some(Took::One)
             }
             Kind::Mooshroom if grown && name == "bowl" => {
@@ -608,6 +642,7 @@ impl Mobs {
     pub fn dispensed(&self, shared: &Shared, at: (i32, i32, i32), stack: &Stack) -> bool {
         let name = crate::drops::item_name(stack.item).unwrap_or("");
         let one = Stack { count: 1, ..stack.clone() };
+        let dispensable = crate::uses::says(stack, "equippable").is_some_and(|how| crate::uses::yes(&how, "dispensable", true));
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
         let inside = |m: &Mob| {
@@ -627,14 +662,12 @@ impl Mobs {
                     give_chest(shared, m);
                     true
                 }
-                "saddle" if takes_saddle(m.kind) && !m.saddled && m.baby == 0 && (m.tamed || !(horse(m.kind) || nautilus(m.kind))) => {
-                    put_on(shared, m, name, one.clone());
-                    heard(shared, m, m.kind.saddle_sound());
+                _ if takes_saddle(m.kind) && suits(m.kind, stack, "saddle") && dispensable && room_in(m, SADDLE_SLOT) => {
+                    put_on(shared, m, SADDLE_SLOT, one.clone());
                     true
                 }
-                _ if body_wear(m.kind).is_some_and(|end| name.ends_with(end)) && !m.gear.iter().any(|g| g.0 == BODY_SLOT) && m.baby == 0 && (m.tamed || !nautilus(m.kind)) => {
-                    put_on(shared, m, name, one.clone());
-                    heard(shared, m, wear_sounds(name).0);
+                _ if body_wear(m.kind) && suits(m.kind, stack, "body") && dispensable && room_in(m, BODY_SLOT) => {
+                    put_on(shared, m, BODY_SLOT, one.clone());
                     true
                 }
                 // Whoever picks things up can be dressed too.
@@ -717,22 +750,66 @@ impl Mobs {
         if !(horse(m.kind) || nautilus(m.kind) || matches!(m.kind, Kind::Camel | Kind::CamelHusk)) || !(m.tamed || matches!(m.kind, Kind::Camel | Kind::CamelHusk)) {
             return None;
         }
-        let columns = columns(m);
-        let mut stacks = vec![if m.saddled { some_of("saddle", 1).to_raw() } else { vec![0] }];
-        stacks.push(m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or_else(|| vec![0], |g| g.stack().to_raw()));
-        stacks.extend(m.pack.iter().flat_map(|p| p.iter().cloned()).chain(std::iter::repeat(vec![0])).take(columns * 3));
-        Some(MountStore { columns, stacks, saddle: takes_saddle(m.kind), body: body_wear(m.kind), pos: m.pos, rider: m.rider.map(|r| r.0) })
+        Some(MountStore { columns: columns(m), stacks: mount_stacks(m), saddle: takes_saddle(m.kind), body: body_wear(m.kind), kind: m.kind.name(), pos: m.pos, rider: m.rider.map(|r| r.0) })
     }
 
-    /// Puts back what a mount's window holds after a click.
-    pub fn store_mount(&self, shared: &Shared, entity: i32, stacks: &[Vec<u8>]) {
+    /// The pockets of a creature commands reach: the first one's number, the chest it carries
+    /// (where it could have one) and what is in them.
+    #[allow(clippy::type_complexity)]
+    pub fn pack(&self, id: i32) -> Option<(usize, Option<Vec<u8>>, Vec<Vec<u8>>)> {
+        self.with(id, |m| {
+            let chested = matches!(m.kind, Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama);
+            if !chested && !matches!(m.kind, Kind::Villager | Kind::WanderingTrader) {
+                return None;
+            }
+            let room = if chested { columns(m) * 3 } else { 8 };
+            let mut all = m.pack.clone().unwrap_or_default();
+            all.resize(room, vec![0]);
+            let chest = chested.then(|| if m.pack.is_some() { some_of("chest", 1).to_raw() } else { vec![0] });
+            Some((if chested { 500 } else { 300 }, chest, all))
+        }).flatten()
+    }
+
+    /// Puts a stack in one of them (499 is the chest itself).
+    pub fn put_in_pack(&self, shared: &Shared, id: i32, slot: usize, stack: &[u8]) -> bool {
+        let Some((first, chest, mut all)) = self.pack(id) else { return false };
+        let empty = crate::drops::count_of(stack) == 0;
+        self.with(id, |m| {
+            if slot == 499 {
+                // (Nothing but a chest goes there; with it goes what was in it.)
+                let is_chest = crate::container::item_of(stack) == crate::drops::item_named("chest");
+                if chest.is_none() || !(empty || is_chest) {
+                    return false;
+                }
+                if empty != m.pack.is_none() {
+                    m.pack = (!empty).then(Vec::new);
+                    show(shared, m, vec![DataEntry::Bool(HAS_CHEST, !empty)]);
+                }
+            } else {
+                let Some(there) = slot.checked_sub(first).and_then(|i| all.get_mut(i)) else { return false };
+                *there = if empty { vec![0] } else { stack.to_vec() };
+                m.pack = Some(all);
+            }
+            keep(m);
+            true
+        }).unwrap_or(false)
+    }
+
+    /// Puts back what a mount's window holds after a click. False, with nothing changed, if it
+    /// is not as it `was` when the click was worked out.
+    pub fn store_mount(&self, shared: &Shared, entity: i32, was: &[Vec<u8>], stacks: &[Vec<u8>]) -> bool {
         self.with(entity, |m| {
-            let saddled = stacks.first().is_some_and(|s| crate::container::item_of(s).is_some());
-            if saddled != m.saddled {
-                m.saddled = saddled;
-                shared.players.broadcast(frame(&saddle_packet(m)));
-                if saddled {
-                    heard(shared, m, m.kind.saddle_sound());
+            if mount_stacks(m) != was {
+                return false;
+            }
+            let saddle = stacks.first().map_or(Stack::EMPTY, |s| Stack::from_raw(s));
+            if saddle != saddle_of(m) {
+                if saddle.is_empty() {
+                    m.gear.retain(|g| g.0 != SADDLE_SLOT);
+                    m.saddled = false;
+                    shared.players.broadcast(frame(&saddle_packet(m)));
+                } else {
+                    put_on(shared, m, SADDLE_SLOT, saddle);
                 }
             }
             let body = stacks.get(1).map_or(Stack::EMPTY, |s| Stack::from_raw(s));
@@ -740,7 +817,7 @@ impl Mobs {
             if body != was {
                 m.gear.retain(|g| g.0 != BODY_SLOT);
                 if !body.is_empty() {
-                    heard(shared, m, wear_sounds(crate::drops::item_name(body.item).unwrap_or("")).0);
+                    sounds_on(shared, m, BODY_SLOT, &body);
                 }
                 m.gear.extend(Piece::of(BODY_SLOT, body, gear::KEPT));
                 script::show_gear(shared, m, &[BODY_SLOT]);
@@ -749,8 +826,18 @@ impl Mobs {
                 m.pack = Some(stacks.iter().skip(2).cloned().collect());
             }
             keep(m);
-        });
+            true
+        })
+        .unwrap_or(false)
     }
+}
+
+/// What a mount's window shows: its saddle, what it wears and what it carries.
+fn mount_stacks(m: &Mob) -> Vec<Vec<u8>> {
+    let mut stacks = vec![saddle_of(m).to_raw()];
+    stacks.push(m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or_else(|| vec![0], |g| g.stack().to_raw()));
+    stacks.extend(m.pack.iter().flat_map(|p| p.iter().cloned()).chain(std::iter::repeat(vec![0])).take(columns(m) * 3));
+    stacks
 }
 
 /// A mount's window: see [`Mobs::mount_store`].
@@ -758,7 +845,8 @@ pub struct MountStore {
     pub columns: usize,
     pub stacks: Vec<Vec<u8>>,
     pub saddle: bool,
-    pub body: Option<&'static str>,
+    pub body: bool,
+    pub kind: &'static str,
     pub pos: (f64, f64, f64),
     pub rider: Option<Uuid>,
 }
@@ -846,9 +934,8 @@ fn on_horse(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: Stack
         give_chest(shared, m);
         return Some(Took::One);
     }
-    if body_wear(m.kind).is_some_and(|end| name.ends_with(end)) && !m.gear.iter().any(|g| g.0 == BODY_SLOT) {
-        put_on(shared, m, name, one);
-        heard(shared, m, wear_sounds(name).0);
+    if body_wear(m.kind) && suits(m.kind, &one, "body") && !m.gear.iter().any(|g| g.0 == BODY_SLOT) {
+        put_on(shared, m, BODY_SLOT, one);
         return Some(Took::One);
     }
     let _ = rng;
@@ -886,9 +973,8 @@ fn on_nautilus(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, one: St
         }
         return None;
     }
-    if m.tamed && name.ends_with("_nautilus_armor") && !m.gear.iter().any(|g| g.0 == BODY_SLOT) {
-        put_on(shared, m, name, one);
-        heard(shared, m, wear_sounds(name).0);
+    if m.tamed && suits(m.kind, &one, "body") && !m.gear.iter().any(|g| g.0 == BODY_SLOT) {
+        put_on(shared, m, BODY_SLOT, one);
         return Some(Took::One);
     }
     None
@@ -1014,9 +1100,10 @@ mod tests {
         assert_eq!(touch(&shared, id, "", true), Some(Took::Opened));
         let mut stacks = shared.mobs.mount_store(id).unwrap().stacks;
         assert_eq!(stacks.len(), 17);
+        let was = stacks.clone();
         stacks[0] = some("saddle").to_raw();
         stacks[9] = Stack { count: 5, ..some("diamond") }.to_raw();
-        shared.mobs.store_mount(&shared, id, &stacks);
+        shared.mobs.store_mount(&shared, id, &was, &stacks);
         assert_eq!(shared.mobs.mount_store(id).unwrap().stacks, stacks);
         // Saved both ways it is kept.
         let kept = with(&shared, id, |m| Kept::of(m));

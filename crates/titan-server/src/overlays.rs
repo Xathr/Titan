@@ -84,19 +84,11 @@ pub fn wire(shared: &Shared, at: Pos, way: crate::redstone::Heading) {
     }
 }
 
-/// Something sculk could hear, by the frequency it has.
-pub fn heard(shared: &Shared, at: (f64, f64, f64), frequency: u8) {
+/// Something sculk could hear, by its number in the game's list.
+pub fn heard(shared: &Shared, at: (f64, f64, f64), id: i32) {
     if !wanted(kind::EVENTS) {
         return;
     }
-    // The events of those frequencies, by their numbers in the game's list.
-    let id = match frequency {
-        1 => 42,
-        11 => 2,
-        12 => 5,
-        13 => 8,
-        _ => return,
-    };
     let mut value = Vec::with_capacity(28);
     value.write_varint(id + 1); // (a holder: 0 would be one written out)
     value.write_f64(at.0);

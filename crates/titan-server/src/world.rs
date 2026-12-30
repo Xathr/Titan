@@ -1048,8 +1048,10 @@ impl World {
         if missing.is_empty() || self.gen_store.is_none() || self.fetching.load(std::sync::atomic::Ordering::Relaxed) {
             return Vec::new();
         }
+        // (One after the other: reading a region in takes these two locks the other way round.)
+        missing.retain(|k| self.region_in_memory(*k));
         let edited = self.read();
-        missing.retain(|k| !edited.contains_key(k) && self.region_in_memory(*k));
+        missing.retain(|k| !edited.contains_key(k));
         missing
     }
 
@@ -2128,7 +2130,7 @@ impl World {
     }
 
     pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
-        const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
+        const HAUNTS: [&str; 5] = ["monument", "swamp_hut", "pillager_outpost", "trial_chambers", "ancient_city"];
         let chunk = (pos.0 >> 4, pos.2 >> 4);
         let known = crate::stats::locked("light and biomes kept", &self.looked).haunts.get(&chunk).copied();
         let any = match known {

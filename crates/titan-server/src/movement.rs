@@ -112,7 +112,7 @@ impl MoveCheck {
         }
         let floating = to.1 - mover.at.1 >= -0.03125
             && !matches!(mover.game_mode, 1 | 3)
-            && !shared.config.allow_flight
+            && !shared.live.allow_flight()
             && !mover.levitating
             && !mover.gliding
             && world.only_air_in(&around(to, height(mover))) == Some(true);
