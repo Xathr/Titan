@@ -34,6 +34,8 @@ pub enum Action {
     Command(String),
     Kick { player: String, reason: String },
     Send { player: String, server: String },
+    /// Send every online player to a server (or group).
+    SendAll { server: String },
     /// Send a plugin message on `channel` to the server the player is on.
     PluginMessage { player: String, channel: String, data: Vec<u8> },
     Register { name: String, help: String, op_only: bool },
@@ -272,6 +274,29 @@ fn linker(engine: &Engine) -> Linker<Host> {
         match json {
             Some(json) => give_back(&mut c, out, capacity, json.as_bytes()),
             None => -1,
+        }
+    });
+    // Whether a player of that name is online (Velocity's `ProxyServer.getPlayer`).
+    let _ = linker.func_wrap("titan", "is_online", |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 {
+        i32::from(read_text(&c, np, nl).is_some_and(|name| proxy_of(&c).is_some_and(|p| p.find(&name).is_some())))
+    });
+    // The names of the players on a named server, one a line; -1 if it is unknown
+    // or down (Velocity's `RegisteredServer.getPlayersConnected`).
+    let _ = linker.func_wrap("titan", "server_players", |mut c: Caller<'_, Host>, sp: i32, sl: i32, out: i32, capacity: i32| -> i32 {
+        let names = read_text(&c, sp, sl).and_then(|server| {
+            let proxy = proxy_of(&c)?;
+            (proxy.config().servers.contains_key(&server) && !proxy.is_down(&server)).then(|| proxy.names_on(&server).join("\n"))
+        });
+        match names {
+            Some(names) => give_back(&mut c, out, capacity, names.as_bytes()),
+            None => -1,
+        }
+    });
+    // Sends every online player to a server or group (Velocity's
+    // `ProxyServer.getAllPlayers` with a connection request for each).
+    let _ = linker.func_wrap("titan", "send_to_all", move |mut c: Caller<'_, Host>, sp: i32, sl: i32| {
+        if let Some(server) = read_text(&c, sp, sl) {
+            act(&mut c, Action::SendAll { server });
         }
     });
     linker
@@ -623,6 +648,14 @@ fn apply(proxy: &Proxy, plugin: &str, action: Action) {
             (_, None) => warn!("plugin {plugin} asked to send {player} to {server}, which is not a server"),
             _ => {}
         },
+        Action::SendAll { server } => match proxy.config().place_named(&server) {
+            Some(server) => {
+                for player in proxy.everyone() {
+                    player.ask(Control::Connect(server.clone()));
+                }
+            }
+            None => warn!("plugin {plugin} asked to send everyone to {server}, which is not a server"),
+        },
         Action::PluginMessage { player, channel, data } => {
             if let Some(player) = proxy.find(&player) {
                 player.ask(Control::ToServer(channel, data));
@@ -725,6 +758,86 @@ mod tests {
         assert_eq!(buf, br#"{"online":3}"#.to_vec());
         proxy.set_down("lobby", true);
         assert_eq!(p.call("get", &[], &[1024, 256]), Some(-1));
+    }
+
+    fn online_player(proxy: &Proxy, name: &str, server: &str) -> tokio::sync::mpsc::UnboundedReceiver<Control> {
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let player = std::sync::Arc::new(crate::state::Player::new(
+            std::sync::Arc::new(crate::state::Identity {
+                uuid: uuid::Uuid::new_v4(),
+                name: name.into(),
+                properties: Vec::new(),
+                addr: "127.0.0.1:12345".parse().unwrap(),
+                protocol: crate::ids::NEWEST,
+                host: "lobby".into(),
+                translated_from: None,
+            }),
+            send,
+        ));
+        player.set_server(server);
+        proxy.join(player);
+        recv
+    }
+
+    #[test]
+    fn a_proxy_plugin_can_see_who_is_online_and_on_a_named_server() {
+        let wat = r#"
+            (module
+              (import "titan" "is_online" (func $online (param i32 i32) (result i32)))
+              (import "titan" "server_players" (func $players (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "Amy")
+              (data (i32.const 16) "lobby")
+              (data (i32.const 32) "Nobody")
+              (func (export "online") (result i32)
+                (call $online (i32.const 0) (i32.const 3)))
+              (func (export "absent") (result i32)
+                (call $online (i32.const 32) (i32.const 6)))
+              (func (export "players") (param i32 i32) (result i32)
+                (call $players (i32.const 16) (i32.const 5) (local.get 0) (local.get 1))))
+        "#;
+        let mut config = crate::config::Config::default();
+        config.servers.insert("lobby".into(), "127.0.0.1:25566".into());
+        let proxy = std::sync::Arc::new(Proxy::new(config, std::path::PathBuf::new()));
+        let _amy = online_player(&proxy, "Amy", "lobby");
+        let _ben = online_player(&proxy, "Ben", "lobby");
+        let _sam = online_player(&proxy, "Sam", "survival");
+        let mut p = plugin(wat).unwrap();
+        p.store.data_mut().proxy = std::sync::Arc::downgrade(&proxy);
+        assert_eq!(p.call("online", &[], &[]), Some(1));
+        assert_eq!(p.call("absent", &[], &[]), Some(0));
+        let len = p.call("players", &[], &[1024, 256]).unwrap();
+        let mut buf = vec![0; len as usize];
+        p.memory.unwrap().read(&mut p.store, 1024, &mut buf).unwrap();
+        assert_eq!(buf, b"Amy\nBen".to_vec());
+        proxy.set_down("lobby", true);
+        assert_eq!(p.call("players", &[], &[1024, 256]), Some(-1));
+    }
+
+    #[test]
+    fn a_proxy_plugin_can_send_every_player_to_a_server() {
+        let wat = r#"
+            (module
+              (import "titan" "send_to_all" (func $send_all (param i32 i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "lobby")
+              (func (export "move_everyone")
+                (call $send_all (i32.const 0) (i32.const 5))))
+        "#;
+        let mut config = crate::config::Config::default();
+        config.servers.insert("lobby".into(), "127.0.0.1:25566".into());
+        let proxy = std::sync::Arc::new(Proxy::new(config, std::path::PathBuf::new()));
+        let mut amy = online_player(&proxy, "Amy", "survival");
+        let mut ben = online_player(&proxy, "Ben", "lobby");
+        let mut p = plugin(wat).unwrap();
+        assert_eq!(p.call("move_everyone", &[], &[]), Some(0));
+        let actions: Vec<_> = p.store.data_mut().actions.drain(..).collect();
+        assert_eq!(actions, vec![Action::SendAll { server: "lobby".into() }]);
+        for (plugin, action) in actions {
+            apply(&proxy, &plugin, action);
+        }
+        assert!(matches!(amy.try_recv().unwrap(), Control::Connect(name) if name == "lobby"));
+        assert!(matches!(ben.try_recv().unwrap(), Control::Connect(name) if name == "lobby"));
     }
 
     #[test]

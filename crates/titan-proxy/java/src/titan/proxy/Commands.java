@@ -147,4 +147,17 @@ public final class Commands {
     public CompletableFuture<Boolean> executeAsync(CommandSource source, String line) { return CompletableFuture.completedFuture(Host.runLine(source, line)); }
     public CompletableFuture<Boolean> executeImmediatelyAsync(CommandSource source, String line) { return CompletableFuture.completedFuture(run(source, line)); }
     public CompletableFuture<List<String>> offerSuggestions(CommandSource source, String line) { return CompletableFuture.completedFuture(complete(source, line)); }
+
+    public CompletableFuture<Suggestions> offerBrigadierSuggestions(CommandSource source, String line) {
+        String alias = line.split(" ", 2)[0].toLowerCase(Locale.ROOT);
+        String rest = line.contains(" ") ? line.substring(line.indexOf(' ') + 1) : "";
+        if (!(byName.get(alias) instanceof BrigadierCommand tree)) {
+            return CompletableFuture.completedFuture(Suggestions.empty());
+        }
+        try {
+            return trees.getCompletionSuggestions(trees.parse(tree.getNode().getName() + " " + rest, source));
+        } catch (Throwable t) {
+            return CompletableFuture.completedFuture(Suggestions.empty());
+        }
+    }
 }

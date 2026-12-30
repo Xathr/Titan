@@ -84,6 +84,14 @@ public final class Plugins {
             }
 
             public Optional<PluginDependency> getDependency(String other) { return getDependencies().stream().filter(d -> d.getId().equals(other)).findFirst(); }
+
+            public Collection<String> getProvidedIds() {
+                List<String> out = new ArrayList<>();
+                if (about.has("provides")) {
+                    about.getAsJsonArray("provides").forEach(p -> out.add(p.getAsString()));
+                }
+                return out;
+            }
         }
 
         /** The plugins this one must have (or would use if they are here). */
@@ -145,6 +153,7 @@ public final class Plugins {
     public Optional<PluginContainer> getPlugin(String id) { Held one = byId.get(id); return one == null ? Optional.empty() : Optional.of(one.api); }
     public Collection<PluginContainer> getPlugins() { List<PluginContainer> out = new ArrayList<>(); byId.values().forEach(h -> out.add(h.api)); return out; }
     public boolean isLoaded(String id) { return byId.containsKey(id); }
+    public boolean hasPlugin(String id) { return isLoaded(id); }
 
     private Held held(Object instance) {
         for (Held one : byId.values()) {

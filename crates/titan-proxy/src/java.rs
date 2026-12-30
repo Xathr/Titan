@@ -116,7 +116,7 @@ fn launch(config: &crate::config::Config, dir: &Path) -> Result<Java, String> {
             Ok(class) => class,
             Err(e) => return Err(told(&mut env, e)),
         };
-        if let Err(e) = env.register_native_methods(&native, &natives()) {
+        if let Err(e) = register_natives(&mut env, &native) {
             return Err(told(&mut env, e));
         }
         let host = match env.find_class("titan/proxy/Host") {
@@ -484,6 +484,21 @@ extern "system" fn native_command<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, l
     }
 }
 
+/// A plugin message from a Velocity plugin, passing through the player to the server
+/// they are on (Velocity's `PluginMessageEvent` in the other direction).
+extern "system" fn native_message<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, player: JString<'l>, channel: JString<'l>, data: jni::objects::JByteArray<'l>) {
+    let (player, channel) = (said(&mut env, &player), said(&mut env, &channel));
+    let len = env.get_array_length(&data).unwrap_or(0);
+    let mut raw = vec![0i8; len as usize];
+    if len > 0 && env.get_byte_array_region(&data, 0, &mut raw).is_err() {
+        return;
+    }
+    let bytes = raw.into_iter().map(|b| b as u8).collect();
+    if let Some(player) = proxy().and_then(|p| p.find(&player)) {
+        player.ask(Control::ToServer(channel, bytes));
+    }
+}
+
 extern "system" fn native_online<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>) -> jobjectArray {
     let lines: Vec<String> = proxy()
         .map(|p| {
@@ -531,7 +546,11 @@ extern "system" fn native_setting<'l>(mut env: JNIEnv<'l>, _this: JObject<'l>, n
             "motd" => config.motd.clone(),
             "max_players" => config.max_players.to_string(),
             "online_mode" => config.online_mode.to_string(),
-            _ => String::new(),
+            // Velocity's `RegisteredServer.ping()` reads the last status a server answered with.
+            _ => match name.strip_prefix("ping:") {
+                Some(server) => crate::backend::cached_ping(&p, server).unwrap_or_default(),
+                None => String::new(),
+            },
         }
     });
     env.new_string(value).map_or(std::ptr::null_mut(), |s| s.into_raw())
@@ -546,12 +565,30 @@ fn natives() -> Vec<NativeMethod> {
         one("kick", &format!("({S}{S})V"), native_kick as *mut _),
         one("send", &format!("({S}{S})Z"), native_send as *mut _),
         one("command", &format!("({S})V"), native_command as *mut _),
+        one("message", &format!("({S}{S}[B)V"), native_message as *mut _),
         one("online", &format!("()[{S}"), native_online as *mut _),
         one("servers", &format!("()[{S}"), native_servers as *mut _),
         one("registerCommand", &format!("({S}{S})V"), native_register as *mut _),
         one("isAdmin", &format!("({S})Z"), native_is_admin as *mut _),
         one("setting", &format!("({S}){S}"), native_setting as *mut _),
     ]
+}
+
+/// Registers only the natives the bridge being used declares. A bridge built before a
+/// method was added lacks it, and `register_native_methods` would fail on the whole set
+/// if asked for one that is not there.
+fn register_natives(env: &mut JNIEnv<'_>, class: &JClass<'_>) -> jni::errors::Result<()> {
+    let known: Vec<NativeMethod> = natives()
+        .into_iter()
+        .filter(|one| {
+            let there = env.get_method_id(class, one.name.as_str(), one.sig.as_str()).is_ok();
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            there
+        })
+        .collect();
+    env.register_native_methods(class, &known)
 }
 
 #[cfg(test)]
@@ -577,5 +614,19 @@ mod tests {
         assert!(profile("Amy", uuid::Uuid::nil(), &[], "127.0.0.1:25565", false).is_none());
         left(uuid::Uuid::nil());
         stop();
+    }
+
+    #[test]
+    fn native_methods_have_distinct_names_and_descriptors() {
+        let all = natives();
+        let mut names = std::collections::HashSet::new();
+        for one in &all {
+            let name = one.name.to_str().unwrap();
+            let sig = one.sig.to_str().unwrap();
+            assert!(names.insert(name), "declared once: {name}");
+            assert!(sig.starts_with('(') && sig.rsplit_once(')').is_some_and(|(_, ret)| !ret.is_empty()), "{name}: {sig}");
+            assert!(!one.fn_ptr.is_null(), "{name}");
+        }
+        assert!(all.iter().any(|one| one.name.to_str().unwrap() == "message" && one.sig.to_str().unwrap() == "(Ljava/lang/String;Ljava/lang/String;[B)V"));
     }
 }

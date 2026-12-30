@@ -214,6 +214,48 @@ public final class Host {
         }
     }
 
+    /** One backend's cached status JSON as Velocity's ServerPing, or a blank one when none is known. */
+    public static com.velocitypowered.api.proxy.server.ServerPing serverPing(String json) {
+        com.velocitypowered.api.proxy.server.ServerPing.Builder made = com.velocitypowered.api.proxy.server.ServerPing.builder()
+            .version(new com.velocitypowered.api.proxy.server.ServerPing.Version(-1, ""))
+            .description(net.kyori.adventure.text.Component.empty());
+        if (json == null || json.isEmpty()) {
+            return made.build();
+        }
+        try {
+            com.google.gson.JsonObject was = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            if (was.has("version")) {
+                com.google.gson.JsonObject version = was.getAsJsonObject("version");
+                made.version(new com.velocitypowered.api.proxy.server.ServerPing.Version(
+                    version.has("protocol") ? version.get("protocol").getAsInt() : -1,
+                    version.has("name") ? version.get("name").getAsString() : ""));
+            }
+            if (was.has("players")) {
+                com.google.gson.JsonObject people = was.getAsJsonObject("players");
+                made.onlinePlayers(people.has("online") ? people.get("online").getAsInt() : 0)
+                    .maximumPlayers(people.has("max") ? people.get("max").getAsInt() : 0);
+                if (people.has("sample")) {
+                    for (com.google.gson.JsonElement one : people.getAsJsonArray("sample")) {
+                        com.google.gson.JsonObject who = one.getAsJsonObject();
+                        made.samplePlayers(new com.velocitypowered.api.proxy.server.ServerPing.SamplePlayer(
+                            who.get("name").getAsString(), UUID.fromString(who.get("id").getAsString())));
+                    }
+                }
+            } else {
+                made.nullPlayers();
+            }
+            if (was.has("description")) {
+                made.description(net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().deserializeFromTree(was.get("description")));
+            }
+            if (was.has("favicon")) {
+                made.favicon(new com.velocitypowered.api.util.Favicon(was.get("favicon").getAsString()));
+            }
+        } catch (Throwable t) {
+            failed(null, "reading a backend server's status", t);
+        }
+        return made.build();
+    }
+
     public static void left(String uuid) {
         People.One player = players.get(UUID.fromString(uuid));
         if (player != null) {
