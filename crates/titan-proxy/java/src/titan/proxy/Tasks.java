@@ -3,6 +3,7 @@ package titan.proxy;
 import com.velocitypowered.api.scheduler.ScheduledTask;
 import com.velocitypowered.api.scheduler.Scheduler;
 import com.velocitypowered.api.scheduler.TaskStatus;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -44,7 +45,11 @@ public final class Tasks {
         }
 
         public Scheduler.TaskBuilder delay(long time, TimeUnit unit) { delay = unit.toMillis(time); return builder; }
+        public Scheduler.TaskBuilder delay(Duration time) { delay = time.toMillis(); return builder; }
+        public Scheduler.TaskBuilder delayTicks(long ticks) { delay = ticks * 50L; return builder; }
         public Scheduler.TaskBuilder repeat(long time, TimeUnit unit) { repeat = unit.toMillis(time); return builder; }
+        public Scheduler.TaskBuilder repeat(Duration time) { repeat = time.toMillis(); return builder; }
+        public Scheduler.TaskBuilder repeatTicks(long ticks) { repeat = ticks * 50L; return builder; }
         public Scheduler.TaskBuilder clearDelay() { delay = 0; return builder; }
         public Scheduler.TaskBuilder clearRepeat() { repeat = 0; return builder; }
 
@@ -84,6 +89,20 @@ public final class Tasks {
             }
         }
         return out;
+    }
+
+    public void cancelTask(ScheduledTask task) {
+        if (Stub.behind(task) instanceof Task mine) {
+            mine.cancel();
+        }
+    }
+
+    public void cancelTasks(Object plugin) {
+        for (Task one : all) {
+            if (one.plugin == plugin) {
+                one.cancel();
+            }
+        }
     }
 
     void stop() {

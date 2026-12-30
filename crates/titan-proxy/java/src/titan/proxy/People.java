@@ -7,14 +7,20 @@ import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ServerConnection;
+import com.velocitypowered.api.proxy.player.ChatSession;
+import com.velocitypowered.api.proxy.player.TabList;
+import com.velocitypowered.api.proxy.player.TabListEntry;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
 import com.velocitypowered.api.util.GameProfile;
+import com.velocitypowered.api.util.ModInfo;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -97,6 +103,10 @@ public final class People {
         private volatile List<GameProfile.Property> known;
         /** How their permissions are decided: nobody has any, until a plugin says otherwise as they come in. */
         PermissionFunction permissions = PermissionFunction.ALWAYS_UNDEFINED;
+        /** The tab list header and footer a plugin set, and the entries it added. */
+        private volatile Component header = Component.empty();
+        private volatile Component footer = Component.empty();
+        final TabEntries tabs = new TabEntries(this);
         final Player api = Stub.of(Player.class, this);
 
         One(String name, UUID uuid) {
@@ -128,6 +138,15 @@ public final class People {
         public String getClientBrand() { return null; }
         public com.velocitypowered.api.proxy.player.PlayerSettings getPlayerSettings() { return Stub.of(com.velocitypowered.api.proxy.player.PlayerSettings.class, new Settings()); }
         public boolean hasSentPlayerSettings() { return true; }
+        public Optional<ModInfo> getModInfo() { return Optional.empty(); }
+        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, byte[] data) {
+            Host.backend.message(name, channel.getId(), data);
+            return true;
+        }
+        public TabList getTabList() { return tabs.api; }
+        public Component getPlayerListHeader() { return header; }
+        public Component getPlayerListFooter() { return footer; }
+        public void clearPlayerListHeaderAndFooter() { tabs.clearHeaderAndFooter(); }
         public InetSocketAddress getRemoteAddress() { String[] w = line(name); return address(w == null ? "0.0.0.0:0" : w[3]); }
         public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
         public Tristate getPermissionValue(String permission) { return permissions.getPermissionValue(permission); }
@@ -160,6 +179,79 @@ public final class People {
         public boolean hasChatColors() { return true; }
         public boolean isClientListingAllowed() { return true; }
         public boolean isTextFilteringEnabled() { return false; }
+    }
+
+    /** A player's tab list: the header and footer plugins set and the entries they add, as far as the proxy keeps them. */
+    public static final class TabEntries {
+        final One who;
+        final Map<UUID, TabListEntry> entries = new LinkedHashMap<>();
+        final TabList api = Stub.of(TabList.class, this);
+
+        TabEntries(One who) { this.who = who; }
+
+        public void setHeaderAndFooter(Component header, Component footer) {
+            who.header = header == null ? Component.empty() : header;
+            who.footer = footer == null ? Component.empty() : footer;
+        }
+        public void clearHeaderAndFooter() { setHeaderAndFooter(Component.empty(), Component.empty()); }
+        public void addEntry(TabListEntry entry) {
+            if (entry == null || entry.getProfile() == null) {
+                return;
+            }
+            entries.put(entry.getProfile().getId(), Stub.behind(entry) instanceof Entry own ? own.api : entry);
+        }
+        public Optional<TabListEntry> removeEntry(UUID id) { return Optional.ofNullable(entries.remove(id)); }
+        public boolean containsEntry(UUID id) { return entries.containsKey(id); }
+        public Optional<TabListEntry> getEntry(UUID id) { return Optional.ofNullable(entries.get(id)); }
+        public Collection<TabListEntry> getEntries() { return List.copyOf(entries.values()); }
+        public void clearAll() { entries.clear(); }
+        public TabListEntry buildEntry(GameProfile profile, Component displayName, int latency, int gameMode,
+                ChatSession session, boolean listed, int listOrder, boolean showHat) {
+            return new Entry(this, profile, displayName, latency, gameMode, session, listed, listOrder, showHat).api;
+        }
+    }
+
+    /** One entry in a player's tab list, whose fields a plugin may change afterwards. */
+    public static final class Entry {
+        final TabEntries list;
+        final GameProfile profile;
+        private Component displayName;
+        private int latency;
+        private int gameMode;
+        private final ChatSession chatSession;
+        private boolean listed;
+        private int listOrder;
+        private boolean showHat;
+        final TabListEntry api = Stub.of(TabListEntry.class, this);
+
+        Entry(TabEntries list, GameProfile profile, Component displayName, int latency, int gameMode,
+                ChatSession session, boolean listed, int listOrder, boolean showHat) {
+            this.list = list;
+            this.profile = profile;
+            this.displayName = displayName;
+            this.latency = latency;
+            this.gameMode = gameMode;
+            this.chatSession = session;
+            this.listed = listed;
+            this.listOrder = listOrder;
+            this.showHat = showHat;
+        }
+
+        public TabList getTabList() { return list.api; }
+        public GameProfile getProfile() { return profile; }
+        public ChatSession getChatSession() { return chatSession; }
+        public Optional<Component> getDisplayNameComponent() { return Optional.ofNullable(displayName); }
+        public TabListEntry setDisplayName(Component name) { displayName = name; return api; }
+        public int getLatency() { return latency; }
+        public TabListEntry setLatency(int value) { latency = value; return api; }
+        public int getGameMode() { return gameMode; }
+        public TabListEntry setGameMode(int value) { gameMode = value; return api; }
+        public boolean isListed() { return listed; }
+        public TabListEntry setListed(boolean value) { listed = value; return api; }
+        public int getListOrder() { return listOrder; }
+        public TabListEntry setListOrder(int value) { listOrder = value; return api; }
+        public boolean isShowHat() { return showHat; }
+        public TabListEntry setShowHat(boolean value) { showHat = value; return api; }
     }
 
     /** Somebody asking for the proxy's entry in the server list: only where they ask from is known. */
@@ -243,7 +335,9 @@ public final class People {
         }
 
         public void sendMessage(Component text) { getPlayersConnected().forEach(p -> p.sendMessage(text)); }
-        public CompletableFuture<?> ping() { return CompletableFuture.failedFuture(new UnsupportedOperationException("Titan Proxy does not ping servers for plugins yet")); }
+        public CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> ping() {
+            return CompletableFuture.completedFuture(Host.serverPing(Host.backend.serverPing(info.getName())));
+        }
         @Override public boolean equals(Object other) { return other instanceof Place p && p.info.equals(info); }
         @Override public int hashCode() { return info.hashCode(); }
         @Override public String toString() { return info.getName(); }

@@ -30,4 +30,12 @@ public interface Backend {
 
     /** A setting or fact of the proxy by name: version, bind, motd, max_players, online_mode. */
     String setting(String name);
+
+    /** The cached status JSON of one backend server, or "" when it has none. */
+    default String serverPing(String server) {
+        return setting("ping:" + server);
+    }
+
+    /** A plugin message from this player to the server they are on. */
+    default void message(String player, String channel, byte[] data) { }
 }

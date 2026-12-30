@@ -5,6 +5,15 @@ import com.velocitypowered.api.event.EventHandler;
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.connection.PluginMessageEvent;
+import com.velocitypowered.api.event.player.PlayerModInfoEvent;
+import com.velocitypowered.api.event.player.PlayerResourcePackStatusEvent;
+import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
+import com.velocitypowered.api.proxy.messages.ChannelMessageSink;
+import com.velocitypowered.api.proxy.messages.ChannelMessageSource;
+import com.velocitypowered.api.proxy.player.ResourcePackInfo;
+import com.velocitypowered.api.util.ModInfo;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -136,4 +145,17 @@ public final class Events {
     }
 
     public <E> CompletableFuture<E> fire(E event) { return CompletableFuture.completedFuture(tell(event)); }
+
+    /** What mods the player's client said it had, as Velocity tells plugins. */
+    public void modInfo(Player player, ModInfo info) { tell(new PlayerModInfoEvent(player, info)); }
+
+    /** How the player answered a resource pack offer; handed back so the caller can see if a plugin overrode a kick. */
+    public PlayerResourcePackStatusEvent resourcePackStatus(Player player, PlayerResourcePackStatusEvent.Status status, ResourcePackInfo pack) {
+        return tell(new PlayerResourcePackStatusEvent(player, status, pack));
+    }
+
+    /** A plugin message on a channel, whose result says whether the proxy should forward it. */
+    public PluginMessageEvent pluginMessage(ChannelMessageSource from, ChannelMessageSink to, ChannelIdentifier id, byte[] data) {
+        return tell(new PluginMessageEvent(from, to, id, data));
+    }
 }
