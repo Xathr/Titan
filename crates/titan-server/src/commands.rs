@@ -546,6 +546,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             return Vec::new();
         }
     }
+    // `/minecraft:give` is `/give`, for who may use it too.
+    let long = name.strip_prefix("minecraft:").filter(|short| NAMES.contains(short)).map(str::to_owned);
+    let (command, name) = match long {
+        Some(short) => (command.trim_start().get("minecraft:".len()..).unwrap_or(command), short),
+        None => (command, name),
+    };
     match name.as_str() {
         _ if !allowed(&name, ctx) && !name.is_empty() && NAMES.contains(&name.as_str()) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
         // Those that work with one another, for whatever runs them.
