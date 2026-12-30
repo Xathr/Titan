@@ -2,6 +2,12 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **Chest minecarts and chest boats can be used.** Their window shut at the first click. It now stays open while you are near, and shuts when you go away or they are broken, as a mount's does.
+- **Bookshelves on the upper row count for enchanting** when the space before them is clear. Titan looked at the lower space for both rows. Water, vines and all else that gives way counts as clear.
+- **A grindstone gives experience** for what it takes off, and takes only what wears or is enchanted.
+- **Results are taken as in the game.** A right click on one takes all of it (half was lost), Ctrl+Q makes and throws all there is, and what has no room after a shift-click is thrown down.
+- **Smaller things in windows.** A number key puts in as many as fit and moves what was there. Double clicks gather from a furnace's output and do nothing at a villager. One bucket goes in a fuel slot. A name too long for an anvil is refused, not cut. What goes back to you when a window shuts fills your inventory before any of it falls.
+- **A crafter shows what it will make** and whether redstone has set it off, and a smithing table crosses out its arrow when nothing comes of what is in it.
 - **Experience is kept as the game keeps it**: your level, how full the bar is and all you ever earned, each for itself. Enchanting used to lower the total, and worlds from the real server could come in with the wrong level. Every fifth level is heard, and the death screen shows your score, which was always 0.
 - **A portal or a respawn no longer loses the world border**, the tick rate, the difficulty, an operator's game mode keys or the hotbar slot you had in hand. The slot is also still in hand when you join again.
 - **You get up beside your bed**, and come back to life beside it, not on top of it. A bed that is walled in counts as gone. Which way you looked is saved with it, without which the real server throws the spot away.

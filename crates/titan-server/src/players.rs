@@ -1892,6 +1892,11 @@ impl Players {
         self.put_in(uuid, stack, true) == Some(0)
     }
 
+    /// Puts back what was theirs: how many of it there is no room for.
+    pub fn put_back(&self, uuid: Uuid, stack: &[u8]) -> u32 {
+        self.put_in(uuid, stack, false).unwrap_or_else(|| crate::drops::count_of(stack))
+    }
+
     /// Puts as much of a stack in the player's inventory as there is room for: how many of it
     /// are left over. In creative, what there is no room for at all is gone.
     pub fn take_in(&self, uuid: Uuid, stack: &[u8]) -> Option<u32> {

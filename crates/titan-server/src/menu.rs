@@ -279,6 +279,8 @@ impl Menu {
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             // A beacon is paid with an ingot or a gem.
             MenuKind::Station(crate::station::Station::Beacon, ..) if i == 0 => crate::drops::item_name(stack.item).is_some_and(|n| crate::script::packs::in_tag("item", "beacon_payment_items", n)),
+            // A grindstone takes what wears or is enchanted.
+            MenuKind::Station(crate::station::Station::Grindstone, ..) if i < 2 => crate::iteminfo::uses(stack).is_some() || !crate::enchant::of(stack).is_empty(),
             MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography | crate::station::Station::Smithing), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
@@ -286,7 +288,7 @@ impl Menu {
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
         let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting | crate::station::Station::Beacon, ..)) && i == 0;
-        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 || matches!(self.rules, Rules::Mount { .. }) && i < 2 { 1 } else { stack.max() }
+        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 || matches!(self.rules, Rules::Mount { .. }) && i < 2 || matches!(self.kind, MenuKind::Furnace(_)) && i == 1 && crate::drops::item_name(stack.item) == Some("bucket") { 1 } else { stack.max() }
     }
 
     /// Sets the result slot from what is in the grid.
@@ -359,6 +361,18 @@ impl Menu {
     fn hand_back(&mut self, mut stack: Stack) {
         let hotbar = self.hotbar();
         let order: Vec<usize> = std::iter::once(hotbar + self.selected).chain(hotbar..hotbar + 9).chain(hotbar - 27..hotbar).collect();
+        // (What the other hand holds comes after the one in hand, and never when it is empty.)
+        let own = self.kind == MenuKind::Inventory;
+        let hands = [if own { self.slots[45].clone() } else { self.offhand.clone() }, self.slots[hotbar + self.selected].clone()];
+        if hands[0].same(&stack) && !hands[0].is_empty() && !(hands[1].same(&stack) && hands[1].count + stack.count <= stack.max()) {
+            let first = if hands[1].same(&stack) { (stack.max() - hands[1].count).max(0) } else { 0 };
+            self.slots[hotbar + self.selected].count += first.min(stack.count);
+            stack.split(first);
+            let other = if own { &mut self.slots[45] } else { &mut self.offhand };
+            let n = (stack.max() - other.count).clamp(0, stack.count);
+            other.count += n;
+            stack.split(n);
+        }
         for joining in [true, false] {
             // (The one in hand comes first only where something like it is.)
             for &i in &order[usize::from(!joining)..] {
@@ -477,6 +491,8 @@ impl Menu {
         if self.is_output(i) && self.result_slot() == Some(i) && limit < self.slots[i].count {
             return None;
         }
+        // (However little of it is asked for: a right click takes it all.)
+        let amount = if self.result_slot() == Some(i) { self.slots[i].count } else { amount };
         let taken = self.slots[i].split(amount.min(limit));
         (!taken.is_empty()).then_some(taken)
     }
@@ -543,7 +559,9 @@ impl Menu {
         let moved = match self.kind {
             MenuKind::Chest(n) if self.rules == Rules::Brewing && i >= n => {
                 if self.may_place(4, &moving) && self.move_to(&mut moving, 4, 5, false) {
-                    true
+                    // (What the fuel has no room for stays where it was.)
+                    self.slots[i] = moving;
+                    return Stack::EMPTY;
                 } else if self.may_place(3, &moving) {
                     self.move_to(&mut moving, 3, 4, false)
                 } else if self.may_place(0, &moving) {
@@ -570,12 +588,13 @@ impl Menu {
             }
             MenuKind::Inventory => match i {
                 0 => self.move_to(&mut moving, 9, 45, true),
-                1..=8 | 45 => self.move_to(&mut moving, 9, 45, false),
+                1..=8 => self.move_to(&mut moving, 9, 45, false),
                 _ => {
                     // What is worn goes where it is worn, a shield to the other hand.
                     let worn = crate::uses::worn_at(&moving).map(|(key, _)| usize::from(key)).filter(|a| self.slots[*a].is_empty());
                     match worn {
                         Some(a) => self.move_to(&mut moving, a, a + 1, false),
+                        None if i == 45 => self.move_to(&mut moving, 9, 45, false),
                         None if i < 36 => self.move_to(&mut moving, 36, 45, false),
                         None => self.move_to(&mut moving, 9, 36, false),
                     }
@@ -643,7 +662,11 @@ impl Menu {
                 }
             },
         };
-        // A crafted result goes whole or not at all.
+        // Of what was crafted or cut, what there is no room for is thrown down.
+        if moved && !moving.is_empty() && self.result_slot() == Some(i) && matches!(self.kind, MenuKind::Inventory | MenuKind::Crafting | MenuKind::Station(crate::station::Station::Stonecutter, ..)) {
+            self.dropped.push(std::mem::take(&mut moving));
+        }
+        // Another result goes whole or not at all.
         if !moved || (output && self.result_slot() == Some(i) && !moving.is_empty()) {
             self.slots = before;
             return Stack::EMPTY;
@@ -712,9 +735,12 @@ impl Menu {
             4 => {
                 if let Some(i) = index.filter(|_| self.carried.is_empty()) {
                     let amount = if button == 0 { 1 } else { self.slots[i].count };
-                    let thrown = self.safe_take(i, amount, i32::MAX);
-                    if !thrown.is_empty() {
+                    let mut thrown = self.safe_take(i, amount, i32::MAX);
+                    // (All of it: of a result, as often as it can be made.)
+                    while !thrown.is_empty() {
+                        let again = button == 1 && self.slots[i].item == thrown.item && !self.slots[i].is_empty();
                         self.dropped.push(thrown);
+                        thrown = if again { self.safe_take(i, amount, i32::MAX) } else { Stack::EMPTY };
                     }
                 }
             }
@@ -849,6 +875,11 @@ impl Menu {
             return;
         }
         if source.count > max {
+            // Only what fits goes in, and what was there goes wherever there is room.
+            self.slots[i] = new_source.split(max);
+            self.set_source(source_index, new_source);
+            self.on_take(i);
+            self.hand_back(target);
             return;
         }
         self.set_source(source_index, target);
@@ -866,9 +897,12 @@ impl Menu {
 
     /// A double click: gathers stacks like the cursor's onto the cursor.
     fn pickup_all(&mut self, i: usize, forwards: bool) {
-        if self.carried.is_empty() || !self.slots[i].is_empty() {
+        use crate::station::Station;
+        if self.carried.is_empty() || !self.slots[i].is_empty() || matches!(self.kind, MenuKind::Station(Station::Merchant, ..)) {
             return;
         }
+        // What is made is not gathered, but for a few windows that do not say so.
+        let made = self.result_slot().filter(|_| self.locked || !matches!(self.kind, MenuKind::Station(Station::Anvil | Station::Grindstone | Station::Loom, ..)));
         let n = self.slots.len();
         let order: Vec<usize> = if forwards { (0..n).collect() } else { (0..n).rev().collect() };
         for pass in 0..2 {
@@ -877,14 +911,15 @@ impl Menu {
                     return;
                 }
                 let target = &self.slots[t];
-                if target.is_empty() || !target.same(&self.carried) || self.is_output(t) {
+                if target.is_empty() || !target.same(&self.carried) || made == Some(t) {
                     continue;
                 }
                 if pass == 0 && target.count == target.max() {
                     continue;
                 }
                 let room = self.carried.max() - self.carried.count;
-                let taken = self.slots[t].split(room);
+                let count = target.count;
+                let taken = self.safe_take(t, count, room);
                 self.carried.count += taken.count;
             }
         }
@@ -921,7 +956,9 @@ impl Menu {
                 let kind = self.drag.kind;
                 self.drag = Drag::default();
                 if slots.len() == 1 {
-                    self.pickup(slots[0], kind == 0);
+                    if kind < 2 {
+                        self.pickup(slots[0], kind == 0);
+                    }
                     return;
                 }
                 if slots.is_empty() {
@@ -1290,5 +1327,70 @@ mod tests {
         menu.click(9, 0, 1);
         menu.click(10, 0, 1);
         assert_eq!((menu.slots[45].item, menu.slots[5].item), (item("shield"), item("iron_helmet")));
+    }
+
+    #[test]
+    fn a_result_is_taken_whole_and_thrown_till_there_is_no_more() {
+        let (log, planks) = (item("oak_log"), item("oak_planks"));
+        let table = |logs: i32| {
+            let mut slots = vec![Stack::EMPTY; 46];
+            slots[1] = Stack::new(log, logs);
+            let mut m = Menu::new(MenuKind::Crafting, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+            m.refresh_result();
+            m
+        };
+        let mut m = table(3);
+        m.click(0, 1, 0); // a right click takes all four too
+        assert_eq!((m.carried.count, m.slots[1].count, m.slots[0].count), (4, 2, 4));
+        let mut m = table(3);
+        m.click(0, 0, 4); // Q: one time over
+        assert_eq!((m.dropped.iter().map(|s| s.count).collect::<Vec<_>>(), m.slots[1].count), (vec![4], 2));
+        m.click(0, 1, 4); // Ctrl+Q: as often as it can be made
+        assert_eq!((m.dropped.len(), m.slots[1].is_empty()), (3, true));
+        // Shift-click with room for three of four: the fourth is thrown down.
+        let mut m = table(2);
+        m.slots[10..46].fill(Stack::new(item("dirt"), 64));
+        m.slots[20] = Stack::new(planks, 61);
+        m.click(0, 0, 1);
+        assert_eq!((m.slots[20].count, m.dropped.iter().map(|s| s.count).sum::<i32>(), m.slots[1].count), (64, 1, 1));
+        m.click(0, 0, 1);
+        assert_eq!((m.dropped.len(), m.slots[1].count), (1, 1), "no room at all: nothing is made");
+    }
+
+    #[test]
+    fn a_number_key_puts_in_what_fits_and_makes_room_for_the_rest() {
+        let mut slots = vec![Stack::EMPTY; 46];
+        slots[5] = Stack::new(item("iron_helmet"), 1);
+        slots[36] = Stack::new(item("carved_pumpkin"), 5);
+        let mut m = Menu::new(MenuKind::Inventory, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        m.click(5, 0, 2);
+        assert_eq!((m.slots[5].clone(), m.slots[36].count, m.slots[37].clone()), (Stack::new(item("carved_pumpkin"), 1), 4, Stack::new(item("iron_helmet"), 1)));
+        // What is handed back joins the like in the other hand.
+        m.slots[45] = Stack::new(item("dirt"), 60);
+        m.hand_back(Stack::new(item("dirt"), 6));
+        assert_eq!((m.slots[45].count, m.slots[38].count), (64, 2));
+        // Shift on something to wear in the other hand puts it on.
+        m.slots[45] = Stack::new(item("iron_boots"), 1);
+        m.click(45, 0, 1);
+        assert_eq!((m.slots[8].item, m.slots[45].is_empty()), (item("iron_boots"), true));
+    }
+
+    #[test]
+    fn a_double_click_gathers_from_a_furnace_but_not_at_a_villager() {
+        let mut slots = vec![Stack::EMPTY; 39];
+        slots[2] = Stack::new(item("iron_ingot"), 7);
+        slots[10] = Stack::new(item("iron_ingot"), 3);
+        let mut m = Menu::new(MenuKind::Furnace(0), slots, Stack::new(item("iron_ingot"), 1), Stack::EMPTY, false, DragState::default());
+        m.click(20, 0, 6);
+        assert_eq!((m.carried.count, m.took_result), (11, true));
+        // One bucket at a time where the fuel goes.
+        m.carried = Stack::new(item("bucket"), 5);
+        m.click(1, 0, 0);
+        assert_eq!((m.slots[1].count, m.carried.count), (1, 4));
+        let mut slots = vec![Stack::EMPTY; 39];
+        slots[10] = Stack::new(item("emerald"), 3);
+        let mut m = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, 0), slots, Stack::new(item("emerald"), 1), Stack::EMPTY, false, DragState::default());
+        m.click(20, 0, 6);
+        assert_eq!(m.carried.count, 1);
     }
 }
