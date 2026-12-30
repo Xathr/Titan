@@ -2,6 +2,7 @@
 
 ## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
 
+- **What was built last is saved when the server's window is closed.** Windows ends a program five seconds after its window is closed. After a restart, saving on normal terrain could take longer than that, as Titan made the land of every changed chunk anew to see what it came with, and plugins were stopped first besides. Signs and blocks placed since the last finished save could be lost. The land is no longer made anew for it, the land and the players are now saved before anything else, and a file another program has open is tried again.
 - **Chest minecarts and chest boats can be used.** Their window shut at the first click. It now stays open while you are near, and shuts when you go away or they are broken, as a mount's does.
 - **Bookshelves on the upper row count for enchanting** when the space before them is clear. Titan looked at the lower space for both rows. Water, vines and all else that gives way counts as clear.
 - **A grindstone gives experience** for what it takes off, and takes only what wears or is enchanted.

@@ -125,6 +125,9 @@ impl Server {
                 },
             }
         }
+        // What was built is written before anything else is waited for: Windows gives a program
+        // whose window was closed five seconds, and plugins may take longer than that to stop.
+        save_first(&self.shared).await;
         ticker.stop().await;
         for side in [rcon, query, manage].into_iter().flatten() {
             side.abort();
@@ -220,6 +223,36 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
     }
 }
 
+/// Writes the land and the players as they are, at the start of stopping.
+async fn save_first(shared: &Arc<Shared>) {
+    let all = shared.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for dim in all.dimensions() {
+            // (Anything that fails is told of, and tried again, by the save that ends it.)
+            let _ = dim.world.save();
+        }
+        all.players.save_all();
+    })
+    .await;
+}
+
+/// Saves a world: when it is to be saved whole, a few times over if a file cannot be written
+/// (another program, such as a backup or a virus scanner, may have it open for a moment).
+fn save_land(world: &crate::world::World, all: bool) -> std::io::Result<crate::world::SaveStats> {
+    if !all {
+        return world.save_now_and_then();
+    }
+    let mut saved = world.save();
+    for _ in 0..4 {
+        if saved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        saved = world.save();
+    }
+    saved
+}
+
 /// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
 /// that need it now.
 pub async fn save_world(shared: &Arc<Shared>, all: bool) {
@@ -240,7 +273,7 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
         let world = dim.clone();
         match tokio::task::spawn_blocking(move || {
             crate::stats::background_thread();
-            if all { world.world.save() } else { world.world.save_now_and_then() }
+            save_land(&world.world, all)
         })
         .await
         {
@@ -287,7 +320,7 @@ pub async fn save_world(shared: &Arc<Shared>, all: bool) {
     }
     let world = shared.clone();
     let mut wrote = false;
-    match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
+    match tokio::task::spawn_blocking(move || save_land(&world.world, all)).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
             info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
             wrote = true;
@@ -3066,6 +3099,24 @@ mod tests {
 
         // A player can join the reloaded world as usual.
         let _visitor = login_and_join(addr, "Visitor").await;
+        stop.send(()).unwrap();
+        finished.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The window may be gone seconds after it was closed: what was built is on disk by then.
+    #[tokio::test]
+    async fn what_was_built_is_saved_before_plugins_are_waited_for() {
+        let dir = temp_world("first");
+        let (_addr, shared, _stop, _finished) = start_saving(&dir, 0).await;
+        let sign = shared.world.blocks().state_of("oak_sign").unwrap();
+        shared.edit_block((3, -60, 0), sign).unwrap();
+        shared.world.entities().create((3, -60, 0), false);
+        shared.world.entities().edit((3, -60, 0), true, ["hello", "", "", ""].map(str::to_owned));
+        save_first(&shared).await;
+        let (_addr, again, stop, finished) = start_saving(&dir, 0).await;
+        assert_eq!(again.world.block_at(3, -60, 0), Some(sign));
+        assert_eq!(again.world.entities().get((3, -60, 0)).unwrap().front[0], "hello");
         stop.send(()).unwrap();
         finished.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
