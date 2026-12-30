@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.bukkit.Material;
+import org.bukkit.entity.EntityType;
 
 /**
  * Plugins made for an older API: what was renamed since goes by its new name, and what has become
@@ -49,13 +51,30 @@ public final class Old {
                 "SNOW_SHOVEL", "ITEM_SNOWBALL", "SLIME", "ITEM_SLIME", "ITEM_CRACK", "ITEM", "BLOCK_CRACK", "BLOCK", "BLOCK_DUST", "BLOCK", "WATER_DROP", "RAIN", "MOB_APPEARANCE", "ELDER_GUARDIAN", "TOTEM", "TOTEM_OF_UNDYING");
         names("attribute/Attribute", "HORSE_JUMP_STRENGTH", "JUMP_STRENGTH", "ZOMBIE_SPAWN_REINFORCEMENTS", "SPAWN_REINFORCEMENTS");
         names("inventory/ItemFlag", "HIDE_POTION_EFFECTS", "HIDE_ADDITIONAL_TOOLTIP");
-        names("Material", "GRASS", "SHORT_GRASS", "SCUTE", "TURTLE_SCUTE", "CHAIN", "IRON_CHAIN");
+        names("Material", "GRASS", "SHORT_GRASS", "SCUTE", "TURTLE_SCUTE", "CHAIN", "IRON_CHAIN",
+                "WOOD", "OAK_PLANKS", "WOODEN_DOOR", "OAK_DOOR", "WOOD_DOOR", "OAK_DOOR", "WOODEN_TRAPDOOR", "OAK_TRAPDOOR", "TRAP_DOOR", "OAK_TRAPDOOR",
+                "WOOD_STAIRS", "OAK_STAIRS", "WOOD_SLAB", "OAK_SLAB", "WOOD_STEP", "OAK_SLAB", "WOOD_DOUBLE_STEP", "OAK_SLAB", "WOOD_PLATE", "OAK_PRESSURE_PLATE",
+                "WOOD_BUTTON", "OAK_BUTTON", "WOODEN_FENCE", "OAK_FENCE", "FENCE", "OAK_FENCE", "WOODEN_FENCE_GATE", "OAK_FENCE_GATE", "FENCE_GATE", "OAK_FENCE_GATE",
+                "BIRCH_WOOD_STAIRS", "BIRCH_STAIRS", "SPRUCE_WOOD_STAIRS", "SPRUCE_STAIRS", "JUNGLE_WOOD_STAIRS", "JUNGLE_STAIRS",
+                "ACACIA_WOOD_STAIRS", "ACACIA_STAIRS", "DARK_OAK_WOOD_STAIRS", "DARK_OAK_STAIRS",
+                "LOG", "OAK_LOG", "LOG_2", "ACACIA_LOG", "LEAVES", "OAK_LEAVES", "LEAVES_2", "ACACIA_LEAVES",
+                "RED_FLOWER", "POPPY", "YELLOW_FLOWER", "DANDELION", "LONG_GRASS", "SHORT_GRASS", "WATER_LILY", "LILY_PAD",
+                "SUGAR_CANE_BLOCK", "SUGAR_CANE", "CACAO", "COCOA", "MELON_BLOCK", "MELON", "CAKE_BLOCK", "CAKE", "BED_BLOCK", "RED_BED",
+                "SKULL", "SKELETON_SKULL", "SKULL_ITEM", "SKELETON_SKULL", "MOB_SPAWNER", "SPAWNER",
+                "ENDER_STONE", "END_STONE", "ENDER_PORTAL", "END_PORTAL", "ENDER_PORTAL_FRAME", "END_PORTAL_FRAME",
+                "COMMAND", "COMMAND_BLOCK", "PISTON_BASE", "PISTON", "PISTON_STICKY_BASE", "STICKY_PISTON",
+                "DIODE", "REPEATER", "DIODE_BLOCK_ON", "REPEATER", "DIODE_BLOCK_OFF", "REPEATER",
+                "REDSTONE_COMPARATOR", "COMPARATOR", "REDSTONE_COMPARATOR_ON", "COMPARATOR", "REDSTONE_COMPARATOR_OFF", "COMPARATOR",
+                "REDSTONE_LAMP_ON", "REDSTONE_LAMP", "DAYLIGHT_DETECTOR_INVERTED", "DAYLIGHT_DETECTOR", "GOLDEN_RAIL", "POWERED_RAIL",
+                "HARD_CLAY", "TERRACOTTA", "STAINED_CLAY", "TERRACOTTA", "CLAY_BLOCK", "CLAY", "STONE_SLAB2", "DEEPSLATE_SLAB",
+                "NETHER_STALK", "NETHER_WART", "NETHER_WARTS", "NETHER_WART", "SEEDS", "WHEAT_SEEDS",
+                "RAW_FISH", "COD", "COOKED_FISH", "COOKED_COD", "EXP_BOTTLE", "EXPERIENCE_BOTTLE");
     }
 
     private Old() {}
 
     /** Today's name of one of a class's constants; the same where it has not changed. */
-    static String name(String owner, String name) {
+    public static String name(String owner, String name) {
         Map<String, String> of = NAMES.get(owner);
         if (of == null) {
             return name;
@@ -76,6 +95,20 @@ public final class Old {
         }
         String loud = name.toUpperCase(java.util.Locale.ROOT), now = name(owner, loud);
         return now.equals(loud) ? name : now;
+    }
+
+    /** A material named the way an older plugin knew it, or null if there is none. */
+    public static Material material(String name) {
+        return name == null ? null : Material.matchMaterial(now(name, "org/bukkit/Material"));
+    }
+
+    /** An entity type named the way an older plugin knew it, or null if there is none. */
+    public static EntityType entity(String name) {
+        if (name == null) return null;
+        String now = now(name, "org/bukkit/entity/EntityType");
+        EntityType found = EntityType.fromName(now);
+        if (found != null) return found;
+        try { return EntityType.valueOf(now.toUpperCase(java.util.Locale.ROOT)); } catch (IllegalArgumentException e) { return null; }
     }
 
     /** Whether a plugin that says it is made for this version of the API may hold any of it. */

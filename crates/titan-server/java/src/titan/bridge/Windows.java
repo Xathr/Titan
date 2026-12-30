@@ -39,8 +39,10 @@ final class Windows {
 
         public Inventory getBottomInventory() { return player.inventory.api; }
         public HumanEntity getPlayer() { return player.api; }
+        public HumanEntity getViewer() { return player.api; }
         public int countSlots() { return size() + 36; }
-        public Inventory getInventory(int raw) { return raw < 0 ? null : raw < size() ? getTopInventory() : player.inventory.api; }
+        public boolean isInTop(int raw) { return raw >= 0 && raw < size(); }
+        public Inventory getInventory(int raw) { return raw < 0 ? null : isInTop(raw) ? getTopInventory() : player.inventory.api; }
 
         /** Slots are counted through what is above first, then the player's own: three rows, and the hotbar last. */
         public int convertSlot(int raw) {
@@ -48,7 +50,22 @@ final class Windows {
             return below < 0 ? raw : below < 27 ? below + 9 : below - 27;
         }
 
-        public SlotType getSlotType(int raw) { return raw < 0 ? SlotType.OUTSIDE : raw >= size() + 27 ? SlotType.QUICKBAR : SlotType.CONTAINER; }
+        public SlotType getSlotType(int raw) {
+            if (raw < 0) {
+                return SlotType.OUTSIDE;
+            }
+            if (isInTop(raw)) {
+                return switch (getType()) {
+                    case FURNACE, BLAST_FURNACE, SMOKER -> raw == 2 ? SlotType.RESULT : raw == 1 ? SlotType.FUEL : SlotType.CRAFTING;
+                    case BREWING -> raw == 3 ? SlotType.FUEL : SlotType.CRAFTING;
+                    case ENCHANTING, BEACON -> SlotType.CRAFTING;
+                    case WORKBENCH, CRAFTING -> raw == 0 ? SlotType.RESULT : SlotType.CRAFTING;
+                    case ANVIL, SMITHING, CARTOGRAPHY, GRINDSTONE, MERCHANT, STONECUTTER, LOOM -> raw == size() - 1 ? SlotType.RESULT : SlotType.CRAFTING;
+                    default -> SlotType.CONTAINER;
+                };
+            }
+            return raw >= size() + 27 ? SlotType.QUICKBAR : SlotType.CONTAINER;
+        }
         public ItemStack getItem(int raw) { return raw < 0 ? null : raw < size() ? getTopInventory().getItem(raw) : player.inventory.getItem(convertSlot(raw)); }
         public void setItem(int raw, ItemStack to) { if (raw >= 0 && raw < size()) getTopInventory().setItem(raw, to); else if (raw >= size()) player.inventory.setItem(convertSlot(raw), to); }
         public ItemStack getCursor() { return cursor(player); }
@@ -444,20 +461,7 @@ final class Windows {
         }
 
         @Override public SlotType getSlotType(int raw) {
-            if (raw < 0) {
-                return SlotType.OUTSIDE;
-            }
-            if (raw < size()) {
-                return switch (type) {
-                    case FURNACE, BLAST_FURNACE, SMOKER -> raw == 2 ? SlotType.RESULT : raw == 1 ? SlotType.FUEL : SlotType.CRAFTING;
-                    case BREWING -> raw == 3 ? SlotType.FUEL : SlotType.CRAFTING;
-                    case ENCHANTING, BEACON -> SlotType.CRAFTING;
-                    case WORKBENCH, CRAFTING -> raw == 0 ? SlotType.RESULT : SlotType.CRAFTING;
-                    case ANVIL, SMITHING, CARTOGRAPHY, GRINDSTONE, MERCHANT, STONECUTTER, LOOM -> raw == size() - 1 ? SlotType.RESULT : SlotType.CRAFTING;
-                    default -> SlotType.CONTAINER;
-                };
-            }
-            if (own) {
+            if (own && raw >= size()) {
                 return raw < 9 ? SlotType.ARMOR : raw > 35 ? SlotType.QUICKBAR : SlotType.CONTAINER;
             }
             return super.getSlotType(raw);
@@ -540,6 +544,10 @@ final class Windows {
         // A villager's.
         public void updateRecipes() { Host.backend.ask("window_offers", player.name, ""); }
         public org.bukkit.inventory.Merchant getMerchant() { return shop != null ? shop.api : Being.of(String.valueOf(entity)) instanceof org.bukkit.inventory.Merchant m ? m : null; }
+        public org.bukkit.inventory.MerchantRecipe getSelectedRecipe() {
+            org.bukkit.inventory.Merchant of = getMerchant();
+            return of == null || pick < 0 || pick >= of.getRecipeCount() ? null : of.getRecipe(pick);
+        }
     }
 
     /** A grid or workstation: what lies in it is its player's, and only while they look. */
@@ -632,10 +640,7 @@ final class Windows {
         public org.bukkit.inventory.Merchant getMerchant() { return look.getMerchant(); }
         public int getSelectedRecipeIndex() { return look.getSelectedRecipeIndex(); }
 
-        public org.bukkit.inventory.MerchantRecipe getSelectedRecipe() {
-            org.bukkit.inventory.Merchant of = getMerchant();
-            return of == null || look.pick < 0 || look.pick >= of.getRecipeCount() ? null : of.getRecipe(look.pick);
-        }
+        public org.bukkit.inventory.MerchantRecipe getSelectedRecipe() { return look.getSelectedRecipe(); }
 
         @Override public boolean equals(Object other) { return other instanceof Grid g && g.look.player == look.player && g.type == type; }
         @Override public int hashCode() { return look.player.hashCode() + type.hashCode(); }

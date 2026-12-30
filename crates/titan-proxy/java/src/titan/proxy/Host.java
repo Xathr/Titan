@@ -14,6 +14,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,6 +32,8 @@ public final class Host {
     static Proxy proxy;
     static volatile boolean stopping;
     static final Map<UUID, People.One> players = new ConcurrentHashMap<>();
+    /** Plugin message channels registered by Velocity plugins. */
+    static final Set<String> channels = ConcurrentHashMap.newKeySet();
 
     private Host() { }
 
@@ -312,4 +315,10 @@ public final class Host {
         People.One player = uuid.isEmpty() ? null : players.get(UUID.fromString(uuid));
         return commands.complete(player == null ? proxy.console.api : player.api, line).toArray(new String[0]);
     }
+
+    /** Whether a plugin registered a channel for plugin messages. */
+    public static boolean hasChannel(String id) { return channels.contains(id); }
+
+    /** The plugin message channels registered by plugins. */
+    public static String[] channelNames() { return channels.toArray(new String[0]); }
 }

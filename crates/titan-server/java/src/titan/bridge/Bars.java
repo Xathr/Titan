@@ -48,19 +48,69 @@ public final class Bars {
             }
         }
 
-        private int bits() { return (flags.contains(BarFlag.DARKEN_SKY) ? 1 : 0) | (flags.contains(BarFlag.PLAY_BOSS_MUSIC) ? 2 : 0) | (flags.contains(BarFlag.CREATE_FOG) ? 4 : 0); }
+        private int bits() { return bits(flags); }
         private void tell(TitanPlayer to, int action) { Host.backend.bossBar(to.name, id.toString(), action, title, (float) progress, colour.ordinal(), style.ordinal(), bits()); }
         private void all(int action) { if (visible) seen.forEach(p -> tell(p, action)); }
         public org.bukkit.NamespacedKey getKey() { return key; }
         public String getTitle() { return title; }
         public void setTitle(String to) { title = to == null ? "" : to; all(3); }
         public BarColor getColor() { return colour; }
-        public void setColor(BarColor to) { colour = to; all(4); }
+        public void setColor(BarColor to) { colour = to == null ? BarColor.PURPLE : to; all(4); }
         public BarStyle getStyle() { return style; }
-        public void setStyle(BarStyle to) { style = to; all(4); }
-        public void addFlag(BarFlag flag) { flags.add(flag); all(5); }
-        public void removeFlag(BarFlag flag) { flags.remove(flag); all(5); }
+        public void setStyle(BarStyle to) { style = to == null ? BarStyle.SOLID : to; all(4); }
+        public void addFlag(BarFlag flag) { if (flag != null && flags.add(flag)) all(5); }
+        public void removeFlag(BarFlag flag) { if (flag != null && flags.remove(flag)) all(5); }
         public boolean hasFlag(BarFlag flag) { return flags.contains(flag); }
+
+        /** The flags on this bar, as a copy plugins may change without touching the bar. */
+        public Set<BarFlag> getFlags() {
+            Set<BarFlag> out = EnumSet.noneOf(BarFlag.class);
+            out.addAll(flags);
+            return out;
+        }
+
+        public void addFlags(BarFlag... toAdd) {
+            if (toAdd == null) return;
+            boolean changed = false;
+            for (BarFlag flag : toAdd) {
+                if (flag != null && flags.add(flag)) changed = true;
+            }
+            if (changed) all(5);
+        }
+
+        public void removeFlags(BarFlag... toRemove) {
+            if (toRemove == null) return;
+            boolean changed = false;
+            for (BarFlag flag : toRemove) {
+                if (flag != null && flags.remove(flag)) changed = true;
+            }
+            if (changed) all(5);
+        }
+
+        public void setFlags(Set<BarFlag> to) {
+            Set<BarFlag> next = EnumSet.noneOf(BarFlag.class);
+            if (to != null) {
+                for (BarFlag flag : to) {
+                    if (flag != null) next.add(flag);
+                }
+            }
+            if (!flags.equals(next)) {
+                flags.clear();
+                flags.addAll(next);
+                all(5);
+            }
+        }
+
+        public void setFlags(BarFlag... to) {
+            Set<BarFlag> next = EnumSet.noneOf(BarFlag.class);
+            if (to != null) {
+                for (BarFlag flag : to) {
+                    if (flag != null) next.add(flag);
+                }
+            }
+            setFlags(next);
+        }
+
         public double getProgress() { return progress; }
         public void setProgress(double to) { progress = Math.max(0, Math.min(1, to)); all(2); }
         public boolean isVisible() { return visible; }
@@ -90,6 +140,18 @@ public final class Bars {
 
         public void removeAll() { new ArrayList<>(seen).forEach(p -> removePlayer(p.api)); }
         public List<Player> getPlayers() { List<Player> out = new ArrayList<>(); seen.forEach(p -> out.add(p.api)); return out; }
+
+        /** The id sent with every bar command for this bar. */
+        public String getId() { return id.toString(); }
+
+        /** Send the whole current state again to everyone who sees this bar. */
+        public void update() { all(0); }
+
+        /** Whether this player is among those the bar has been shown to. */
+        public boolean isShownTo(Player who) {
+            TitanPlayer mine = who == null ? null : Host.players.get(who.getUniqueId());
+            return mine != null && seen.contains(mine);
+        }
     }
 
     /** The newer kind is the plugin's own object: each gets a number here, and its changes are passed on to whoever is shown it. */
@@ -136,5 +198,32 @@ public final class Bars {
     static synchronized void forget(TitanPlayer gone) {
         SHOWN.values().forEach(s -> s.seen.remove(gone));
         OLDER.forEach(b -> b.seen.remove(gone));
+    }
+
+    /** Colour from the ordinal carried by a bar command. */
+    public static BarColor color(int ordinal) {
+        BarColor[] values = BarColor.values();
+        return values[Math.max(0, Math.min(values.length - 1, ordinal))];
+    }
+
+    /** Style from the notch count carried by a bar command. */
+    public static BarStyle style(int ordinal) {
+        BarStyle[] values = BarStyle.values();
+        return values[Math.max(0, Math.min(values.length - 1, ordinal))];
+    }
+
+    /** Flags from the bit mask carried by a bar command: 1 darken sky, 2 music, 4 fog. */
+    public static Set<BarFlag> flags(int bits) {
+        Set<BarFlag> out = EnumSet.noneOf(BarFlag.class);
+        if ((bits & 1) != 0) out.add(BarFlag.DARKEN_SKY);
+        if ((bits & 2) != 0) out.add(BarFlag.PLAY_BOSS_MUSIC);
+        if ((bits & 4) != 0) out.add(BarFlag.CREATE_FOG);
+        return out;
+    }
+
+    /** Flags packed into the bit mask carried by a bar command. */
+    public static int bits(Set<BarFlag> flags) {
+        if (flags == null) return 0;
+        return (flags.contains(BarFlag.DARKEN_SKY) ? 1 : 0) | (flags.contains(BarFlag.PLAY_BOSS_MUSIC) ? 2 : 0) | (flags.contains(BarFlag.CREATE_FOG) ? 4 : 0);
     }
 }

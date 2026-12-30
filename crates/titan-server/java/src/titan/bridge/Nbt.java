@@ -48,6 +48,37 @@ final class Nbt {
 
     static double number(Object value, double otherwise) { return value instanceof Number n ? n.doubleValue() : value instanceof Boolean b ? (b ? 1 : 0) : otherwise; }
 
+    // ---- Typed reads of compounds, lists and primitive values ----
+
+    static Map<String, Object> compound(Object value) { return map(value); }
+    static Map<String, Object> readCompound(String text) { return readMap(text); }
+    static List<Object> list(Object value) { return value instanceof List<?> many ? new ArrayList<>(many) : new ArrayList<>(); }
+    static List<Object> readList(String text) { return list(read(text)); }
+
+    static byte readByte(Object value, byte otherwise) { return (byte) number(value, otherwise); }
+    static short readShort(Object value, short otherwise) { return (short) number(value, otherwise); }
+    static int readInt(Object value, int otherwise) { return (int) number(value, otherwise); }
+    static long readLong(Object value, long otherwise) { return (long) number(value, otherwise); }
+    static float readFloat(Object value, float otherwise) { return (float) number(value, otherwise); }
+    static double readDouble(Object value, double otherwise) { return number(value, otherwise); }
+    static boolean readBoolean(Object value, boolean otherwise) { return value == null ? otherwise : number(value, 0) != 0; }
+    static String readString(Object value, String otherwise) {
+        return value == null || value instanceof Map<?, ?> || value instanceof List<?> ? otherwise : String.valueOf(value);
+    }
+
+    static byte getByte(Map<String, Object> from, String key, byte otherwise) { return readByte(from == null ? null : from.get(key), otherwise); }
+    static short getShort(Map<String, Object> from, String key, short otherwise) { return readShort(from == null ? null : from.get(key), otherwise); }
+    static int getInt(Map<String, Object> from, String key, int otherwise) { return readInt(from == null ? null : from.get(key), otherwise); }
+    static long getLong(Map<String, Object> from, String key, long otherwise) { return readLong(from == null ? null : from.get(key), otherwise); }
+    static float getFloat(Map<String, Object> from, String key, float otherwise) { return readFloat(from == null ? null : from.get(key), otherwise); }
+    static double getDouble(Map<String, Object> from, String key, double otherwise) { return readDouble(from == null ? null : from.get(key), otherwise); }
+    static boolean getBoolean(Map<String, Object> from, String key, boolean otherwise) { return readBoolean(from == null ? null : from.get(key), otherwise); }
+    static String getString(Map<String, Object> from, String key, String otherwise) { return readString(from == null ? null : from.get(key), otherwise); }
+    static List<Object> getList(Map<String, Object> from, String key) { return list(from == null ? null : from.get(key)); }
+    static Map<String, Object> getCompound(Map<String, Object> from, String key) { return compound(from == null ? null : from.get(key)); }
+
+    static void put(Map<String, Object> to, String key, Object value) { if (to != null) to.put(key, value); }
+
     private char peek() {
         while (at < text.length() && text.charAt(at) <= ' ') {
             at++;
@@ -222,6 +253,18 @@ final class Nbt {
             default -> quote(value.toString(), out);
         }
     }
+
+    // ---- Typed writes back to the game's text form ----
+
+    static String writeCompound(Map<String, Object> value) { return write(value); }
+    static String writeList(List<?> value) { return write(value); }
+    static String writeByte(byte value) { return write(value); }
+    static String writeShort(short value) { return write(value); }
+    static String writeInt(int value) { return write(value); }
+    static String writeLong(long value) { return write(value); }
+    static String writeFloat(float value) { return write(value); }
+    static String writeDouble(double value) { return write(value); }
+    static String writeString(String value) { return write(value); }
 
     /** A copy that shares nothing with what it is of. */
     static Object copy(Object value) {

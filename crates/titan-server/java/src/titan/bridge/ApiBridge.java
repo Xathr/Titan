@@ -132,4 +132,15 @@ public final class ApiBridge implements InternalAPIBridge {
     public java.util.function.Predicate<io.papermc.paper.command.brigadier.CommandSourceStack> hasPermission(java.lang.String a0) {
         return null;
     }
+
+    @Override
+    public com.destroystokyo.paper.util.VersionFetcher getVersionFetcher() { return new Version(); }
+
+    /** What plugins are told when they ask what version of the server they are on. */
+    private static final class Version implements com.destroystokyo.paper.util.VersionFetcher {
+        @Override public long getCacheTime() { return -1L; }
+        @Override public net.kyori.adventure.text.Component getVersionMessage() {
+            return net.kyori.adventure.text.Component.text("Titan " + Host.backend.setting("version") + " (Minecraft " + Host.backend.setting("minecraft") + ")");
+        }
+    }
 }

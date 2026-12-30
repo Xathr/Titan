@@ -105,6 +105,19 @@ final class Known {
         return null;
     }
 
+    /** The name they were last here by, or null if nothing is remembered. */
+    static synchronized String name(UUID id) { return of(id).name; }
+
+    /** Every name remembered, as last spelt. */
+    static synchronized Set<String> names() {
+        Set<String> out = new LinkedHashSet<>();
+        for (One one : read().values()) if (one.name != null) out.add(one.name);
+        return out;
+    }
+
+    static synchronized long first(UUID id) { return of(id).first; }
+    static synchronized long last(UUID id) { return of(id).last; }
+
     static synchronized Set<UUID> all() {
         Set<UUID> out = new LinkedHashSet<>(read().keySet());
         String[] files = data(null).list((dir, n) -> n.endsWith(".dat") && n.length() == 40);

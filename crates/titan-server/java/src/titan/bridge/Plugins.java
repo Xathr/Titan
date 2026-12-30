@@ -31,6 +31,7 @@ public final class Plugins {
     private final Map<String, Plugin> byName = new LinkedHashMap<>();
     private final Map<String, Permission> permissions = new ConcurrentHashMap<>();
     private final Set<String> broken = new java.util.HashSet<>();
+    private final Set<Class<? extends org.bukkit.plugin.PluginLoader>> loaders = new java.util.HashSet<>();
     /**
      * What plugins are handed as the plugin manager: Bukkit's own class of that name, which hands
      * every call on to this one (as it does to Paper's on a Paper server). Plugins look inside
@@ -47,9 +48,13 @@ public final class Plugins {
     /** Reads every plugin jar of a folder, in an order that puts each after those it depends on. */
     void loadAll(File folder) {
         File[] jars = folder.listFiles((dir, name) -> name.endsWith(".jar"));
-        if (jars == null) {
-            return;
+        if (jars != null) {
+            loadJars(List.of(jars));
         }
+    }
+
+    /** Reads the given plugin jars, in an order that puts each after those it depends on. */
+    private void loadJars(List<File> jars) {
         Map<String, PluginLoader> waiting = new LinkedHashMap<>();
         for (File jar : jars) {
             try (JarFile zip = new JarFile(jar)) {
@@ -254,6 +259,116 @@ public final class Plugins {
 
     public void disablePlugins() {
         disableAll();
+    }
+
+    /** A kind of jar Titan knows how to load; {@link LoaderService} is the one it uses. */
+    public void registerInterface(Class<? extends org.bukkit.plugin.PluginLoader> loader) {
+        if (loader == null) {
+            throw new IllegalArgumentException("Plugin loader cannot be null");
+        }
+        loaders.add(loader);
+    }
+
+    public Plugin[] loadPlugins(File directory) {
+        if (directory == null) {
+            throw new IllegalArgumentException("Plugin directory cannot be null");
+        }
+        loadAll(directory);
+        return getPlugins();
+    }
+
+    public Plugin[] loadPlugins(File[] directories) {
+        if (directories == null) {
+            throw new IllegalArgumentException("Plugin directories cannot be null");
+        }
+        for (File one : directories) {
+            if (one != null) {
+                loadPlugins(one);
+            }
+        }
+        return getPlugins();
+    }
+
+    /** Loads and enables one jar from the plugins folder, as a plugin manager does on request. */
+    public Plugin loadPlugin(File file) throws org.bukkit.plugin.InvalidPluginException {
+        if (file == null || !file.isFile() || !file.getName().endsWith(".jar")) {
+            throw new org.bukkit.plugin.InvalidPluginException("Not a plugin jar");
+        }
+        String name;
+        try (JarFile zip = new JarFile(file)) {
+            ZipEntry entry = zip.getEntry("paper-plugin.yml");
+            if (entry == null) {
+                entry = zip.getEntry("plugin.yml");
+            }
+            if (entry == null) {
+                throw new org.bukkit.plugin.InvalidPluginException(file.getName() + " has no plugin.yml");
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                name = new PluginDescriptionFile(in).getName();
+            }
+        } catch (java.io.IOException | org.bukkit.plugin.InvalidDescriptionException e) {
+            throw new org.bukkit.plugin.InvalidPluginException(file.getName() + ": " + e.getMessage(), e);
+        }
+        Plugin already = byName.get(name);
+        if (already != null) {
+            return already;
+        }
+        loadJars(List.of(file));
+        Plugin loaded = byName.get(name);
+        if (loaded == null) {
+            throw new org.bukkit.plugin.InvalidPluginException(file.getName() + " could not be loaded");
+        }
+        enablePlugin(loaded);
+        return loaded;
+    }
+
+    public void clearPlugins() {
+        disableAll();
+        byName.clear();
+        permissions.clear();
+        broken.clear();
+        subscribed.clear();
+    }
+
+    public void addPermissions(List<Permission> toAdd) {
+        if (toAdd == null) {
+            return;
+        }
+        for (Permission one : toAdd) {
+            if (one != null) {
+                addPermission(one);
+            }
+        }
+    }
+
+    public void clearPermissions() {
+        permissions.clear();
+    }
+
+    /** Whether the second plugin is one the first relies on, directly or through another. */
+    public boolean isTransitiveDependency(io.papermc.paper.plugin.configuration.PluginMeta plugin, io.papermc.paper.plugin.configuration.PluginMeta possibleDependency) {
+        if (plugin == null || possibleDependency == null) {
+            return false;
+        }
+        return dependsOn(plugin, possibleDependency.getName(), new java.util.HashSet<>());
+    }
+
+    private boolean dependsOn(io.papermc.paper.plugin.configuration.PluginMeta plugin, String target, Set<String> seen) {
+        if (!seen.add(plugin.getName())) {
+            return false;
+        }
+        List<String> names = new ArrayList<>(plugin.getPluginDependencies());
+        names.addAll(plugin.getPluginSoftDependencies());
+        for (String name : names) {
+            if (name.equalsIgnoreCase(target)) {
+                return true;
+            }
+            Plugin other = byName.get(name);
+            if (other != null && dependsOn(other.getDescription(), target, seen)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void registerEvents(Listener listener, Plugin plugin) {

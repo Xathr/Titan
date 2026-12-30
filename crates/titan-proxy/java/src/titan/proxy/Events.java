@@ -5,14 +5,20 @@ import com.velocitypowered.api.event.EventHandler;
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
+import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.PlayerModInfoEvent;
 import com.velocitypowered.api.event.player.PlayerResourcePackStatusEvent;
+import com.velocitypowered.api.event.player.ServerConnectedEvent;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
 import com.velocitypowered.api.proxy.messages.ChannelMessageSink;
 import com.velocitypowered.api.proxy.messages.ChannelMessageSource;
 import com.velocitypowered.api.proxy.player.ResourcePackInfo;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.util.ModInfo;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -151,11 +157,35 @@ public final class Events {
 
     /** How the player answered a resource pack offer; handed back so the caller can see if a plugin overrode a kick. */
     public PlayerResourcePackStatusEvent resourcePackStatus(Player player, PlayerResourcePackStatusEvent.Status status, ResourcePackInfo pack) {
-        return tell(new PlayerResourcePackStatusEvent(player, status, pack));
+        PlayerResourcePackStatusEvent event = tell(new PlayerResourcePackStatusEvent(player, status, pack));
+        if (Stub.behind(player) instanceof People.One one) {
+            one.answered(status, pack);
+        }
+        return event;
     }
 
     /** A plugin message on a channel, whose result says whether the proxy should forward it. */
     public PluginMessageEvent pluginMessage(ChannelMessageSource from, ChannelMessageSink to, ChannelIdentifier id, byte[] data) {
         return tell(new PluginMessageEvent(from, to, id, data));
+    }
+
+    /** Chat from a player, whose result gives the message plugins allow (or replace it with). */
+    public PlayerChatEvent chat(Player player, String message) { return tell(new PlayerChatEvent(player, message)); }
+
+    /** A player leaving the proxy, with the stage of login they left at. */
+    public DisconnectEvent disconnect(Player player) { return disconnect(player, DisconnectEvent.LoginStatus.SUCCESSFUL_LOGIN); }
+    public DisconnectEvent disconnect(Player player, DisconnectEvent.LoginStatus status) { return tell(new DisconnectEvent(player, status)); }
+
+    /** A player who finished logging in and is ready for a server. */
+    public PostLoginEvent postLogin(Player player) { return tell(new PostLoginEvent(player)); }
+
+    /** A player now on a server, having come from another (null when they had just come in). */
+    public ServerConnectedEvent serverConnected(Player player, RegisteredServer now, RegisteredServer before) {
+        return tell(new ServerConnectedEvent(player, now, before));
+    }
+
+    /** A player about to connect to a server, whose result plugins may redirect or deny. */
+    public ServerPreConnectEvent serverPreConnect(Player player, RegisteredServer to, RegisteredServer previous) {
+        return tell(previous == null ? new ServerPreConnectEvent(player, to) : new ServerPreConnectEvent(player, to, previous));
     }
 }
