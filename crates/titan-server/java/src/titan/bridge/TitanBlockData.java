@@ -100,6 +100,14 @@ public final class TitanBlockData implements Stub.Any {
     public org.bukkit.block.BlockState createBlockState() { return new Snapshot(this).api; }
     public boolean isOccluding() { return getMaterial().isOccluding(); }
     public boolean isReplaceable() { return Host.backend.ask("block_is", name, "").endsWith("1"); }
+    public org.bukkit.util.VoxelShape getCollisionShape(org.bukkit.Location at) {
+        java.util.Collection<org.bukkit.util.BoundingBox> boxes = Host.backend.ask("block_is", name, "").startsWith("1")
+            ? List.of(new org.bukkit.util.BoundingBox(0, 0, 0, 1, 1, 1)) : List.of();
+        return new org.bukkit.util.VoxelShape() {
+            public java.util.Collection<org.bukkit.util.BoundingBox> getBoundingBoxes() { return boxes; }
+            public boolean overlaps(org.bukkit.util.BoundingBox other) { return boxes.stream().anyMatch(b -> b.overlaps(other)); }
+        };
+    }
 
     private static final List<BlockFace> ROUND = List.of(BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST);
     private static BlockFace turned(BlockFace face, int quarters) { int at = ROUND.indexOf(face); return at < 0 ? face : ROUND.get((at + quarters) & 3); }

@@ -149,6 +149,7 @@ public final class TitanWorld {
     private static java.util.Map<String, Object> none() { return new java.util.LinkedHashMap<>(); }
     public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type) { return make(at, type.getKey().getKey(), none()); }
     public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type, boolean randomize) { return spawnEntity(at, type); }
+    public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason why) { return spawnEntity(at, type); }
     public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> kind) { return make(at, kind, none()); }
     public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> kind, java.util.function.Consumer<? super T> first) {
         T made = spawn(at, kind);
@@ -371,6 +372,7 @@ public final class TitanWorld {
     public void setAutoSave(boolean to) { }
     public int getPlayerCount() { return getPlayers().size(); }
     public long getGameTime() { return Game.run(dim, "time query gametime").value(); }
+    public io.papermc.paper.world.MoonPhase getMoonPhase() { return io.papermc.paper.world.MoonPhase.getPhase(getFullTime()); }
     public boolean getAllowMonsters() { return getDifficulty() != org.bukkit.Difficulty.PEACEFUL && !"false".equals(getGameRuleValue("spawn_monsters")); }
     public boolean getAllowAnimals() { return !"false".equals(getGameRuleValue("spawn_mobs")); }
     public void setFullTime(long to) { setTime(to); }
@@ -405,6 +407,33 @@ public final class TitanWorld {
     public boolean removePluginChunkTicket(int x, int z, org.bukkit.plugin.Plugin by) { java.util.Set<org.bukkit.plugin.Plugin> all = TICKETS.get(chunk(x, z)); if (all == null || !all.remove(by)) return false; if (all.isEmpty()) setChunkForceLoaded(x, z, false); return true; }
     public void removePluginChunkTickets(org.bukkit.plugin.Plugin by) { for (String key : TICKETS.keySet()) { String[] n = key.split(" "); if (n[0].equals(String.valueOf(dim))) removePluginChunkTicket(Integer.parseInt(n[1]), Integer.parseInt(n[2]), by); } }
     public java.util.Collection<org.bukkit.plugin.Plugin> getPluginChunkTickets(int x, int z) { return List.copyOf(TICKETS.getOrDefault(chunk(x, z), java.util.Set.of())); }
+    public java.util.Collection<org.bukkit.Chunk> getForceLoadedChunks() {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        for (String line : ask("chunks", String.valueOf(dim)).split("\n")) {
+            String[] w = line.split(" ");
+            if (w.length == 2) {
+                int cx = Integer.parseInt(w[0]), cz = Integer.parseInt(w[1]);
+                if (isChunkForceLoaded(cx, cz)) out.add(getChunkAt(cx, cz));
+            }
+        }
+        return out;
+    }
+    public java.util.Collection<org.bukkit.entity.Player> getPlayersSeeingChunk(int x, int z) {
+        int far = getViewDistance();
+        List<org.bukkit.entity.Player> out = new ArrayList<>();
+        for (Player one : getPlayers()) {
+            Location at = one.getLocation();
+            if (Math.abs((at.getBlockX() >> 4) - x) <= far && Math.abs((at.getBlockZ() >> 4) - z) <= far) out.add(one);
+        }
+        return out;
+    }
+    public java.util.Collection<org.bukkit.Chunk> getIntersectingChunks(org.bukkit.util.BoundingBox box) {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        int minX = (int) Math.floor(box.getMinX()) >> 4, maxX = (int) Math.floor(box.getMaxX()) >> 4;
+        int minZ = (int) Math.floor(box.getMinZ()) >> 4, maxZ = (int) Math.floor(box.getMaxZ()) >> 4;
+        for (int x = minX; x <= maxX; x++) for (int z = minZ; z <= maxZ; z++) out.add(getChunkAt(x, z));
+        return out;
+    }
     public void loadChunk(org.bukkit.Chunk one) { }
     public boolean unloadChunk(int x, int z) { return true; }
     public boolean unloadChunk(int x, int z, boolean save) { return true; }
@@ -513,6 +542,16 @@ public final class TitanWorld {
     public long getTime() { return Host.backend.time(); }
     public long getFullTime() { return Host.backend.time(); }
     public void setTime(long to) { Host.backend.command("time set " + Math.floorMod(to, 24000L)); }
+    /** The pace the game ticks at, as `/tick query` reports it: 1.0 is the usual 20 a second. */
+    public float getClockRate(io.papermc.paper.world.WorldClock clock) {
+        String said = Game.run(dim, "tick query").said();
+        int at = said.indexOf("Target rate: ");
+        if (at < 0) return 1f;
+        try { return (float) (Double.parseDouble(said.substring(at + 13).split(" ")[0]) / 20.0); } catch (NumberFormatException e) { return 1f; }
+    }
+    public void setClockRate(io.papermc.paper.world.WorldClock clock, float rate) { Game.run(dim, "tick rate " + Game.n(rate * 20.0f)); }
+    public boolean isClockPaused(io.papermc.paper.world.WorldClock clock) { return Game.run(dim, "tick query").said().contains("frozen"); }
+    public void setClockPaused(io.papermc.paper.world.WorldClock clock, boolean paused) { Game.run(dim, paused ? "tick freeze" : "tick unfreeze"); }
     public int getSeaLevel() { return 63; }
     /** The folder this world's files are kept in. */
     public java.io.File getWorldFolder() {
@@ -686,6 +725,7 @@ public final class TitanWorld {
         return found == null ? plains : found;
     }
 
+    public org.bukkit.block.Biome getComputedBiome(int x, int y, int z) { return getBiome(x, y, z); }
     public org.bukkit.block.Biome getBiome(Location at) { return getBiome(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
     public org.bukkit.block.Biome getBiome(int x, int z) { return getBiome(x, 64, z); }
 

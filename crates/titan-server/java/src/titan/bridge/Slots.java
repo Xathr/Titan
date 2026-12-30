@@ -157,6 +157,7 @@ public abstract class Slots {
     public boolean contains(Material what, int atLeast) { return atLeast <= 0 || count(what) >= atLeast; }
 
     public boolean contains(ItemStack what, int stacks) {
+        if (what == null) return false;
         for (ItemStack s : getContents()) if (s != null && s.equals(what)) stacks--;
         return stacks <= 0;
     }
@@ -192,6 +193,7 @@ public abstract class Slots {
 
     // A furnace's three slots, and a brewing stand's five, by name.
     private boolean brews() { return getType() == InventoryType.BREWING; }
+    public boolean isFuel(ItemStack stack) { Items.Stack like = Items.of(stack); return like != null && !like.isEmpty() && Items.facts(like.type)[3] > 0; }
     public ItemStack getSmelting() { return getItem(0); }
     public void setSmelting(ItemStack to) { setItem(0, to); }
     public ItemStack getFuel() { return getItem(brews() ? 4 : 1); }
