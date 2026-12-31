@@ -27,11 +27,9 @@ use crate::world::{World, frame_header};
 /// Play-state IDs for messages whose body is shared with the Configuration
 /// state or that carry no body at all.
 pub(crate) mod play_id {
-    pub const CLIENT_TICK_END: i32 = 0x0D;
     pub const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
     pub const COOKIE_RESPONSE: i32 = 0x15;
     pub const COOKIE_REQUEST: i32 = 0x16;
-    pub const PONG: i32 = 0x2D;
     pub const RESOURCE_PACK_RESPONSE: i32 = 0x32;
     pub const CUSTOM_CLICK_ACTION: i32 = 0x44;
     pub const RESOURCE_PACK_POP: i32 = 0x52;
@@ -920,20 +918,6 @@ where
                     serverbound::PING_REQUEST => {
                         let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
                         write_typed(w, &titan_protocol::packets::play::PongResponse { time }).await?;
-                    }
-                    // Answer to our Ping (0x3F): the game echoes the number back
-                    // as a VarInt (ServerboundPongPacket).
-                    play_id::PONG => {
-                        let mut r = titan_protocol::Reader::new(&packet.body);
-                        let id = r.read_varint()?;
-                        r.finish()?;
-                        trace!(%name, id, "pong");
-                        last_active = Instant::now();
-                    }
-                    // The game ends each tick; empty body, and a sign it is still there.
-                    play_id::CLIENT_TICK_END => {
-                        titan_protocol::Reader::new(&packet.body).finish()?;
-                        last_active = Instant::now();
                     }
                     // The debug screen's graph of the server's ticks: an operator who asks is told how long each takes.
                     serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
