@@ -1,5 +1,10 @@
 # Changelog
 
+## Since 1.0.0
+
+- **Players on 26.1 to 26.3 can join again** with `multiversion` on. The game's newest music disc and one chicken's steps have sounds those versions lack, and naming them made the older game leave while joining. They now get the nearest sound they have.
+- **What a `.wasm` plugin sends one player arrives without a Java plugin loaded too**: the words above and below the player list, a sound stopped, an effect shown and a plugin message. They were silently dropped.
+
 ## 1.0.0-12.26: plugins with databases, villager jobs, the warden's senses, known bugs fixed
 
 - **Plugins can use databases.** `.wasm` plugins on the server and the proxy can open SQLite files, MySQL, MariaDB and PostgreSQL: values are bound, a batch is all or nothing, and everything runs off the tick and goes on with nobody online. Allow it by name with `plugin_sql`.

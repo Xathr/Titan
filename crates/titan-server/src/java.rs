@@ -1732,7 +1732,7 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
         }
         // A sound stopped for a player: its name ("" for every sound).
         "stop_sound" => {
-            send(a, &titan_protocol::packets::play::StopSound { source: None, name: (!b.is_empty()).then(|| b.to_owned()) });
+            s.players.send_to(s.players.entity_of(a)?.0, crate::players::frame(&titan_protocol::packets::play::StopSound { source: None, name: (!b.is_empty()).then(|| b.to_owned()) }));
             String::new()
         }
         // An effect the game shows and sounds by itself: its number, where, and what goes with it.
@@ -1741,7 +1741,7 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
             let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
             if let (Some(event), Some(x), Some(y), Some(z)) = (n(0), n(1), n(2), n(3)) {
                 let data = n(4).or_else(|| s.world.blocks().state_of(w.get(4)?).map(i32::from)).unwrap_or(0);
-                send(a, &titan_protocol::packets::play::LevelEvent { event, pos: (x, y, z), data });
+                s.players.send_to(s.players.entity_of(a)?.0, crate::players::frame(&titan_protocol::packets::play::LevelEvent { event, pos: (x, y, z), data }));
             }
             String::new()
         }
@@ -1795,17 +1795,18 @@ fn asked(s: &Arc<Shared>, what: &str, a: &str, b: &str) -> Option<String> {
             let players: Vec<(f64, f64, f64)> = world.players.targets().into_iter().map(|t| t.1).collect();
             world.world.chunks_near(&players, world.live.simulation_distance() as i32).iter().map(|(x, z)| format!("{x} {z}\n")).collect()
         }
+        // (Sent through `s`, not `send`, which knows the server only while Java runs.)
         // The words over and under the list of players, for one player: header, a line break, footer.
         "tab" => {
             let (header, footer) = b.split_once('\u{0}').unwrap_or((b, ""));
-            send(a, &titan_protocol::packets::play::TabList { header: header.to_owned(), footer: footer.to_owned() });
+            s.players.send_to(s.players.entity_of(a)?.0, crate::players::frame(&titan_protocol::packets::play::TabList { header: header.to_owned(), footer: footer.to_owned() }));
             String::new()
         }
         // A plugin message to a player's game: the channel, a line break, and the bytes in hex.
         "payload" => {
             let (channel, hex) = b.split_once('\u{0}')?;
             let data: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
-            send(a, &titan_protocol::packets::play::PluginMessage { channel: channel.to_owned(), data });
+            s.players.send_to(s.players.entity_of(a)?.0, crate::players::frame(&titan_protocol::packets::play::PluginMessage { channel: channel.to_owned(), data }));
             String::new()
         }
         _ => return looks::asked(s, what, a, b),

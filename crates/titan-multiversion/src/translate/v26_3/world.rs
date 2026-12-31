@@ -394,6 +394,27 @@ impl World {
         {
             attrs.retain(|(name, _)| !d::REMOVED_ENVIRONMENT_ATTRIBUTES.contains(&name.as_str()));
         }
+        // A sound the old game lacks makes it refuse the whole registry, and leave.
+        if key == "jukebox_song" || key.ends_with("_sound_variant") {
+            Self::swap_sounds(tag);
+        }
+    }
+
+    /// Replaces the sounds 26.3 lacks with their nearest, wherever they are named in `tag`.
+    fn swap_sounds(tag: &mut Tag) {
+        match tag {
+            Tag::String(name) => {
+                let known = name.strip_prefix("minecraft:").unwrap_or(name);
+                if let Some(at) = d::NEW_SOUND_NAMES.iter().position(|n| *n == known)
+                    && let Some(old) = d::OLD_SOUND_NAMES.get(d::SOUNDS[at] as usize)
+                {
+                    *name = format!("minecraft:{old}");
+                }
+            }
+            Tag::List(list) => list.iter_mut().for_each(Self::swap_sounds),
+            Tag::Compound(entries) => entries.iter_mut().for_each(|(_, t)| Self::swap_sounds(t)),
+            _ => {}
+        }
     }
 }
 
@@ -411,6 +432,34 @@ mod tests {
         for bits in [15u32, 16] {
             assert_eq!(unpack(&pack(&values, bits), bits, 4096), values);
         }
+    }
+
+    #[test]
+    fn sounds_the_old_game_lacks_are_swapped_in_registries() {
+        let known = |name: &str| d::OLD_SOUND_NAMES.contains(&name.strip_prefix("minecraft:").unwrap());
+        let sounded = |key: &str, field: &str, sound: &str| {
+            let mut tag = Tag::compound();
+            tag.insert(field, Tag::String(sound.into()));
+            World::registry_entry(key, &mut tag);
+            match tag.get(field) {
+                Some(Tag::String(s)) => s.clone(),
+                _ => panic!("the sound is gone"),
+            }
+        };
+        assert!(known(&sounded("jukebox_song", "sound_event", "minecraft:music_disc.flurry")));
+        assert!(known(&sounded("chicken_sound_variant", "step_sound", "minecraft:entity.chicken_picky.step")));
+        // One it has, one of a resource pack and words that are no sound stay.
+        for same in ["minecraft:music_disc.cat", "pack:music_disc.flurry", "jukebox_song.minecraft.cat"] {
+            assert_eq!(sounded("jukebox_song", "sound_event", same), same);
+        }
+        // Inside others, as a chicken's are.
+        let mut adult = Tag::compound();
+        adult.insert("step_sound", Tag::String("minecraft:entity.chicken_picky.step".into()));
+        let mut tag = Tag::compound();
+        tag.insert("adult_sounds", adult);
+        World::registry_entry("chicken_sound_variant", &mut tag);
+        let Some(Tag::String(step)) = tag.get("adult_sounds").and_then(|t| t.get("step_sound")) else { panic!("the sound is gone") };
+        assert!(known(step));
     }
 
     /// A 26.4 biome container of one biome per block, from `biome_at(x, y, z)`.
