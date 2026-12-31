@@ -199,8 +199,7 @@ public final class Registries implements RegistryAccess {
     public static org.bukkit.entity.Frog.Variant getFrogVariant(String name) { return lookup(org.bukkit.Registry.FROG_VARIANT, name); }
     public static org.bukkit.entity.Wolf.Variant getWolfVariant(String name) { return lookup(org.bukkit.Registry.WOLF_VARIANT, name); }
 
-    /** The older ways of looking up a thing, by name or by the number the game used to give it. */
-    public static org.bukkit.Material getMaterial(int id) { return org.bukkit.Material.getMaterial(id); }
+    /** The older ways of looking up a thing, by name. */
     public static org.bukkit.Material matchMaterial(String name, boolean strict) { return org.bukkit.Material.matchMaterial(name, strict); }
     public static org.bukkit.Material getMaterial(String name, boolean legacy) { return org.bukkit.Material.getMaterial(name, legacy); }
     public static org.bukkit.enchantments.Enchantment getEnchantment(String name) {
@@ -690,7 +689,7 @@ public final class Registries implements RegistryAccess {
             if (type == null) {
                 return 0f;
             }
-            String name = type.key().getKey();
+            String name = type.key().value();
             boolean undead = name.contains("zombie") || name.contains("skeleton") || name.contains("wither") || name.contains("phantom") || name.contains("drowned") || name.contains("husk") || name.contains("stray") || name.contains("bogged") || name.equals("giant");
             boolean arthropod = name.contains("spider") || name.contains("silverfish") || name.contains("endermite") || name.contains("bee") || name.contains("beetle");
             return switch (key.getKey()) {

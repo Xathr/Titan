@@ -279,6 +279,7 @@ public abstract class Breed extends Being {
             default -> false;
         };
     }
+    public abstract boolean isBaby();
     public int getPossibleExperienceReward() {
         if (isBaby()) return 0;
         return self() instanceof org.bukkit.entity.Monster ? 5 : self() instanceof org.bukkit.entity.Animals ? 2 : 0;
