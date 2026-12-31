@@ -1,6 +1,6 @@
 # Changelog
 
-## Since 1.0.2
+## 1.0.2-12.26_QuickFix: fast travel and riding
 
 - **Travelling very fast no longer brings the server down.** A move of thousands of blocks was checked against every block between the two places, which could take more memory than the computer has. A plugin's ship or teleport was enough to cause it, with nobody cheating. Such moves are now judged without looking at the blocks between, and nothing thrown about goes more than a hundred blocks a tick.
 - **Whoever rides something goes along with it every tick**, rather than four times a second, and their own moves are no longer checked meanwhile, as in the game. A ridden creature sent far away no longer disappears from under its rider.
