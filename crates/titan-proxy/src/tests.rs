@@ -1530,3 +1530,149 @@ async fn a_proxy_plugin_can_stop_a_plugin_message_and_reply_to_the_server() {
     assert_eq!(lobby.got(false, ids.s_payload).await, reply, "the plugin sent back to the server");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A plugin that keeps the network's door as one for bans and ranks would: asks its database
+/// when somebody logs in, and turns away those whose name begins with B. See the tests below
+/// for the rest of what it does.
+const DOOR: &str = r#"
+    (module
+      (import "titan" "sql_open" (func $open (param i32 i32) (result i32)))
+      (import "titan" "sql_query" (func $query (param i32 i32 i32 i32 i32) (result i32)))
+      (import "titan" "login_allow" (func $allow (param i32)))
+      (import "titan" "login_deny" (func $deny (param i32 i32 i32)))
+      (import "titan" "set_permissions" (func $set (param i32 i32 i32 i32) (result i32)))
+      (import "titan" "register_command_with" (func $register (param i32 i32 i32 i32 i32 i32 i32 i32)))
+      (import "titan" "answer" (func $answer (param i32 i32)))
+      (import "titan" "network_message" (func $across (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "titan" "show_title" (func $title (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+      (import "titan" "send_action_bar" (func $bar (param i32 i32 i32 i32)))
+      (import "titan" "play_sound" (func $sound (param i32 i32 i32 i32 f32 f32)))
+      (memory (export "memory") 2)
+      (data (i32.const 0) "sqlite::memory:")
+      (data (i32.const 32) "SELECT 1")
+      (data (i32.const 48) "\u{a7}cBanned\nuntil Monday")
+      (data (i32.const 80) "staff.*\n-titanproxy.command.server\ntitanproxy.command.glist")
+      (data (i32.const 160) "warn")
+      (data (i32.const 176) "warns a player")
+      (data (i32.const 192) "staff.warn")
+      (data (i32.const 208) "w2\n/caution")
+      (data (i32.const 224) "1d\n1w\nforever")
+      (data (i32.const 240) "Amy")
+      (data (i32.const 256) "lobby")
+      (data (i32.const 272) "mutes")
+      (global $next (mut i32) (i32.const 4096))
+      (global $db (mut i32) (i32.const 0))
+      (global $login (mut i32) (i32.const 0))
+      (global $first (mut i32) (i32.const 0))
+      (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+        (local.set $p (global.get $next))
+        (global.set $next (i32.add (global.get $next) (local.get 0)))
+        (local.get $p))
+      (func (export "on_load")
+        (global.set $db (call $open (i32.const 0) (i32.const 15)))
+        (call $register (i32.const 160) (i32.const 4) (i32.const 176) (i32.const 14) (i32.const 192) (i32.const 10) (i32.const 208) (i32.const 11)))
+      (func (export "on_login") (param i32 i32 i32 i32 i32 i32 i32)
+        (global.set $login (local.get 6))
+        (global.set $first (i32.load8_u (local.get 0)))
+        (memory.copy (i32.const 1024) (local.get 2) (local.get 3))
+        (drop (call $query (global.get $db) (i32.const 32) (i32.const 8) (i32.const 0) (i32.const 0))))
+      (func (export "on_sql") (param i32 i32 i32)
+        (if (i32.ne (i32.load8_u (local.get 0)) (i32.const 1)) (then (return)))
+        (drop (call $set (i32.const 1024) (i32.const 36) (i32.const 80) (i32.const 59)))
+        (if (i32.eq (global.get $first) (i32.const 66))
+          (then (call $deny (global.get $login) (i32.const 48) (i32.const 22)))
+          (else (call $allow (global.get $login)))))
+      (func (export "on_tab_complete") (param i32 i32 i32 i32) (call $answer (i32.const 224) (i32.const 13)))
+      (func (export "on_command") (param i32 i32 i32 i32)
+        (drop (call $across (i32.const 256) (i32.const 5) (i32.const 272) (i32.const 5) (local.get 2) (local.get 3)))
+        (drop (call $set (i32.const 1024) (i32.const 36) (i32.const 0) (i32.const 0))))
+      (func (export "on_network_message") (param i32 i32 i32 i32 i32 i32)
+        (call $bar (i32.const 240) (i32.const 3) (local.get 0) (local.get 1))
+        (call $title (i32.const 240) (i32.const 3) (local.get 4) (local.get 5) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 2) (i32.const 3))
+        (call $sound (i32.const 240) (i32.const 3) (local.get 2) (local.get 3) (f32.const 1) (f32.const 1))))
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxy_plugin_checks_logins_says_who_may_do_what_and_speaks_with_the_servers() {
+    use titan_plugins::relay::{self, Way};
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy, dir) = proxy_with_plugin(DOOR, &[("lobby", &lobby)], |c| c.plugin_sql = vec!["*".to_owned()]).await;
+    let ticking = proxy.clone();
+    tokio::spawn(async move {
+        loop {
+            ticking.plugins.tick(&ticking);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(turned_away(addr, "Ben").await.contains("until Monday"), "told why, before any server heard of them");
+    assert!(lobby.logins().is_empty());
+
+    let (mut game, ids) = join(addr, "Amy").await;
+    let tree_text = |body: &[u8]| String::from_utf8_lossy(body).into_owned();
+    lobby.send(ids.c_commands, &[1, 0, 0, 0]);
+    let (id, body) = game.recv().await;
+    let text = tree_text(&body);
+    assert_eq!(id, ids.c_commands);
+    assert!(text.contains("warn") && text.contains("caution") && text.contains("glist") && !text.contains("server"), "{text:?}");
+
+    // One of the proxy's own commands, denied; one for admins, given; and what a plugin suggests.
+    let (id, body) = command(ids, "server lobby");
+    game.send(id, &body).await;
+    assert!(tree_text(&game.recv().await.1).contains("may not use /server"));
+    let (id, body) = command(ids, "glist");
+    game.send(id, &body).await;
+    assert!(tree_text(&game.recv().await.1).contains("1 players on the proxy"));
+    game.recv().await;
+    let mut asked = vec![7];
+    asked.extend(string("/caution Ben 1"));
+    game.send(0x0F, &asked).await;
+    let mut fit = vec![7, 13, 1, 2];
+    for word in ["1d", "1w"] {
+        fit.extend(string(word));
+        fit.push(0);
+    }
+    assert_eq!(game.recv().await, (0x10, fit));
+
+    // The plugins on the server are told something, signed, and the plugin takes her permissions away.
+    let (id, body) = command(ids, "w2 Ben");
+    game.send(id, &body).await;
+    let got = lobby.got(false, ids.s_payload).await;
+    let sealed = got.strip_prefix(string(relay::CHANNEL).as_slice()).expect("on the plugins' channel");
+    assert_eq!(relay::open(SECRET, Way::ToServer, sealed), Some(("mutes", b"warn Ben".as_slice())), "by the command's own name");
+    let (id, body) = game.recv().await;
+    let text = tree_text(&body);
+    assert!(id == ids.c_commands && !text.contains("warn") && !text.contains("glist") && text.contains("server"), "{text:?}");
+
+    // From the server: only what is signed is heard, and none of it goes on to the game.
+    let mut login = 41i32.to_be_bytes().to_vec();
+    login.push(0);
+    lobby.send(0x33, &login);
+    assert_eq!(game.recv().await, (0x33, login));
+    let on_channel = |data: &[u8]| [string(relay::CHANNEL), data.to_vec()].concat();
+    lobby.send(ids.c_payload, &on_channel(&relay::seal(b"another", Way::ToProxy, "a:b", b"no").unwrap()));
+    lobby.send(ids.c_payload, &on_channel(&relay::seal(SECRET, Way::ToServer, "a:b", b"no").unwrap()));
+    lobby.send(ids.c_payload, &on_channel(&relay::seal(SECRET, Way::ToProxy, "a:b", b"Hi").unwrap()));
+    let (id, body) = game.recv().await;
+    assert!(id == ids.c_system_chat && tree_text(&body).contains("lobby") && body.last() == Some(&1), "above the hotbar");
+    assert_eq!(game.recv().await, (118, vec![0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]));
+    let (id, body) = game.recv().await;
+    assert!(id == 117 && tree_text(&body).contains("Hi"));
+    let mut sound = vec![0];
+    sound.extend(string("a:b"));
+    sound.extend([0, 0, 41]);
+    let (id, body) = game.recv().await;
+    assert!(id == 119 && body.starts_with(&sound) && body.len() == sound.len() + 16, "{body:?}");
+
+    // A game cannot speak on that channel itself.
+    game.send(ids.s_payload, &on_channel(b"made up")).await;
+    game.send(ids.s_payload, &[string("other:channel"), b"fine".to_vec()].concat()).await;
+    for _ in 0..200 {
+        if lobby.seen.lock().unwrap().packets.iter().any(|(_, _, b)| b.ends_with(b"fine")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let seen = lobby.seen.lock().unwrap();
+    assert!(seen.packets.iter().any(|(_, _, b)| b.ends_with(b"fine")) && !seen.packets.iter().any(|(_, _, b)| b.ends_with(b"made up")));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -989,6 +989,11 @@ impl Players {
     }
 
     /// The name of the player with this id, if they are online.
+    /// The UUID of somebody by name, from the moment they have a place here.
+    pub fn id_named(&self, name: &str) -> Option<Uuid> {
+        self.members().iter().find(|(_, m)| m.name.eq_ignore_ascii_case(name)).map(|(id, _)| *id)
+    }
+
     pub fn name_of_uuid(&self, uuid: Uuid) -> Option<String> {
         self.members().get(&uuid).map(|m| m.name.clone())
     }

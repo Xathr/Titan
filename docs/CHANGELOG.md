@@ -1,7 +1,20 @@
 # Changelog
 
-## Since 0.0.9: villager jobs, the warden's senses, known bugs fixed
+## 1.0.1-12.26: older games can join again
 
+- **Players on 26.1 to 26.3 can join again** with `multiversion` on. The game's newest music disc and one chicken's steps have sounds those versions lack, and naming them made the older game leave while joining. They now get the nearest sound they have.
+- **What a `.wasm` plugin sends one player arrives without a Java plugin loaded too**: the words above and below the player list, a sound stopped, an effect shown and a plugin message. They were silently dropped.
+
+## 1.0.0-12.26: plugins with databases, villager jobs, the warden's senses, known bugs fixed
+
+- **Plugins can use databases.** `.wasm` plugins on the server and the proxy can open SQLite files, MySQL, MariaDB and PostgreSQL: values are bound, a batch is all or nothing, and everything runs off the tick and goes on with nobody online. Allow it by name with `plugin_sql`.
+- **Plugins can hold a login until they know.** `on_login!` comes before a player is in, on the server and the proxy, and waits for `login_allow` or `login_deny` from every plugin that has it. `plugin_login_timeout` says how long, and `plugin_login_timeout_lets_in` what happens then.
+- **Plugins can manage permissions.** `set_permissions` gives and denies nodes (`*` too) for built-in commands, the proxy's own and other plugins', `has_permission` asks, and `register_command_with` adds a command with a node and other names. The list of commands in a player's game follows at once.
+- **The plugins on the proxy and the servers can talk** with `network_message`, signed with the forwarding secret, so a mute or a rank counts everywhere at once.
+- **More for plugins**: a player's address, what may be typed after their commands (server and proxy), titles, sounds and words above the hotbar from the proxy, and timers that run on an empty server.
+- **`/minecraft:` before a command no longer gets round who may use it.** Any player could run commands meant for operators by their long name, such as `/minecraft:give`. In 0.0.9 too: update, if people you do not trust can join.
+- **A crash soon after joining some worlds is fixed.** Working out the light of a chunk could go past the end of what is lit, where two kinds of air met high above the land. It depended on the seed, and ended the server.
+- **A crash no longer loses what was built.** Should a bug end the server, the land and the players are saved first.
 - **What was built last is saved when the server's window is closed.** Windows ends a program five seconds after its window is closed. After a restart, saving on normal terrain could take longer than that, as Titan made the land of every changed chunk anew to see what it came with, and plugins were stopped first besides. Signs and blocks placed since the last finished save could be lost. The land is no longer made anew for it, the land and the players are now saved before anything else, and a file another program has open is tried again.
 - **Chest minecarts and chest boats can be used.** Their window shut at the first click. It now stays open while you are near, and shuts when you go away or they are broken, as a mount's does.
 - **Bookshelves on the upper row count for enchanting** when the space before them is clear. Titan looked at the lower space for both rows. Water, vines and all else that gives way counts as clear.

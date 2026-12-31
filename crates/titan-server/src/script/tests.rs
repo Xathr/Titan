@@ -1340,3 +1340,15 @@ fn whom_the_wither_kills_leaves_a_wither_rose() {
     assert_eq!(name((9, -60, 9)), "air");
     assert_eq!(say(&shared, "execute if entity @e[type=item,x=9.5,y=-60,z=9.5,distance=..2]"), Ok(1));
 }
+
+/// A command is the same command by its long name, and within `/execute`: who may not use it may not that way either.
+#[test]
+fn a_command_is_not_let_through_by_another_name() {
+    let shared = flat(None);
+    let _amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    let run = |line: &str| crate::commands::run(line, &crate::commands::Context { players: &shared.players, name: "Amy", world: &shared.world, position: (0.0, 80.0, 0.0), stats: None, latency: None, server: Some(&shared), op: false, source: None }).join(" ");
+    for line in ["time set 1000", "minecraft:time set 1000", "MINECRAFT:time set 1000", "minecraft:execute run time set 1000"] {
+        let said = run(line);
+        assert!(said.contains("may not use"), "{line}: {said}");
+    }
+}

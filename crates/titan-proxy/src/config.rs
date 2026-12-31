@@ -70,6 +70,14 @@ pub struct Config {
     pub java_memory_mb: u32,
     /// Further options for Java, as on its command line.
     pub java_options: String,
+    /// The plugins that may use databases, by name; `*` for all.
+    pub plugin_sql: Vec<String>,
+    /// Where the plugins' SQLite files are; "" for the `plugins` folder.
+    pub plugin_sql_folder: String,
+    /// How many seconds plugins have to say whether a player may join.
+    pub plugin_login_timeout: u8,
+    /// Whether a player is let in when a plugin has not said so in time.
+    pub plugin_login_timeout_lets_in: bool,
     /// Servers a player is sent to when joining, first one that takes them.
     #[serde(rename = "try")]
     pub try_order: Vec<String>,
@@ -131,6 +139,10 @@ impl Default for Config {
             java_home: String::new(),
             java_memory_mb: 256,
             java_options: String::new(),
+            plugin_sql: Vec::new(),
+            plugin_sql_folder: String::new(),
+            plugin_login_timeout: 5,
+            plugin_login_timeout_lets_in: false,
             try_order: vec!["lobby".to_owned()],
             servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
             forced_hosts: BTreeMap::new(),
@@ -353,6 +365,20 @@ log_to_file = true
 update_check = true
 debug = false
 
+# The plugins (.wasm) allowed to use databases: SQLite files, MySQL, MariaDB and
+# PostgreSQL. By name (the file name without .wasm), for example
+# ["punishments", "permissions"]; ["*"] for all.
+plugin_sql = []
+# The folder the plugins' SQLite files are kept in; "" = the plugins folder. Give the
+# proxy and a Titan server on the same computer the same folder to share them.
+plugin_sql_folder = ""
+# How many seconds (1 to 20) a plugin that checks players as they join, such as one for
+# bans, has to answer.
+plugin_login_timeout = 5
+# What happens to a player when it has not: false = they are turned away and asked to try
+# again, true = they are let in.
+plugin_login_timeout_lets_in = false
+
 # true = run Velocity plugins: .jar files in the plugins folder, beside the
 # proxy's own (.wasm). This starts Java inside the proxy, so Java 25 or newer
 # has to be installed; the Velocity API (about 8 MB) is fetched into a
@@ -463,6 +489,9 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         if self.servers.is_empty() {
             return Err("no servers are listed under [servers]".to_owned());
+        }
+        if !(1..=20).contains(&self.plugin_login_timeout) {
+            return Err("plugin_login_timeout must be between 1 and 20".to_owned());
         }
         let known = |name: &String, place: &str| if self.servers.contains_key(name) { Ok(()) } else { Err(format!("{place} names the server \"{name}\", which is not under [servers]")) };
         let place = |name: &String, where_: &str| if self.is_place(name) { Ok(()) } else { Err(format!("{where_} names \"{name}\", which is neither under [servers] nor under [groups]")) };

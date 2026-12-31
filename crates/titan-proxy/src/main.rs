@@ -175,6 +175,8 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    // (What was asked of a database as they left is seen through too.)
+    proxy.plugins.finish();
     0
 }
 

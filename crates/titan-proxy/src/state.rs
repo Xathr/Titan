@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::config::Config;
 
 /// Something asked of a player's connection from outside it.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Control {
     /// Move to this server.
     Connect(String),
@@ -25,6 +25,14 @@ pub enum Control {
     Chat(String),
     /// Pass a plugin message to the server the player is on (channel, data).
     ToServer(String, Vec<u8>),
+    /// Show this above the hotbar.
+    ActionBar(String),
+    /// Show a title, with how long it takes to come, stays and takes to go (in ticks).
+    Title { title: String, subtitle: String, times: [i32; 3] },
+    /// Play a sound to them.
+    Sound { sound: String, volume: f32, pitch: f32 },
+    /// Tell their game again which commands they may use.
+    Commands,
 }
 
 /// Who a player is, as the proxy established it at login.
@@ -47,12 +55,14 @@ pub struct Player {
     pub identity: Arc<Identity>,
     /// The server they are on; empty until they are on one.
     server: Mutex<String>,
+    /// Whether they are in that server's world, so that the server hears what is sent on their connection.
+    settled: AtomicBool,
     control: UnboundedSender<Control>,
 }
 
 impl Player {
     pub fn new(identity: Arc<Identity>, control: UnboundedSender<Control>) -> Self {
-        Self { identity, server: Mutex::new(String::new()), control }
+        Self { identity, server: Mutex::new(String::new()), settled: AtomicBool::new(false), control }
     }
 
     pub fn server(&self) -> String {
@@ -61,6 +71,14 @@ impl Player {
 
     pub fn set_server(&self, name: &str) {
         name.clone_into(&mut self.server.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.settled.load(Ordering::Relaxed)
+    }
+
+    pub fn settle(&self, settled: bool) {
+        self.settled.store(settled, Ordering::Relaxed);
     }
 
     /// Asks something of the player's connection. False if they have gone.
@@ -184,7 +202,7 @@ impl Proxy {
         let dir = path.parent().map(Path::to_owned).unwrap_or_default();
         let maintenance = AtomicBool::new(config.maintenance);
         let icon = RwLock::new(if path.as_os_str().is_empty() { None } else { read_icon(&dir) });
-        let plugins = crate::plugins::Plugins::load((!path.as_os_str().is_empty()).then(|| dir.join("plugins")));
+        let plugins = crate::plugins::Plugins::load((!path.as_os_str().is_empty()).then(|| dir.join("plugins")), &config);
         Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()), server_pings: Mutex::new(HashMap::new()), plugins }
     }
 
@@ -323,6 +341,14 @@ impl Proxy {
 
     pub fn find(&self, name: &str) -> Option<Arc<Player>> {
         self.players().values().find(|p| p.identity.name.eq_ignore_ascii_case(name)).cloned()
+    }
+
+    /// Has a player's game (or everyone's) told again which commands they may use.
+    pub fn refresh_commands(&self, who: Option<Uuid>) {
+        let players = self.players();
+        for player in players.values().filter(|p| who.is_none_or(|who| p.identity.uuid == who)) {
+            player.ask(Control::Commands);
+        }
     }
 
     /// The names of the players on a server, sorted.
