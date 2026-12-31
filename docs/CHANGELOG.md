@@ -1,6 +1,6 @@
 # Changelog
 
-## Since 1.0.0
+## 1.0.1-12.26: older games can join again
 
 - **Players on 26.1 to 26.3 can join again** with `multiversion` on. The game's newest music disc and one chicken's steps have sounds those versions lack, and naming them made the older game leave while joining. They now get the nearest sound they have.
 - **What a `.wasm` plugin sends one player arrives without a Java plugin loaded too**: the words above and below the player list, a sound stopped, an effect shown and a plugin message. They were silently dropped.
