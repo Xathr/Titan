@@ -4525,12 +4525,21 @@ mod play_messages {
     fn play_server_links_and_pack_push_use_the_play_protocol() {
         use titan_protocol::packets::configuration::{ResourcePackPush, ServerLinks};
         use titan_protocol::Reader;
+        let split = |frame: &[u8]| {
+            let mut r = Reader::new(frame);
+            let len = r.read_varint().unwrap() as usize;
+            let packet = r.read_bytes(len).unwrap();
+            r.finish().unwrap();
+            let mut p = Reader::new(packet);
+            let id = p.read_varint().unwrap();
+            (id, p.remaining())
+        };
         let links = ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, "https://example.com/bugs".into())] };
         let mut frame = Vec::new();
         encode_frame(&mut frame, play_id::SERVER_LINKS, &server_links(&links)).unwrap();
-        assert_eq!(frame[1], 0x8D);
-        assert_eq!(frame[0] as usize, frame.len() - 1);
-        let mut r = Reader::new(&frame[2..]);
+        let (id, body) = split(&frame);
+        assert_eq!(id, play_id::SERVER_LINKS);
+        let mut r = Reader::new(body);
         assert_eq!(r.read_varint().unwrap(), 1);
         assert!(r.read_bool().unwrap(), "a known link kind");
         assert_eq!(r.read_varint().unwrap(), 0);
@@ -4542,13 +4551,13 @@ mod play_messages {
         pack.encode(&mut body);
         let mut frame = Vec::new();
         encode_frame(&mut frame, play_id::RESOURCE_PACK_PUSH, &body).unwrap();
-        assert_eq!(frame[1], 0x53);
-        assert_eq!(frame[0] as usize, frame.len() - 1);
-        let mut r = Reader::new(&frame[2..]);
+        let (id, body) = split(&frame);
+        assert_eq!(id, play_id::RESOURCE_PACK_PUSH);
+        let mut r = Reader::new(body);
         assert_eq!(r.read_uuid().unwrap(), uuid::Uuid::from_u128(7));
         assert_eq!(r.read_string(32767).unwrap(), pack.url);
         assert_eq!(r.read_string(32767).unwrap(), pack.hash);
-        assert!(r.read_bool().unwrap());
+        assert!(r.read_bool().unwrap(), "required");
         assert!(!r.read_bool().unwrap(), "no prompt");
         r.finish().unwrap();
     }

@@ -564,8 +564,8 @@ public abstract class Being {
 
     /** Copies and snapshots of it, made from its own data. */
     private Entity spawnNew(Location at) {
-        EntityType kind = getType();
-        if (at == null || kind == null || kind == EntityType.UNKNOWN || kind == EntityType.PLAYER) return null;
+        org.bukkit.entity.EntityType kind = getType();
+        if (at == null || kind == null || kind == org.bukkit.entity.EntityType.UNKNOWN || kind == org.bukkit.entity.EntityType.PLAYER) return null;
         Map<String, Object> with = Nbt.map(Nbt.copy(look("")));
         with.keySet().removeAll(List.of("UUID", "Pos", "id", "Rotation", "Motion"));
         try {

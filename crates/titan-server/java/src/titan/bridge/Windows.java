@@ -506,7 +506,6 @@ final class Windows {
         }
 
         public int getRecipeAmount() { return getRecipes().size(); }
-        public List<org.bukkit.block.banner.PatternType> getSelectablePatterns() { return List.of(); }
 
         // An enchanting table's.
         public int getEnchantmentSeed() { return data[3]; }
@@ -638,7 +637,8 @@ final class Windows {
                 if (Slots.nothing(template) || Slots.nothing(base) || Slots.nothing(mineral)) {
                     return null;
                 }
-                for (Recipe one : Recipes.all()) {
+                for (java.util.Iterator<Recipe> it = Recipes.all(); it.hasNext();) {
+                    Recipe one = it.next();
                     if (one instanceof org.bukkit.inventory.SmithingTransformRecipe s
                             && (s.getTemplate() == null || s.getTemplate().test(template))
                             && (s.getBase() == null || s.getBase().test(base))

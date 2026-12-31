@@ -1086,7 +1086,7 @@ public final class TitanWorld {
     public io.papermc.paper.block.fluid.FluidData getFluidData(int x, int y, int z) {
         org.bukkit.Material kind = getType(x, y, z);
         org.bukkit.Fluid fluid = kind == org.bukkit.Material.WATER || kind == org.bukkit.Material.BUBBLE_COLUMN ? org.bukkit.Fluid.WATER : kind == org.bukkit.Material.LAVA ? org.bukkit.Fluid.LAVA : org.bukkit.Fluid.EMPTY;
-        int level = fluid == org.bukkit.Fluid.EMPTY || !(kind.getBlockData() instanceof org.bukkit.block.data.Levelled l) ? 0 : Math.min(8, l.getLevel());
+        int level = fluid == org.bukkit.Fluid.EMPTY || !(kind.createBlockData() instanceof org.bukkit.block.data.Levelled l) ? 0 : Math.min(8, l.getLevel());
         return Stub.of(io.papermc.paper.block.fluid.FluidData.class, new Wet(fluid, level));
     }
     private final class Wet {
