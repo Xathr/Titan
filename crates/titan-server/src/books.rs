@@ -44,6 +44,14 @@ pub fn show_hand(shared: &Shared, slot: &PlayerSlot<'_>) {
     shared.players.send_to(slot.entity_id(), frame(&SetPlayerInventory { slot: shown_slot(slot.selected_hotbar()), stack: slot.held_stack().to_raw() }));
 }
 
+/// Shows a player all they have, after something they did was stopped. Their own game has
+/// done it already, and may have put what it gave anywhere: a plant out of its pot goes to the
+/// first empty place, a filled bucket beside the rest of its stack.
+pub fn show_all(shared: &Shared, slot: &PlayerSlot<'_>) {
+    let stacks = slot.inventory().unwrap_or_else(|| vec![vec![0]; 46]);
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] }));
+}
+
 /// Takes one of what is in the hand (creative players keep theirs) and returns it.
 pub fn take_one(shared: &Shared, slot: &PlayerSlot<'_>) -> Stack {
     let one = Stack { count: 1, ..slot.held_stack() };
@@ -519,8 +527,12 @@ fn flower_pot_used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos, name: &str) 
         return false;
     }
     if let Some(item) = plant.and_then(crate::drops::item_named) {
-        hand_over(shared, slot, &Stack::new(item, 1));
-        let _ = shared.edit_block(at, blocks.state_of("flower_pot").unwrap_or(0));
+        // (Out of the pot first: of two who take it at once only one gets it.)
+        if shared.edit_block(at, blocks.state_of("flower_pot").unwrap_or(0)) == Ok(true) {
+            hand_over(shared, slot, &Stack::new(item, 1));
+        } else {
+            show_all(shared, slot);
+        }
     }
     true
 }

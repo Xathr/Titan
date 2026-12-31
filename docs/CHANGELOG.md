@@ -1,5 +1,9 @@
 # Changelog
 
+## Since 1.0.2-12.26_QuickFix
+
+- **No more ghost items after a stopped click.** Where a plugin or the spawn's protection stops a right-click, on a potted plant for one, the player's own game had already put the plant in their hotbar, and it stayed there until they touched it. They are now shown what they really have.
+
 ## 1.0.2-12.26_QuickFix: fast travel and riding
 
 - **Travelling very fast no longer brings the server down.** A move of thousands of blocks was checked against every block between the two places, which could take more memory than the computer has. A plugin's ship or teleport was enough to cause it, with nobody cheating. Such moves are now judged without looking at the blocks between, and nothing thrown about goes more than a hundred blocks a tick.
