@@ -1,10 +1,10 @@
 # Changelog
 
-## Since 1.0.1
+## 1.0.2-12.26: seeing why you were turned away
 
-- **Players turned away by a server behind the proxy see why.** When the reason had colours or several parts, the proxy wrote it in a way no game can read, and the player only saw "Failed to decode packet". In 1.0.0 and 1.0.1.
-- **Even more of the Paper and Velocity plugin APIs.** Complete `World`, `Entity` and inventory-view coverage in the Paper bridge, 32 more event classes, more play/configuration message kinds (server links, resource pack push, tick end, pong, keep alive), and comprehensive Velocity player and event factories.
-- **The remaining Paper plugin API surfaces and all 90 remote-management calls.** Item meta components, entity/living-entity methods, registry and tag lookups, and the last plugin events are filled in; the management server's start-up and world-upgrade notifications and ordering match the game's.
+- **Players turned away by a server behind the proxy see why.** When the reason had colours or several parts, as most bans do, the proxy wrote it in a way no game can read, and the player only saw "Failed to decode packet". 1.0.0 and 1.0.1 have this bug.
+- **More of the Paper and Velocity plugin APIs.** More of what plugins ask of worlds, creatures, windows, items, enchantments, registries and tags is answered, and more kinds of event are known. Not every new event is sent yet.
+- **The management server's start and world-upgrade notices** come in the game's order, and only once panels can hear them. A batch of nothing but notices gets no answer, as in the game.
 
 ## 1.0.1-12.26: older games can join again
 
