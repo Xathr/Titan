@@ -256,6 +256,9 @@ async fn run(config: Config) -> ExitCode {
         _ = readiness.wait(addr) => {}
         () = &mut running => return ExitCode::SUCCESS,
     }
+    // `server.rs` says this before the management server's bell has any listeners, so say it again
+    // now that every door is open and panels can receive it.
+    crate::manage::tell("server/started", || None);
     remote::announce_world_upgrade();
     remote::READY.store(true, std::sync::atomic::Ordering::Relaxed);
     let took = logging::STARTED.get().map_or(0.0, |t| t.elapsed().as_secs_f64());

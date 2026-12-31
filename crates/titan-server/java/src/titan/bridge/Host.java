@@ -15,10 +15,8 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.World;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
-import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
 
 /**
@@ -198,7 +196,6 @@ public final class Host {
                 plugins.callEvent(new org.bukkit.event.world.WorldInitEvent(world.api));
                 plugins.callEvent(new org.bukkit.event.world.WorldLoadEvent(world.api));
             }
-            plugins.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
             holder = null;
         }
         // What starting left behind is cleared, and the memory it took handed back.
@@ -489,7 +486,11 @@ public final class Host {
             {io.papermc.paper.event.entity.EntityKnockbackEvent.class, org.bukkit.event.entity.EntityKnockbackEvent.class},
             {io.papermc.paper.event.entity.EntityMoveEvent.class}, {org.bukkit.event.player.PlayerVelocityEvent.class},
             {org.bukkit.event.entity.EntityAirChangeEvent.class}, {org.bukkit.event.server.BroadcastMessageEvent.class},
-            {com.destroystokyo.paper.event.block.AnvilDamagedEvent.class}};
+            {com.destroystokyo.paper.event.block.AnvilDamagedEvent.class},
+            {}, // bit 55: org.bukkit.event.player.PluginMessageEvent is gone from this Paper API
+            {org.bukkit.event.player.PlayerCommandPreprocessEvent.class},
+            {org.bukkit.event.player.PlayerRegisterChannelEvent.class, org.bukkit.event.player.PlayerUnregisterChannelEvent.class},
+            {org.bukkit.event.server.ServerLoadEvent.class}};
         for (int i = 0; i < more.length; i++) {
             for (Class<?> one : more[i]) {
                 if (heard(one.asSubclass(org.bukkit.event.Event.class))) {
@@ -497,6 +498,7 @@ public final class Host {
                 }
             }
         }
+        if (More.HEARD.contains("org.bukkit.event.player.PluginMessageEvent")) kinds |= 1L << 55;
         backend.listening(kinds);
         String names = More.heard();
         if (!names.equals(told)) {
@@ -891,7 +893,7 @@ public final class Host {
                 }
                 return heardOut(new org.bukkit.event.entity.EntityChangeBlockEvent(it.api, blockOf(in, w, 7).api, new TitanBlockData(w[10]).api));
             }
-            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up", "stop_using_item", "launch_projectile", "fail_move", "velocity" -> {
+            case "held", "sneak", "sprint", "mode", "eat", "food", "swap", "kick", "to_bed", "got_up", "stop_using_item", "launch_projectile", "fail_move", "velocity", "plugin_message", "channel_register", "channel_unregister" -> {
                 TitanPlayer player = players.get(UUID.fromString(w[0]));
                 return player == null ? null : News.of(player, what, w, about);
             }
@@ -899,7 +901,7 @@ public final class Host {
                 TitanPlayer player = players.get(UUID.fromString(w[1]));
                 return player == null ? null : News.of(player, what, w, about);
             }
-            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out", "knockback", "entity_move", "air_change", "broadcast" -> {
+            case "console", "ping", "sky", "born", "launch", "land", "decay", "form", "grow", "spread", "fade", "chunks_in", "chunks_out", "knockback", "entity_move", "air_change", "broadcast", "command_preprocess", "server_load" -> {
                 return News.of(what, w, about);
             }
             case "trod" -> {
@@ -1067,21 +1069,8 @@ public final class Host {
     /** Bytes came from a player's game on a named channel: the plugins that listen on it are told. */
     public static void pluginMessage(String uuid, String channel, byte[] data) {
         tell(uuid, player -> {
-            if (channel.equals("minecraft:register") || channel.equals("minecraft:unregister")) {
-                // (The game saying which channels it listens on: names with a zero byte between.)
-                for (String one : new String(data, java.nio.charset.StandardCharsets.UTF_8).split("\u0000")) {
-                    if (one.isEmpty()) {
-                        continue;
-                    }
-                    if (channel.endsWith(":register")) {
-                        if (player.channels.add(one)) {
-                            plugins.callEvent(new org.bukkit.event.player.PlayerRegisterChannelEvent(player.api, one));
-                        }
-                    } else if (player.channels.remove(one)) {
-                        plugins.callEvent(new org.bukkit.event.player.PlayerUnregisterChannelEvent(player.api, one));
-                    }
-                }
-            } else {
+            // (Channel register and unregister events are told of by News before this is called.)
+            if (!channel.equals("minecraft:register") && !channel.equals("minecraft:unregister")) {
                 server.getMessenger().dispatchIncomingMessage(player.api, channel, data);
             }
             return false;
@@ -1132,12 +1121,6 @@ public final class Host {
                     if (player == null) {
                         return false;
                     }
-                    PlayerCommandPreprocessEvent event = new PlayerCommandPreprocessEvent(player.api, "/" + line);
-                    plugins.callEvent(event);
-                    if (event.isCancelled()) {
-                        return true;
-                    }
-                    line = event.getMessage().startsWith("/") ? event.getMessage().substring(1) : event.getMessage();
                     sender = player.api;
                 }
                 String word = line.split(" ", 2)[0];
