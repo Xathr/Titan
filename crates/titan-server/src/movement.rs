@@ -18,6 +18,12 @@ use crate::state::Shared;
 /// How long a player may hover, in ticks (`getMaximumFlyingTicks` at normal gravity).
 pub const MAX_FLOATING_TICKS: i64 = 80;
 
+/// How far one move may go and still be replayed against the blocks on its way, in blocks.
+/// The replay looks at the whole box between the two places, so a move across the world would
+/// be more of them than there is memory for. Such a move need not be a cheat's: the server may
+/// have put the player far off within this tick, and the move be from before that.
+const MAX_REPLAYED: f64 = 100.0;
+
 /// What became of a move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -107,8 +113,14 @@ impl MoveCheck {
             return Verdict::IntoBlock;
         }
         // Creative and spectator players are not held to the replay, as in the game.
-        if !matches!(mover.game_mode, 1 | 3) && moved_wrongly(&world, mover, to, self.on_ground) {
-            return Verdict::Wrongly;
+        if !matches!(mover.game_mode, 1 | 3) {
+            if too_long(mover.at, to) {
+                if checked {
+                    return Verdict::TooQuick;
+                }
+            } else if moved_wrongly(&world, mover, to, self.on_ground) {
+                return Verdict::Wrongly;
+            }
         }
         let floating = to.1 - mover.at.1 >= -0.03125
             && !matches!(mover.game_mode, 1 | 3)
@@ -144,6 +156,13 @@ pub fn too_quick(first_good: (f64, f64, f64), to: (f64, f64, f64), gliding: bool
     let (dx, dy, dz) = (to.0 - first_good.0, to.1 - first_good.1, to.2 - first_good.2);
     let allowed = if gliding { 300.0 } else { 100.0 };
     dx * dx + dy * dy + dz * dz > allowed * f64::from(packets)
+}
+
+/// Whether a move is too long to be replayed.
+fn too_long(from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+    let far = dx * dx + dy * dy + dz * dz;
+    far.is_nan() || far > MAX_REPLAYED * MAX_REPLAYED
 }
 
 /// Whether a move would put the player inside a block they were not in already. A player
@@ -193,6 +212,23 @@ mod tests {
         // Gliding allows 300 squared a move.
         assert!(!too_quick(from, (17.0, 64.0, 0.0), true, 1));
         assert!(too_quick(from, (17.5, 64.0, 0.0), true, 1));
+    }
+
+    #[test]
+    fn a_move_across_the_world_is_judged_without_looking_at_the_blocks_between() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".into(), ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let mut mover = Mover { at: (0.5, 100.0, 0.5), game_mode: 0, gliding: false, height: 1.8, sleeping: false, levitating: false };
+        let mut check = MoveCheck::default();
+        assert_eq!(check.judge(&shared, &mover, Some((0.6, 100.0, 0.5)), false, 1), Verdict::Fine);
+        // The server puts them far off in the same tick, and a move from before that comes in. The
+        // box between the two is far more blocks than there is memory for.
+        mover.at = (2.0e7, 300.0, 2.0e7);
+        assert_eq!(check.judge(&shared, &mover, Some((0.7, 100.0, 0.5)), false, 1), Verdict::TooQuick);
+        // With the check off they may go as far as they like, and that is not looked through either.
+        shared.rules.set("player_movement_check", "false").unwrap();
+        assert_eq!(MoveCheck::default().judge(&shared, &mover, Some((0.7, 100.0, 0.5)), false, 2), Verdict::Fine);
+        assert!(!too_long((0.5, 100.0, 0.5), (99.0, 100.0, 0.5)) && too_long((0.5, 100.0, 0.5), (f64::NAN, 0.0, 0.0)));
     }
 
     #[test]

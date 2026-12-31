@@ -235,6 +235,9 @@ async fn run(shared: Arc<Shared>) {
         }
         shared.plugins.deliver_network(&shared);
         lap.mark("plugin network");
+        for dim in shared.dimensions() {
+            dim.carry_riders();
+        }
         shared.players.sync_entities();
         for dim in shared.dimensions() {
             crate::attributes::tick(&dim);

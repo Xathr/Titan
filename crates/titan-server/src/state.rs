@@ -550,6 +550,17 @@ impl Shared {
         self.vehicles.mount_id(who).or_else(|| self.props.mount_id(who)).map(|id| (id, None)).or_else(|| self.mobs.mount_id(who).map(|(id, kind)| (id, Some(kind))))
     }
 
+    /// Takes the players who ride something to where it is now.
+    pub fn carry_riders(&self) {
+        let mut carried = Vec::new();
+        self.vehicles.all_riders(&mut carried);
+        self.props.all_riders(&mut carried);
+        self.mobs.all_riders(&mut carried);
+        if !carried.is_empty() {
+            self.players.carry(self.dim, &carried);
+        }
+    }
+
     /// This dimension, to be kept hold of, once the server has them all.
     pub fn arc(&self) -> Option<Arc<Self>> {
         self.find(self.dim)

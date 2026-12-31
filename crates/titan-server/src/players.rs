@@ -2021,6 +2021,16 @@ impl Players {
         }
     }
 
+    /// Takes players in dimension `dim` to where what they ride is.
+    pub fn carry(&self, dim: u8, riders: &[(Uuid, (f64, f64, f64))]) {
+        let mut members = self.members();
+        for (who, at) in riders {
+            if let Some(m) = members.get_mut(who).filter(|m| m.dim == dim && (m.motion.x, m.motion.y, m.motion.z) != *at) {
+                m.motion.apply(&PlayerMove { position: Some(*at), rotation: None, on_ground: true });
+            }
+        }
+    }
+
     /// Tells viewers near about players who moved since the last tick.
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
