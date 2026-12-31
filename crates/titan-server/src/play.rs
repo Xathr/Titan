@@ -4532,7 +4532,7 @@ mod play_messages {
             r.finish().unwrap();
             let mut p = Reader::new(packet);
             let id = p.read_varint().unwrap();
-            (id, p.remaining())
+            (id, &packet[p.position()..])
         };
         let links = ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, "https://example.com/bugs".into())] };
         let mut frame = Vec::new();
