@@ -132,11 +132,8 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                 Some(tag) => {
                     out.push(tag);
                     out.write_i32(items.len() as i32);
+                    // What is in a list has neither name nor tag of its own: the list said it once.
                     for i in items {
-                        // A compound (or list) inside a list carries only its tag, not a name.
-                        if tag == 10 || tag == 9 {
-                            out.push(tag);
-                        }
                         write_payload(out, i);
                     }
                 }
@@ -149,10 +146,7 @@ fn write_payload(out: &mut Vec<u8>, value: &Value) {
                     out.write_i32(items.len() as i32);
                     for item in items {
                         match item {
-                            Value::Object(_) => {
-                                out.push(10);
-                                write_payload(out, item);
-                            }
+                            Value::Object(_) => write_payload(out, item),
                             other => {
                                 out.push(tag_of(other));
                                 write_nbt_string(out, "text");
@@ -266,12 +260,12 @@ mod tests {
         expected.extend([9, 0, 5]);
         expected.extend(b"extra");
         expected.extend([10, 0, 0, 0, 2]);
-        expected.extend([10, 8, 0, 4]);
+        expected.extend([8, 0, 4]);
         expected.extend(b"text");
         expected.extend([0, 1]);
         expected.extend(b"b");
         expected.push(0);
-        expected.extend([10, 8, 0, 4]);
+        expected.extend([8, 0, 4]);
         expected.extend(b"text");
         expected.extend([0, 1]);
         expected.extend(b"c");
@@ -288,6 +282,36 @@ mod tests {
         expected.extend(b"a");
         expected.push(0);
         assert_eq!(nbt, expected);
+    }
+
+    /// Reads a component back as a game does. All of it has to be used.
+    fn read_back(protocol: i32, json: &str) -> titan_multiversion::proto::nbt::Tag {
+        use titan_multiversion::proto::{buf::Reader, nbt};
+        let bytes = component_from_json(protocol, json);
+        let mut r = Reader::new(&bytes);
+        let tag = nbt::read(&mut r).expect("a game can read it");
+        assert!(r.remaining().is_empty(), "nothing is left over: {json}");
+        tag
+    }
+
+    #[test]
+    fn a_reason_in_several_parts_can_be_read() {
+        // As Titan and most plugins turn a player away: colours, styles and several lines.
+        let tag = read_back(779, &styled_json("§c§lYou are banned\n§7for §ogriefing"));
+        let parts = tag.get("extra").and_then(|t| t.as_list()).unwrap();
+        assert_eq!(parts[0].get("text").and_then(|t| t.as_str()), Some("You are banned\n"));
+        assert_eq!(parts[0].get("color").and_then(|t| t.as_str()), Some("red"));
+        assert!(parts.len() > 2);
+        // Parts within parts, lists of both kinds of things, and a bare array.
+        for json in [
+            r#"{"text":"a","extra":["b",{"text":"c","extra":[{"text":"d","bold":true},"e"]}]}"#,
+            r#"{"translate":"x","with":["Amy",{"text":"b","italic":true},3]}"#,
+            r#"{"translate":"x","with":[{"text":"b"},{"text":"c"}]}"#,
+            r#"[{"text":"a"},"b",{"text":"c","hover_event":{"action":"show_text","value":[{"text":"d"},"e"]}}]"#,
+            r#"{"text":"a","extra":[]}"#,
+        ] {
+            read_back(779, json);
+        }
     }
 
     #[test]
