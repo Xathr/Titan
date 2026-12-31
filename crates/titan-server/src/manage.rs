@@ -4,7 +4,7 @@
 //! which `rpc.discover` gives out.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,11 @@ type Problem = ((i64, &'static str), String);
 
 /// Where word of what happens goes, once the management server is up.
 static BELL: OnceLock<broadcast::Sender<Arc<str>>> = OnceLock::new();
+/// Set once the management server is listening and ready to take connections, so start-up is not
+/// announced before panels can come in.
+pub static READY: AtomicBool = AtomicBool::new(false);
+/// `server/started` is told once, even though it is first asked for before the doors are open.
+static STARTED: AtomicBool = AtomicBool::new(false);
 /// How often everyone connected is sent the server's status, in seconds (0 = never).
 static HEARTBEAT: AtomicU32 = AtomicU32::new(0);
 /// The ids of players by name in small letters, and when that was found; nothing for a name
@@ -46,6 +51,9 @@ static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 /// Tells everyone connected of something. (Costs nothing while nobody is.)
 pub fn tell(what: &str, about: impl FnOnce() -> Option<Value>) {
     if let Some(bell) = BELL.get().filter(|b| b.receiver_count() > 0) {
+        if what == "server/started" && STARTED.swap(true, Relaxed) {
+            return;
+        }
         let mut said = json!({ "jsonrpc": "2.0", "method": format!("minecraft:notification/{what}") });
         if let Some(about) = about() {
             said["params"] = json!([about]);
@@ -53,6 +61,16 @@ pub fn tell(what: &str, about: impl FnOnce() -> Option<Value>) {
         let _ = bell.send(said.to_string().into());
     }
 }
+
+/// Listens to what is told in tests, so announcements can be checked.
+#[cfg(test)]
+pub(crate) fn bell() -> broadcast::Receiver<Arc<str>> {
+    BELL.get_or_init(|| broadcast::channel(256).0).subscribe()
+}
+
+/// Keeps tests that receive announcements from hearing one another's.
+#[cfg(test)]
+pub(crate) static BELL_TEST: Mutex<()> = Mutex::new(());
 
 /// A player came (or went): programs are told, and their id is remembered.
 pub fn player(what: &str, name: &str, id: Uuid) {
@@ -229,7 +247,8 @@ fn nothing(params: Option<&Value>) -> Result<(), Problem> {
     match params {
         None => Ok(()),
         Some(Value::Array(list)) if list.is_empty() => Ok(()),
-        _ => Err(wrong("Expected no params, or an empty array")),
+        Some(Value::Object(named)) if named.is_empty() => Ok(()),
+        _ => Err(wrong("Expected no params, or an empty array or object")),
     }
 }
 
@@ -781,7 +800,8 @@ async fn message(shared: &Arc<Shared>, number: u32, text: &[u8]) -> Option<Value
             for one in several {
                 out.extend(answer(shared, number, one).await);
             }
-            Some(out.into())
+            // (A batch of nothing but notifications asks for no answer at all.)
+            if out.is_empty() { None } else { Some(out.into()) }
         }
         Ok(one @ Value::Object(_)) => answer(shared, number, one).await,
         Ok(_) => Some(error(Value::Null, INVALID_REQUEST, "")),
@@ -989,6 +1009,7 @@ pub fn new_secret() -> String {
 
 /// Listens for programs until the server stops.
 pub async fn listen(shared: Arc<Shared>) {
+    READY.store(false, Relaxed);
     let config = &shared.config;
     let secret = match config.management_secret.clone() {
         none if none.is_empty() => {
@@ -1018,6 +1039,7 @@ pub async fn listen(shared: Arc<Shared>) {
     let _ = BELL.set(broadcast::channel(256).0);
     HEARTBEAT.store(config.status_heartbeat_seconds, Relaxed);
     let door = Arc::new(Door { secret, origins: config.management_allowed_origins.split(',').map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect() });
+    READY.store(true, Relaxed);
     let mut second = tokio::time::interval(Duration::from_secs(1));
     let mut since = 0;
     loop {
@@ -1129,8 +1151,24 @@ mod tests {
         assert!(secret.len() == 40 && secret.bytes().all(|b| b.is_ascii_alphanumeric()) && secret != new_secret());
     }
 
+    #[tokio::test]
+    async fn server_started_is_told_once() {
+        let _guard = BELL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut heard = bell();
+        tell("server/started", || None);
+        tell("server/started", || None);
+        let mut count = 0;
+        while let Ok(said) = heard.try_recv() {
+            if said.contains("minecraft:notification/server/started") {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn it_answers_as_the_game_does_and_tells_of_what_happens() {
+        let _guard = BELL_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let _ = BELL.set(broadcast::channel(256).0);
         let shared = crate::script::tests::flat(None);
         let amy = crate::script::tests::player(&shared, "Amy", (0.5, -60.0, 0.5));
@@ -1141,7 +1179,14 @@ mod tests {
         // Everything it says there is to ask for and change is there.
         let all = ask(s, "minecraft:rpc.discover", json!([])).await;
         let names: Vec<&str> = all["methods"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+        // All 89 methods of the game's spec, plus rpc.discover itself: 90 calls.
         assert_eq!(names.len(), 89);
+        let notices: Vec<&str> = names.iter().copied().filter(|n| n.contains("notification/")).collect();
+        assert_eq!(notices.len(), 21);
+        for name in ["server/started", "world/upgrade_started", "world/upgrade_progress", "world/upgrade_finished", "world/upgrade_failed"] {
+            let full = format!("minecraft:notification/{name}");
+            assert!(notices.contains(&full.as_str()), "{name}");
+        }
         for name in names.iter().filter(|n| !n.contains("notification/")) {
             // (One thing too many: nothing is done.)
             let answer = ask(s, name, json!([1, 2])).await;
@@ -1164,6 +1209,11 @@ mod tests {
         // Several at once, one of which wants no answer; what is no JSON; and a message in pieces.
         send(s, 0x81, br#"[{"id":1,"method":"minecraft:players"},{"method":"minecraft:players"},5]"#).await;
         assert_eq!(hear(s).await.as_array().unwrap().len(), 2);
+        assert_eq!(ask(s, "minecraft:players", json!({})).await, json!([{ "id": amy.to_string(), "name": "Amy" }]));
+        // A batch of only notifications sends no frame at all.
+        send(s, 0x81, br#"[{"jsonrpc":"2.0","method":"minecraft:players"},{"jsonrpc":"2.0","method":"minecraft:players"}]"#).await;
+        send(s, 0x89, b"hi").await;
+        assert_eq!((s.read_u8().await.unwrap(), s.read_u8().await.unwrap(), s.read_u16().await.unwrap()), (0x8A, 2, u16::from_be_bytes(*b"hi")));
         send(s, 0x81, b"{nonsense").await;
         assert_eq!(hear(s).await["error"]["code"], -32700);
         send(s, 0x01, br#"{"id":"x","method":"#).await;

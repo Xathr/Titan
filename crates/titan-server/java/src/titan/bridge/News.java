@@ -30,6 +30,15 @@ final class News {
     private static Block block(TitanWorld in, String[] w, int i) { return new TitanBlock(in, Integer.parseInt(w[i]), Integer.parseInt(w[i + 1]), Integer.parseInt(w[i + 2])).api; }
     private static String after(String about) { int at = about.indexOf('\n'); return at < 0 ? "" : about.substring(at + 1); }
     private static double d(String s) { return Double.parseDouble(s); }
+    /** Bytes written as pairs of hex digits, as {@code heard.rs} sends them. */
+    private static byte[] hex(String text) {
+        byte[] out = new byte[text.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+    private static String command(String line) { return line.startsWith("/") ? line.substring(1) : line; }
 
     /** What a player does, the first word being who they are. */
     static String of(TitanPlayer player, String what, String[] w, String about) {
@@ -41,7 +50,7 @@ final class News {
             case "mode": return out(new org.bukkit.event.player.PlayerGameModeChangeEvent(api, org.bukkit.GameMode.getByValue(Integer.parseInt(w[1])), org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.UNKNOWN, null));
             case "eat": return out(new org.bukkit.event.player.PlayerItemConsumeEvent(api, Items.api(Items.read(after(about))), w[1].equals("true") ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND));
             case "food": {
-                var event = new org.bukkit.event.entity.FoodLevelChangeEvent(api, Integer.parseInt(w[1]));
+                var event = new org.bukkit.event.entity.FoodLevelChangeEvent(api, Integer.parseInt(w[1]), player.inventory.getItemInMainHand());
                 return out(event) != null ? "no" : "=" + event.getFoodLevel();
             }
             case "swap": return out(new org.bukkit.event.player.PlayerSwapHandItemsEvent(api, player.inventory.getItemInOffHand(), player.inventory.getItemInMainHand()));
@@ -65,6 +74,20 @@ final class News {
             case "velocity": return out(new org.bukkit.event.player.PlayerVelocityEvent(api, new org.bukkit.util.Vector(d(w[1]), d(w[2]), d(w[3]))));
             case "shear_block": return out(new io.papermc.paper.event.block.PlayerShearBlockEvent(api, block(player.world(), w, 2), player.inventory.getItemInMainHand(), org.bukkit.inventory.EquipmentSlot.HAND, new ArrayList<>()));
             case "anvil_damaged": return out(new com.destroystokyo.paper.event.block.AnvilDamagedEvent(Windows.real(player).api, block(player.world(), w, 2).getBlockData()));
+            case "channel_register": {
+                if (player.channels.add(w[1])) out(new org.bukkit.event.player.PlayerRegisterChannelEvent(api, w[1]));
+                return null;
+            }
+            case "channel_unregister": {
+                if (player.channels.remove(w[1])) out(new org.bukkit.event.player.PlayerUnregisterChannelEvent(api, w[1]));
+                return null;
+            }
+            case "plugin_message": {
+                // (No PluginMessageEvent in this Paper API: the messenger dispatches to listeners, and
+                // "no" keeps Host.pluginMessage from dispatching the same bytes a second time.)
+                Host.server.getMessenger().dispatchIncomingMessage(api, w[1], hex(after(about)));
+                return "no";
+            }
             default: return null;
         }
     }
@@ -151,6 +174,16 @@ final class News {
                 var event = new org.bukkit.event.server.BroadcastMessageEvent(!Host.server.isPrimaryThread(), after(about), to);
                 return out(event) != null ? "no" : "=" + event.getMessage().replace("\n", " ");
             }
+            case "command_preprocess": {
+                // (For the console, ServerCommandEvent has already been called of the line in "console".)
+                if (w[0].isEmpty()) return null;
+                TitanPlayer player = Host.players.get(UUID.fromString(w[0]));
+                if (player == null) return null;
+                var event = new org.bukkit.event.player.PlayerCommandPreprocessEvent(player.api, "/" + after(about));
+                return out(event) != null ? "no" : "=" + command(event.getMessage());
+            }
+            case "server_load":
+                return out(new org.bukkit.event.server.ServerLoadEvent(org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP));
             default: return null;
         }
     }

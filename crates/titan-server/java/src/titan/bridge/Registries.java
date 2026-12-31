@@ -23,6 +23,7 @@ import org.bukkit.Registry;
  * enough for a plugin to name one, compare two, and hand one back to the server.
  */
 public final class Registries implements RegistryAccess {
+    private static final Registries ACCESS = new Registries();
     private static final Map<Object, Class<?>> KINDS = new ConcurrentHashMap<>();
     private static final Map<Object, Reg> BY_KEY = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Reg> BY_KIND = new ConcurrentHashMap<>();
@@ -127,6 +128,100 @@ public final class Registries implements RegistryAccess {
             return null;
         }
     }
+
+    /** The Bukkit registry behind a Paper registry key. */
+    public static <T extends org.bukkit.Keyed> org.bukkit.Registry<T> of(io.papermc.paper.registry.RegistryKey<T> registry) {
+        return registry == null ? null : ACCESS.getRegistry(registry);
+    }
+
+    /** One thing of a Paper registry key by name, with or without its namespace. */
+    public static <T extends org.bukkit.Keyed> T get(io.papermc.paper.registry.RegistryKey<T> registry, String name) {
+        return lookup(of(registry), name);
+    }
+
+    /** One thing of a Paper registry key by its key. */
+    public static <T extends org.bukkit.Keyed> T get(io.papermc.paper.registry.RegistryKey<T> registry, NamespacedKey name) {
+        return registry == null || name == null ? null : of(registry).get(name);
+    }
+
+    /** One thing of a Paper registry key by name, or an exception if there is none. */
+    public static <T extends org.bukkit.Keyed> T getOrThrow(io.papermc.paper.registry.RegistryKey<T> registry, String name) {
+        T found = get(registry, name);
+        if (found == null) {
+            throw new java.util.NoSuchElementException("No " + (registry == null ? "registry" : registry.key().asString()) + " named " + name);
+        }
+        return found;
+    }
+
+    /** A tag of a Paper registry key by name. */
+    public static <T extends org.bukkit.Keyed> io.papermc.paper.registry.tag.Tag<T> tag(io.papermc.paper.registry.RegistryKey<T> registry, String name) {
+        NamespacedKey found = key(name);
+        return registry == null || found == null ? null : of(registry).getTag(io.papermc.paper.registry.tag.TagKey.create(registry, found));
+    }
+
+    /** The names in a tag of a Paper registry key, by tag name. */
+    public static <T extends org.bukkit.Keyed> java.util.Collection<T> tagValues(io.papermc.paper.registry.RegistryKey<T> registry, String name) {
+        io.papermc.paper.registry.tag.Tag<T> found = tag(registry, name);
+        return found == null ? List.of() : found.resolve();
+    }
+
+    /** A key from an Adventure key. */
+    public static NamespacedKey key(net.kyori.adventure.key.Key key) {
+        return key == null ? null : new NamespacedKey(key.namespace(), key.value());
+    }
+
+    /** The rest of the game's registries, by name. */
+    public static org.bukkit.advancement.Advancement getAdvancement(String name) { return lookup(org.bukkit.Registry.ADVANCEMENT, name); }
+    public static org.bukkit.Art getArt(String name) { return lookup(org.bukkit.Registry.ART, name); }
+    public static org.bukkit.Art getArt(int id) { return org.bukkit.Art.getById(id); }
+    public static org.bukkit.block.banner.PatternType getBannerPattern(String name) { return lookup(org.bukkit.Registry.BANNER_PATTERN, name); }
+    public static org.bukkit.block.BlockType getBlockType(String name) { return lookup(org.bukkit.Registry.BLOCK, name); }
+    public static org.bukkit.entity.Cat.Type getCatVariant(String name) { return lookup(org.bukkit.Registry.CAT_VARIANT, name); }
+    public static io.papermc.paper.datacomponent.DataComponentType getDataComponentType(String name) { return lookup(org.bukkit.Registry.DATA_COMPONENT_TYPE, name); }
+    public static org.bukkit.Fluid getFluid(String name) { return lookup(org.bukkit.Registry.FLUID, name); }
+    public static org.bukkit.GameEvent getGameEvent(String name) { return lookup(org.bukkit.Registry.GAME_EVENT, name); }
+    public static org.bukkit.GameRule<?> getGameRule(String name) { return lookup(org.bukkit.Registry.GAME_RULE, name); }
+    public static org.bukkit.MusicInstrument getInstrument(String name) { return lookup(org.bukkit.Registry.INSTRUMENT, name); }
+    public static org.bukkit.JukeboxSong getJukeboxSong(String name) { return lookup(org.bukkit.Registry.JUKEBOX_SONG, name); }
+    public static org.bukkit.loot.LootTables getLootTable(String name) { return lookup(org.bukkit.Registry.LOOT_TABLES, name); }
+    public static org.bukkit.map.MapCursor.Type getMapDecorationType(String name) { return lookup(org.bukkit.Registry.MAP_DECORATION_TYPE, name); }
+    public static org.bukkit.entity.memory.MemoryKey<?> getMemoryModuleType(String name) { return lookup(org.bukkit.Registry.MEMORY_MODULE_TYPE, name); }
+    public static org.bukkit.inventory.MenuType getMenuType(String name) { return lookup(org.bukkit.Registry.MENU, name); }
+    public static org.bukkit.potion.PotionEffectType getMobEffect(String name) { return lookup(org.bukkit.Registry.MOB_EFFECT, name); }
+    public static org.bukkit.Particle getParticle(String name) { return lookup(org.bukkit.Registry.PARTICLE_TYPE, name); }
+    public static org.bukkit.potion.PotionType getPotion(String name) { return lookup(org.bukkit.Registry.POTION, name); }
+    public static io.papermc.paper.entity.poi.PoiType getPointOfInterestType(String name) { return lookup(org.bukkit.Registry.POINT_OF_INTEREST_TYPE, name); }
+    public static org.bukkit.Statistic getStatistic(String name) { return lookup(org.bukkit.Registry.STATISTIC, name); }
+    public static org.bukkit.generator.structure.Structure getStructure(String name) { return lookup(org.bukkit.Registry.STRUCTURE, name); }
+    public static org.bukkit.generator.structure.StructureType getStructureType(String name) { return lookup(org.bukkit.Registry.STRUCTURE_TYPE, name); }
+    public static org.bukkit.entity.Villager.Profession getVillagerProfession(String name) { return lookup(org.bukkit.Registry.VILLAGER_PROFESSION, name); }
+    public static org.bukkit.entity.Villager.Type getVillagerType(String name) { return lookup(org.bukkit.Registry.VILLAGER_TYPE, name); }
+    public static org.bukkit.entity.Frog.Variant getFrogVariant(String name) { return lookup(org.bukkit.Registry.FROG_VARIANT, name); }
+    public static org.bukkit.entity.Wolf.Variant getWolfVariant(String name) { return lookup(org.bukkit.Registry.WOLF_VARIANT, name); }
+
+    /** The older ways of looking up a thing, by name. */
+    public static org.bukkit.Material matchMaterial(String name, boolean strict) { return org.bukkit.Material.matchMaterial(name, strict); }
+    public static org.bukkit.Material getMaterial(String name, boolean legacy) { return org.bukkit.Material.getMaterial(name, legacy); }
+    public static org.bukkit.enchantments.Enchantment getEnchantment(String name) {
+        NamespacedKey found = key(name);
+        org.bukkit.enchantments.Enchantment one = found == null ? null : getEnchantment(found);
+        return one != null ? one : lookup(org.bukkit.Registry.ENCHANTMENT, name);
+    }
+    public static org.bukkit.potion.PotionEffectType getPotionEffectType(int id) { return org.bukkit.potion.PotionEffectType.getById(id); }
+    public static org.bukkit.potion.PotionEffectType getPotionEffectType(NamespacedKey key) { return getPotionEffectType(key == null ? null : key.toString()); }
+    public static org.bukkit.entity.EntityType getEntityType(int id) { return org.bukkit.entity.EntityType.fromId(id); }
+    public static org.bukkit.entity.EntityType getEntityType(NamespacedKey key) { return getEntityType(key == null ? null : key.getKey()); }
+    public static org.bukkit.GameMode getGameMode(String name) {
+        if (name == null) {
+            return null;
+        }
+        try {
+            return org.bukkit.GameMode.valueOf(name.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+    public static org.bukkit.Difficulty getDifficulty(int value) { return org.bukkit.Difficulty.getByValue(value); }
 
     /** One registry: its entries are made as they are first asked for. */
     public static final class Reg {
@@ -270,6 +365,23 @@ public final class Registries implements RegistryAccess {
             return getOrThrow(key.key());
         }
 
+        public Object getOrThrow(String name) { return getOrThrow(key(name)); }
+
+        /** Whether an entry of this name is in the registry. */
+        public boolean has(NamespacedKey key) { return get(key) != null; }
+
+        /** A typed key of this registry, for asking a tag or handing back to the game. */
+        public io.papermc.paper.registry.TypedKey<?> typedKey(NamespacedKey key) {
+            io.papermc.paper.registry.RegistryKey<?> own = registryKey();
+            return key == null || own == null ? null : own.typedKey(key);
+        }
+
+        /** A tag key of this registry, for asking whether an entry is in a tag. */
+        public io.papermc.paper.registry.tag.TagKey<?> tagKey(NamespacedKey key) {
+            io.papermc.paper.registry.RegistryKey<?> own = registryKey();
+            return key == null || own == null ? null : own.tagKey(key);
+        }
+
         /** By a plain name, a namespaced name, or a string with spaces instead of underscores. */
         public Object match(String input) {
             if (input == null) {
@@ -394,6 +506,14 @@ public final class Registries implements RegistryAccess {
                 return one != null && names().contains(one.key().asString());
             }
 
+            public boolean contains(NamespacedKey one) { return one != null && names().contains(one.toString()); }
+            public boolean contains(net.kyori.adventure.key.Key one) { return one != null && names().contains(one.asString()); }
+            public boolean contains(String one) {
+                NamespacedKey found = Registries.key(one);
+                return found != null && contains(found);
+            }
+            public boolean contains(org.bukkit.Keyed one) { return one != null && contains(one.getKey()); }
+
             public java.util.Collection<Object> resolve() {
                 if (values == null) {
                     List<Object> found = new ArrayList<>();
@@ -409,7 +529,22 @@ public final class Registries implements RegistryAccess {
                 return values;
             }
 
+            /** The entries of this tag in the given registry (the game's own by default). */
+            public java.util.Collection<Object> resolve(org.bukkit.Registry<?> registry) {
+                org.bukkit.Registry<?> use = registry == null ? Reg.this.api : registry;
+                List<Object> found = new ArrayList<>();
+                for (String name : names()) {
+                    NamespacedKey one = NamespacedKey.fromString(name);
+                    Object entry = one == null ? null : use.get(one);
+                    if (entry != null) {
+                        found.add(entry);
+                    }
+                }
+                return found;
+            }
+
             public int size() { return values().size(); }
+            public boolean isEmpty() { return names().isEmpty(); }
             public Iterator<Object> iterator() { return values().iterator(); }
             @Override public boolean equals(Object other) { return Stub.behind(Subclass.behind(other)) instanceof TagOf t && t.tag.equals(tag); }
             @Override public int hashCode() { return tag.hashCode(); }
@@ -510,6 +645,179 @@ public final class Registries implements RegistryAccess {
         public boolean hasBlockType() { return org.bukkit.Registry.BLOCK.get(key) != null; }
         public org.bukkit.block.data.BlockData createBlockData() { return new TitanBlockData(Host.backend.defaultState(key.toString())).api; }
         public org.bukkit.block.data.BlockData createBlockData(String properties) { return new TitanBlockData(key + (properties == null ? "" : properties)).api; }
+
+        // ---- Registry elements ----
+
+        /** What this entry is, to the game's own keys and tags. */
+        public boolean is(io.papermc.paper.registry.TypedKey<?> one) { return one != null && key.equals(one.key()); }
+        public boolean is(net.kyori.adventure.key.Key one) { return one != null && key.getNamespace().equals(one.namespace()) && key.getKey().equals(one.value()); }
+        public boolean is(io.papermc.paper.registry.tag.TagKey<?> tag) {
+            if (tag == null) {
+                return false;
+            }
+            String which = kind == org.bukkit.block.BlockType.class ? "block" : kind == org.bukkit.inventory.ItemType.class ? "item" : null;
+            if (which != null) {
+                String[] names = Host.backend.tag(which, tag.key().asString());
+                return names != null && java.util.Arrays.asList(names).contains(key.toString());
+            }
+            Reg reg = BY_KIND.get(kind);
+            return reg != null && reg.getTagValues(tag).contains(this);
+        }
+        public java.util.Set<org.bukkit.FeatureFlag> requiredFeatures() { return java.util.Set.of(); }
+        public boolean isEnabledByFeature(org.bukkit.World world) { return true; }
+
+        // ---- Enchantments: the rest of what the API asks of one ----
+
+        public io.papermc.paper.enchantments.EnchantmentRarity getRarity() {
+            int weight = getWeight();
+            return weight >= 10 ? io.papermc.paper.enchantments.EnchantmentRarity.COMMON
+                : weight >= 5 ? io.papermc.paper.enchantments.EnchantmentRarity.UNCOMMON
+                : weight >= 2 ? io.papermc.paper.enchantments.EnchantmentRarity.RARE
+                : io.papermc.paper.enchantments.EnchantmentRarity.VERY_RARE;
+        }
+        public int getMinModifiedCost(int level) { return 1 + (level - 1) * (getMaxLevel() > 1 ? 5 : 10); }
+        public int getMaxModifiedCost(int level) { return getMinModifiedCost(level) + getAnvilCost(); }
+        public float getDamageIncrease(int level, org.bukkit.entity.EntityCategory category) {
+            return switch (key.getKey()) {
+                case "sharpness" -> 1 + 0.5f * (level - 1);
+                case "smite" -> category == org.bukkit.entity.EntityCategory.UNDEAD ? 2.5f * level : 0f;
+                case "bane_of_arthropods" -> category == org.bukkit.entity.EntityCategory.ARTHROPOD ? 2.5f * level : 0f;
+                default -> 0f;
+            };
+        }
+        public float getDamageIncrease(int level, org.bukkit.entity.EntityType type) {
+            if (type == null) {
+                return 0f;
+            }
+            String name = type.key().value();
+            boolean undead = name.contains("zombie") || name.contains("skeleton") || name.contains("wither") || name.contains("phantom") || name.contains("drowned") || name.contains("husk") || name.contains("stray") || name.contains("bogged") || name.equals("giant");
+            boolean arthropod = name.contains("spider") || name.contains("silverfish") || name.contains("endermite") || name.contains("bee") || name.contains("beetle");
+            return switch (key.getKey()) {
+                case "sharpness" -> 1 + 0.5f * (level - 1);
+                case "smite" -> undead ? 2.5f * level : 0f;
+                case "bane_of_arthropods" -> arthropod ? 2.5f * level : 0f;
+                default -> 0f;
+            };
+        }
+        public java.util.Set<org.bukkit.inventory.EquipmentSlot> getActiveSlots() {
+            return switch (getItemTarget().name()) {
+                case "ARMOR_HEAD" -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.HEAD);
+                case "ARMOR_TORSO" -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.CHEST);
+                case "ARMOR_LEGS" -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.LEGS);
+                case "ARMOR_FEET" -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.FEET);
+                case "ARMOR", "WEARABLE" -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.HEAD, org.bukkit.inventory.EquipmentSlot.CHEST, org.bukkit.inventory.EquipmentSlot.LEGS, org.bukkit.inventory.EquipmentSlot.FEET);
+                default -> java.util.Set.of(org.bukkit.inventory.EquipmentSlot.HAND, org.bukkit.inventory.EquipmentSlot.OFF_HAND);
+            };
+        }
+        public java.util.Set<org.bukkit.inventory.EquipmentSlotGroup> getActiveSlotGroups() {
+            java.util.Set<org.bukkit.inventory.EquipmentSlotGroup> out = new java.util.LinkedHashSet<>();
+            for (org.bukkit.inventory.EquipmentSlot slot : getActiveSlots()) {
+                out.add(slot.getGroup());
+            }
+            return out;
+        }
+        public io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.enchantments.Enchantment> getExclusiveWith() {
+            List<org.bukkit.enchantments.Enchantment> out = new ArrayList<>();
+            if (enchantment().length > 3) {
+                for (String one : enchantment()[3].split(",")) {
+                    org.bukkit.enchantments.Enchantment found = Registries.lookup(org.bukkit.Registry.ENCHANTMENT, one);
+                    if (found != null) {
+                        out.add(found);
+                    }
+                }
+            }
+            return io.papermc.paper.registry.set.RegistrySet.keySetFromValues(io.papermc.paper.registry.RegistryKey.ENCHANTMENT, out);
+        }
+        private volatile io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.inventory.ItemType> supported;
+        public io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.inventory.ItemType> getSupportedItems() {
+            if (supported == null) {
+                List<org.bukkit.inventory.ItemType> out = new ArrayList<>();
+                for (org.bukkit.inventory.ItemType one : org.bukkit.Registry.ITEM) {
+                    if (canEnchantItem(one.createItemStack())) {
+                        out.add(one);
+                    }
+                }
+                supported = io.papermc.paper.registry.set.RegistrySet.keySetFromValues(io.papermc.paper.registry.RegistryKey.ITEM, out);
+            }
+            return supported;
+        }
+        public io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.inventory.ItemType> getPrimaryItems() { return getSupportedItems(); }
+
+        // ---- Effects, attributes and damage ----
+
+        public org.bukkit.Color getColor() { return org.bukkit.Color.fromRGB(getEffectCategory().getColor().value()); }
+        public java.util.Map<org.bukkit.attribute.Attribute, org.bukkit.attribute.AttributeModifier> getEffectAttributes() { return java.util.Map.of(); }
+        public double getAttributeModifierAmount(org.bukkit.attribute.Attribute attribute, int level) { return 0; }
+        public org.bukkit.attribute.Attribute.Sentiment getSentiment() {
+            String n = key.getKey();
+            return n.contains("attack_damage") || n.contains("max_health") || n.contains("movement_speed") || n.contains("armor") || n.contains("luck") || n.contains("attack_speed") ? org.bukkit.attribute.Attribute.Sentiment.POSITIVE : org.bukkit.attribute.Attribute.Sentiment.NEUTRAL;
+        }
+        public double getDefaultValue() {
+            return switch (key.getKey()) {
+                case "generic.max_health", "generic.max_absorption" -> 20;
+                case "generic.movement_speed" -> 0.1;
+                case "generic.attack_speed" -> 4;
+                case "generic.armor_toughness" -> 2;
+                default -> 0;
+            };
+        }
+        public org.bukkit.damage.DamageScaling getDamageScaling() { return org.bukkit.damage.DamageScaling.ALWAYS; }
+        public org.bukkit.damage.DamageEffect getDamageEffect() { return org.bukkit.damage.DamageEffect.HURT; }
+        public org.bukkit.damage.DeathMessageType getDeathMessageType() { return org.bukkit.damage.DeathMessageType.DEFAULT; }
+        public float getExhaustion() { return 0.1f; }
+
+        // ---- Items and blocks ----
+
+        public org.bukkit.block.BlockType getBlockType() { return org.bukkit.Registry.BLOCK.get(key); }
+        public org.bukkit.inventory.ItemType getItemType() { return org.bukkit.Registry.ITEM.get(key); }
+        public java.lang.Class<? extends org.bukkit.inventory.meta.ItemMeta> getItemMetaClass() { return Kinds.of(key.getKey()); }
+        public java.lang.Class<? extends org.bukkit.block.data.BlockData> getBlockDataClass() { return org.bukkit.block.data.BlockData.class; }
+        public java.util.Collection<? extends org.bukkit.block.data.BlockData> createBlockDataStates() { return List.of(createBlockData()); }
+        public boolean isFlammable() { return false; }
+        public boolean isOccluding() { return is(0); }
+        public boolean hasGravity() { return java.util.Set.of("minecraft:sand", "minecraft:red_sand", "minecraft:gravel", "minecraft:white_concrete_powder", "minecraft:orange_concrete_powder", "minecraft:yellow_concrete_powder", "minecraft:green_concrete_powder", "minecraft:blue_concrete_powder", "minecraft:red_concrete_powder", "minecraft:black_concrete_powder").contains(key.toString()); }
+        public boolean isInteractable() { return false; }
+        public float getHardness() { return 0; }
+        public float getBlastResistance() { return 0; }
+        public float getSlipperiness() { return 0.6f; }
+        public org.bukkit.Instrument getInstrument() { return org.bukkit.Instrument.PIANO; }
+        public boolean isCompostable() { return false; }
+        public float getCompostChance() { return 0; }
+        public org.bukkit.inventory.CreativeCategory getCreativeCategory() {
+            String n = key.getKey();
+            return n.endsWith("_block") || n.endsWith("_planks") || n.endsWith("_log") || n.endsWith("_stone") ? org.bukkit.inventory.CreativeCategory.BUILDING_BLOCKS
+                : asMaterial() != null && fact(2) > 0 ? org.bukkit.inventory.CreativeCategory.FOOD
+                : n.endsWith("_sword") || n.endsWith("_axe") || n.endsWith("_pickaxe") || n.endsWith("_shovel") || n.endsWith("_hoe") || n.endsWith("_helmet") || n.endsWith("_chestplate") || n.endsWith("_leggings") || n.endsWith("_boots") ? org.bukkit.inventory.CreativeCategory.COMBAT
+                : org.bukkit.inventory.CreativeCategory.MISC;
+        }
+        public org.bukkit.inventory.ItemRarity getItemRarity() {
+            String n = key.getKey();
+            return java.util.Set.of("elytra", "trident", "netherite_sword", "netherite_pickaxe", "netherite_axe", "netherite_shovel", "netherite_hoe", "netherite_helmet", "netherite_chestplate", "netherite_leggings", "netherite_boots", "enchanted_golden_apple", "totem_of_undying", "dragon_egg", "beacon", "nether_star", "heart_of_the_sea", "netherite_ingot").contains(n) ? org.bukkit.inventory.ItemRarity.EPIC
+                : n.equals("enchanted_book") || n.startsWith("music_disc_") ? org.bukkit.inventory.ItemRarity.UNCOMMON
+                : org.bukkit.inventory.ItemRarity.COMMON;
+        }
+        public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute, org.bukkit.attribute.AttributeModifier> getDefaultAttributeModifiers() { return com.google.common.collect.ImmutableMultimap.of(); }
+        public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute, org.bukkit.attribute.AttributeModifier> getDefaultAttributeModifiers(org.bukkit.inventory.EquipmentSlot slot) { return com.google.common.collect.ImmutableMultimap.of(); }
+        public <T> T getDefaultData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type) { return null; }
+        public boolean hasDefaultData(io.papermc.paper.datacomponent.DataComponentType type) { return false; }
+        public java.util.Set<io.papermc.paper.datacomponent.DataComponentType> getDefaultDataTypes() { return java.util.Set.of(); }
+
+        // ---- Sounds, art, instruments, game events, songs ----
+
+        public net.kyori.adventure.key.Key location() { return key; }
+        public java.lang.Float getFixedRange() { return null; }
+        public int getBlockWidth() { return 1; }
+        public int getBlockHeight() { return 1; }
+        public net.kyori.adventure.text.Component title() { return description(); }
+        public net.kyori.adventure.text.Component author() { return net.kyori.adventure.text.Component.empty(); }
+        public net.kyori.adventure.key.Key assetId() { return key; }
+        public int getVibrationLevel() { return 0; }
+        public float getDuration() { return 1f; }
+        public org.bukkit.Sound getSound() { return Registries.getSound(key.getKey()); }
+        public net.kyori.adventure.text.Component getDescription() { return description(); }
+        public float getLengthInSeconds() { return 0f; }
+        public int getComparatorOutput() { return 0; }
+
         @Override public int compareTo(Object other) { return Integer.compare(order, Stub.behind(Subclass.behind(other)) instanceof Entry e ? e.order : 0); }
         @Override public boolean equals(Object other) { return Stub.behind(Subclass.behind(other)) instanceof Entry e && e.kind == kind && e.key.equals(key); }
         @Override public int hashCode() { return key.hashCode(); }

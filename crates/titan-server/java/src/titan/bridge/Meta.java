@@ -94,6 +94,7 @@ public final class Meta {
     public void setItemName(String to) { itemName(words(to)); }
     public boolean hasLocalizedName() { return false; }
     public String getLocalizedName() { return getDisplayName(); }
+    public void setLocalizedName(String to) { customName(words(to)); }
 
     public boolean hasLore() { return !list(part("lore")).isEmpty(); }
     public List<Component> lore() { if (!hasLore()) return null; List<Component> out = new ArrayList<>(); for (Object line : list(part("lore"))) out.add(Nbt.words(line)); return out; }
@@ -188,6 +189,78 @@ public final class Meta {
     public void setGlider(boolean to) { unit("glider", to); }
     public boolean isFireResistant() { return String.valueOf(inside("damage_resistant").get("types")).equals("#minecraft:is_fire"); }
     public void setFireResistant(boolean to) { part("damage_resistant", to ? new LinkedHashMap<>(Map.of("types", "#minecraft:is_fire")) : null); }
+
+    private List<String> resistant() {
+        Object types = inside("damage_resistant").get("types");
+        List<String> out = new ArrayList<>();
+        if (types instanceof List<?> many) many.forEach(v -> out.add(String.valueOf(v)));
+        else if (types != null) out.add(String.valueOf(types));
+        return out;
+    }
+    public boolean hasDamageResistant() { return has("damage_resistant"); }
+    public org.bukkit.Tag<org.bukkit.damage.DamageType> getDamageResistant() {
+        List<String> all = resistant();
+        if (all.size() != 1 || !all.get(0).startsWith("#")) return null;
+        NamespacedKey key = NamespacedKey.fromString(all.get(0).substring(1));
+        return key == null ? null : Host.server.getTag("damage_type", key, org.bukkit.damage.DamageType.class);
+    }
+    public void setDamageResistant(org.bukkit.Tag<org.bukkit.damage.DamageType> to) { part("damage_resistant", to == null ? null : new LinkedHashMap<>(Map.of("types", "#" + to.getKey()))); }
+    public io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.damage.DamageType> getDamageResistantTypes() {
+        List<io.papermc.paper.registry.TypedKey<org.bukkit.damage.DamageType>> keys = new ArrayList<>();
+        for (String name : resistant()) {
+            if (name.startsWith("#")) continue;
+            NamespacedKey key = NamespacedKey.fromString(name);
+            if (key != null && org.bukkit.Registry.DAMAGE_TYPE.get(key) != null) keys.add(io.papermc.paper.registry.RegistryKey.DAMAGE_TYPE.typedKey(key));
+        }
+        return io.papermc.paper.registry.set.RegistrySet.keySet(io.papermc.paper.registry.RegistryKey.DAMAGE_TYPE, keys);
+    }
+    public void setDamageResistantTypes(io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.damage.DamageType> to) {
+        if (to == null) { part("damage_resistant", null); return; }
+        List<Object> names = new ArrayList<>();
+        for (var one : to.values()) names.add(one.key().asString());
+        inside("damage_resistant", "types", names.isEmpty() ? null : names);
+    }
+
+    // ---- What can be broken or placed on ----
+
+    private static List<String> blocks(Object value) {
+        List<String> out = new ArrayList<>();
+        if (value instanceof String s) out.add(s);
+        else if (value instanceof List<?> many) many.forEach(v -> out.add(String.valueOf(v)));
+        else if (value instanceof Map<?, ?> m) out.addAll(blocks(m.get("blocks")));
+        return out;
+    }
+    private Set<com.destroystokyo.paper.Namespaced> keys(String name) {
+        Set<com.destroystokyo.paper.Namespaced> out = new java.util.LinkedHashSet<>();
+        Object raw = part(name);
+        List<String> all = raw instanceof List<?> many ? many.stream().flatMap(v -> blocks(v).stream()).toList() : blocks(raw);
+        for (String one : all) {
+            NamespacedKey key = NamespacedKey.fromString(one.startsWith("#") ? one.substring(1) : one);
+            if (key != null) out.add(key);
+        }
+        return out;
+    }
+    private void keys(String name, Collection<String> to) { part(name, to == null || to.isEmpty() ? null : new ArrayList<>(to)); }
+    private static Set<Material> materials(Set<com.destroystokyo.paper.Namespaced> all) {
+        Set<Material> out = new java.util.LinkedHashSet<>();
+        for (var one : all) {
+            if (!one.getNamespace().equals(NamespacedKey.MINECRAFT)) continue;
+            String name = one.getKey().startsWith("minecraft:") ? one.getKey().substring(10) : one.getKey();
+            Material found = Material.matchMaterial(name);
+            if (found != null) out.add(found);
+        }
+        return out;
+    }
+    public Set<Material> getCanDestroy() { return materials(keys("can_break")); }
+    public void setCanDestroy(Set<Material> to) { keys("can_break", to == null ? null : to.stream().map(m -> m.getKey().toString()).toList()); }
+    public Set<Material> getCanPlaceOn() { return materials(keys("can_place_on")); }
+    public void setCanPlaceOn(Set<Material> to) { keys("can_place_on", to == null ? null : to.stream().map(m -> m.getKey().toString()).toList()); }
+    public boolean hasDestroyableKeys() { return has("can_break"); }
+    public boolean hasPlaceableKeys() { return has("can_place_on"); }
+    public Set<com.destroystokyo.paper.Namespaced> getDestroyableKeys() { return keys("can_break"); }
+    public Set<com.destroystokyo.paper.Namespaced> getPlaceableKeys() { return keys("can_place_on"); }
+    public void setDestroyableKeys(Collection<com.destroystokyo.paper.Namespaced> to) { keys("can_break", to == null ? null : to.stream().map(k -> k.getNamespace() + ":" + k.getKey()).toList()); }
+    public void setPlaceableKeys(Collection<com.destroystokyo.paper.Namespaced> to) { keys("can_place_on", to == null ? null : to.stream().map(k -> k.getNamespace() + ":" + k.getKey()).toList()); }
     public boolean hasEnchantmentGlintOverride() { return has("enchantment_glint_override"); }
     public Boolean getEnchantmentGlintOverride() { return hasEnchantmentGlintOverride() ? Nbt.number(part("enchantment_glint_override"), 0) != 0 : null; }
     public void setEnchantmentGlintOverride(Boolean to) { part("enchantment_glint_override", to == null ? null : (byte) (to ? 1 : 0)); }
@@ -243,6 +316,248 @@ public final class Meta {
         public void setCooldownSeconds(float to) { parts.put("seconds", to); }
         public NamespacedKey getCooldownGroup() { Object group = parts.get("cooldown_group"); return group == null ? null : NamespacedKey.fromString(String.valueOf(group)); }
         public void setCooldownGroup(NamespacedKey to) { if (to == null) parts.remove("cooldown_group"); else parts.put("cooldown_group", to.toString()); }
+    }
+
+    public boolean hasTool() { return has("tool"); }
+    public org.bukkit.inventory.meta.components.ToolComponent getTool() {
+        if (!hasTool()) return null;
+        Tool tool = new Tool(Nbt.map(Nbt.copy(part("tool"))));
+        tool.save = () -> part("tool", Nbt.copy(tool.parts));
+        return tool.api;
+    }
+    public void setTool(org.bukkit.inventory.meta.components.ToolComponent to) { part("tool", to != null && Stub.behind(to) instanceof Tool t ? Nbt.copy(t.parts) : null); }
+
+    /** How fast a tool mines, and what it is meant for. */
+    public static final class Tool {
+        final Map<String, Object> parts;
+        Runnable save;
+        final org.bukkit.inventory.meta.components.ToolComponent api = Stub.of(org.bukkit.inventory.meta.components.ToolComponent.class, this);
+        Tool(Map<String, Object> parts) { this.parts = parts; }
+        void changed() { if (save != null) save.run(); }
+        public float getDefaultMiningSpeed() { return (float) Nbt.number(parts.get("default_mining_speed"), 1); }
+        public void setDefaultMiningSpeed(float to) { parts.put("default_mining_speed", to); changed(); }
+        public int getDamagePerBlock() { return (int) Nbt.number(parts.get("damage_per_block"), 1); }
+        public void setDamagePerBlock(int to) { parts.put("damage_per_block", to); changed(); }
+        public List<org.bukkit.inventory.meta.components.ToolComponent.ToolRule> getRules() {
+            List<org.bukkit.inventory.meta.components.ToolComponent.ToolRule> out = new ArrayList<>();
+            for (Object one : Nbt.list(parts.get("rules"))) out.add(new Rule(Nbt.map(one), this).api);
+            return out;
+        }
+        public void setRules(List<org.bukkit.inventory.meta.components.ToolComponent.ToolRule> to) {
+            List<Object> out = new ArrayList<>();
+            if (to != null) for (var one : to) if (Stub.behind(one) instanceof Rule r) out.add(Nbt.copy(r.parts));
+            if (out.isEmpty()) parts.remove("rules"); else parts.put("rules", out);
+            changed();
+        }
+        private org.bukkit.inventory.meta.components.ToolComponent.ToolRule add(Map<String, Object> m) {
+            List<Object> all = Nbt.list(parts.get("rules"));
+            all.add(m);
+            parts.put("rules", all);
+            changed();
+            return new Rule(m, this).api;
+        }
+        public org.bukkit.inventory.meta.components.ToolComponent.ToolRule addRule(Material blocks, Float speed, Boolean drops) { return addRule(List.of(blocks), speed, drops); }
+        public org.bukkit.inventory.meta.components.ToolComponent.ToolRule addRule(Collection<Material> blocks, Float speed, Boolean drops) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("blocks", blocks == null ? List.of() : blocks.stream().map(b -> b.getKey().toString()).toList());
+            if (speed != null) m.put("speed", speed);
+            if (drops != null) m.put("correct_for_drops", (byte) (drops ? 1 : 0));
+            return add(m);
+        }
+        public org.bukkit.inventory.meta.components.ToolComponent.ToolRule addRule(org.bukkit.Tag<Material> blocks, Float speed, Boolean drops) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("blocks", "#" + blocks.getKey());
+            if (speed != null) m.put("speed", speed);
+            if (drops != null) m.put("correct_for_drops", (byte) (drops ? 1 : 0));
+            return add(m);
+        }
+        public boolean removeRule(org.bukkit.inventory.meta.components.ToolComponent.ToolRule to) {
+            List<Object> all = Nbt.list(parts.get("rules"));
+            boolean gone = Stub.behind(to) instanceof Rule r && all.remove(r.parts);
+            if (gone) {
+                if (all.isEmpty()) parts.remove("rules"); else parts.put("rules", all);
+                changed();
+            }
+            return gone;
+        }
+    }
+
+    /** One speed rule of a tool, by the blocks it applies to. */
+    private static final class Rule {
+        final Map<String, Object> parts;
+        final Tool tool;
+        final org.bukkit.inventory.meta.components.ToolComponent.ToolRule api = Stub.of(org.bukkit.inventory.meta.components.ToolComponent.ToolRule.class, this);
+        Rule(Map<String, Object> parts, Tool tool) { this.parts = parts; this.tool = tool; }
+        private List<String> blocks() {
+            Object value = parts.get("blocks");
+            if (value instanceof String s) {
+                if (s.startsWith("#")) {
+                    NamespacedKey key = NamespacedKey.fromString(s.substring(1));
+                    if (key != null) {
+                        List<String> out = new ArrayList<>();
+                        Host.server.getTag("block", key, Material.class).getValues().forEach(m -> out.add(m.getKey().toString()));
+                        return out;
+                    }
+                }
+                return List.of(s);
+            }
+            return Nbt.list(value).stream().map(String::valueOf).toList();
+        }
+        public Collection<Material> getBlocks() {
+            List<Material> out = new ArrayList<>();
+            for (String name : blocks()) {
+                if (name.startsWith("minecraft:")) name = name.substring(10);
+                Material found = Material.matchMaterial(name);
+                if (found != null) out.add(found);
+            }
+            return out;
+        }
+        public void setBlocks(Material to) { if (to == null) parts.remove("blocks"); else parts.put("blocks", to.getKey().toString()); tool.changed(); }
+        public void setBlocks(Collection<Material> to) { parts.put("blocks", to == null ? List.of() : to.stream().map(b -> b.getKey().toString()).toList()); tool.changed(); }
+        public void setBlocks(org.bukkit.Tag<Material> to) { if (to == null) parts.remove("blocks"); else parts.put("blocks", "#" + to.getKey()); tool.changed(); }
+        public Float getSpeed() { Object v = parts.get("speed"); return v == null ? null : (float) Nbt.number(v, 1); }
+        public void setSpeed(Float to) { if (to == null) parts.remove("speed"); else parts.put("speed", to); tool.changed(); }
+        public Boolean isCorrectForDrops() { Object v = parts.get("correct_for_drops"); return v == null ? null : Nbt.number(v, 0) != 0; }
+        public void setCorrectForDrops(Boolean to) { if (to == null) parts.remove("correct_for_drops"); else parts.put("correct_for_drops", (byte) (to ? 1 : 0)); tool.changed(); }
+    }
+
+    public boolean hasEquippable() { return has("equippable"); }
+    public org.bukkit.inventory.meta.components.EquippableComponent getEquippable() {
+        if (!hasEquippable()) return null;
+        Equip equip = new Equip(Nbt.map(Nbt.copy(part("equippable"))));
+        equip.save = () -> part("equippable", Nbt.copy(equip.parts));
+        return equip.api;
+    }
+    public void setEquippable(org.bukkit.inventory.meta.components.EquippableComponent to) { part("equippable", to != null && Stub.behind(to) instanceof Equip e ? Nbt.copy(e.parts) : null); }
+
+    /** Where an item can be worn, and what happens while it is. */
+    public static final class Equip {
+        final Map<String, Object> parts;
+        Runnable save;
+        final org.bukkit.inventory.meta.components.EquippableComponent api = Stub.of(org.bukkit.inventory.meta.components.EquippableComponent.class, this);
+        Equip(Map<String, Object> parts) { this.parts = parts; }
+        void changed() { if (save != null) save.run(); }
+        private NamespacedKey key(String name) { Object v = parts.get(name); return v == null ? null : NamespacedKey.fromString(String.valueOf(v)); }
+        private void key(String name, NamespacedKey to) { if (to == null) parts.remove(name); else parts.put(name, to.toString()); changed(); }
+        private org.bukkit.Sound sound(String name) {
+            Object v = parts.get(name);
+            String id = v instanceof Map<?, ?> m ? String.valueOf(m.get("sound_id")) : v == null ? null : String.valueOf(v);
+            NamespacedKey key = id == null ? null : NamespacedKey.fromString(id);
+            return key == null ? null : org.bukkit.Registry.SOUNDS.get(key);
+        }
+        private void sound(String name, org.bukkit.Sound to) { if (to == null) parts.remove(name); else parts.put(name, to.getKey().toString()); changed(); }
+        private boolean flag(String name, boolean otherwise) { return Nbt.number(parts.get(name), otherwise ? 1 : 0) != 0; }
+        private void flag(String name, boolean to, boolean otherwise) { if (to == otherwise) parts.remove(name); else parts.put(name, (byte) (to ? 1 : 0)); changed(); }
+        public org.bukkit.inventory.EquipmentSlot getSlot() {
+            Object v = parts.get("slot");
+            if (v == null) return null;
+            String name = String.valueOf(v);
+            if (name.equals("mainhand")) return org.bukkit.inventory.EquipmentSlot.HAND;
+            if (name.equals("offhand")) return org.bukkit.inventory.EquipmentSlot.OFF_HAND;
+            return org.bukkit.inventory.EquipmentSlot.valueOf(name.toUpperCase(java.util.Locale.ROOT));
+        }
+        public void setSlot(org.bukkit.inventory.EquipmentSlot to) {
+            if (to == null) parts.remove("slot");
+            else parts.put("slot", to == org.bukkit.inventory.EquipmentSlot.HAND ? "mainhand" : to == org.bukkit.inventory.EquipmentSlot.OFF_HAND ? "offhand" : to.name().toLowerCase(java.util.Locale.ROOT));
+            changed();
+        }
+        public org.bukkit.Sound getEquipSound() { return sound("equip_sound"); }
+        public void setEquipSound(org.bukkit.Sound to) { sound("equip_sound", to); }
+        public NamespacedKey getModel() { return key("asset_id"); }
+        public void setModel(NamespacedKey to) { key("asset_id", to); }
+        public NamespacedKey getCameraOverlay() { return key("camera_overlay"); }
+        public void setCameraOverlay(NamespacedKey to) { key("camera_overlay", to); }
+        public Collection<org.bukkit.entity.EntityType> getAllowedEntities() {
+            Object v = parts.get("allowed_entities");
+            List<String> names = new ArrayList<>();
+            if (v instanceof String s) {
+                if (s.startsWith("#")) {
+                    NamespacedKey tag = NamespacedKey.fromString(s.substring(1));
+                    if (tag != null) Host.server.getTag("entity_type", tag, org.bukkit.entity.EntityType.class).getValues().forEach(e -> names.add(e.getKey().toString()));
+                } else names.add(s);
+            } else Nbt.list(v).forEach(one -> names.add(String.valueOf(one)));
+            List<org.bukkit.entity.EntityType> out = new ArrayList<>();
+            for (String name : names) {
+                NamespacedKey key = NamespacedKey.fromString(name);
+                org.bukkit.entity.EntityType one = key == null ? null : org.bukkit.Registry.ENTITY_TYPE.get(key);
+                if (one != null) out.add(one);
+            }
+            return out;
+        }
+        public void setAllowedEntities(org.bukkit.entity.EntityType to) { setAllowedEntities(to == null ? List.of() : List.of(to)); }
+        public void setAllowedEntities(Collection<org.bukkit.entity.EntityType> to) {
+            parts.put("allowed_entities", to == null ? List.of() : to.stream().map(e -> e.getKey().toString()).toList());
+            changed();
+        }
+        public void setAllowedEntities(org.bukkit.Tag<org.bukkit.entity.EntityType> to) {
+            if (to == null) parts.remove("allowed_entities"); else parts.put("allowed_entities", "#" + to.getKey());
+            changed();
+        }
+        public boolean isDispensable() { return flag("dispensable", true); }
+        public void setDispensable(boolean to) { flag("dispensable", to, true); }
+        public boolean isSwappable() { return flag("swappable", true); }
+        public void setSwappable(boolean to) { flag("swappable", to, true); }
+        public boolean isDamageOnHurt() { return flag("damage_on_hurt", true); }
+        public void setDamageOnHurt(boolean to) { flag("damage_on_hurt", to, true); }
+        public boolean isEquipOnInteract() { return flag("equip_on_interact", false); }
+        public void setEquipOnInteract(boolean to) { flag("equip_on_interact", to, false); }
+        public boolean canBeSheared() { return flag("can_be_sheared", false); }
+        public void setCanBeSheared(boolean to) { flag("can_be_sheared", to, false); }
+        public org.bukkit.Sound getShearingSound() { return sound("shearing_sound"); }
+        public void setShearingSound(org.bukkit.Sound to) { sound("shearing_sound", to); }
+    }
+
+    public boolean hasJukeboxPlayable() { return has("jukebox_playable"); }
+    public org.bukkit.inventory.meta.components.JukeboxPlayableComponent getJukeboxPlayable() {
+        if (!hasJukeboxPlayable()) return null;
+        Playable playable = new Playable(String.valueOf(part("jukebox_playable")));
+        playable.save = () -> part("jukebox_playable", playable.song);
+        return playable.api;
+    }
+    public void setJukeboxPlayable(org.bukkit.inventory.meta.components.JukeboxPlayableComponent to) { part("jukebox_playable", to != null && Stub.behind(to) instanceof Playable p ? p.song : null); }
+
+    /** The record a jukebox can play. */
+    public static final class Playable {
+        String song;
+        Runnable save;
+        final org.bukkit.inventory.meta.components.JukeboxPlayableComponent api = Stub.of(org.bukkit.inventory.meta.components.JukeboxPlayableComponent.class, this);
+        Playable(String song) { this.song = song; }
+        public org.bukkit.JukeboxSong getSong() { NamespacedKey key = getSongKey(); return key == null ? null : org.bukkit.Registry.JUKEBOX_SONG.get(key); }
+        public NamespacedKey getSongKey() { return song == null ? null : NamespacedKey.fromString(song); }
+        public void setSong(org.bukkit.JukeboxSong to) { setSongKey(to == null ? null : to.getKey()); }
+        public void setSongKey(NamespacedKey to) { song = to == null ? null : to.toString(); if (save != null) save.run(); }
+    }
+
+    public org.bukkit.inventory.meta.tags.CustomItemTagContainer getCustomTagContainer() {
+        Tags tags = new Tags(Nbt.map(Nbt.copy(Nbt.map(inside("custom_data").get("PublicBukkitValues")))));
+        tags.save = kept -> inside("custom_data", "PublicBukkitValues", kept.isEmpty() ? null : Nbt.copy(kept));
+        return tags.api;
+    }
+
+    /** The older way plugins kept their own values on an item. */
+    public static final class Tags {
+        final Map<String, Object> kept;
+        java.util.function.Consumer<Map<String, Object>> save;
+        final org.bukkit.inventory.meta.tags.CustomItemTagContainer api = Stub.of(org.bukkit.inventory.meta.tags.CustomItemTagContainer.class, this);
+        private final org.bukkit.inventory.meta.tags.ItemTagAdapterContext context = Stub.of(org.bukkit.inventory.meta.tags.ItemTagAdapterContext.class, new Object() {
+            public org.bukkit.inventory.meta.tags.CustomItemTagContainer newTagContainer() { return new Tags(new LinkedHashMap<>()).api; }
+        });
+        Tags(Map<String, Object> kept) { this.kept = kept; }
+        @SuppressWarnings("unchecked")
+        public <T, Z> void setCustomTag(NamespacedKey key, org.bukkit.inventory.meta.tags.ItemTagType<T, Z> type, Z value) {
+            kept.put(key.toString(), Nbt.copy(type.toPrimitive(value, context)));
+            changed();
+        }
+        public <T, Z> boolean hasCustomTag(NamespacedKey key, org.bukkit.inventory.meta.tags.ItemTagType<T, Z> type) { return kept.containsKey(key.toString()); }
+        @SuppressWarnings("unchecked")
+        public <T, Z> Z getCustomTag(NamespacedKey key, org.bukkit.inventory.meta.tags.ItemTagType<T, Z> type) {
+            Object primitive = kept.get(key.toString());
+            return primitive == null || !type.getPrimitiveType().isInstance(primitive) ? null : type.fromPrimitive((T) Nbt.copy(primitive), context);
+        }
+        public void removeCustomTag(NamespacedKey key) { if (kept.remove(key.toString()) != null) changed(); }
+        public boolean isEmpty() { return kept.isEmpty(); }
+        public org.bukkit.inventory.meta.tags.ItemTagAdapterContext getAdapterContext() { return context; }
+        private void changed() { if (save != null) save.accept(kept); }
     }
 
     // A number from before 1.21.4 is the first of the floats.
@@ -479,6 +794,32 @@ public final class Meta {
     public boolean hasCustomPotionName() { return inside("potion_contents").containsKey("custom_name"); }
     public String getCustomPotionName() { Object n = inside("potion_contents").get("custom_name"); return n == null ? null : String.valueOf(n); }
     public void setCustomPotionName(String to) { inside("potion_contents", "custom_name", to); }
+    public org.bukkit.potion.PotionData getBasePotionData() {
+        org.bukkit.potion.PotionType base = getBasePotionType();
+        return base == null ? null : new org.bukkit.potion.PotionData(base, false, false);
+    }
+    public void setBasePotionData(org.bukkit.potion.PotionData to) {
+        if (to == null || to.getType() == null) { setBasePotionType(null); return; }
+        org.bukkit.potion.PotionType base = to.getType();
+        String prefix = to.isUpgraded() && base.isUpgradeable() ? "STRONG_" : to.isExtended() && base.isExtendable() ? "LONG_" : null;
+        if (prefix != null) {
+            for (org.bukkit.potion.PotionType one : org.bukkit.potion.PotionType.values()) {
+                if (one.name().startsWith(prefix) && one.getEffectType().equals(base.getEffectType())) { base = one; break; }
+            }
+        }
+        setBasePotionType(base);
+    }
+    public boolean setMainEffect(org.bukkit.potion.PotionEffectType kind) {
+        org.bukkit.potion.PotionType base = org.bukkit.potion.PotionType.getByEffect(kind);
+        if (base == null) return false;
+        setBasePotionType(base);
+        return true;
+    }
+    public Color computeEffectiveColor() {
+        if (hasColor()) return getColor();
+        org.bukkit.potion.PotionType base = getBasePotionType();
+        return base == null || base.getEffectType() == null ? null : base.getEffectType().getColor();
+    }
 
     // ---- Armor trims ----
 
@@ -582,6 +923,73 @@ public final class Meta {
     public boolean hasMapId() { return has("map_id"); }
     public int getMapId() { return number("map_id", 0); }
     public void setMapId(int to) { part("map_id", to); }
+    public boolean hasMapView() { return hasMapId(); }
+    public org.bukkit.map.MapView getMapView() { return hasMapView() ? Stub.of(org.bukkit.map.MapView.class, new View(getMapId())) : null; }
+    public void setMapView(org.bukkit.map.MapView to) { if (to == null) part("map_id", null); else setMapId(to.getId()); }
+    public boolean isScaling() { return hasMapId(); }
+    public void setScaling(boolean to) { part("map_id", to ? (hasMapId() ? part("map_id") : 0) : null); }
+
+    /** A filled map's view, by its number. */
+    private static final class View {
+        final int id;
+        org.bukkit.map.MapView.Scale scale = org.bukkit.map.MapView.Scale.NORMAL;
+        boolean tracking = true, unlimited = false, locked = false;
+        View(int id) { this.id = id; }
+        public int getId() { return id; }
+        public boolean isVirtual() { return false; }
+        public org.bukkit.map.MapView.Scale getScale() { return scale; }
+        public void setScale(org.bukkit.map.MapView.Scale to) { scale = to; }
+        public int getCenterX() { return 0; }
+        public int getCenterZ() { return 0; }
+        public void setCenterX(int to) { }
+        public void setCenterZ(int to) { }
+        public org.bukkit.World getWorld() { return null; }
+        public void setWorld(org.bukkit.World to) { }
+        public List<org.bukkit.map.MapRenderer> getRenderers() { return List.of(); }
+        public void addRenderer(org.bukkit.map.MapRenderer to) { }
+        public boolean removeRenderer(org.bukkit.map.MapRenderer to) { return false; }
+        public boolean isTrackingPosition() { return tracking; }
+        public void setTrackingPosition(boolean to) { tracking = to; }
+        public boolean isUnlimitedTracking() { return unlimited; }
+        public void setUnlimitedTracking(boolean to) { unlimited = to; }
+        public boolean isLocked() { return locked; }
+        public void setLocked(boolean to) { locked = to; }
+    }
+
+    // ---- What an egg will hatch ----
+
+    private Object eggId() { return inside("entity_data").get("id"); }
+    public org.bukkit.entity.EntityType getSpawnedType() {
+        NamespacedKey key = eggId() == null ? null : NamespacedKey.fromString(String.valueOf(eggId()));
+        return key == null ? null : org.bukkit.Registry.ENTITY_TYPE.get(key);
+    }
+    public void setSpawnedType(org.bukkit.entity.EntityType to) {
+        if (to == null) { part("entity_data", null); return; }
+        inside("entity_data", "id", to.getKey().toString());
+    }
+    public org.bukkit.entity.EntitySnapshot getSpawnedEntity() {
+        if (!has("entity_data")) return null;
+        return Stub.of(org.bukkit.entity.EntitySnapshot.class, new EggData(Nbt.map(Nbt.copy(part("entity_data")))));
+    }
+    public void setSpawnedEntity(org.bukkit.entity.EntitySnapshot to) {
+        if (to == null) { part("entity_data", null); return; }
+        Map<String, Object> data = Nbt.readMap(to.getAsString());
+        if (data.isEmpty() && to.getEntityType() != null) data.put("id", to.getEntityType().getKey().toString());
+        part("entity_data", data);
+    }
+    public org.bukkit.entity.EntityType getCustomSpawnedType() { return getSpawnedType(); }
+    public void setCustomSpawnedType(org.bukkit.entity.EntityType to) { setSpawnedType(to); }
+
+    /** What a spawn egg will bring into the world. */
+    private static final class EggData {
+        final Map<String, Object> data;
+        EggData(Map<String, Object> data) { this.data = data; }
+        public org.bukkit.entity.EntityType getEntityType() {
+            NamespacedKey key = data.get("id") == null ? null : NamespacedKey.fromString(String.valueOf(data.get("id")));
+            return key == null ? null : org.bukkit.Registry.ENTITY_TYPE.get(key);
+        }
+        public String getAsString() { return Nbt.write(data); }
+    }
 
     // ---- What a block has when it is put down ----
 

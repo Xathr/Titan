@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -203,14 +203,19 @@ pub async fn query(shared: Arc<Shared>, port: u16) {
     }
 }
 
-/// Vanilla's four lines around a world upgrade, for panels that watch the console for them.
-/// Titan brings old chunks up to date as it reads them, so there is no bulk conversion to report.
+/// Vanilla's four lines around a world upgrade, for panels that watch the console for them, and
+/// the management notifications that go with them. Titan brings old chunks up to date as it reads
+/// them, so there is no bulk conversion to report, and nothing that can fail the upgrade.
 pub fn announce_world_upgrade() {
     let started = Instant::now();
+    crate::manage::tell("world/upgrade_started", || None);
     tracing::info!("Upgrading entities");
     tracing::info!("Upgrading POIs");
     tracing::info!("Upgrading blocks");
+    // (Titan brings chunks up to date as they load, so there is only the last step to report.)
+    crate::manage::tell("world/upgrade_progress", || Some(serde_json::json!({ "progress": 1.0 })));
     tracing::info!("World optimization finished after {} seconds", started.elapsed().as_secs());
+    crate::manage::tell("world/upgrade_finished", || None);
 }
 
 /// Which remote doors are open, and whether the game port answers server-list requests.
@@ -219,6 +224,7 @@ pub struct Readiness {
     status: bool,
     rcon: Vec<SocketAddr>,
     query: Vec<SocketAddr>,
+    manage: bool,
 }
 
 /// The loopback addresses to probe for a listener on `address`. An unspecified IPv6 listener
@@ -245,6 +251,7 @@ impl Readiness {
             status: config.server_list && config.allowed_connection_ids.is_empty(),
             rcon: if config.rcon_port != 0 && !config.rcon_password.is_empty() { endpoints(config.address, config.rcon_port) } else { Vec::new() },
             query: if config.query_port != 0 { endpoints(config.address, config.query_port) } else { Vec::new() },
+            manage: config.management_enabled,
         }
     }
 
@@ -284,7 +291,8 @@ impl Readiness {
                         break;
                     }
                 }
-                if status_ok && rcon_ok && query_ok {
+                let manage_ok = !self.manage || crate::manage::READY.load(Ordering::Relaxed);
+                if status_ok && rcon_ok && query_ok && manage_ok {
                     return;
                 }
                 // (Back off so probes do not fill the console while the ports are coming up.)
@@ -360,6 +368,7 @@ async fn query_responds(addr: SocketAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::broadcast;
 
     #[test]
     fn a_remote_console_runs_commands_and_a_query_is_answered() {
@@ -396,7 +405,7 @@ mod tests {
         use titan_protocol::packets::status::StatusResponse;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let readiness = Readiness { status: true, rcon: Vec::new(), query: Vec::new() };
+        let readiness = Readiness { status: true, rcon: Vec::new(), query: Vec::new(), manage: false };
         let served = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 256];
@@ -462,5 +471,46 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(400)).await;
         });
         assert!(!rcon_responds(addr).await);
+    }
+
+    #[tokio::test]
+    async fn readiness_waits_for_the_management_server_to_listen() {
+        let _guard = crate::manage::BELL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        crate::manage::READY.store(false, Ordering::Relaxed);
+        let readiness = Readiness { status: false, rcon: Vec::new(), query: Vec::new(), manage: true };
+        assert!(tokio::time::timeout(Duration::from_millis(120), readiness.wait(None)).await.is_err());
+        crate::manage::READY.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(2), readiness.wait(None))
+            .await
+            .expect("readiness resolves once the management server is listening");
+        crate::manage::READY.store(false, Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn a_world_upgrade_tells_management_clients_in_order() {
+        let _guard = crate::manage::BELL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut heard = crate::manage::bell();
+        announce_world_upgrade();
+        let mut names = Vec::new();
+        let mut progress = None;
+        loop {
+            match heard.try_recv() {
+                Ok(said) => {
+                    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+                    let name = said["method"].as_str().unwrap();
+                    if let Some(step) = name.strip_prefix("minecraft:notification/world/upgrade_") {
+                        names.push(step.to_owned());
+                        if step == "progress" {
+                            progress = Some(said["params"].clone());
+                        }
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => panic!("too many notifications"),
+                Err(broadcast::error::TryRecvError::Closed) => break,
+            }
+        }
+        assert_eq!(names, ["started", "progress", "finished"]);
+        assert_eq!(progress, Some(serde_json::json!([{ "progress": 1.0 }])));
     }
 }

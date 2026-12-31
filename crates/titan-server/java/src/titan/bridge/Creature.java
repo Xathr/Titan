@@ -10,6 +10,7 @@ import org.bukkit.Color;
 import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
@@ -131,6 +132,248 @@ public final class Creature extends Breed {
     public int getArrowsInBody() { return whole("StuckArrows", whole("ArrowCount", 0)); }
     public void setArrowsInBody(int to) { put("StuckArrows", to); }
     public void setArrowsInBody(int to, boolean update) { setArrowsInBody(to); }
+
+    // ---- Cooldowns, what is stuck in it, and how it is turned ----
+
+    public int getArrowCooldown() { return whole("ArrowCooldown", 0); }
+    public void setArrowCooldown(int to) { put("ArrowCooldown", Math.max(0, to)); }
+    public int getArrowsStuck() { return getArrowsInBody(); }
+    public void setArrowsStuck(int to) { setArrowsInBody(to); }
+    public int getNextArrowRemoval() { return whole("NextArrowRemoval", 0); }
+    public void setNextArrowRemoval(int to) { put("NextArrowRemoval", Math.max(0, to)); }
+    public int getBeeStingerCooldown() { return whole("BeeStingerCooldown", 0); }
+    public void setBeeStingerCooldown(int to) { put("BeeStingerCooldown", Math.max(0, to)); }
+    public int getBeeStingersInBody() { return whole("BeeStingersInBody", 0); }
+    public void setBeeStingersInBody(int to) { put("BeeStingersInBody", Math.max(0, to)); }
+    public int getNextBeeStingerRemoval() { return whole("NextBeeStingerRemoval", 0); }
+    public void setNextBeeStingerRemoval(int to) { put("NextBeeStingerRemoval", Math.max(0, to)); }
+    public int getNoActionTicks() { return whole("NoActionTicks", 0); }
+    public void setNoActionTicks(int to) { put("NoActionTicks", Math.max(0, to)); }
+    public int getShieldBlockingDelay() { return whole("ShieldBlockingDelay", 0); }
+    public void setShieldBlockingDelay(int to) { put("ShieldBlockingDelay", Math.max(0, to)); }
+    public float getHurtDirection() { return (float) number("HurtDir", 0); }
+    public void setHurtDirection(float to) { put("HurtDir", to); }
+    public float getBodyYaw() { return (float) number("BodyYaw", getYaw()); }
+    public void setBodyYaw(float to) { put("BodyYaw", to); }
+    public boolean isJumping() { return flag("Jumping") || getVelocity().getY() > 0; }
+    public void setJumping(boolean to) { flag("Jumping", to); }
+    public void setGliding(boolean to) { flag("FallFlying", to); }
+    public boolean isSwimming() { return flag("Swimming"); }
+    public void setSwimming(boolean to) { flag("Swimming", to); }
+    public boolean isRiptiding() { return flag("Riptiding"); }
+    public void setRiptiding(boolean to) { flag("Riptiding", to); }
+    public boolean isClimbing() {
+        if (flag("Climbing")) return true;
+        Location at = getLocation();
+        if (at == null) return false;
+        Material m = at.getBlock().getType();
+        return m == Material.LADDER || m == Material.VINE || m == Material.SCAFFOLDING || m == Material.WEEPING_VINES || m == Material.TWISTING_VINES;
+    }
+    public net.kyori.adventure.util.TriState getFrictionState() {
+        Object kept = look("FrictionState");
+        return kept == null ? net.kyori.adventure.util.TriState.NOT_SET : net.kyori.adventure.util.TriState.byBoolean(number("FrictionState", 1) != 0);
+    }
+    public void setFrictionState(net.kyori.adventure.util.TriState to) {
+        if (to == null || to == net.kyori.adventure.util.TriState.NOT_SET) Game.drop(who(), "FrictionState");
+        else flag("FrictionState", to.toBoolean());
+    }
+
+    private boolean collidable = true;
+    private final java.util.Set<UUID> collidableExemptions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    public boolean isCollidable() { return collidable; }
+    public void setCollidable(boolean to) { collidable = to; }
+    public java.util.Set<UUID> getCollidableExemptions() { return java.util.Collections.unmodifiableSet(collidableExemptions); }
+
+    /** Where it looks and what it hits. */
+    public org.bukkit.block.Block getTargetBlock(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) {
+        com.destroystokyo.paper.block.TargetBlockInfo info = getTargetBlockInfo(maxDistance, fluidMode);
+        return info == null ? null : info.getBlock();
+    }
+    public org.bukkit.block.BlockFace getTargetBlockFace(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) {
+        com.destroystokyo.paper.block.TargetBlockInfo info = getTargetBlockInfo(maxDistance, fluidMode);
+        return info == null ? null : info.getBlockFace();
+    }
+    public com.destroystokyo.paper.block.TargetBlockInfo getTargetBlockInfo(int maxDistance) { return getTargetBlockInfo(maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode.NEVER); }
+    public com.destroystokyo.paper.block.TargetBlockInfo getTargetBlockInfo(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) {
+        org.bukkit.util.RayTraceResult hit = rayTraceBlocks(maxDistance, fluidMode == null ? org.bukkit.FluidCollisionMode.NEVER : fluidMode.bukkit);
+        return hit == null || hit.getHitBlock() == null ? null : new com.destroystokyo.paper.block.TargetBlockInfo(hit.getHitBlock(), hit.getHitBlockFace());
+    }
+    public com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance) { return getTargetEntityInfo(maxDistance, false); }
+    public com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance, boolean ignoreBlocks) {
+        org.bukkit.util.RayTraceResult hit = rayTraceEntities(maxDistance, ignoreBlocks);
+        return hit == null || hit.getHitEntity() == null ? null : new com.destroystokyo.paper.entity.TargetEntityInfo(hit.getHitEntity(), hit.getHitPosition());
+    }
+
+    public void lookAt(Location to) { if (to != null) lookAt(to.getX(), to.getY(), to.getZ(), io.papermc.paper.entity.LookAnchor.EYES); }
+    public void lookAt(Location to, float yawSpeed, float pitchSpeed) { lookAt(to); }
+    public void lookAt(Entity to) { if (to != null) lookAt(to.getLocation()); }
+    public void lookAt(Entity to, float yawSpeed, float pitchSpeed) { lookAt(to); }
+    public void lookAt(double x, double y, double z) { lookAt(x, y, z, io.papermc.paper.entity.LookAnchor.EYES); }
+    public void lookAt(double x, double y, double z, float yawSpeed, float pitchSpeed) { lookAt(x, y, z); }
+
+    /** Its lead, a creature or a fence post. */
+    public Entity getLeashHolder() {
+        UUID by = id(look("leash.UUID"));
+        if (by != null) return of(by.toString());
+        if (!isLeashed()) return null;
+        return look("leash") instanceof int[] n && n.length == 3 ? Stub.of(Entity.class, new Tied(n[0], n[1], n[2])) : null;
+    }
+    public boolean setLeashHolder(Entity to) {
+        if (to == null) Game.drop(who(), "leash");
+        else put("leash", new LinkedHashMap<>(Map.of("UUID", Profile.ints(to.getUniqueId()))));
+        return true;
+    }
+
+    /** What it is doing with its hands. */
+    private ItemStack active() { ItemStack one = Items.api(Items.read(look("active_item"))); return one == null ? Items.stack(Material.AIR, 0) : one; }
+    public ItemStack getActiveItem() { return active(); }
+    public ItemStack getItemInUse() { return active(); }
+    public int getActiveItemRemainingTime() { return whole("active_item_remaining", 0); }
+    public void setActiveItemRemainingTime(int to) { put("active_item_remaining", Math.max(0, to)); }
+    public int getItemInUseTicks() { return getActiveItemRemainingTime(); }
+    public void setItemInUseTicks(int to) { setActiveItemRemainingTime(to); }
+    public int getItemUseRemainingTime() { return getActiveItemRemainingTime(); }
+    public int getActiveItemUsedTime() { return whole("active_item_used", 0); }
+    public boolean hasActiveItem() { return getActiveItemRemainingTime() > 0 || !Slots.nothing(active()); }
+    public org.bukkit.inventory.EquipmentSlot getActiveItemHand() { return "offhand".equals(look("active_item_hand")) ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND; }
+    public int getHandRaisedTime() { return hasActiveItem() ? getActiveItemUsedTime() : 0; }
+    public boolean isHandRaised() { return hasActiveItem(); }
+    public org.bukkit.inventory.EquipmentSlot getHandRaised() { return isHandRaised() ? getActiveItemHand() : null; }
+    public boolean canUseEquipmentSlot(org.bukkit.inventory.EquipmentSlot slot) { return slot != null; }
+    public void startUsingItem(org.bukkit.inventory.EquipmentSlot hand) {
+        ItemStack one = getEquipment().getItem(hand == org.bukkit.inventory.EquipmentSlot.OFF_HAND ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND);
+        if (Slots.nothing(one)) return;
+        put("active_item", Nbt.read(Items.of(one).text()));
+        put("active_item_hand", hand == org.bukkit.inventory.EquipmentSlot.OFF_HAND ? "offhand" : "mainhand");
+        put("active_item_remaining", 20);
+        put("active_item_used", 0);
+    }
+    public void clearActiveItem() {
+        Game.drop(who(), "active_item");
+        Game.drop(who(), "active_item_hand");
+        Game.drop(who(), "active_item_remaining");
+        Game.drop(who(), "active_item_used");
+    }
+    public void completeUsingActiveItem() {
+        org.bukkit.inventory.EquipmentSlot hand = getActiveItemHand();
+        clearActiveItem();
+        swingHand(hand);
+    }
+    public void swingHand(org.bukkit.inventory.EquipmentSlot hand) {
+        if (hand == org.bukkit.inventory.EquipmentSlot.OFF_HAND) swingOffHand(); else swingMainHand();
+    }
+    public void swingHand(org.bukkit.inventory.EquipmentSlot hand, io.papermc.paper.datacomponent.item.SwingAnimation animation) { swingHand(hand); }
+
+    /** Striking, knocking back and what it sounds like. */
+    public void attack(Entity to) {
+        if (to != null && !to.equals(self())) {
+            run("damage " + Being.who(to) + " 1 minecraft:mob_attack by " + who());
+            swingMainHand();
+        }
+    }
+    public void playHurtAnimation(float yaw) { setHurtDirection(yaw); broadcastHurtAnimation(null); }
+    public void knockback(double x, double y, double z) { setVelocity(getVelocity().add(new org.bukkit.util.Vector(x, y, z))); }
+    public void broadcastSlotBreak(org.bukkit.inventory.EquipmentSlot slot) { broadcastSlotBreak(slot, null); }
+    public void broadcastSlotBreak(org.bukkit.inventory.EquipmentSlot slot, java.util.Collection<Player> to) {
+        Location at = getLocation();
+        if (at == null) return;
+        for (Player one : to == null ? getTrackedBy() : to) if (Stub.behind(one) instanceof TitanPlayer player) player.playSound(at, org.bukkit.Sound.ENTITY_ITEM_BREAK, getSoundCategory(), 1, 1);
+    }
+    public void playPickupItemAnimation(org.bukkit.entity.Item item) { playPickupItemAnimation(item, 1); }
+    public void playPickupItemAnimation(org.bukkit.entity.Item item, int amount) {
+        Location at = getLocation();
+        if (at == null) return;
+        for (Player one : getTrackedBy()) if (Stub.behind(one) instanceof TitanPlayer player) player.playSound(at, org.bukkit.Sound.ENTITY_EXPERIENCE_ORB_PICKUP, getSoundCategory(), 1, 1);
+    }
+    public ItemStack damageItemStack(ItemStack stack, int amount) {
+        if (stack == null || stack.getType().isAir() || amount <= 0) return stack;
+        ItemStack one = stack.clone();
+        if (one.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable worn) {
+            int max = one.getType().getMaxDurability();
+            int now = worn.getDamage() + amount;
+            if (max > 0 && now >= max) return Items.stack(Material.AIR, 0);
+            worn.setDamage(now);
+            one.setItemMeta(worn);
+        }
+        return one;
+    }
+    public void damageItemStack(org.bukkit.inventory.EquipmentSlot slot, int amount) {
+        if (slot == null) return;
+        getEquipment().setItem(slot, damageItemStack(getEquipment().getItem(slot), amount));
+    }
+    public float getSoundVolume() { return 1f; }
+    public float getSoundPitch() { return 1f; }
+    public org.bukkit.Sound getHurtSound() { return getHurtSound(null); }
+    public org.bukkit.Sound getHurtSound(org.bukkit.damage.DamageSource source) { return sound("HURT", org.bukkit.Sound.ENTITY_GENERIC_HURT); }
+    public org.bukkit.Sound getDeathSound() { return sound("DEATH", org.bukkit.Sound.ENTITY_GENERIC_DEATH); }
+    public org.bukkit.Sound getFallDamageSoundSmall() { return org.bukkit.Sound.ENTITY_GENERIC_SMALL_FALL; }
+    public org.bukkit.Sound getFallDamageSoundBig() { return org.bukkit.Sound.ENTITY_GENERIC_BIG_FALL; }
+    public org.bukkit.Sound getFallDamageSound(int height) { return height > 4 ? getFallDamageSoundBig() : getFallDamageSoundSmall(); }
+    public org.bukkit.Sound getDrinkingSound(ItemStack to) { return org.bukkit.Sound.ENTITY_GENERIC_DRINK; }
+    public org.bukkit.Sound getEatingSound(ItemStack to) { return org.bukkit.Sound.ENTITY_GENERIC_EAT; }
+
+    /** How fast it is moving relative to the way it looks. */
+    private double motion(double sx, double sz) { org.bukkit.util.Vector v = getVelocity(); return v.getX() * sx + v.getZ() * sz; }
+    public float getForwardsMovement() { double r = Math.toRadians(getYaw()); return (float) motion(Math.sin(r), Math.cos(r)); }
+    public float getSidewaysMovement() { double r = Math.toRadians(getYaw()); return (float) motion(Math.cos(r), -Math.sin(r)); }
+    public float getUpwardsMovement() { return (float) getVelocity().getY(); }
+
+    /** What it remembers and what happened to it in a fight. */
+    private final Map<org.bukkit.NamespacedKey, Object> memories = new java.util.concurrent.ConcurrentHashMap<>();
+    @SuppressWarnings("unchecked")
+    public <T> T getMemory(org.bukkit.entity.memory.MemoryKey<T> key) { return key == null ? null : (T) memories.get(key.getKey()); }
+    public <T> void setMemory(org.bukkit.entity.memory.MemoryKey<T> key, T value) {
+        if (key == null) return;
+        if (value == null) memories.remove(key.getKey()); else memories.put(key.getKey(), value);
+    }
+    public io.papermc.paper.world.damagesource.CombatTracker getCombatTracker() { return new Tracker().api; }
+
+    public net.kyori.adventure.key.Key getWaypointStyle() { return named(look("waypoint_style")); }
+    public void setWaypointStyle(net.kyori.adventure.key.Key to) { if (to == null) Game.drop(who(), "waypoint_style"); else put("waypoint_style", to.asString()); }
+    public org.bukkit.Color getWaypointColor() { return look("waypoint_color") instanceof Number n ? org.bukkit.Color.fromARGB(n.intValue()) : null; }
+    public void setWaypointColor(org.bukkit.Color to) { if (to == null) Game.drop(who(), "waypoint_color"); else put("waypoint_color", to.asARGB()); }
+
+    // ---- What mobs do ----
+
+    public boolean shouldDespawnInPeaceful() { return getRemoveWhenFarAway(); }
+    public void setDespawnInPeacefulOverride(net.kyori.adventure.util.TriState to) {
+        if (to == null || to == net.kyori.adventure.util.TriState.NOT_SET) Game.drop(who(), "DespawnInPeaceful");
+        else put("DespawnInPeaceful", to.name());
+    }
+    public net.kyori.adventure.util.TriState getDespawnInPeacefulOverride() {
+        Object kept = look("DespawnInPeaceful");
+        if (kept == null) return net.kyori.adventure.util.TriState.NOT_SET;
+        return "TRUE".equalsIgnoreCase(String.valueOf(kept)) ? net.kyori.adventure.util.TriState.TRUE
+            : "FALSE".equalsIgnoreCase(String.valueOf(kept)) ? net.kyori.adventure.util.TriState.FALSE : net.kyori.adventure.util.TriState.NOT_SET;
+    }
+    public boolean isInDaylight() {
+        Location at = getLocation();
+        return at != null && at.getWorld().isDayTime() && at.getBlock().getLightFromSky() >= 15;
+    }
+    public int getHeadRotationSpeed() { return 10; }
+    public int getMaxHeadPitch() { return 70; }
+    public boolean isAggressive() { return flag("Aggressive") || isAngry(); }
+    public void setAggressive(boolean to) { flag("Aggressive", to); }
+    public com.destroystokyo.paper.entity.Pathfinder getPathfinder() { return new Paths().api; }
+
+    // ---- What they drop when they die ----
+
+    private static <K extends org.bukkit.Keyed> K registry(Class<K> as, String name) {
+        org.bukkit.Registry<K> all = Host.server.getRegistry(as);
+        return all == null ? null : all.get(NamespacedKey.fromString(name));
+    }
+    public org.bukkit.loot.LootTable getLootTable() { Object kept = look("LootTable"); return kept == null ? null : registry(org.bukkit.loot.LootTable.class, String.valueOf(kept)); }
+    public void setLootTable(org.bukkit.loot.LootTable to) { setLootTable(to, 0L); }
+    public void setLootTable(org.bukkit.loot.LootTable to, long seed) {
+        if (to == null) clearLootTable();
+        else { put("LootTable", to.getKey().toString()); put("LootTableSeed", seed); }
+    }
+    public boolean hasLootTable() { return look("LootTable") != null; }
+    public void clearLootTable() { Game.drop(who(), "LootTable"); Game.drop(who(), "LootTableSeed"); }
+    public long getSeed() { return (long) number("LootTableSeed", 0); }
+    public void setSeed(long to) { put("LootTableSeed", to); }
+
+    public void kill(org.bukkit.damage.DamageSource source) { kill(); }
 
     public void sendMessage(String text) { }
     public void sendMessage(String... text) { }
@@ -443,6 +686,68 @@ public final class Creature extends Breed {
     @Override public boolean equals(Object other) { return other instanceof Creature c && c.id == id && id >= 0; }
     @Override public int hashCode() { return id; }
     @Override public String toString() { return "Creature{" + kind + " #" + id + "}"; }
+
+    /** A fence post a lead is tied to, standing in for the entity it is tied to. */
+    private static final class Tied {
+        private final int x, y, z;
+        Tied(int x, int y, int z) { this.x = x; this.y = y; this.z = z; }
+        public Location getLocation() { return new Location(Host.world.api, x, y, z); }
+        public org.bukkit.World getWorld() { return Host.world.api; }
+        public double getX() { return x; }
+        public double getY() { return y; }
+        public double getZ() { return z; }
+        public String toString() { return "Creature.Tied{" + x + "," + y + "," + z + "}"; }
+    }
+
+    /** What a fight has done to it of late. */
+    private final class Tracker {
+        final io.papermc.paper.world.damagesource.CombatTracker api = Stub.of(io.papermc.paper.world.damagesource.CombatTracker.class, this);
+        public org.bukkit.entity.LivingEntity getEntity() { return self() instanceof org.bukkit.entity.LivingEntity one ? one : null; }
+        public List<io.papermc.paper.world.damagesource.CombatEntry> getCombatEntries() { return List.of(); }
+        public void setCombatEntries(List<io.papermc.paper.world.damagesource.CombatEntry> to) { }
+        public io.papermc.paper.world.damagesource.CombatEntry computeMostSignificantFall() { return null; }
+        public boolean isInCombat() { return getCombatDuration() > 0; }
+        public boolean isTakingDamage() { return getNoDamageTicks() > 0; }
+        public int getCombatDuration() { return Math.max(0, getNoDamageTicks()); }
+        public void addCombatEntry(io.papermc.paper.world.damagesource.CombatEntry to) { }
+        public Component getDeathMessage() { return name(); }
+        public void resetCombatState() { setNoDamageTicks(0); }
+        public io.papermc.paper.world.damagesource.FallLocationType calculateFallLocationType() { return io.papermc.paper.world.damagesource.FallLocationType.GENERIC; }
+        public int getLastDamageTime() { return (int) Math.max(0, getWorld().getGameTime() - getCombatDuration()); }
+    }
+
+    /** A way to a place, as near as the world lets it get. */
+    private static final class PathTo implements com.destroystokyo.paper.entity.Pathfinder.PathResult {
+        private final Location to;
+        PathTo(Location to) { this.to = to; }
+        public List<Location> getPoints() { return List.of(to); }
+        public int getNextPointIndex() { return 0; }
+        public Location getNextPoint() { return to; }
+        public Location getFinalPoint() { return to; }
+        public boolean canReachFinalPoint() { return to != null; }
+    }
+
+    /** Where a mob is told to go. */
+    private final class Paths {
+        final com.destroystokyo.paper.entity.Pathfinder api = Stub.of(com.destroystokyo.paper.entity.Pathfinder.class, this);
+        private boolean openDoors, passDoors, floatOver;
+        public org.bukkit.entity.Mob getEntity() { return self() instanceof org.bukkit.entity.Mob one ? one : null; }
+        public void stopPathfinding() { }
+        public boolean hasPath() { return false; }
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult getCurrentPath() { return null; }
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult findPath(Location to, int max) { return to == null ? null : new PathTo(to); }
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult findPath(Entity to, int max) { return to == null ? null : findPath(to.getLocation(), max); }
+        public boolean moveTo(com.destroystokyo.paper.entity.Pathfinder.PathResult path, double speed) {
+            Location to = path == null ? null : path.getFinalPoint();
+            return to != null && teleport(to);
+        }
+        public boolean canOpenDoors() { return openDoors; }
+        public void setCanOpenDoors(boolean to) { openDoors = to; }
+        public boolean canPassDoors() { return passDoors; }
+        public void setCanPassDoors(boolean to) { passDoors = to; }
+        public boolean canFloat() { return floatOver; }
+        public void setCanFloat(boolean to) { floatOver = to; }
+    }
 
     /** Something a player let go of, for the moment its dropping is told of. */
     public static final class Dropped {
