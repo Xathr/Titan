@@ -84,7 +84,7 @@ public abstract class Being {
     public double getZ() { Location at = getLocation(); return at == null ? 0 : at.getZ(); }
     public float getYaw() { Location at = getLocation(); return at == null ? 0 : at.getYaw(); }
     public float getPitch() { Location at = getLocation(); return at == null ? 0 : at.getPitch(); }
-    public org.bukkit.Chunk getChunk() { return getLocation().getChunk(); }
+    public org.bukkit.Chunk getChunk() { Location at = getLocation(); return at == null ? null : at.getChunk(); }
     public double getHeight() { Told t = told(); return t == null ? 0 : t.tall; }
     public double getWidth() { Told t = told(); return t == null ? 0 : t.wide; }
     public double getEyeHeight() { Told t = told(); return t == null ? 0 : t.eye; }
@@ -187,7 +187,8 @@ public abstract class Being {
     public boolean removeScoreboardTag(String tag) { return run("tag " + who() + " remove " + tag).worked(); }
     public boolean isPersistent() { return true; }
     public void setPersistent(boolean to) { flag("PersistenceRequired", to); }
-    public String getScoreboardEntryName() { return who(); }
+    public String getScoreboardEntryName() { return self() instanceof Player p ? p.getName() : who(); }
+    public Component teamDisplayName() { Component name = customName(); return name == null ? Component.text(getScoreboardEntryName()) : name; }
     public String getAsString() { return Nbt.write(look("")); }
     public io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler() { return Host.scheduler.modern.entity; }
     public org.bukkit.Server getServer() { return Host.server; }
@@ -202,6 +203,12 @@ public abstract class Being {
     private org.bukkit.event.entity.EntityDamageEvent hurt;
     public org.bukkit.event.entity.EntityDamageEvent getLastDamageCause() { return hurt; }
     public void setLastDamageCause(org.bukkit.event.entity.EntityDamageEvent to) { hurt = to; }
+
+    // What plugins keep on it while it is here, which NBT cannot hold.
+    private org.bukkit.event.entity.EntityRemoveEvent.Cause removal;
+    private org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason spawnedBy;
+    private Location origin;
+    private final Map<net.kyori.adventure.key.Key, java.util.function.Predicate<Entity>> allies = new LinkedHashMap<>();
 
     /** What plugins keep on it for good. */
     public PersistentDataContainer getPersistentDataContainer() {
@@ -219,8 +226,8 @@ public abstract class Being {
     }
     public void heal(double more) { heal(more, org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason.CUSTOM); }
     public void heal(double more, org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason why) { setHealth(Math.min(getMaxHealth(), getHealth() + more)); }
-    public void kill() { run("kill " + who()); }
-    public void remove() { kill(); }
+    public void kill() { removal = org.bukkit.event.entity.EntityRemoveEvent.Cause.DEATH; run("kill " + who()); }
+    public void remove() { removal = org.bukkit.event.entity.EntityRemoveEvent.Cause.PLUGIN; run("kill " + who()); }
     public void damage(double much) { run("damage " + who() + " " + Game.n(Math.max(0, much))); }
     public void damage(double much, Entity by) { run("damage " + who() + " " + Game.n(Math.max(0, much)) + (by == null ? "" : " minecraft:" + (by instanceof Player ? "player_attack" : "mob_attack") + " by " + who(by))); }
     public void damage(double much, org.bukkit.damage.DamageSource source) {
@@ -432,6 +439,224 @@ public abstract class Being {
         T made = Game.world(eye.getWorld()).make(eye.subtract(0, 0.1, 0), kind, with);
         if (first != null) first.accept(made);
         return made;
+    }
+
+    // ---- The rest of what the game asks of any entity ----
+
+    public void setRotation(io.papermc.paper.math.Angle yaw, io.papermc.paper.math.Angle pitch) {
+        if (yaw != null && pitch != null) setRotation(yaw.degrees(), pitch.degrees());
+    }
+    public void lookAt(io.papermc.paper.math.Position at, io.papermc.paper.entity.LookAnchor anchor) {
+        if (at != null) lookAt(at.x(), at.y(), at.z(), anchor);
+    }
+
+    /** Its number in the world, its type, and whether it is still there. */
+    public int getEntityId() { Told t = told(); return t == null ? 0 : t.id; }
+    public UUID getUniqueId() { Told t = told(); return t == null ? null : t.uuid; }
+    public org.bukkit.entity.EntityType getType() {
+        Told t = told();
+        if (t == null) return org.bukkit.entity.EntityType.UNKNOWN;
+        org.bukkit.entity.EntityType found = org.bukkit.entity.EntityType.fromName(t.kind());
+        if (found != null) return found;
+        try {
+            return org.bukkit.entity.EntityType.valueOf(t.kind().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return org.bukkit.entity.EntityType.UNKNOWN;
+        }
+    }
+    public boolean isDead() { return told() == null; }
+    public boolean isValid() { return told() != null; }
+    public org.bukkit.event.entity.EntityRemoveEvent.Cause getRemoveEventCause() {
+        return removal != null ? removal : isDead() ? org.bukkit.event.entity.EntityRemoveEvent.Cause.DEATH : null;
+    }
+    public io.papermc.paper.entity.RemovalReason getRemovalReason() {
+        org.bukkit.event.entity.EntityRemoveEvent.Cause why = getRemoveEventCause();
+        return why == null ? null : why == org.bukkit.event.entity.EntityRemoveEvent.Cause.DEATH ? io.papermc.paper.entity.RemovalReason.KILLED : io.papermc.paper.entity.RemovalReason.DISCARDED;
+    }
+
+    /** What a player would get by picking it up, and what it holds as a weapon. */
+    public ItemStack getPickItemStack() { Object item = look("Item"); return item == null ? null : Items.api(Items.read(item)); }
+    public ItemStack getWeapon() { return getEquipment().getItemInMainHand(); }
+
+    /** What is shown when something happens to it. */
+    public void playEffect(org.bukkit.EntityEffect effect) {
+        if (effect == null) return;
+        Location at = getLocation();
+        if (at == null) return;
+        switch (effect) {
+            case HIT, HURT, ENTITY_ATTACK, THORNS_HURT, HURT_DROWN, HURT_EXPLOSION, HURT_BERRY_BUSH -> broadcastHurtAnimation(getTrackedBy());
+            case LOVE_HEARTS, WOLF_HEARTS, VILLAGER_HEART -> getWorld().spawnParticle(org.bukkit.Particle.HEART, at.clone().add(0, getEyeHeight(), 0), 3, 0.5, 0.5, 0.5);
+            case DEATH, ENTITY_DEATH, ENTITY_POOF, SPAWN_DEATH_SMOKE, WOLF_SMOKE -> getWorld().spawnParticle(org.bukkit.Particle.SMOKE, at, 8, 0.4, 0.8, 0.4);
+            case TAMING_SUCCEEDED, CAT_TAME_SUCCESS, TRUSTING_SUCCEEDED -> getWorld().spawnParticle(org.bukkit.Particle.HEART, at.clone().add(0, getEyeHeight(), 0), 5, 0.4, 0.4, 0.4);
+            case TAMING_FAILED, CAT_TAME_FAIL, TRUSTING_FAILED -> getWorld().spawnParticle(org.bukkit.Particle.SMOKE, at.clone().add(0, getEyeHeight(), 0), 3, 0.3, 0.3, 0.3);
+            default -> { }
+        }
+    }
+    public org.bukkit.SoundCategory getSoundCategory() {
+        org.bukkit.entity.EntityType kind = getType();
+        if (kind == org.bukkit.entity.EntityType.PLAYER) return org.bukkit.SoundCategory.PLAYERS;
+        Class<?> held = kind == null ? null : kind.getEntityClass();
+        if (held != null && org.bukkit.entity.Monster.class.isAssignableFrom(held)) return org.bukkit.SoundCategory.HOSTILE;
+        if (held != null && org.bukkit.entity.Ambient.class.isAssignableFrom(held)) return org.bukkit.SoundCategory.AMBIENT;
+        return org.bukkit.SoundCategory.NEUTRAL;
+    }
+    public org.bukkit.Sound getSwimSplashSound() { return org.bukkit.Sound.ENTITY_GENERIC_SPLASH; }
+    public org.bukkit.Sound getSwimHighSpeedSplashSound() { return org.bukkit.Sound.ENTITY_GENERIC_SPLASH; }
+
+    /** Visibility, invulnerability and how it moves. */
+    public void setVisibleByDefault(boolean to) { flag("HiddenByDefault", !to); }
+    public boolean isVisibleByDefault() {
+        if (flag("HiddenByDefault")) return false;
+        UUID id = getUniqueId();
+        for (TitanPlayer one : Host.players.values()) if (id != null && !one.canSee(self())) return false;
+        return true;
+    }
+    public int getInvulnerableTime() { return (int) number("invulnerableTime", 0); }
+    public void setInvulnerableTime(int to) { put("invulnerableTime", Math.max(0, to)); }
+    public boolean isInvulnerableTo(org.bukkit.damage.DamageSource source) { return isInvulnerable() || getInvulnerableTime() > 0; }
+    public void setNoPhysics(boolean to) { flag("NoPhysics", to); }
+    public boolean hasNoPhysics() { return flag("NoPhysics"); }
+    public boolean isFreezeTickingLocked() { return flag("FreezeTicksLocked"); }
+    public void lockFreezeTicks(boolean to) { flag("FreezeTicksLocked", to); }
+    public double getDefaultGravity() { return 0.08; }
+    public double getGravity() { return hasGravity() ? getDefaultGravity() : 0; }
+    public float getAirDrag() { return 0.02f; }
+    public org.bukkit.block.PistonMoveReaction getPistonMoveReaction() {
+        Object kept = look("PistonMoveReaction");
+        if (kept instanceof Number n) return org.bukkit.block.PistonMoveReaction.getById(n.intValue());
+        String name = Nbt.readString(kept, null);
+        if (name != null) {
+            try {
+                return org.bukkit.block.PistonMoveReaction.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+                // (Not a reaction the game knows.)
+            }
+        }
+        return org.bukkit.block.PistonMoveReaction.MOVE;
+    }
+
+    /** How it stands, crouches or lies. */
+    public org.bukkit.entity.Pose getPose() {
+        String kept = Nbt.readString(look("PoseState"), null);
+        if (kept != null) {
+            try {
+                return org.bukkit.entity.Pose.valueOf(kept);
+            } catch (IllegalArgumentException ignored) {
+                // (Not a pose the game knows.)
+            }
+        }
+        if (isSneaking()) return org.bukkit.entity.Pose.SNEAKING;
+        if (isGliding()) return org.bukkit.entity.Pose.FALL_FLYING;
+        if (isSleeping()) return org.bukkit.entity.Pose.SLEEPING;
+        return flag("Swimming") ? org.bukkit.entity.Pose.SWIMMING : org.bukkit.entity.Pose.STANDING;
+    }
+    public boolean isSneaking() { return flag("Sneaking"); }
+    public void setSneaking(boolean to) { flag("Sneaking", to); }
+    public void setPose(org.bukkit.entity.Pose to, boolean force) {
+        if (to == null || to == org.bukkit.entity.Pose.STANDING) Game.drop(who(), "PoseState");
+        else put("PoseState", to.name());
+        setSneaking(to == org.bukkit.entity.Pose.SNEAKING);
+        flag("FallFlying", to == org.bukkit.entity.Pose.FALL_FLYING);
+        flag("Swimming", to == org.bukkit.entity.Pose.SWIMMING);
+    }
+    public boolean hasFixedPose() { return flag("FixedPose") || self() instanceof org.bukkit.entity.ArmorStand stand && stand.isMarker(); }
+    public org.bukkit.entity.SpawnCategory getSpawnCategory() { return org.bukkit.entity.SpawnCategory.MISC; }
+
+    /** Copies and snapshots of it, made from its own data. */
+    private Entity spawnNew(Location at) {
+        EntityType kind = getType();
+        if (at == null || kind == null || kind == EntityType.UNKNOWN || kind == EntityType.PLAYER) return null;
+        Map<String, Object> with = Nbt.map(Nbt.copy(look("")));
+        with.keySet().removeAll(List.of("UUID", "Pos", "id", "Rotation", "Motion"));
+        try {
+            return Game.world(at.getWorld()).make(at, kind.getKey().getKey(), with);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+    public Entity copy() { return copy(getLocation()); }
+    public Entity copy(Location at) { return spawnNew(at); }
+    public org.bukkit.entity.EntitySnapshot createSnapshot() { return Stub.of(org.bukkit.entity.EntitySnapshot.class, this); }
+    public org.bukkit.entity.EntityType getEntityType() { return getType(); }
+    public Entity createEntity(org.bukkit.World world) { return createEntity(world == null ? null : world.getSpawnLocation()); }
+    public Entity createEntity(Location at) { return spawnNew(at); }
+    public org.bukkit.entity.Entity.Spigot spigot() { return new org.bukkit.entity.Entity.Spigot(); }
+
+    /** Where and why it came into the world. */
+    public Location getOrigin() {
+        if (origin != null) return origin.clone();
+        Told t = told();
+        if (t != null && look("Origin") instanceof List<?> o && o.size() >= 3) {
+            return new Location(Host.worlds[t.dim()].api, Nbt.number(o.get(0), 0), Nbt.number(o.get(1), 0), Nbt.number(o.get(2), 0));
+        }
+        return getLocation();
+    }
+    public boolean fromMobSpawner() { return flag("fromMobSpawner"); }
+    public org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason getEntitySpawnReason() {
+        if (spawnedBy != null) return spawnedBy;
+        String kept = Nbt.readString(look("SpawnReason"), null);
+        if (kept != null) {
+            try {
+                return org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.valueOf(kept);
+            } catch (IllegalArgumentException ignored) {
+                // (Not a reason the game knows.)
+            }
+        }
+        return org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DEFAULT;
+    }
+    public boolean spawnAt(Location at, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason why) {
+        if (at == null) return false;
+        spawnedBy = why;
+        origin = at.clone();
+        if (isInWorld()) return teleport(at);
+        return spawnNew(at) != null;
+    }
+
+    /** Where its body would be, and whether that touches anything solid. */
+    public boolean collidesAt(Location at) {
+        Location now = getLocation();
+        if (at == null || now == null) return false;
+        return wouldCollideUsing(getBoundingBox().shift(at.getX() - now.getX(), at.getY() - now.getY(), at.getZ() - now.getZ()));
+    }
+    public boolean wouldCollideUsing(org.bukkit.util.BoundingBox box) {
+        if (box == null) return false;
+        org.bukkit.World world = getWorld();
+        if (world == null) return false;
+        int x0 = (int) Math.floor(box.getMinX()), x1 = (int) Math.floor(box.getMaxX());
+        int y0 = (int) Math.floor(box.getMinY()), y1 = (int) Math.floor(box.getMaxY());
+        int z0 = (int) Math.floor(box.getMinZ()), z1 = (int) Math.floor(box.getMaxZ());
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+            if (world.getBlockAt(x, y, z).getType().isCollidable()) return true;
+        }
+        return false;
+    }
+
+    /** Hurt animation and who it considers a friend. */
+    public void broadcastHurtAnimation(java.util.Collection<Player> to) {
+        Location at = getLocation();
+        if (at == null) return;
+        java.util.Collection<Player> seen = to == null ? getTrackedBy() : to;
+        for (Player one : seen) {
+            if (Stub.behind(one) instanceof TitanPlayer player) {
+                player.playSound(at, org.bukkit.Sound.ENTITY_GENERIC_HURT, getSoundCategory(), 1, 1);
+            }
+        }
+    }
+    public boolean isAlliedTo(Entity other) {
+        if (other == null) return false;
+        if (self().equals(other) || getUniqueId() != null && getUniqueId().equals(other.getUniqueId())) return true;
+        if (self() instanceof Player me && other instanceof Player you) {
+            org.bukkit.scoreboard.Team team = Host.server.getScoreboardManager().getMainScoreboard().getEntryTeam(me.getName());
+            if (team != null && team.hasEntry(you.getName())) return true;
+        }
+        for (java.util.function.Predicate<Entity> rule : allies.values()) if (rule.test(other)) return true;
+        return false;
+    }
+    public Map<net.kyori.adventure.key.Key, java.util.function.Predicate<Entity>> getAdditionalAlliedRules() { return allies; }
+    public void addAdditionalAlliedRule(net.kyori.adventure.key.Key key, java.util.function.Predicate<Entity> rule) { if (key != null && rule != null) allies.put(key, rule); }
+    public void removeAdditionalAlliedRule(net.kyori.adventure.key.Key key) { allies.remove(key); }
+    public void removeAdditionalAlliedRule(com.destroystokyo.paper.Namespaced key) {
+        if (key != null) allies.keySet().removeIf(k -> k.namespace().equals(key.getNamespace()) && k.value().equals(key.getKey()));
     }
 
     static NamespacedKey named(Object value) { return value == null ? null : NamespacedKey.fromString(String.valueOf(value)); }

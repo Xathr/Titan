@@ -483,6 +483,11 @@ final class Windows {
 
         public int getMaximumRepairCost() { return dearest; }
         public void setMaximumRepairCost(int to) { dearest = to; }
+        public List<org.bukkit.block.banner.PatternType> getSelectablePatterns() {
+            List<org.bukkit.block.banner.PatternType> out = new java.util.ArrayList<>();
+            org.bukkit.Registry.BANNER_PATTERN.forEach(out::add);
+            return out;
+        }
         public int getRepairItemCountCost() { return material; }
         public void setRepairItemCountCost(int to) { material = to; }
         public boolean bypassesEnchantmentLevelRestriction() { return beyond; }
@@ -624,13 +629,48 @@ final class Windows {
             }
         }
 
-        public Recipe getRecipe() { return crafts ? Recipes.crafting(getMatrix()) : null; }
+        public Recipe getRecipe() {
+            if (crafts) {
+                return Recipes.crafting(getMatrix());
+            }
+            if (type == InventoryType.SMITHING) {
+                ItemStack template = getInputTemplate(), base = getInputEquipment(), mineral = getInputMineral();
+                if (Slots.nothing(template) || Slots.nothing(base) || Slots.nothing(mineral)) {
+                    return null;
+                }
+                for (Recipe one : Recipes.all()) {
+                    if (one instanceof org.bukkit.inventory.SmithingTransformRecipe s
+                            && (s.getTemplate() == null || s.getTemplate().test(template))
+                            && (s.getBase() == null || s.getBase().test(base))
+                            && (s.getAddition() == null || s.getAddition().test(mineral))) {
+                        return s;
+                    }
+                }
+            }
+            return null;
+        }
 
         // An anvil's.
         public String getRenameText() { return look.getRenameText(); }
         public int getRepairCost() { return look.getRepairCost(); }
         public void setRepairCost(int to) { look.setRepairCost(to); }
         public int getMaximumRepairCost() { return look.getMaximumRepairCost(); }
+        public void setMaximumRepairCost(int to) { look.setMaximumRepairCost(to); }
+        // A grindstone's.
+        public ItemStack getUpperItem() { return getItem(0); }
+        public void setUpperItem(ItemStack to) { setItem(0, to); }
+        public ItemStack getLowerItem() { return getItem(1); }
+        public void setLowerItem(ItemStack to) { setItem(1, to); }
+        // A stonecutter's.
+        public ItemStack getInputItem() { return getItem(0); }
+        public void setInputItem(ItemStack to) { setItem(0, to); }
+        // A smithing table's.
+        public ItemStack getInputTemplate() { return getItem(0); }
+        public void setInputTemplate(ItemStack to) { setItem(0, to); }
+        public ItemStack getInputEquipment() { return getItem(1); }
+        public void setInputEquipment(ItemStack to) { setItem(1, to); }
+        public ItemStack getInputMineral() { return getItem(2); }
+        public void setInputMineral(ItemStack to) { setItem(2, to); }
         // An enchanting table's and a beacon's.
         public ItemStack getItem() { return getItem(0); }
         public void setItem(ItemStack to) { setItem(0, to); }

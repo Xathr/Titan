@@ -27,15 +27,19 @@ use crate::world::{World, frame_header};
 /// Play-state IDs for messages whose body is shared with the Configuration
 /// state or that carry no body at all.
 pub(crate) mod play_id {
+    pub const CLIENT_TICK_END: i32 = 0x0D;
     pub const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
     pub const COOKIE_RESPONSE: i32 = 0x15;
     pub const COOKIE_REQUEST: i32 = 0x16;
+    pub const PONG: i32 = 0x2D;
     pub const RESOURCE_PACK_RESPONSE: i32 = 0x32;
     pub const CUSTOM_CLICK_ACTION: i32 = 0x44;
     pub const RESOURCE_PACK_POP: i32 = 0x52;
-    pub const CUSTOM_REPORT_DETAILS: i32 = 0x8C;
+    pub const RESOURCE_PACK_PUSH: i32 = 0x53;
     pub const START_CONFIGURATION: i32 = 0x79;
     pub const STORE_COOKIE: i32 = 0x7B;
+    pub const CUSTOM_REPORT_DETAILS: i32 = 0x8C;
+    pub const SERVER_LINKS: i32 = 0x8D;
 }
 
 /// Body of Resource Pack Pop (Play 0x52, Configuration 0x08): an optional pack
@@ -49,8 +53,18 @@ pub(crate) fn resource_pack_pop(id: Option<u128>) -> Vec<u8> {
     out
 }
 
-/// Body of Custom Click Action (Play 0x44): an action identifier and its NBT payload.
-fn custom_click_action(body: &[u8]) -> Result<(String, &[u8]), ProtocolError> {
+/// Body of Server Links (Play 0x8D, Configuration 0x11): the links the game
+/// puts on its pause menu and disconnect screen.
+pub(crate) fn server_links(links: &titan_protocol::packets::configuration::ServerLinks) -> Vec<u8> {
+    use titan_protocol::Encode;
+    let mut out = Vec::new();
+    links.encode(&mut out);
+    out
+}
+
+/// Body of Custom Click Action (Play 0x44, Configuration 0x08): an action
+/// identifier and its NBT payload.
+pub(crate) fn custom_click_action(body: &[u8]) -> Result<(String, &[u8]), ProtocolError> {
     let mut r = titan_protocol::Reader::new(body);
     let id = r.read_string(32767)?;
     let size = r.read_varint()?;
@@ -97,6 +111,8 @@ const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
 const CHUNKS_PER_BATCH: usize = 8;
+/// Largest Resource Pack Push body an operator may send through a plugin channel.
+const MAX_PACK_PUSH: usize = 65_536;
 
 /// How fast chunks go out: as many a tick as the player's game says it can take in, and no
 /// more than a few batches it has not answered for (`PlayerChunkSender`). A game that never
@@ -500,6 +516,14 @@ where
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
     // (The server's message of the day and icon, for the game's own screens.)
     encode_typed(&mut out, &titan_protocol::packets::play::ServerData { motd: titan_protocol::text::ampersand(&shared.live.motd()).replace("{online}", &shared.players.online().to_string()).replace("{max}", &shared.players.max().to_string()), icon: Some(crate::status::icon_png()) })?;
+    // Links on the pause menu and the disconnect screen (Play 0x8D), in case
+    // the game opens them after configuration has ended.
+    if !shared.config.bug_report_link.is_empty() {
+        let links = titan_protocol::packets::configuration::ServerLinks {
+            known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, shared.config.bug_report_link.clone())],
+        };
+        titan_protocol::encode_frame(&mut out, play_id::SERVER_LINKS, &server_links(&links))?;
+    }
     shared.fight.join_packets(&mut out)?;
     encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
     for bar in shared.bossbars.join_packets(name, slot.uuid()) {
@@ -859,6 +883,25 @@ where
                                 shared = home.dimension(slot.dim());
                                 continue;
                             }
+                            // An operator can also give or take a pack in play
+                            // (Play 0x53 / 0x52) without another configuration phase.
+                            if crate::access::is_op(name) {
+                                match message.0.channel.as_str() {
+                                    // The body is the Resource Pack Push payload itself.
+                                    "titan:resource_pack_push" if !message.0.data.is_empty() && message.0.data.len() <= MAX_PACK_PUSH => {
+                                        titan_protocol::write_packet(w, play_id::RESOURCE_PACK_PUSH, &message.0.data).await?;
+                                    }
+                                    "titan:resource_pack_pop" => {
+                                        let id = (message.0.data.len() == 16).then(|| {
+                                            let mut bytes = [0u8; 16];
+                                            bytes.copy_from_slice(&message.0.data);
+                                            u128::from_be_bytes(bytes)
+                                        });
+                                        titan_protocol::write_packet(w, play_id::RESOURCE_PACK_POP, &resource_pack_pop(id)).await?;
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                     // It has taken a batch of chunks in, and says how many it can do with.
@@ -872,6 +915,20 @@ where
                     serverbound::PING_REQUEST => {
                         let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
                         write_typed(w, &titan_protocol::packets::play::PongResponse { time }).await?;
+                    }
+                    // Answer to our Ping (0x3F): the game echoes the number back
+                    // as a VarInt (ServerboundPongPacket).
+                    play_id::PONG => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let id = r.read_varint()?;
+                        r.finish()?;
+                        trace!(%name, id, "pong");
+                        last_active = Instant::now();
+                    }
+                    // The game ends each tick; empty body, and a sign it is still there.
+                    play_id::CLIENT_TICK_END => {
+                        titan_protocol::Reader::new(&packet.body).finish()?;
+                        last_active = Instant::now();
                     }
                     // The debug screen's graph of the server's ticks: an operator who asks is told how long each takes.
                     serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
@@ -4462,6 +4519,38 @@ mod play_messages {
         encode_frame(&mut frame, play_id::RESOURCE_PACK_POP, &resource_pack_pop(Some(7))).unwrap();
         assert_eq!(&frame[..3], &[18, 0x52, 1]);
         assert_eq!(&frame[3..], &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]);
+    }
+
+    #[test]
+    fn play_server_links_and_pack_push_use_the_play_protocol() {
+        use titan_protocol::packets::configuration::{ResourcePackPush, ServerLinks};
+        use titan_protocol::Reader;
+        let links = ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, "https://example.com/bugs".into())] };
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::SERVER_LINKS, &server_links(&links)).unwrap();
+        assert_eq!(frame[1], 0x8D);
+        assert_eq!(frame[0] as usize, frame.len() - 1);
+        let mut r = Reader::new(&frame[2..]);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert!(r.read_bool().unwrap(), "a known link kind");
+        assert_eq!(r.read_varint().unwrap(), 0);
+        assert_eq!(r.read_string(32767).unwrap(), "https://example.com/bugs");
+        r.finish().unwrap();
+
+        let pack = ResourcePackPush { id: 7, url: "https://example.com/p.zip".into(), hash: "a".repeat(40), required: true, prompt: None };
+        let mut body = Vec::new();
+        pack.encode(&mut body);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::RESOURCE_PACK_PUSH, &body).unwrap();
+        assert_eq!(frame[1], 0x53);
+        assert_eq!(frame[0] as usize, frame.len() - 1);
+        let mut r = Reader::new(&frame[2..]);
+        assert_eq!(r.read_uuid().unwrap(), uuid::Uuid::from_u128(7));
+        assert_eq!(r.read_string(32767).unwrap(), pack.url);
+        assert_eq!(r.read_string(32767).unwrap(), pack.hash);
+        assert!(r.read_bool().unwrap());
+        assert!(!r.read_bool().unwrap(), "no prompt");
+        r.finish().unwrap();
     }
 
     #[test]

@@ -366,7 +366,7 @@ public final class TitanWorld {
     public boolean hasRaids() { return environment != World.Environment.NETHER; }
     public boolean isFixedTime() { return environment != World.Environment.NORMAL; }
     public boolean isDayTime() { return environment == World.Environment.NORMAL && (getTime() < 12542 || getTime() > 23459); }
-    public boolean isHardcore() { return Host.server.isHardcore(); }
+    public boolean isHardcore() { return HARDCORE[dim] || Host.server.isHardcore(); }
     public boolean hasBonusChest() { return false; }
     public boolean isAutoSave() { return true; }
     public void setAutoSave(boolean to) { }
@@ -391,6 +391,12 @@ public final class TitanWorld {
     public World.Spigot spigot() { return spigot; }
     public org.bukkit.block.BlockState getBlockState(int x, int y, int z) { return getBlockAt(x, y, z).getState(); }
     public org.bukkit.block.BlockState getBlockState(Location at) { return at.getBlock().getState(); }
+    public org.bukkit.block.BlockState getBlockState(org.bukkit.util.Vector at) { return getBlockAt((int) at.getX(), (int) at.getY(), (int) at.getZ()).getState(); }
+    public org.bukkit.block.data.BlockData getBlockData(org.bukkit.util.Vector at) { return getBlockData((int) at.getX(), (int) at.getY(), (int) at.getZ()); }
+    public void setBlockData(org.bukkit.util.Vector at, org.bukkit.block.data.BlockData to) { setBlockData((int) at.getX(), (int) at.getY(), (int) at.getZ(), to); }
+    public io.papermc.paper.block.fluid.FluidData getFluidData(io.papermc.paper.math.Position at) { return getFluidData(at.blockX(), at.blockY(), at.blockZ()); }
+    public io.papermc.paper.block.fluid.FluidData getFluidData(Location at) { return getFluidData(at.getBlockX(), at.getBlockY(), at.getBlockZ()); }
+    public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason why, java.util.function.Consumer<? super org.bukkit.entity.Entity> first) { org.bukkit.entity.Entity made = spawnEntity(at, type); if (first != null) first.accept(made); return made; }
     public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getEntitiesByClass(Class<T>... kinds) { java.util.Set<T> out = new java.util.LinkedHashSet<>(); for (Class<T> one : kinds) out.addAll(getEntitiesByClass(one)); return out; }
     public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> kind, boolean randomize, java.util.function.Consumer<? super T> first) { return spawn(at, kind, first); }
 
@@ -531,6 +537,8 @@ public final class TitanWorld {
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z) { return java.util.concurrent.CompletableFuture.completedFuture(getChunkAt(x, z)); }
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z, boolean generate) { return getChunkAtAsync(x, z); }
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z, boolean generate, boolean urgent) { return getChunkAtAsync(x, z); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(org.bukkit.block.Block at) { return getChunkAtAsync(at.getX() >> 4, at.getZ() >> 4); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(org.bukkit.block.Block at, boolean generate) { return getChunkAtAsync(at.getX() >> 4, at.getZ() >> 4, generate); }
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(Location at) { return getChunkAtAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4); }
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(Location at, boolean generate) { return getChunkAtAsync(at); }
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(int x, int z) { return getChunkAtAsync(x, z); }
@@ -711,8 +719,8 @@ public final class TitanWorld {
     public org.bukkit.WorldType getWorldType() { return org.bukkit.WorldType.NORMAL; }
     public int getLogicalHeight() { return dim == 0 ? 384 : dim == 1 ? 128 : 256; }
     public double getCoordinateScale() { return dim == 1 ? 8 : 1; }
-    public int getViewDistance() { return Host.serverImpl.getViewDistance(); }
-    public int getSimulationDistance() { return Host.serverImpl.getSimulationDistance(); }
+    public int getViewDistance() { return VIEW[dim] < 0 ? Host.serverImpl.getViewDistance() : VIEW[dim]; }
+    public int getSimulationDistance() { return SIM[dim] < 0 ? Host.serverImpl.getSimulationDistance() : SIM[dim]; }
     public int getHighestBlockYAt(Location at) { return getHighestBlockYAt(at.getBlockX(), at.getBlockZ()); }
 
     /** The biome at a block, where the land there is in memory (plains where it is not). */
@@ -794,8 +802,362 @@ public final class TitanWorld {
     public void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra) { particle(null, dim, particle, x, y, z, count, dx, dy, dz, extra, null, false); }
     public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data) { particle(null, dim, particle, x, y, z, count, dx, dy, dz, extra, data, false); }
     public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data, boolean force) { particle(null, dim, particle, x, y, z, count, dx, dy, dz, extra, data, force); }
+
+    // ---- Spawning limits and tick intervals ----
+    private static final java.util.Map<String, Integer> SPAWN_LIMITS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Integer> TICKS_PER_SPAWNS = new java.util.concurrent.ConcurrentHashMap<>();
+    private String spawnKey(org.bukkit.entity.SpawnCategory kind) { return dim + " " + kind.name(); }
+    private static int defaultLimit(org.bukkit.entity.SpawnCategory kind) {
+        return switch (kind) {
+            case MONSTER -> 70;
+            case ANIMAL -> 10;
+            case WATER_ANIMAL -> 5;
+            case WATER_AMBIENT -> 20;
+            case WATER_UNDERGROUND_CREATURE -> 5;
+            case AMBIENT -> 15;
+            case AXOLOTL -> 4;
+            case MISC -> -1;
+        };
+    }
+    private static int defaultTicks(org.bukkit.entity.SpawnCategory kind) {
+        return switch (kind) {
+            case MONSTER, AXOLOTL, MISC -> 1;
+            case ANIMAL -> 400;
+            default -> 200;
+        };
+    }
+    public int getSpawnLimit(org.bukkit.entity.SpawnCategory kind) { return SPAWN_LIMITS.getOrDefault(spawnKey(kind), defaultLimit(kind)); }
+    public void setSpawnLimit(org.bukkit.entity.SpawnCategory kind, int to) { SPAWN_LIMITS.put(spawnKey(kind), to); }
+    public long getTicksPerSpawns(org.bukkit.entity.SpawnCategory kind) { return TICKS_PER_SPAWNS.getOrDefault(spawnKey(kind), defaultTicks(kind)); }
+    public void setTicksPerSpawns(org.bukkit.entity.SpawnCategory kind, int to) { TICKS_PER_SPAWNS.put(spawnKey(kind), to); }
+    public int getMonsterSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.MONSTER); }
+    public void setMonsterSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.MONSTER, to); }
+    public int getAnimalSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.ANIMAL); }
+    public void setAnimalSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.ANIMAL, to); }
+    public int getWaterAnimalSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_ANIMAL); }
+    public void setWaterAnimalSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_ANIMAL, to); }
+    public int getWaterAmbientSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_AMBIENT); }
+    public void setWaterAmbientSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_AMBIENT, to); }
+    public int getWaterUndergroundCreatureSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_UNDERGROUND_CREATURE); }
+    public void setWaterUndergroundCreatureSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.WATER_UNDERGROUND_CREATURE, to); }
+    public int getAmbientSpawnLimit() { return getSpawnLimit(org.bukkit.entity.SpawnCategory.AMBIENT); }
+    public void setAmbientSpawnLimit(int to) { setSpawnLimit(org.bukkit.entity.SpawnCategory.AMBIENT, to); }
+    public long getTicksPerAnimalSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.ANIMAL); }
+    public void setTicksPerAnimalSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.ANIMAL, to); }
+    public long getTicksPerMonsterSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.MONSTER); }
+    public void setTicksPerMonsterSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.MONSTER, to); }
+    public long getTicksPerWaterSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_ANIMAL); }
+    public void setTicksPerWaterSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_ANIMAL, to); }
+    public long getTicksPerWaterAmbientSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_AMBIENT); }
+    public void setTicksPerWaterAmbientSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_AMBIENT, to); }
+    public long getTicksPerWaterUndergroundCreatureSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_UNDERGROUND_CREATURE); }
+    public void setTicksPerWaterUndergroundCreatureSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.WATER_UNDERGROUND_CREATURE, to); }
+    public long getTicksPerAmbientSpawns() { return getTicksPerSpawns(org.bukkit.entity.SpawnCategory.AMBIENT); }
+    public void setTicksPerAmbientSpawns(int to) { setTicksPerSpawns(org.bukkit.entity.SpawnCategory.AMBIENT, to); }
+    public void setAllowMonsterSpawning(boolean to) { setGameRuleValue("spawn_monsters", String.valueOf(to)); }
+    public void setSpawnFlags(boolean animals, boolean monsters) { setGameRuleValue("spawn_mobs", String.valueOf(animals)); setGameRuleValue("spawn_monsters", String.valueOf(monsters)); }
+
+    private static final boolean[] KEEP_SPAWN = {true, true, true};
+    private static final boolean[] HARDCORE = {false, false, false};
+    private static final int[] VIEW = {-1, -1, -1}, SIM = {-1, -1, -1}, NO_TICK = {-1, -1, -1}, SEND = {-1, -1, -1};
+    public boolean getKeepSpawnInMemory() { return KEEP_SPAWN[dim]; }
+    public void setKeepSpawnInMemory(boolean to) { KEEP_SPAWN[dim] = to; }
+    public void setHardcore(boolean to) { HARDCORE[dim] = to; }
+    public void setViewDistance(int to) { VIEW[dim] = Math.max(2, to); }
+    public void setSimulationDistance(int to) { SIM[dim] = Math.max(2, to); }
+    public int getNoTickViewDistance() { return NO_TICK[dim] < 0 ? getViewDistance() : NO_TICK[dim]; }
+    public void setNoTickViewDistance(int to) { NO_TICK[dim] = Math.max(0, to); }
+    public int getSendViewDistance() { return SEND[dim] < 0 ? getViewDistance() : SEND[dim]; }
+    public void setSendViewDistance(int to) { SEND[dim] = Math.max(2, to); }
+
+    // ---- Looking for biomes, structures, raids and points of interest ----
+    /** Nearby columns are checked in widening rings; the world has no stored index of biomes or structures. */
+    private Location findBiome(Location from, int radius, int step, java.util.function.Predicate<org.bukkit.block.Biome> wants) {
+        if (from == null || wants == null) return null;
+        int stride = Math.max(1, step), limit = Math.max(0, radius);
+        int cx = from.getBlockX(), cy = from.getBlockY(), cz = from.getBlockZ();
+        if (wants.test(getBiome(cx, cy, cz))) return new Location(api, cx + 0.5, cy, cz + 0.5);
+        int checked = 0;
+        for (int r = stride; r <= limit && checked < 40000; r += stride) {
+            for (int d = -r; d <= r && checked < 40000; d += stride) {
+                int[][] ring = {{cx + d, cz - r}, {cx + d, cz + r}, {cx - r, cz + d}, {cx + r, cz + d}};
+                for (int[] at : ring) {
+                    checked++;
+                    if (wants.test(getBiome(at[0], cy, at[1]))) return new Location(api, at[0] + 0.5, cy, at[1] + 0.5);
+                }
+            }
+        }
+        return null;
+    }
+    public Location locateNearestBiome(Location from, org.bukkit.block.Biome wanted, int radius) { return locateNearestBiome(from, wanted, radius, 4); }
+    public Location locateNearestBiome(Location from, org.bukkit.block.Biome wanted, int radius, int step) { return findBiome(from, radius, step, b -> b == wanted); }
+    public org.bukkit.util.BiomeSearchResult locateNearestBiome(Location from, int radius, org.bukkit.block.Biome... wanted) { return locateNearestBiome(from, radius, 4, wanted); }
+    public Location locateNearestPoi(Location from, io.papermc.paper.entity.poi.PoiType kind, int radius) { return locateNearestPoi(from, kind, radius, io.papermc.paper.entity.poi.PoiType.Occupancy.ANY); }
+    public java.util.List<io.papermc.paper.entity.poi.PoiSearchResult> locateAllPoiInRange(Location from, java.util.function.Predicate<io.papermc.paper.entity.poi.PoiType> wants, int radius) { return locateAllPoiInRange(from, wants, radius, io.papermc.paper.entity.poi.PoiType.Occupancy.ANY); }
+    public org.bukkit.util.BiomeSearchResult locateNearestBiome(Location from, int radius, int step, org.bukkit.block.Biome... wanted) {
+        java.util.Set<org.bukkit.block.Biome> all = wanted == null ? java.util.Set.of() : java.util.Set.of(wanted);
+        Location at = findBiome(from, radius, step, all::contains);
+        if (at == null) return null;
+        org.bukkit.block.Biome found = getBiome(at.getBlockX(), at.getBlockY(), at.getBlockZ());
+        return Stub.of(org.bukkit.util.BiomeSearchResult.class, new Object() {
+            public org.bukkit.block.Biome getBiome() { return found; }
+            public Location getLocation() { return at; }
+        });
+    }
+    public org.bukkit.util.BiomeSearchResult locateNearestBiome(Location from, int radius, int horizontal, int step, org.bukkit.block.Biome... wanted) { return locateNearestBiome(from, radius, step, wanted); }
+    public Location locateNearestStructure(Location from, org.bukkit.StructureType kind, int radius, boolean findUnexplored) { return null; }
+    public org.bukkit.util.StructureSearchResult locateNearestStructure(Location from, org.bukkit.generator.structure.StructureType kind, int radius, boolean findUnexplored) { return null; }
+    public org.bukkit.util.StructureSearchResult locateNearestStructure(Location from, org.bukkit.generator.structure.Structure kind, int radius, boolean findUnexplored) { return null; }
+    public boolean hasStructureAt(io.papermc.paper.math.Position at, org.bukkit.generator.structure.Structure kind) { return false; }
+    public java.util.Collection<org.bukkit.generator.structure.GeneratedStructure> getStructures(int x, int z) { return List.of(); }
+    public java.util.Collection<org.bukkit.generator.structure.GeneratedStructure> getStructures(int x, int z, org.bukkit.generator.structure.Structure kind) { return List.of(); }
+    public Location locateNearestPoi(Location from, io.papermc.paper.entity.poi.PoiType kind, int radius, io.papermc.paper.entity.poi.PoiType.Occupancy occupancy) { return null; }
+    public java.util.List<io.papermc.paper.entity.poi.PoiSearchResult> locateAllPoiInRange(Location from, java.util.function.Predicate<io.papermc.paper.entity.poi.PoiType> wants, int radius, io.papermc.paper.entity.poi.PoiType.Occupancy occupancy) { return List.of(); }
+    public org.bukkit.Raid locateNearestRaid(Location from, int radius) { return null; }
+    public org.bukkit.Raid getRaid(int id) { return null; }
+    public List<org.bukkit.Raid> getRaids() { return List.of(); }
+    public org.bukkit.boss.DragonBattle getEnderDragonBattle() { return null; }
+
+    /** The nearest rod the game would draw a strike to, and where a strike without one lands. */
+    public Location findLightningRod(Location at) {
+        if (at == null) return null;
+        int cx = at.getBlockX(), cy = at.getBlockY(), cz = at.getBlockZ();
+        Location best = null;
+        double near = Double.MAX_VALUE;
+        for (int dx = -16; dx <= 16; dx++) for (int dy = -8; dy <= 16; dy++) for (int dz = -16; dz <= 16; dz++) {
+            if (getType(cx + dx, cy + dy, cz + dz) == org.bukkit.Material.LIGHTNING_ROD) {
+                double d = dx * dx + dy * dy + dz * dz;
+                if (d < near) { near = d; best = new Location(api, cx + dx, cy + dy, cz + dz); }
+            }
+        }
+        return best;
+    }
+    public Location findLightningTarget(Location at) {
+        if (at == null) return null;
+        Location rod = findLightningRod(at);
+        if (rod != null) return rod;
+        return new Location(api, at.getBlockX(), getHighestBlockYAt(at.getBlockX(), at.getBlockZ(), org.bukkit.HeightMap.MOTION_BLOCKING), at.getBlockZ());
+    }
     public <T> void spawnParticle(org.bukkit.Particle particle, List<Player> to, Player from, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data, boolean force) { if (to == null) particle(null, dim, particle, x, y, z, count, dx, dy, dz, extra, data, force); else to.forEach(one -> particle(one.getName(), dim, particle, x, y, z, count, dx, dy, dz, extra, data, force)); }
     public <T> void spawnParticle(org.bukkit.Particle particle, List<Player> to, Player from, double x, double y, double z, int count, double dx, double dy, double dz, double extra, T data) { spawnParticle(particle, to, from, x, y, z, count, dx, dy, dz, extra, data, true); }
+    // ---- Numbers, settings and chunk states ----
+    private static final boolean[] VOID_DAMAGE = {true, true, true};
+    private static final float[] VOID_AMOUNT = {4f, 4f, 4f};
+    private static final double[] VOID_OFFSET = {64, 64, 64};
+    public boolean isVoidDamageEnabled() { return VOID_DAMAGE[dim]; }
+    public void setVoidDamageEnabled(boolean to) { VOID_DAMAGE[dim] = to; }
+    public float getVoidDamageAmount() { return VOID_AMOUNT[dim]; }
+    public void setVoidDamageAmount(float to) { VOID_AMOUNT[dim] = to; }
+    public double getVoidDamageMinBuildHeightOffset() { return VOID_OFFSET[dim]; }
+    public void setVoidDamageMinBuildHeightOffset(double to) { VOID_OFFSET[dim] = to; }
+
+    public int getTileEntityCount() {
+        int count = 0;
+        for (String line : ask("chunks", String.valueOf(dim)).split("\n")) {
+            String[] w = line.split(" ");
+            if (w.length == 2) count += Game.ask("holders", chunk(Integer.parseInt(w[0]), Integer.parseInt(w[1])), "").split("\n").length;
+        }
+        return count;
+    }
+    public int getTickableTileEntityCount() { return getTileEntityCount(); }
+
+    public boolean isPositionLoaded(io.papermc.paper.math.Position at) { return at.isFinite() && isChunkLoaded(at.blockX() >> 4, at.blockZ() >> 4); }
+    public org.bukkit.block.Block getBlockAtKey(long key) { return getBlockAt((int) ((key << 38) >> 38), (int) (key >> 52), (int) ((key << 12) >> 38)); }
+    public Location getLocationAtKey(long key) { return getBlockAtKey(key).getLocation().add(0.5, 0.5, 0.5); }
+    private org.bukkit.Chunk fromKey(long key) { return getChunkAt((int) (key & 0xffffffffL), (int) (key >> 32)); }
+    public org.bukkit.Chunk getChunkAt(long key) { return fromKey(key); }
+    public org.bukkit.Chunk getChunkAt(long key, boolean generate) { return fromKey(key); }
+    public boolean isChunkGenerated(long key) { return isChunkGenerated((int) (key & 0xffffffffL), (int) (key >> 32)); }
+    public java.util.Collection<org.bukkit.Chunk> getIntersectingChunks(long from, long to) {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        int x1 = (int) (from & 0xffffffffL), z1 = (int) (from >> 32), x2 = (int) (to & 0xffffffffL), z2 = (int) (to >> 32);
+        for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) out.add(getChunkAt(x, z));
+        return out;
+    }
+
+    public io.papermc.paper.world.chunk.ChunkGenerationState getChunkGenerationState(int x, int z) { return isChunkLoaded(x, z) ? io.papermc.paper.world.chunk.ChunkGenerationState.GENERATED : io.papermc.paper.world.chunk.ChunkGenerationState.NOT_GENERATED; }
+    public java.util.concurrent.CompletableFuture<io.papermc.paper.world.chunk.ChunkGenerationState> getChunkGenerationStateAsync(int x, int z) { return java.util.concurrent.CompletableFuture.completedFuture(getChunkGenerationState(x, z)); }
+    public void getChunkAtAsync(int x, int z, boolean generate, boolean urgent, java.util.function.Consumer<? super org.bukkit.Chunk> then) { loadChunk(x, z); if (then != null) then.accept(getChunkAt(x, z)); }
+    public void getChunksAtAsync(int x1, int z1, int x2, int z2, boolean generate, Runnable done) { for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) loadChunk(x, z); if (done != null) done.run(); }
+    public void getChunkAtAsync(int x, int z, org.bukkit.World.ChunkLoadCallback then) { loadChunk(x, z); if (then != null) then.onLoad(getChunkAt(x, z)); }
+    public void getChunkAtAsync(Location at, org.bukkit.World.ChunkLoadCallback then) { getChunkAtAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4, then); }
+    public void getChunkAtAsync(org.bukkit.block.Block at, org.bukkit.World.ChunkLoadCallback then) { getChunkAtAsync(at.getX() >> 4, at.getZ() >> 4, then); }
+    public void getChunkAtAsync(int x, int z, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(x, z, true, false, then); }
+    public void getChunkAtAsync(int x, int z, boolean generate, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(x, z, generate, false, then); }
+    public void getChunkAtAsync(Location at, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4, then); }
+    public void getChunkAtAsync(Location at, boolean generate, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4, generate, then); }
+    public void getChunkAtAsync(org.bukkit.block.Block at, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(at.getX() >> 4, at.getZ() >> 4, then); }
+    public void getChunkAtAsync(org.bukkit.block.Block at, boolean generate, java.util.function.Consumer<? super org.bukkit.Chunk> then) { getChunkAtAsync(at.getX() >> 4, at.getZ() >> 4, generate, then); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(Location at, boolean generate) { return getChunkAtAsync(at, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(org.bukkit.block.Block at) { return getChunkAtAsync(at); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(org.bukkit.block.Block at, boolean generate) { return getChunkAtAsync(at, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(int x, int z, boolean generate) { return getChunkAtAsync(x, z, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(Location at, boolean generate, boolean urgent) { return getChunkAtAsync(at, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(org.bukkit.block.Block at, boolean generate, boolean urgent) { return getChunkAtAsync(at, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(io.papermc.paper.math.Position at) { return getChunkAtAsync(at.blockX() >> 4, at.blockZ() >> 4); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(io.papermc.paper.math.Position at, boolean generate) { return getChunkAtAsync(at.blockX() >> 4, at.blockZ() >> 4, generate); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(io.papermc.paper.math.Position at) { return getChunkAtAsync(at.blockX() >> 4, at.blockZ() >> 4); }
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(io.papermc.paper.math.Position at, boolean generate) { return getChunkAtAsync(at.blockX() >> 4, at.blockZ() >> 4, generate); }
+
+    public java.util.Collection<org.bukkit.entity.Player> getPlayersSeeingChunk(org.bukkit.Chunk one) { return getPlayersSeeingChunk(one.getX(), one.getZ()); }
+    public java.util.Map<org.bukkit.plugin.Plugin, java.util.Collection<org.bukkit.Chunk>> getPluginChunkTickets() {
+        java.util.Map<org.bukkit.plugin.Plugin, java.util.Collection<org.bukkit.Chunk>> out = new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, java.util.Set<org.bukkit.plugin.Plugin>> entry : TICKETS.entrySet()) {
+            String[] n = entry.getKey().split(" ");
+            if (n[0].equals(String.valueOf(dim))) for (org.bukkit.plugin.Plugin by : entry.getValue()) out.computeIfAbsent(by, k -> new ArrayList<>()).add(getChunkAt(Integer.parseInt(n[1]), Integer.parseInt(n[2])));
+        }
+        return out;
+    }
+    public boolean regenerateChunk(int x, int z) { return false; }
+
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double r) { return getNearbyLivingEntities(at, r, r, r); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double r, double y) { return getNearbyLivingEntities(at, r, y, r); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double dx, double dy, double dz) { return getNearbyLivingEntities(at, dx, dy, dz, null); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double r, java.util.function.Predicate<? super org.bukkit.entity.LivingEntity> may) { return getNearbyLivingEntities(at, r, r, r, may); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double r, double y, java.util.function.Predicate<? super org.bukkit.entity.LivingEntity> may) { return getNearbyLivingEntities(at, r, y, r, may); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getNearbyLivingEntities(Location at, double dx, double dy, double dz, java.util.function.Predicate<? super org.bukkit.entity.LivingEntity> may) {
+        List<org.bukkit.entity.LivingEntity> out = new ArrayList<>();
+        for (org.bukkit.entity.Entity one : getNearbyEntities(at, dx, dy, dz)) if (one instanceof org.bukkit.entity.LivingEntity live && (may == null || may.test(live))) out.add(live);
+        return out;
+    }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double r) { return getNearbyPlayers(at, r, r, r); }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double r, double y) { return getNearbyPlayers(at, r, y, r); }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double dx, double dy, double dz) { return getNearbyPlayers(at, dx, dy, dz, null); }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double r, java.util.function.Predicate<? super Player> may) { return getNearbyPlayers(at, r, r, r, may); }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double r, double y, java.util.function.Predicate<? super Player> may) { return getNearbyPlayers(at, r, y, r, may); }
+    public java.util.Collection<Player> getNearbyPlayers(Location at, double dx, double dy, double dz, java.util.function.Predicate<? super Player> may) {
+        List<Player> out = new ArrayList<>();
+        for (org.bukkit.entity.Entity one : getNearbyEntities(at, dx, dy, dz)) if (one instanceof Player p && (may == null || may.test(p))) out.add(p);
+        return out;
+    }
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double r) { return getNearbyEntitiesByType(kind, at, r, r, r, null); }
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double r, double y) { return getNearbyEntitiesByType(kind, at, r, y, r, null); }
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double dx, double dy, double dz) { return getNearbyEntitiesByType(kind, at, dx, dy, dz, null); }
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double r, java.util.function.Predicate<? super T> may) { return getNearbyEntitiesByType(kind, at, r, r, r, may); }
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double r, double y, java.util.function.Predicate<? super T> may) { return getNearbyEntitiesByType(kind, at, r, y, r, may); }
+    @SuppressWarnings("unchecked")
+    public <T extends org.bukkit.entity.Entity> java.util.Collection<T> getNearbyEntitiesByType(Class<? extends T> kind, Location at, double dx, double dy, double dz, java.util.function.Predicate<? super T> may) {
+        List<T> out = new ArrayList<>();
+        for (org.bukkit.entity.Entity one : getNearbyEntities(at, dx, dy, dz)) if (kind.isInstance(one)) { T hit = (T) one; if (may == null || may.test(hit)) out.add(hit); }
+        return out;
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceEntities(io.papermc.paper.math.Position from, org.bukkit.util.Vector way, double far, double wider, java.util.function.Predicate<? super org.bukkit.entity.Entity> may) { return rayTraceEntities(new Location(api, from.x(), from.y(), from.z()), way, far, wider, may); }
+    public org.bukkit.util.RayTraceResult rayTrace(io.papermc.paper.math.Position from, org.bukkit.util.Vector way, double far, org.bukkit.FluidCollisionMode fluids, boolean solidOnly, double wider, java.util.function.Predicate<? super org.bukkit.entity.Entity> entityMay, java.util.function.Predicate<? super org.bukkit.block.Block> blockMay) {
+        org.bukkit.util.RayTraceResult wall = blocks(from.x(), from.y(), from.z(), way, far, fluids != org.bukkit.FluidCollisionMode.NEVER, solidOnly);
+        if (wall != null && blockMay != null && !blockMay.test(wall.getHitBlock())) wall = null;
+        org.bukkit.util.RayTraceResult one = rayTraceEntities(new Location(api, from.x(), from.y(), from.z()), way, wall == null ? far : wall.getHitPosition().distance(new org.bukkit.util.Vector(from.x(), from.y(), from.z())), wider, entityMay);
+        return one != null ? one : wall;
+    }
+    public org.bukkit.util.RayTraceResult rayTrace(java.util.function.Consumer<io.papermc.paper.raytracing.PositionedRayTraceConfigurationBuilder> setup) {
+        final Location[] from = {null};
+        final org.bukkit.util.Vector[] way = {null};
+        final double[] far = {Double.MAX_VALUE}, wider = {0};
+        final org.bukkit.FluidCollisionMode[] fluids = {org.bukkit.FluidCollisionMode.NEVER};
+        final boolean[] solid = {false};
+        final java.util.function.Predicate<? super org.bukkit.entity.Entity>[] entityMay = new java.util.function.Predicate[1];
+        final java.util.function.Predicate<? super org.bukkit.block.Block>[] blockMay = new java.util.function.Predicate[1];
+        io.papermc.paper.raytracing.PositionedRayTraceConfigurationBuilder builder = Stub.of(io.papermc.paper.raytracing.PositionedRayTraceConfigurationBuilder.class, new Object() {
+            public Object start(Location at) { from[0] = at; return null; }
+            public Object direction(org.bukkit.util.Vector to) { way[0] = to; return null; }
+            public Object maxDistance(double d) { far[0] = d; return null; }
+            public Object fluidCollisionMode(org.bukkit.FluidCollisionMode m) { fluids[0] = m; return null; }
+            public Object ignorePassableBlocks(boolean b) { solid[0] = b; return null; }
+            public Object raySize(double d) { wider[0] = d; return null; }
+            public Object entityFilter(java.util.function.Predicate<? super org.bukkit.entity.Entity> p) { entityMay[0] = p; return null; }
+            public Object blockFilter(java.util.function.Predicate<? super org.bukkit.block.Block> p) { blockMay[0] = p; return null; }
+        });
+        if (setup != null) setup.accept(builder);
+        if (from[0] == null || way[0] == null) return null;
+        return rayTrace(from[0], way[0], far[0], fluids[0], solid[0], wider[0], entityMay[0], blockMay[0]);
+    }
+    public boolean lineOfSightExists(Location from, Location to) {
+        if (from == null || to == null) return false;
+        org.bukkit.util.Vector delta = to.toVector().subtract(from.toVector());
+        return rayTraceBlocks(from, delta, delta.length(), org.bukkit.FluidCollisionMode.NEVER, true) == null;
+    }
+    public boolean hasCollisionsIn(org.bukkit.util.BoundingBox box) {
+        for (int x = (int) Math.floor(box.getMinX()); x <= Math.floor(box.getMaxX()); x++)
+            for (int y = (int) Math.floor(box.getMinY()); y <= Math.floor(box.getMaxY()); y++)
+                for (int z = (int) Math.floor(box.getMinZ()); z <= Math.floor(box.getMaxZ()); z++)
+                    if (getType(x, y, z).isSolid()) return true;
+        return false;
+    }
+    public io.papermc.paper.block.fluid.FluidData getFluidData(int x, int y, int z) {
+        org.bukkit.Material kind = getType(x, y, z);
+        org.bukkit.Fluid fluid = kind == org.bukkit.Material.WATER || kind == org.bukkit.Material.BUBBLE_COLUMN ? org.bukkit.Fluid.WATER : kind == org.bukkit.Material.LAVA ? org.bukkit.Fluid.LAVA : org.bukkit.Fluid.EMPTY;
+        int level = fluid == org.bukkit.Fluid.EMPTY || !(kind.getBlockData() instanceof org.bukkit.block.data.Levelled l) ? 0 : Math.min(8, l.getLevel());
+        return Stub.of(io.papermc.paper.block.fluid.FluidData.class, new Wet(fluid, level));
+    }
+    private final class Wet {
+        final org.bukkit.Fluid fluid;
+        final int level;
+        Wet(org.bukkit.Fluid fluid, int level) { this.fluid = fluid; this.level = level; }
+        public org.bukkit.Fluid getFluidType() { return fluid; }
+        public io.papermc.paper.block.fluid.FluidData clone() { return Stub.of(io.papermc.paper.block.fluid.FluidData.class, new Wet(fluid, level)); }
+        public org.bukkit.util.Vector computeFlowDirection(Location at) { return new org.bukkit.util.Vector(); }
+        public int getLevel() { return level; }
+        public float computeHeight(Location at) { return fluid == org.bukkit.Fluid.EMPTY ? 0 : (8 - level) / 9f; }
+        public boolean isSource() { return fluid != org.bukkit.Fluid.EMPTY && level == 0; }
+    }
+
+    // ---- Entities, audiences, ticks and time ----
+    public <T extends org.bukkit.entity.Entity> T createEntity(Location at, Class<T> kind) { return spawn(at, kind); }
+    public <T extends org.bukkit.entity.Entity> T addEntity(T one) { return one; }
+    public Iterable<? extends net.kyori.adventure.audience.Audience> audiences() { return getPlayers(); }
+    public java.util.Set<String> getListeningPluginChannels() { return java.util.Set.of(); }
+    public org.bukkit.generator.BiomeProvider vanillaBiomeProvider() {
+        return new org.bukkit.generator.BiomeProvider() {
+            @Override public org.bukkit.block.Biome getBiome(org.bukkit.generator.WorldInfo info, int x, int y, int z) { return TitanWorld.this.getBiome(x, y, z); }
+            @Override public List<org.bukkit.block.Biome> getBiomes(org.bukkit.generator.WorldInfo info) {
+                List<org.bukkit.block.Biome> all = new ArrayList<>();
+                for (org.bukkit.block.Biome one : org.bukkit.Registry.BIOME) all.add(one);
+                return all;
+            }
+        };
+    }
+    public boolean generateTree(Location at, org.bukkit.TreeType kind, org.bukkit.BlockChangeDelegate change) { return generateTree(at, kind); }
+    public boolean generateTree(Location at, java.util.Random dice, org.bukkit.TreeType kind, java.util.function.Consumer<? super org.bukkit.block.BlockState> then) { return generateTree(at, kind); }
+    public boolean generateTree(Location at, java.util.Random dice, org.bukkit.TreeType kind, java.util.function.Predicate<? super org.bukkit.block.BlockState> may) { return generateTree(at, kind); }
+
+    public io.papermc.paper.world.WorldClock getDefaultClock() {
+        try { return io.papermc.paper.registry.RegistryAccess.registryAccess().getRegistry(io.papermc.paper.registry.RegistryKey.WORLD_CLOCK).get(org.bukkit.NamespacedKey.minecraft("overworld")); }
+        catch (RuntimeException e) { return null; }
+    }
+    public long getFullTime(io.papermc.paper.world.WorldClock clock) { return getFullTime(); }
+    public void setFullTime(io.papermc.paper.world.WorldClock clock, long to) { setFullTime(to); }
+    public <T> T getGameRuleDefault(org.bukkit.GameRule<T> wanted) { return wanted.getDefaultValue(); }
+    public List<org.bukkit.generator.BlockPopulator> getPopulators() { return List.of(); }
+    public java.util.Set<org.bukkit.FeatureFlag> getFeatureFlags() { return java.util.Set.of(org.bukkit.FeatureFlag.VANILLA, org.bukkit.FeatureFlag.UPDATE_1_20, org.bukkit.FeatureFlag.UPDATE_121); }
+    public java.util.Collection<org.bukkit.Material> getInfiniburn() { return environment == World.Environment.NETHER ? java.util.Set.of(org.bukkit.Material.NETHERRACK, org.bukkit.Material.BASALT, org.bukkit.Material.BLACKSTONE, org.bukkit.Material.CRIMSON_NYLIUM, org.bukkit.Material.WARPED_NYLIUM, org.bukkit.Material.SOUL_SOIL, org.bukkit.Material.SOUL_SAND) : java.util.Set.of(); }
+
+    /** The climate of a place, from the biome the world says is there. */
+    private double climate(int x, int y, int z, boolean humid) {
+        org.bukkit.block.Biome biome = getBiome(x, y, z);
+        String key = biome.getKey().getKey();
+        double hot = switch (key) {
+            case "desert", "badlands", "eroded_badlands", "warm_ocean", "deep_warm_ocean", "savanna", "savanna_plateau", "windswept_savanna" -> 2.0;
+            case "jungle", "sparse_jungle", "bamboo_jungle" -> 0.95;
+            case "swamp", "mangrove_swamp", "plains", "sunflower_plains", "beach", "forest", "birch_forest", "dark_forest" -> 0.8;
+            case "taiga", "snowy_taiga", "snowy_plains", "snowy_beach", "frozen_ocean", "deep_frozen_ocean", "ice_spikes", "grove", "snowy_slopes", "jagged_peaks" -> 0.0;
+            default -> environment == World.Environment.NETHER ? 2.0 : environment == World.Environment.THE_END ? 0.5 : 0.8;
+        };
+        double wet = switch (key) {
+            case "desert", "badlands", "eroded_badlands", "savanna", "savanna_plateau", "windswept_savanna" -> 0.0;
+            case "jungle", "sparse_jungle", "bamboo_jungle", "swamp", "mangrove_swamp" -> 0.9;
+            case "plains", "sunflower_plains", "forest", "birch_forest", "dark_forest", "beach", "ocean", "deep_ocean", "river" -> 0.4;
+            default -> 0.5;
+        };
+        return humid ? wet : hot;
+    }
+    public double getTemperature(int x, int z) { return getTemperature(x, 64, z); }
+    public double getTemperature(int x, int y, int z) { return climate(x, y, z, false); }
+    public double getHumidity(int x, int z) { return getHumidity(x, 64, z); }
+    public double getHumidity(int x, int y, int z) { return climate(x, y, z, true); }
+
+    public void playSound(net.kyori.adventure.sound.Sound sound, io.papermc.paper.math.Position at) { heard(at.x(), at.y(), at.z(), sound.name().asString(), sound.source(), sound.volume(), sound.pitch()); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, List<Player> to, Player from, double x, double y, double z, int count, double dx, double dy, double dz, double extra, double extra2, double extra3, T data, boolean force, org.bukkit.Particle.RandomizationType randomization) { spawnParticle(particle, to, from, x, y, z, count, dx, dy, dz, extra, data, force); }
+
     @Override public boolean equals(Object other) { return other == this; }
     @Override public int hashCode() { return id.hashCode(); }
     @Override public String toString() { return "TitanWorld{" + name + "}"; }

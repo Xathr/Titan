@@ -12,15 +12,21 @@ import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ServerConnection;
+import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
+import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
 import com.velocitypowered.api.proxy.messages.PluginMessageEncoder;
 import com.velocitypowered.api.proxy.player.ChatSession;
+import com.velocitypowered.api.proxy.player.PlayerSettings;
 import com.velocitypowered.api.proxy.player.ResourcePackInfo;
+import com.velocitypowered.api.proxy.player.SkinParts;
 import com.velocitypowered.api.proxy.player.TabList;
 import com.velocitypowered.api.proxy.player.TabListEntry;
+import com.velocitypowered.api.proxy.server.PingOptions;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
 import com.velocitypowered.api.util.GameProfile;
 import com.velocitypowered.api.util.ModInfo;
+import com.velocitypowered.api.util.ServerLink;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,8 +35,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
@@ -117,6 +126,14 @@ public final class People {
         /** Resource packs a plugin offered and the last one the player accepted. */
         private volatile ResourcePackInfo pending;
         private volatile ResourcePackInfo applied;
+        /** What plugins have said about this player's client, settings, chat completions and cookies. */
+        volatile ModInfo mod;
+        volatile String brand;
+        volatile boolean loaded = true;
+        volatile PlayerSettings settings = Stub.of(PlayerSettings.class, new Settings());
+        private volatile List<ServerLink> links = List.of();
+        final Set<String> completions = ConcurrentHashMap.newKeySet();
+        final Map<Key, byte[]> cookies = new ConcurrentHashMap<>();
         final TabEntries tabs = new TabEntries(this);
         final Player api = Stub.of(Player.class, this);
 
@@ -150,21 +167,75 @@ public final class People {
         public boolean isActive() { return line(name) != null; }
         public boolean isOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
         public long getPing() { return -1; }
-        public String getClientBrand() { return null; }
-        public com.velocitypowered.api.proxy.player.PlayerSettings getPlayerSettings() { return Stub.of(com.velocitypowered.api.proxy.player.PlayerSettings.class, new Settings()); }
+        public String getClientBrand() { return brand; }
+        public PlayerSettings getPlayerSettings() { return settings; }
         public boolean hasSentPlayerSettings() { return true; }
-        public Optional<ModInfo> getModInfo() { return Optional.empty(); }
-        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, byte[] data) {
+        public Optional<ModInfo> getModInfo() { return Optional.ofNullable(mod); }
+        public IdentifiedKey getIdentifiedKey() { return null; }
+        public boolean sendPluginMessage(ChannelIdentifier channel, byte[] data) {
             Host.backend.message(name, channel.getId(), data);
             return true;
         }
-        public boolean sendPluginMessage(com.velocitypowered.api.proxy.messages.ChannelIdentifier channel, PluginMessageEncoder encoder) {
+        public boolean sendPluginMessage(ChannelIdentifier channel, PluginMessageEncoder encoder) {
             com.google.common.io.ByteArrayDataOutput data = ByteStreams.newDataOutput();
             if (encoder != null) {
                 encoder.encode(data);
             }
             return sendPluginMessage(channel, data.toByteArray());
         }
+        /** Chat a plugin sends as this player: slash lines run on the proxy, other lines are shown to them. */
+        public void spoofChatInput(String input) {
+            if (input == null || input.isEmpty()) {
+                return;
+            }
+            if (input.startsWith("/")) {
+                Host.backend.command(input.substring(1));
+            } else {
+                Host.backend.tell(name, input);
+            }
+        }
+        public void addCustomChatCompletions(Collection<String> added) {
+            if (added != null) {
+                completions.addAll(added);
+            }
+        }
+        public void removeCustomChatCompletions(Collection<String> removed) {
+            if (removed != null) {
+                completions.removeAll(removed);
+            }
+        }
+        public void setCustomChatCompletions(Collection<String> replacement) {
+            completions.clear();
+            if (replacement != null) {
+                completions.addAll(replacement);
+            }
+        }
+        /** Transfer to another host: if it is one of the proxy's servers, send the player there. */
+        public void transferToHost(InetSocketAddress host) {
+            if (host == null) {
+                return;
+            }
+            String wanted = host.getHostString() + ":" + host.getPort();
+            for (String line : Host.backend.servers()) {
+                String[] w = line.split(" ", 2);
+                if (w.length > 1 && w[1].equalsIgnoreCase(wanted)) {
+                    Host.backend.send(name, w[0]);
+                    return;
+                }
+            }
+        }
+        public void storeCookie(Key key, byte[] data) {
+            if (key != null) {
+                cookies.put(key, data == null ? new byte[0] : data.clone());
+            }
+        }
+        public void requestCookie(Key key) {
+            if (key != null) {
+                Host.events.cookieRequest(api, key);
+            }
+        }
+        public List<ServerLink> getServerLinks() { return links; }
+        public void setServerLinks(List<ServerLink> value) { links = value == null ? List.of() : List.copyOf(value); }
         public TabList getTabList() { return tabs.api; }
         public Component getPlayerListHeader() { return header; }
         public Component getPlayerListFooter() { return footer; }
@@ -239,15 +310,20 @@ public final class People {
     public static final class Settings {
         public Locale getLocale() { return Locale.US; }
         public byte getViewDistance() { return 10; }
+        public PlayerSettings.ChatMode getChatMode() { return PlayerSettings.ChatMode.SHOWN; }
         public boolean hasChatColors() { return true; }
+        public SkinParts getSkinParts() { return new SkinParts((byte) 0x7f); }
+        public PlayerSettings.MainHand getMainHand() { return PlayerSettings.MainHand.RIGHT; }
         public boolean isClientListingAllowed() { return true; }
         public boolean isTextFilteringEnabled() { return false; }
+        public PlayerSettings.ParticleStatus getParticleStatus() { return PlayerSettings.ParticleStatus.ALL; }
     }
 
     /** A resource pack a plugin offered, as Velocity tells plugins about it. */
     public static final class Pack {
         final String url;
         final byte[] hash;
+        final Component prompt = Component.empty();
 
         Pack(String url, byte[] hash) {
             this.url = url == null ? "" : url;
@@ -256,11 +332,22 @@ public final class People {
 
         public UUID getId() { return UUID.nameUUIDFromBytes(url.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
         public String getUrl() { return url; }
-        public Component getPrompt() { return Component.empty(); }
+        public Component getPrompt() { return prompt; }
         public boolean getShouldForce() { return false; }
         public byte[] getHash() { return hash; }
         public ResourcePackInfo.Origin getOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
         public ResourcePackInfo.Origin getOriginalOrigin() { return ResourcePackInfo.Origin.PLUGIN_ON_PROXY; }
+        public ResourcePackInfo.Builder asBuilder() { return builderFor(url); }
+        public ResourcePackInfo.Builder asBuilder(String otherUrl) { return builderFor(otherUrl == null ? "" : otherUrl); }
+
+        private ResourcePackInfo.Builder builderFor(String forUrl) {
+            Proxy.Pack made = new Proxy.Pack(forUrl);
+            made.id = getId();
+            made.force = getShouldForce();
+            made.hash = hash;
+            made.prompt = prompt;
+            return made.builder;
+        }
     }
 
     /** A player's tab list: the header and footer plugins set and the entries they add, as far as the proxy keeps them. */
@@ -339,12 +426,39 @@ public final class People {
     /** Somebody asking for the proxy's entry in the server list: only where they ask from is known. */
     public static final class Asking {
         final String from;
-        Asking(String from) { this.from = from; }
+        private final ProtocolState state;
+        private final HandshakeIntent intent;
+        private final UUID session;
+
+        Asking(String from) { this(from, ProtocolState.PLAY, HandshakeIntent.LOGIN); }
+        Asking(String from, ProtocolState state, HandshakeIntent intent) {
+            this.from = from;
+            this.state = state;
+            this.intent = intent;
+            this.session = UUID.randomUUID();
+        }
         public InetSocketAddress getRemoteAddress() { return address(from); }
         public Optional<InetSocketAddress> getVirtualHost() { return Optional.empty(); }
         public Optional<String> getRawVirtualHost() { return Optional.empty(); }
         public boolean isActive() { return true; }
-        public com.velocitypowered.api.network.ProtocolVersion getProtocolVersion() { return com.velocitypowered.api.network.ProtocolVersion.MAXIMUM_VERSION; }
+        public ProtocolVersion getProtocolVersion() { return ProtocolVersion.MAXIMUM_VERSION; }
+        public ProtocolState getProtocolState() { return state; }
+        public HandshakeIntent getHandshakeIntent() { return intent; }
+        public UUID getSessionId() { return session; }
+    }
+
+    /** A session for a player's tab-list entry, as Velocity gives it to plugins. */
+    public static final class Session {
+        private final UUID id;
+        final ChatSession api;
+
+        Session(UUID id) {
+            this.id = id == null ? new UUID(0, 0) : id;
+            this.api = Stub.of(ChatSession.class, this);
+        }
+
+        public UUID getSessionId() { return id; }
+        public IdentifiedKey getIdentifiedKey() { return null; }
     }
 
     /** A player's being on a server. */
@@ -361,7 +475,9 @@ public final class People {
         public ServerInfo getServerInfo() { return where.info; }
         public Player getPlayer() { return who.api; }
         public Optional<RegisteredServer> getPreviousServer() { return Optional.empty(); }
-        public boolean isClientLoaded() { return true; }
+        public boolean isClientLoaded() { return who.loaded; }
+        public boolean sendPluginMessage(ChannelIdentifier channel, byte[] data) { return who.sendPluginMessage(channel, data); }
+        public boolean sendPluginMessage(ChannelIdentifier channel, PluginMessageEncoder encoder) { return who.sendPluginMessage(channel, encoder); }
     }
 
     /** A player's being sent to a server. The proxy moves them when it can; a plugin is told at once that it was asked. */
@@ -417,9 +533,22 @@ public final class People {
         }
 
         public void sendMessage(Component text) { getPlayersConnected().forEach(p -> p.sendMessage(text)); }
+        public boolean sendPluginMessage(ChannelIdentifier channel, byte[] data) {
+            for (Player one : getPlayersConnected()) {
+                one.sendPluginMessage(channel, data);
+            }
+            return true;
+        }
+        public boolean sendPluginMessage(ChannelIdentifier channel, PluginMessageEncoder encoder) {
+            for (Player one : getPlayersConnected()) {
+                one.sendPluginMessage(channel, encoder);
+            }
+            return true;
+        }
         public CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> ping() {
             return CompletableFuture.completedFuture(Host.serverPing(Host.backend.serverPing(info.getName())));
         }
+        public CompletableFuture<com.velocitypowered.api.proxy.server.ServerPing> ping(PingOptions options) { return ping(); }
         @Override public boolean equals(Object other) { return other instanceof Place p && p.info.equals(info); }
         @Override public int hashCode() { return info.hashCode(); }
         @Override public String toString() { return info.getName(); }
