@@ -36,7 +36,21 @@ public final class Kinds {
     }
 
     public static boolean isArmor(org.bukkit.Material type) { return type != null && Armor.class.isAssignableFrom(of(type)); }
+    public static boolean isArmor(String material) { return isArmor(Registries.matchMaterial(material)); }
+    public static boolean isArmor(org.bukkit.inventory.ItemStack stack) { return stack != null && isArmor(stack.getType()); }
     public static boolean isBlockItem(org.bukkit.Material type) { return type != null && Block.class.isAssignableFrom(of(type)); }
+    public static boolean isBlockItem(String material) { return isBlockItem(Registries.matchMaterial(material)); }
+    public static boolean isBlockItem(org.bukkit.inventory.ItemStack stack) { return stack != null && isBlockItem(stack.getType()); }
+
+    /** The kind of thing a material is, by the meta it wears. */
+    public static boolean isLeatherArmor(org.bukkit.Material type) { return type != null && Leather.class.isAssignableFrom(of(type)); }
+    public static boolean isBanner(org.bukkit.Material type) { return type != null && Banner.class.isAssignableFrom(of(type)); }
+    public static boolean isSpawnEgg(org.bukkit.Material type) { return type != null && Egg.class.isAssignableFrom(of(type)); }
+    public static boolean isBundle(org.bukkit.Material type) { return type != null && Bundle.class.isAssignableFrom(of(type)); }
+    public static boolean isHelmet(org.bukkit.Material type) { return type != null && type.name().endsWith("_HELMET"); }
+    public static boolean isChestplate(org.bukkit.Material type) { return type != null && type.name().endsWith("_CHESTPLATE"); }
+    public static boolean isLeggings(org.bukkit.Material type) { return type != null && type.name().endsWith("_LEGGINGS"); }
+    public static boolean isBoots(org.bukkit.Material type) { return type != null && type.name().endsWith("_BOOTS"); }
 
     static Class<? extends Any> of(org.bukkit.Material type) {
         String name = type.name();

@@ -251,4 +251,56 @@ public abstract class Breed extends Being {
     }
     public Player getTrader() { return null; }
     public boolean isTrading() { return false; }
+
+    // ---- What the kind of creature does and answers to ----
+
+    public java.util.UUID getBreedCause() {
+        Object kept = look("BreedCause");
+        return kept instanceof int[] n && n.length == 4 ? new java.util.UUID((long) n[0] << 32 | n[1] & 0xffffffffL, (long) n[2] << 32 | n[3] & 0xffffffffL) : null;
+    }
+    public void setBreedCause(java.util.UUID to) { if (to == null) Game.drop(who(), "BreedCause"); else put("BreedCause", Profile.ints(to)); }
+    public boolean isBreedItem(ItemStack to) { return to != null && isBreedItem(to.getType()); }
+    public boolean isBreedItem(Material to) {
+        if (to == null) return false;
+        return switch (kind()) {
+            case "cow", "mooshroom", "sheep", "goat" -> to == Material.WHEAT;
+            case "pig" -> to == Material.CARROT || to == Material.BEETROOT || to == Material.POTATO;
+            case "chicken" -> to.name().endsWith("_SEEDS");
+            case "horse", "donkey", "mule" -> to == Material.APPLE || to == Material.GOLDEN_APPLE || to == Material.GOLDEN_CARROT || to == Material.HAY_BLOCK;
+            case "llama", "trader_llama" -> to == Material.HAY_BLOCK;
+            case "wolf" -> to == Material.BEEF || to == Material.COOKED_BEEF || to == Material.PORKCHOP || to == Material.COOKED_PORKCHOP || to == Material.CHICKEN || to == Material.COOKED_CHICKEN || to == Material.MUTTON || to == Material.COOKED_MUTTON || to == Material.RABBIT || to == Material.COOKED_RABBIT || to == Material.COD || to == Material.COOKED_COD || to == Material.SALMON || to == Material.COOKED_SALMON;
+            case "cat", "ocelot" -> to == Material.COD || to == Material.COOKED_COD || to == Material.SALMON || to == Material.COOKED_SALMON;
+            case "rabbit" -> to == Material.CARROT || to == Material.GOLDEN_CARROT || to == Material.DANDELION;
+            case "bee" -> to.name().endsWith("_FLOWER") || to == Material.DANDELION || to == Material.POPPY || to == Material.SUNFLOWER;
+            case "turtle" -> to == Material.SEAGRASS;
+            case "panda" -> to == Material.BAMBOO;
+            case "camel" -> to == Material.CACTUS;
+            case "sniffer" -> to == Material.TORCHFLOWER_SEEDS;
+            default -> false;
+        };
+    }
+    public int getPossibleExperienceReward() {
+        if (isBaby()) return 0;
+        return self() instanceof org.bukkit.entity.Monster ? 5 : self() instanceof org.bukkit.entity.Animals ? 2 : 0;
+    }
+    /** A sound this kind has, or the one given if it has none of that name. */
+    org.bukkit.Sound sound(String suffix, org.bukkit.Sound fallback) {
+        String upper = kind().toUpperCase(java.util.Locale.ROOT).replace("ZOMBIFIED_PIGLIN", "ZOMBIE_PIGLIN");
+        try {
+            return org.bukkit.Sound.valueOf("ENTITY_" + upper + "_" + suffix);
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
+    }
+    public org.bukkit.Sound getAmbientSound() { return sound("AMBIENT", null); }
+    public org.bukkit.entity.EntityCategory getCategory() {
+        return switch (kind()) {
+            case "zombie", "husk", "drowned", "zombie_villager", "zombified_piglin", "zombie_horse", "skeleton", "stray", "bogged", "wither_skeleton", "skeleton_horse", "wither" -> org.bukkit.entity.EntityCategory.UNDEAD;
+            case "spider", "cave_spider", "silverfish", "endermite", "bee" -> org.bukkit.entity.EntityCategory.ARTHROPOD;
+            case "pillager", "vindicator", "evoker", "illusioner", "ravager" -> org.bukkit.entity.EntityCategory.ILLAGER;
+            case "cod", "salmon", "tropical_fish", "pufferfish", "dolphin", "squid", "glow_squid", "guardian", "elder_guardian", "axolotl", "nautilus", "zombie_nautilus", "turtle" -> org.bukkit.entity.EntityCategory.WATER;
+            default -> org.bukkit.entity.EntityCategory.NONE;
+        };
+    }
+    public boolean canBreatheUnderwater() { return getCategory() == org.bukkit.entity.EntityCategory.WATER; }
 }

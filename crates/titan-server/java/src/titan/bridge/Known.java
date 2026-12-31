@@ -81,7 +81,8 @@ final class Known {
     }
 
     /** Whether somebody has been here, by whether the game has a file of them. */
-    static boolean here(UUID id) { return data(id).exists(); }
+    static boolean here(UUID id) { return id != null && data(id).exists(); }
+    static boolean here(String name) { UUID id = id(name); return id != null && here(id); }
 
     static synchronized One of(UUID id) {
         One one = read().get(id);
@@ -106,7 +107,11 @@ final class Known {
     }
 
     /** The name they were last here by, or null if nothing is remembered. */
-    static synchronized String name(UUID id) { return of(id).name; }
+    static synchronized String name(UUID id) { return id == null ? null : of(id).name; }
+    static synchronized String nameOr(UUID id, String or) { String found = name(id); return found != null ? found : or; }
+    static synchronized UUID idOr(String name, UUID or) { UUID found = id(name); return found != null ? found : or; }
+    static synchronized One of(String name) { UUID id = id(name); return id == null ? new One() : of(id); }
+    static synchronized boolean before(UUID id) { return id != null && of(id).before; }
 
     /** Every name remembered, as last spelt. */
     static synchronized Set<String> names() {
@@ -115,8 +120,10 @@ final class Known {
         return out;
     }
 
-    static synchronized long first(UUID id) { return of(id).first; }
-    static synchronized long last(UUID id) { return of(id).last; }
+    static synchronized long first(UUID id) { return id == null ? 0 : of(id).first; }
+    static synchronized long last(UUID id) { return id == null ? 0 : of(id).last; }
+    static synchronized long first(String name) { return first(id(name)); }
+    static synchronized long last(String name) { return last(id(name)); }
 
     static synchronized Set<UUID> all() {
         Set<UUID> out = new LinkedHashSet<>(read().keySet());
