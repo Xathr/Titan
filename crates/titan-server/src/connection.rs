@@ -493,6 +493,23 @@ pub(crate) async fn expect<R: AsyncRead + Unpin>(
             trace!(key = %answer.key, size = answer.data.as_ref().map_or(0, |d| d.len()), "cookie answer");
             continue;
         }
+        // Keep Alive (0x04) carries an eight-byte id; Pong (0x05) echoes the
+        // Ping id as a VarInt. Both are harmless answers to wait out (a play
+        // packet still in flight when reconfiguring may share either id).
+        if packet.id == 0x04 || packet.id == 0x05 {
+            let mut r = titan_protocol::Reader::new(&packet.body);
+            let readable = (if packet.id == 0x04 { r.read_i64().map(|_| ()) } else { r.read_varint().map(|_| ()) }).and_then(|()| r.finish()).is_ok();
+            trace!(packet_id = packet.id, readable, "configuration keep alive answer");
+            continue;
+        }
+        // Custom Click Action (0x08): the same body as in play (Play 0x44).
+        if packet.id == 0x08 {
+            match crate::play::custom_click_action(&packet.body) {
+                Ok((action, payload)) => trace!(%action, size = payload.len(), "configuration click action"),
+                Err(_) => trace!("unreadable configuration click action"),
+            }
+            continue;
+        }
         if !IGNORABLE_SERVERBOUND.contains(&packet.id) {
             return Err(ConnectionError::UnexpectedPacket(packet.id));
         }
@@ -738,6 +755,29 @@ mod compression_tests {
         let mut body = Vec::new();
         CookieResponse { key: "titan:server".into(), data: Some(b"26.4.1".to_vec()) }.encode(&mut body);
         encode_frame(&mut wire, CookieResponse::ID, &body).unwrap();
+        encode_frame(&mut wire, FinishConfigurationAck::ID, &[]).unwrap();
+        let mut r = FrameReader::new(wire.as_slice());
+        let mut info = None;
+        let ack = super::expect(&mut r, FinishConfigurationAck::ID, &mut info).await.unwrap();
+        assert_eq!(ack.id, FinishConfigurationAck::ID);
+        assert!(ack.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn configuration_keep_alive_pong_and_click_action_are_read() {
+        use titan_protocol::packets::configuration::FinishConfigurationAck;
+        use titan_protocol::{FrameReader, Packet, WriteExt, encode_frame};
+        let mut wire = Vec::new();
+        let mut body = Vec::new();
+        body.write_i64(42);
+        encode_frame(&mut wire, 0x04, &body).unwrap();
+        body.clear();
+        body.write_varint(7);
+        encode_frame(&mut wire, 0x05, &body).unwrap();
+        body.clear();
+        body.write_string("titan:accept");
+        body.write_varint(0);
+        encode_frame(&mut wire, 0x08, &body).unwrap();
         encode_frame(&mut wire, FinishConfigurationAck::ID, &[]).unwrap();
         let mut r = FrameReader::new(wire.as_slice());
         let mut info = None;

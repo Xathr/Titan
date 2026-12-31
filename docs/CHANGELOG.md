@@ -77,6 +77,7 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Even more of the Paper and Velocity plugin APIs.** Complete `World`, `Entity` and inventory-view coverage in the Paper bridge, 32 more event classes, more play/configuration message kinds (server links, resource pack push, tick end, pong, keep alive), and comprehensive Velocity player and event factories.
 - **A great deal more of the Paper, Bukkit and Velocity plugin APIs.** Events, living-entity and item-meta methods, scoreboards, recipes, registries and tags, persistent data, boss bars, schedulers, inventories, windows, plugin lifecycle, console and statistics are filled in on the server; channel registration, resource packs, player profiles and more events are filled in on the proxy.
 - **More of the Velocity plugin API.** Proxy plugins can look up players and server rosters, send everyone to a server, read a registered server's last ping, send plugin messages, and see or suppress tab-list and resource-pack packets; tab lists, scheduler durations, commands, events and plugin descriptions are exposed to Velocity plugins too.
 - **More of the Paper and Bukkit API.** Plugins now get 14 more events (waxing, projectiles, movement failures, knockback, air, broadcasts, plugin messages, commands and server load) wired through to the game's own event classes, extra named worlds, and more `Server`, `Player`, `Block`, `World`, `ItemStack` and inventory methods.

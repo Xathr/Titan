@@ -332,7 +332,9 @@ public final class TitanServer {
     public java.nio.file.Path getLevelDirectory() { return new File(Host.backend.setting("world_dir")).getAbsoluteFile().toPath(); }
     public int getMaxWorldSize() { return 29999984; }
     public boolean getGenerateStructures() { return true; }
-    public int getSpawnRadius() { return number("spawn_protection"); }
+    private int spawnRadius = -1;
+    public int getSpawnRadius() { return spawnRadius >= 0 ? spawnRadius : number("spawn_protection"); }
+    public void setSpawnRadius(int to) { spawnRadius = Math.max(0, to); }
 
     public org.bukkit.GameMode getDefaultGameMode() {
         return switch (Host.backend.setting("default_gamemode")) {
@@ -365,9 +367,14 @@ public final class TitanServer {
     public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(String name) { return Profile.of(null, name); }
     public com.destroystokyo.paper.profile.PlayerProfile createPlayerProfile(java.util.UUID id, String name) { return Profile.of(id, name); }
 
-    public String getMotd() { return Host.backend.setting("motd"); }
+    private String customMotd;
+    public String getMotd() { return customMotd != null ? customMotd : Host.backend.setting("motd"); }
     public Component motd() { return Component.text(getMotd()); }
-    public int getMaxPlayers() { return number("max_players"); }
+    public void setMotd(String to) { customMotd = to; }
+    public void motd(Component to) { customMotd = to == null ? "" : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().serialize(to); }
+    private int maxPlayers = -1;
+    public int getMaxPlayers() { return maxPlayers >= 0 ? maxPlayers : number("max_players"); }
+    public void setMaxPlayers(int to) { maxPlayers = Math.max(0, to); }
     public int getPort() { return number("port"); }
     public String getIp() { return ""; }
     public boolean getOnlineMode() { return "true".equals(Host.backend.setting("online_mode")); }
