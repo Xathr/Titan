@@ -4525,7 +4525,7 @@ mod play_messages {
     fn play_server_links_and_pack_push_use_the_play_protocol() {
         use titan_protocol::packets::configuration::{ResourcePackPush, ServerLinks};
         use titan_protocol::Reader;
-        let split = |frame: &[u8]| {
+        fn split(frame: &[u8]) -> (i32, &[u8]) {
             let mut r = Reader::new(frame);
             let len = r.read_varint().unwrap() as usize;
             let packet = r.read_bytes(len).unwrap();
@@ -4533,7 +4533,7 @@ mod play_messages {
             let mut p = Reader::new(packet);
             let id = p.read_varint().unwrap();
             (id, &packet[packet.len() - p.remaining()..])
-        };
+        }
         let links = ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, "https://example.com/bugs".into())] };
         let mut frame = Vec::new();
         encode_frame(&mut frame, play_id::SERVER_LINKS, &server_links(&links)).unwrap();
