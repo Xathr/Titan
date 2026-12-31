@@ -518,8 +518,14 @@ fn collide(world: &World<'_>, area: &Aabb, movement: [f64; 3], on_ground: bool, 
     collide_among(world, area, movement, on_ground, step, &[])
 }
 
+/// How far a body goes in one tick at most, in blocks: every block in the box it sweeps
+/// through is looked at, so one thrown across the world would be millions of them.
+const MAX_STEP: f64 = 100.0;
+
 /// The same with other bodies in the way too, as they are for boats and minecarts.
 pub fn collide_among(world: &World<'_>, area: &Aabb, movement: [f64; 3], on_ground: bool, step: f64, others: &[Aabb]) -> [f64; 3] {
+    let far = movement.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let movement = if far > MAX_STEP { movement.map(|v| v / far * MAX_STEP) } else { movement };
     let mut boxes = world.colliders(&area.swept(movement).swept([0.0, step, 0.0]));
     boxes.extend_from_slice(others);
     let done = if movement == [0.0; 3] { movement } else { collide_with(movement, area, &boxes) };
@@ -847,6 +853,15 @@ pub fn carried_out(at: (f64, f64, f64), width: f64, height: f64, cell: (i32, i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_thrown_across_the_world_goes_a_hundred_blocks_at_most() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".into(), ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let world = World { shared: &shared, on_lava: false };
+        let went = collide(&world, &Aabb::of((0.5, 100.0, 0.5), 0.6, 1.8), [3.0e7, 3.0e7, 3.0e7], false, 0.6);
+        assert!(went.iter().map(|v| v * v).sum::<f64>().sqrt() < MAX_STEP + 1.0e-6, "{went:?}");
+    }
 
     #[test]
     fn no_shape_reaches_further_than_into_the_next_cell_up() {

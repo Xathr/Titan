@@ -840,6 +840,11 @@ where
                 // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
                 let verdict = match packet.id {
                     serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if awaiting_teleport.is_none() && steered.is_none() => match PlayerMove::decode(packet.id, &packet.body) {
+                        // Who rides is where that is, whatever their game says: there is nothing to check.
+                        Ok(mv) if is_sane(&mv) && mv.position.is_some() && shared.mount_of(slot.uuid()).is_some() => {
+                            moves.reset();
+                            crate::movement::Verdict::Fine
+                        }
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
@@ -851,7 +856,6 @@ where
                             };
                             match moves.judge(&shared, &mover, mv.position, mv.on_ground, shared.world_ticks()) {
                                 crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
-                                _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
                                 // Another size or step than usual: the server's own replay of the move does not hold.
                                 _ if slot.attribute("scale") != 1.0 || slot.attribute("step_height") != 0.6 => crate::movement::Verdict::Fine,
                                 refused => refused,
@@ -2388,9 +2392,8 @@ where
                     let wet = shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
                     crate::recipebook::look(&shared, slot, &mut found, wet || std::mem::take(&mut been_in_water));
                 }
-                // Riding a minecart: the player goes where it goes.
-                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
-                    slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
+                // Who rides does not fall (they go where it goes each tick: see `Shared::carry_riders`).
+                if shared.mount_of(slot.uuid()).is_some() {
                     vitals.forget_fall();
                 }
                 // One who sees through another's eyes goes along too, until that one is gone.

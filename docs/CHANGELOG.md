@@ -1,5 +1,10 @@
 # Changelog
 
+## Since 1.0.2
+
+- **Travelling very fast no longer brings the server down.** A move of thousands of blocks was checked against every block between the two places, which could take more memory than the computer has. A plugin's ship or teleport was enough to cause it, with nobody cheating. Such moves are now judged without looking at the blocks between, and nothing thrown about goes more than a hundred blocks a tick.
+- **Whoever rides something goes along with it every tick**, rather than four times a second, and their own moves are no longer checked meanwhile, as in the game. A ridden creature sent far away no longer disappears from under its rider.
+
 ## 1.0.2-12.26: seeing why you were turned away
 
 - **Players turned away by a server behind the proxy see why.** When the reason had colours or several parts, as most bans do, the proxy wrote it in a way no game can read, and the player only saw "Failed to decode packet". 1.0.0 and 1.0.1 have this bug.

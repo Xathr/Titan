@@ -619,7 +619,15 @@ impl Vehicles {
         self.list().iter().find(|v| v.riders.iter().any(|r| r.1 == Some(rider))).map(|v| v.id)
     }
 
+    /// The players who ride a vehicle, each with where that is.
+    pub fn all_riders(&self, out: &mut Vec<(Uuid, (f64, f64, f64))>) {
+        for v in self.list().iter() {
+            out.extend(v.riders.iter().filter_map(|r| r.1).map(|who| (who, v.pos)));
+        }
+    }
+
     /// Where the vehicle a player rides is, if they ride one.
+    #[cfg(test)]
     pub fn ridden_by(&self, rider: Uuid) -> Option<V3> {
         self.list().iter().find(|v| v.riders.iter().any(|r| r.1 == Some(rider))).map(|v| v.pos)
     }

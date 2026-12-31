@@ -2006,11 +2006,12 @@ mod tests {
             heard(&mut s).await;
             assert_eq!(shared.mount_of(me().uuid).is_some(), rides);
         }
-        let at = me().pos.0;
         let (move_id, body) = move_packet(44.0, 0.5);
         write_packet(&mut s, move_id, &body).await.unwrap();
         heard(&mut s).await;
-        assert!((me().pos.0 - at).abs() < 0.5);
+        // (The next tick would do it too.)
+        shared.carry_riders();
+        assert!((me().pos.0 - 41.5).abs() < 0.1, "{}", me().pos.0);
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.

@@ -1373,11 +1373,9 @@ impl Props {
         self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| p.id)
     }
 
-    /// Where the player who rides one is.
-    pub fn ridden_by(&self, rider: Uuid) -> Option<V3> {
-        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| {
-            (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2)
-        })
+    /// The players who ride a prop, each with where that is.
+    pub fn all_riders(&self, out: &mut Vec<(Uuid, (f64, f64, f64))>) {
+        out.extend(self.list().all.values().filter_map(|p| p.rider.map(|r| (r.0, (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2)))));
     }
 
     /// The player gets off. Returns where they should stand.
