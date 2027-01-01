@@ -555,7 +555,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
 }
 
 /// The merchant window in the menu registry.
-const MERCHANT_MENU: i32 = 20;
+const MERCHANT_MENU: i32 = 18;
 
 /// Opens a villager's trading window and shows its offers.
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
@@ -575,11 +575,13 @@ fn trader_of(shared: &Shared, slot: &PlayerSlot<'_>, id: i32) -> Option<crate::t
 
 /// Its own name, or what it is in the player's language.
 fn trader_title(shared: &Shared, villager: i32, trader: &crate::trades::Trader) -> Vec<u8> {
-    let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
     crate::nbt::write_network(&match shared.mobs.seen_one(villager).and_then(|m| m.name) {
         Some(name) => Tag::String(name),
         None if trader.profession == crate::trades::WANDERING => crate::nbt::compound([("translate", Tag::String("entity.minecraft.wandering_trader".to_owned()))]),
-        None => crate::nbt::compound([("translate", Tag::String(format!("entity.minecraft.villager.{job}")))]),
+        None => {
+            let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
+            crate::nbt::compound([("translate", Tag::String(format!("entity.minecraft.villager.{job}")))])
+        }
     })
 }
 
@@ -1825,6 +1827,10 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merchant_menu_is_vanilla_id() {
+        assert_eq!(super::MERCHANT_MENU, 18);
+    }
     use super::*;
 
     #[test]

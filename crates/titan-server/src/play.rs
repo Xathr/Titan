@@ -8,6 +8,10 @@ use titan_protocol::packets::play::{
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove, ServerboundPluginMessage,
     ForgetLevelChunk, SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
+    CartStep, ChunkBiomes, JigsawGenerate, MerchantOffer, MerchantOffers, MoveMinecart, OpenMountScreen,
+    SetBeacon, SetCommandBlock, SetCommandMinecart, SetEntityLink, SetJigsawBlock, SetStructureBlock,
+    SetSubtitleNbt, SetTestBlock, SetTitleNbt, TestInstanceBlockAction, TestInstanceBlockStatus,
+    TickingState, TickingStep,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -1060,6 +1064,140 @@ where
                                             write_typed(w, &ClearDialog).await?;
                                         }
                                     }
+                                    // Minecart track motion, with up to 16 steps of 60 bytes:
+                                    // entity id (4), count (1), then per step six f64 and three f32 BE.
+                                    "titan:move_minecart" => {
+                                        let data = &message.0.data;
+                                        if data.len() >= 5 && (data.len() - 5) % 60 == 0 && (data.len() - 5) / 60 <= 16 {
+                                            let entity_id = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let mut steps = Vec::with_capacity((data.len() - 5) / 60);
+                                            let mut ok = entity_id >= 0;
+                                            for step in data[5..].chunks_exact(60) {
+                                                let mut vals = [0.0f64; 6];
+                                                for (i, val) in vals.iter_mut().enumerate() {
+                                                    *val = f64::from_be_bytes(step[i * 8..(i + 1) * 8].try_into().unwrap());
+                                                }
+                                                let mut floats = [0.0f32; 3];
+                                                for (i, val) in floats.iter_mut().enumerate() {
+                                                    *val = f32::from_be_bytes(step[48 + i * 4..52 + i * 4].try_into().unwrap());
+                                                }
+                                                ok &= vals.iter().all(|n| n.is_finite())
+                                                    && vals[..3].iter().all(|n| n.abs() <= MAX_COORDINATE)
+                                                    && vals[3..].iter().all(|n| n.abs() <= 1000.0)
+                                                    && floats.iter().all(|n| n.is_finite())
+                                                    && (0.0..=1.0).contains(&floats[2]);
+                                                steps.push(CartStep {
+                                                    pos: (vals[0], vals[1], vals[2]),
+                                                    velocity: (vals[3], vals[4], vals[5]),
+                                                    yaw: floats[0],
+                                                    pitch: floats[1],
+                                                    weight: floats[2],
+                                                });
+                                            }
+                                            if ok {
+                                                write_typed(w, &MoveMinecart { entity_id, steps }).await?;
+                                            }
+                                        }
+                                    }
+                                    // A merchant screen: window, level, xp (three little-endian i32)
+                                    // and a flags byte (bit 0 progress, bit 1 restock). Offers are empty.
+                                    "titan:merchant_offers" => {
+                                        let data = &message.0.data;
+                                        if data.len() == 13 {
+                                            let window = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let level = i32::from_le_bytes(data[4..8].try_into().unwrap());
+                                            let xp = i32::from_le_bytes(data[8..12].try_into().unwrap());
+                                            if window >= 0 && level >= 0 && xp >= 0 && data[12] <= 3 {
+                                                let offers: Vec<MerchantOffer> = Vec::new();
+                                                write_typed(w, &MerchantOffers {
+                                                    window, offers, level, xp,
+                                                    show_progress: data[12] & 1 != 0,
+                                                    can_restock: data[12] & 2 != 0,
+                                                }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:open_mount_screen" => {
+                                        let data = &message.0.data;
+                                        if data.len() == 12 {
+                                            let window = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let columns = i32::from_le_bytes(data[4..8].try_into().unwrap());
+                                            let entity = i32::from_le_bytes(data[8..12].try_into().unwrap());
+                                            if window >= 0 && (0..=15).contains(&columns) && entity >= 0 {
+                                                write_typed(w, &OpenMountScreen { window, columns, entity }).await?;
+                                            }
+                                        }
+                                    }
+                                    // Raw network NBT for the title/subtitle lines.
+                                    "titan:set_title_nbt" if !message.0.data.is_empty() && message.0.data.len() <= MAX_PACK_PUSH => {
+                                        write_typed(w, &SetTitleNbt(message.0.data.clone())).await?;
+                                    }
+                                    "titan:set_subtitle_nbt" if !message.0.data.is_empty() && message.0.data.len() <= MAX_PACK_PUSH => {
+                                        write_typed(w, &SetSubtitleNbt(message.0.data.clone())).await?;
+                                    }
+                                    // Entity id and an optional holder (zero means unlinked).
+                                    "titan:set_entity_link" => {
+                                        let data = &message.0.data;
+                                        if data.len() == 4 || data.len() == 8 {
+                                            let entity = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let holder = (data.len() == 8).then(|| i32::from_le_bytes(data[4..8].try_into().unwrap())).filter(|&n| n > 0);
+                                            if entity >= 0 {
+                                                write_typed(w, &SetEntityLink { entity, holder }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:ticking_state" => {
+                                        let data = &message.0.data;
+                                        if data.len() == 5 && data[4] <= 1 {
+                                            let rate = f32::from_be_bytes(data[..4].try_into().unwrap());
+                                            if rate.is_finite() && rate > 0.0 && rate <= 1000.0 {
+                                                write_typed(w, &TickingState { rate, frozen: data[4] == 1 }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:ticking_step" => {
+                                        if message.0.data.len() == 4 {
+                                            let steps = i32::from_le_bytes(message.0.data.try_into().unwrap());
+                                            if (1..=72_000).contains(&steps) {
+                                                write_typed(w, &TickingStep { steps }).await?;
+                                            }
+                                        }
+                                    }
+                                    // Chunk coordinates (two little-endian i32) followed by biome sections.
+                                    "titan:chunk_biomes" => {
+                                        let data = &message.0.data;
+                                        if data.len() >= 8 && data.len() - 8 <= MAX_PACK_PUSH {
+                                            let x = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let z = i32::from_le_bytes(data[4..8].try_into().unwrap());
+                                            if i64::from(x).abs() <= 30_000_000 && i64::from(z).abs() <= 30_000_000 {
+                                                write_typed(w, &ChunkBiomes { chunk: (x, z), sections: data[8..].to_vec() }).await?;
+                                            }
+                                        }
+                                    }
+                                    // Optional size flag (1), optional three little-endian i32,
+                                    // then raw network NBT status.
+                                    "titan:test_instance_block_status" => {
+                                        let data = &message.0.data;
+                                        if data.len() >= 1 && data.len() <= 13 + MAX_PACK_PUSH && data[0] <= 1 {
+                                            let has_size = data[0] == 1;
+                                            if !has_size || data.len() >= 13 {
+                                                let (size, status) = if has_size {
+                                                    let size = (
+                                                        i32::from_le_bytes(data[1..5].try_into().unwrap()),
+                                                        i32::from_le_bytes(data[5..9].try_into().unwrap()),
+                                                        i32::from_le_bytes(data[9..13].try_into().unwrap()),
+                                                    );
+                                                    let ok = (0..=512).contains(&size.0) && (0..=512).contains(&size.1) && (0..=512).contains(&size.2);
+                                                    (ok.then_some(size), &data[13..])
+                                                } else {
+                                                    (None, &data[1..])
+                                                };
+                                                if !has_size || size.is_some() {
+                                                    write_typed(w, &TestInstanceBlockStatus { status: status.to_vec(), size }).await?;
+                                                }
+                                            }
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -2087,7 +2225,7 @@ where
                     serverbound::CONTAINER_CLOSE => {
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
-                    serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
+                    serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode::<SetCommandBlock>()?),
                     serverbound::COMMAND_SUGGESTION => {
                         let asked: titan_protocol::packets::play::CommandSuggestion = packet.decode()?;
                         // (Only for commands they may use: the rest tell them nothing.)
@@ -2130,14 +2268,14 @@ where
                         };
                         write_typed(w, &titan_protocol::packets::play::CommandSuggestions { id: asked.id, start: start as i32, length: length as i32, fit }).await?;
                     }
-                    serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode()?),
-                    serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode()?),
-                    serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode()?),
-                    serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode()?),
-                    serverbound::JIGSAW_GENERATE => crate::mapmaker::generate(&shared, slot, &packet.decode()?),
-                    serverbound::SET_TEST_BLOCK => crate::mapmaker::set_test(&shared, slot, &packet.decode()?),
+                    serverbound::SET_BEACON => crate::container::set_beacon(&shared, slot, &hotbar, &packet.decode::<SetBeacon>()?),
+                    serverbound::SET_COMMAND_MINECART => crate::script::blocks::set_cart(&shared, slot, &packet.decode::<SetCommandMinecart>()?),
+                    serverbound::SET_STRUCTURE_BLOCK => crate::mapmaker::set_structure(&shared, slot, &packet.decode::<SetStructureBlock>()?),
+                    serverbound::SET_JIGSAW_BLOCK => crate::mapmaker::set_jigsaw(&shared, slot, &packet.decode::<SetJigsawBlock>()?),
+                    serverbound::JIGSAW_GENERATE => crate::mapmaker::generate(&shared, slot, &packet.decode::<JigsawGenerate>()?),
+                    serverbound::SET_TEST_BLOCK => crate::mapmaker::set_test(&shared, slot, &packet.decode::<SetTestBlock>()?),
                     // (The error the client has comes last and is left unread.)
-                    serverbound::TEST_INSTANCE_BLOCK_ACTION => crate::trials::act(&shared, slot, &packet.decode_prefix()?),
+                    serverbound::TEST_INSTANCE_BLOCK_ACTION => crate::trials::act(&shared, slot, &packet.decode_prefix::<TestInstanceBlockAction>()?),
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(&shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
                     }
@@ -4644,6 +4782,79 @@ mod death_messages {
 mod play_messages {
     use super::*;
     use titan_protocol::{Encode, encode_frame};
+
+    #[test]
+    fn remaining_play_structs_have_known_ids_and_encodings() {
+        use titan_protocol::packets::play as p;
+        use titan_protocol::{Decode, Packet, Reader};
+
+        assert_eq!(p::MoveMinecart::ID, 0x39);
+        assert_eq!(p::MerchantOffers::ID, 0x36);
+        assert_eq!(p::OpenMountScreen::ID, 0x2B);
+        assert_eq!(p::SetTitleNbt::ID, p::SetTitleText::ID);
+        assert_eq!(p::SetSubtitleNbt::ID, p::SetSubtitleText::ID);
+        assert_eq!(p::SetEntityLink::ID, 0x67);
+        assert_eq!(p::TickingState::ID, 0x83);
+        assert_eq!(p::TickingStep::ID, 0x84);
+        assert_eq!(p::ChunkBiomes::ID, 0x0E);
+        assert_eq!(p::TestInstanceBlockStatus::ID, 0x82);
+        assert_eq!(p::SetCommandBlock::ID, serverbound::SET_COMMAND_BLOCK);
+        assert_eq!(p::SetBeacon::ID, serverbound::SET_BEACON);
+        assert_eq!(p::SetCommandMinecart::ID, serverbound::SET_COMMAND_MINECART);
+        assert_eq!(p::SetStructureBlock::ID, serverbound::SET_STRUCTURE_BLOCK);
+        assert_eq!(p::SetJigsawBlock::ID, serverbound::SET_JIGSAW_BLOCK);
+        assert_eq!(p::JigsawGenerate::ID, serverbound::JIGSAW_GENERATE);
+        assert_eq!(p::SetTestBlock::ID, serverbound::SET_TEST_BLOCK);
+        assert_eq!(p::TestInstanceBlockAction::ID, serverbound::TEST_INSTANCE_BLOCK_ACTION);
+
+        let mut body = Vec::new();
+        p::OpenMountScreen { window: 2, columns: 3, entity: 7 }.encode(&mut body);
+        assert_eq!(body, [2, 3, 0, 0, 0, 7]);
+
+        body.clear();
+        p::TickingState { rate: 20.0, frozen: true }.encode(&mut body);
+        assert_eq!(body, [0x41, 0xA0, 0, 0, 1]);
+
+        body.clear();
+        p::TickingStep { steps: 5 }.encode(&mut body);
+        assert_eq!(body, [5]);
+
+        body.clear();
+        p::SetEntityLink { entity: 4, holder: Some(9) }.encode(&mut body);
+        assert_eq!(body, [0, 0, 0, 4, 0, 0, 0, 9]);
+
+        body.clear();
+        p::ChunkBiomes { chunk: (1, 2), sections: vec![] }.encode(&mut body);
+        assert_eq!(body, [1, 0, 0, 0, 2, 0, 0, 0, 1, 0]);
+
+        body.clear();
+        p::SetTitleNbt(vec![1, 2, 3]).encode(&mut body);
+        assert_eq!(body, [1, 2, 3]);
+        body.clear();
+        p::SetSubtitleNbt(vec![4, 5]).encode(&mut body);
+        assert_eq!(body, [4, 5]);
+
+        body.clear();
+        p::TestInstanceBlockStatus { status: vec![9], size: Some((1, 2, 3)) }.encode(&mut body);
+        assert_eq!(body, [9, 1, 1, 2, 3]);
+
+        body.clear();
+        let step = p::CartStep { pos: (0.0, 0.0, 0.0), velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, weight: 1.0 };
+        p::MoveMinecart { entity_id: 3, steps: vec![step] }.encode(&mut body);
+        assert_eq!(&body[..2], &[3, 1]);
+
+        body.clear();
+        let offers: Vec<p::MerchantOffer> = Vec::new();
+        p::MerchantOffers { window: 2, offers, level: 3, xp: 4, show_progress: true, can_restock: false }.encode(&mut body);
+        assert_eq!(body, [2, 0, 3, 4, 1, 0]);
+
+        let mut r = Reader::new(&[7, 1, 2, 3, 42]);
+        let seen = p::SeenUpdate::decode(&mut r).unwrap();
+        assert_eq!((seen.offset, seen.shown, seen.checksum), (7, 0x030201, 42));
+        r.finish().unwrap();
+        let hashed = p::Hashed { item: 1, count: 2, components: 0 };
+        assert_eq!((hashed.item, hashed.count, hashed.components), (1, 2, 0));
+    }
 
     #[test]
     fn cookie_store_request_and_pack_pop_use_the_play_protocol() {

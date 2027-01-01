@@ -392,7 +392,8 @@ impl Vehicles {
         let list = self.list();
         let v = list.iter().find(|v| v.id == entity_id)?;
         let store = store_pos(v.store?);
-        if v.is_boat() && !sneaking && v.riders.len() < v.room() && !v.sunk() {
+        // A boat's container is opened by sneaking; a plain click tries to get in instead.
+        if v.is_boat() && !sneaking {
             return None;
         }
         let title = v.more.iter().find(|(k, _)| k == "CustomName").map_or_else(|| name_of(v.kind), |(_, n)| crate::script::rich::plain(n));
@@ -543,8 +544,11 @@ impl Vehicles {
         let (pos, yaw, size, boat) = {
             let mut list = self.list();
             let v = list.iter_mut().find(|v| v.riders.iter().any(|r| r.0 == id))?;
+            let driving = v.riders.first().map(|r| r.0) == Some(id);
             v.riders.retain(|r| r.0 != id);
-            v.keys = 0;
+            if driving {
+                v.keys = 0;
+            }
             v.stir();
             v.tell_riders(shared);
             (v.pos, v.rot.0, v.size(), v.is_boat())
@@ -641,12 +645,13 @@ impl Vehicles {
         if !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() || !yaw.is_finite() {
             return false;
         }
-        if let Some(back) = may_ride_to(shared, v.pos, v.rot.0, pos, (1.375, 0.5625)) {
+        if let Some(back) = may_ride_to(shared, v.pos, yaw, pos, (1.375, 0.5625)) {
             shared.players.send_to(v.riders[0].0, frame(&back));
             return false;
         }
         v.pos = pos;
         v.rot.0 = yaw;
+        v.stir();
         v.passed_on();
         shared.players.broadcast_except(frame(&EntityPositionSync { entity_id: v.id, x: pos.0, y: pos.1, z: pos.2, yaw, pitch: 0.0, head_yaw: yaw, on_ground: false }), v.riders[0].0);
         true
@@ -1311,3 +1316,24 @@ fn both(list: &mut [Vehicle], i: usize, j: usize) -> Option<(&mut Vehicle, &mut 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parity {
+    use super::*;
+
+    #[test]
+    fn broken_special_carts_drop_plain_minecart() {
+        assert_eq!(item_of("command_block_minecart"), "minecart");
+        assert_eq!(item_of("spawner_minecart"), "minecart");
+        assert_eq!(item_of("chest_minecart"), "chest_minecart");
+    }
+
+    #[test]
+    fn rails_and_stores() {
+        assert!(is_rail("activator_rail"));
+        assert!(!is_rail("powered_rail_block"));
+        assert_eq!(slots_of("hopper_minecart"), Some(5));
+        assert_eq!(slots_of("bamboo_chest_raft"), Some(27));
+        assert_eq!(slots_of("command_block_minecart"), None);
+    }
+}

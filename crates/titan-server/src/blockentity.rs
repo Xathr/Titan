@@ -265,6 +265,8 @@ pub struct Command {
     pub auto: bool,
     pub powered: bool,
     pub condition_met: bool,
+    /// Whether it is a conditional block (needs the one behind it to have worked).
+    pub conditional: bool,
     /// How many times its last run worked: what a comparator beside it reads.
     pub success: i32,
     pub track: bool,
@@ -277,7 +279,7 @@ pub struct Command {
 impl Command {
     fn to_game(&self) -> Vec<(String, Tag)> {
         let flag = |b: bool| Tag::Byte(i8::from(b));
-        let mut out = vec![("Command".to_owned(), Tag::String(self.command.clone())), ("SuccessCount".to_owned(), Tag::Int(self.success)), ("TrackOutput".to_owned(), flag(self.track)), ("UpdateLastExecution".to_owned(), flag(true)), ("powered".to_owned(), flag(self.powered)), ("conditionMet".to_owned(), flag(self.condition_met)), ("auto".to_owned(), flag(self.auto))];
+        let mut out = vec![("Command".to_owned(), Tag::String(self.command.clone())), ("SuccessCount".to_owned(), Tag::Int(self.success)), ("TrackOutput".to_owned(), flag(self.track)), ("UpdateLastExecution".to_owned(), flag(true)), ("powered".to_owned(), flag(self.powered)), ("conditionMet".to_owned(), flag(self.condition_met)), ("conditional".to_owned(), flag(self.conditional)), ("auto".to_owned(), flag(self.auto))];
         out.extend(self.name.clone().map(|n| ("CustomName".to_owned(), Tag::String(n))));
         out.extend(self.output.clone().filter(|_| self.track).map(|o| ("LastOutput".to_owned(), Tag::String(o))));
         if self.last > 0 {
@@ -293,7 +295,7 @@ impl Command {
             None => None,
         };
         let flag = |k: &str, usual: bool| tag.get(k).and_then(Tag::as_int).map_or(usual, |v| v != 0);
-        Self { command: text("Command").unwrap_or_default(), auto: flag("auto", false), powered: flag("powered", false), condition_met: flag("conditionMet", false), success: tag.get("SuccessCount").and_then(Tag::as_int).unwrap_or(0), track: flag("TrackOutput", true), output: text("LastOutput"), name: text("CustomName"), last: if let Some(Tag::Long(l)) = tag.get("LastExecution") { *l } else { 0 } }
+        Self { command: text("Command").unwrap_or_default(), auto: flag("auto", false), powered: flag("powered", false), condition_met: flag("conditionMet", false), conditional: flag("conditional", false), success: tag.get("SuccessCount").and_then(Tag::as_int).unwrap_or(0), track: flag("TrackOutput", true), output: text("LastOutput"), name: text("CustomName"), last: if let Some(Tag::Long(l)) = tag.get("LastExecution") { *l } else { 0 } }
     }
 }
 
@@ -1260,7 +1262,7 @@ impl BlockEntities {
                 continue;
             }
             if matches!(id, "chest" | "trapped_chest" | "barrel" | "shulker_box" | "hopper" | "dispenser" | "dropper" | "crafter" | "furnace" | "blast_furnace" | "smoker" | "brewing_stand" | "beacon" | "enchanting_table") {
-                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components", "primary_effect", "secondary_effect", "total_brew_time", "total_fuel", "speed_multiplier"].iter().filter(|k| id == "brewing_stand" || !crate::brewing::KEPT.contains(k)).filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
+                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components", "primary_effect", "secondary_effect", "Levels", "Primary", "Secondary", "total_brew_time", "total_fuel", "speed_multiplier"].iter().filter(|k| id == "brewing_stand" || !crate::brewing::KEPT.contains(k)).filter(|k| id == "beacon" || !["Levels", "Primary", "Secondary"].contains(k)).filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
                 if !all.is_empty() {
                     self.labels().insert(pos, all);
                 }
@@ -1351,7 +1353,13 @@ impl BlockEntities {
                 }
                 "end_gateway" => {
                     let Some(kind) = kind_number(id) else { continue };
-                    let data = ["Age", "exit_portal", "ExactTeleport"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    let mut data: Vec<(String, Tag)> = ["Age", "exit_portal", "ExitPortal", "ExactTeleport", "CreationCause"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    // Commands may spell the exit in either case; the gateway's own code looks for `exit_portal`.
+                    if data.iter().any(|(k, _)| k == "ExitPortal") && !data.iter().any(|(k, _)| k == "exit_portal") {
+                        if let Some((_, exit)) = data.iter().find(|(k, _)| k == "ExitPortal").cloned() {
+                            data.push(("exit_portal".to_owned(), exit));
+                        }
+                    }
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data });
                 }
                 "brushable_block" | "sculk_shrieker" => {
@@ -1362,7 +1370,31 @@ impl BlockEntities {
                 }
                 n if crate::mapmaker::is_ours(n) => {
                     let Some(kind) = kind_number(n) else { continue };
-                    self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
+                    let mut told = match tag {
+                        Tag::Compound(all) => all.clone(),
+                        _ => Vec::new(),
+                    };
+                    // Commands may spell these as `pos`, `size` and `ignore_entities`;
+                    // the game saves them as `posX`.., `sizeX`.. and `ignoreEntities`.
+                    let ints = |k: &str| tag.get(k).map(crate::script::snbt::entries).unwrap_or_default().iter().filter_map(Tag::as_int).collect::<Vec<_>>();
+                    for (key, axis) in [("pos", ["posX", "posY", "posZ"]), ("size", ["sizeX", "sizeY", "sizeZ"])] {
+                        for (i, field) in axis.iter().enumerate() {
+                            if let Some(v) = ints(key).get(i) {
+                                crate::script::snbt::put(&mut told, field, Tag::Int(*v));
+                            }
+                        }
+                    }
+                    if let Some(flag) = tag.get("ignore_entities") {
+                        crate::script::snbt::put(&mut told, "ignoreEntities", flag.clone());
+                    }
+                    if n == "structure_block" {
+                        for k in ["mode", "rotation", "mirror"] {
+                            if let Some(Tag::String(v)) = tag.get(k) {
+                                crate::script::snbt::put(&mut told, k, Tag::String(v.to_ascii_uppercase()));
+                            }
+                        }
+                    }
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, &Tag::Compound(told)) });
                 }
                 "beehive" => {
                     let bees = tag.get("bees").map(Occupant::list).unwrap_or_default();
@@ -1466,7 +1498,7 @@ impl BlockEntities {
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let flag = |k: &str| entry[k].as_bool().unwrap_or(false);
                 let text = |k: &str| entry[k].as_str().map(str::to_owned);
-                this.commands().insert((x, y, z), Command { command: text("command").unwrap_or_default(), auto: flag("auto"), powered: flag("powered"), condition_met: flag("met"), success: n("success").unwrap_or(0), track: flag("track"), output: text("output"), name: text("name"), last: entry["last"].as_i64().unwrap_or(0) });
+                this.commands().insert((x, y, z), Command { command: text("command").unwrap_or_default(), auto: flag("auto"), powered: flag("powered"), condition_met: flag("met"), conditional: flag("conditional"), success: n("success").unwrap_or(0), track: flag("track"), output: text("output"), name: text("name"), last: entry["last"].as_i64().unwrap_or(0) });
             }
         }
         for entry in root.get("banners").and_then(Value::as_array).into_iter().flatten() {
@@ -1534,7 +1566,7 @@ impl BlockEntities {
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
-        let commands: Vec<Value> = self.commands().iter().map(|((x, y, z), c)| json!({ "x": x, "y": y, "z": z, "command": c.command, "auto": c.auto, "powered": c.powered, "met": c.condition_met, "success": c.success, "track": c.track, "output": c.output, "name": c.name, "last": c.last })).collect();
+        let commands: Vec<Value> = self.commands().iter().map(|((x, y, z), c)| json!({ "x": x, "y": y, "z": z, "command": c.command, "auto": c.auto, "powered": c.powered, "met": c.condition_met, "conditional": c.conditional, "success": c.success, "track": c.track, "output": c.output, "name": c.name, "last": c.last })).collect();
         let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
@@ -1815,5 +1847,100 @@ mod tests {
         let sent = |x: i32| crate::nbt::read_network(&shown.iter().find(|(p, ..)| p.0 == x).unwrap().2).unwrap().0;
         assert_eq!((sent(1), sent(4)), (Tag::Compound(Vec::new()), Tag::Compound(Vec::new())));
         assert!(sent(2).get("item").is_some());
+    }
+
+    #[test]
+    fn jigsaw_and_structure_block_data_from_commands_round_trips() {
+        let be = BlockEntities::default();
+        let read = |text: &str| crate::script::snbt::parse(text).unwrap();
+        be.take_in_from_game(&[
+            read("{id:'minecraft:jigsaw',x:1,y:2,z:3,name:'minecraft:village/plains/houses',target:'minecraft:village/plains/in',pool:'minecraft:village/plains/houses',final_state:'minecraft:oak_door[hinge=left]'}"),
+            read("{id:'minecraft:structure_block',x:4,y:2,z:3,name:'demo:house',pos:[I;1,2,3],size:[I;4,5,6],mode:'save',rotation:'CLOCKWISE_90',mirror:'LEFT_RIGHT',metadata:'note',ignore_entities:1b,integrity:0.5,seed:42L}"),
+        ]);
+        let saved = be.to_game((0, 0), &|_| None);
+        let at = |x: i32| saved.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).unwrap();
+        let jigsaw = at(1);
+        assert_eq!(jigsaw.get("id").and_then(Tag::as_str), Some("minecraft:jigsaw"));
+        for (key, want) in [
+            ("name", "minecraft:village/plains/houses"),
+            ("target", "minecraft:village/plains/in"),
+            ("pool", "minecraft:village/plains/houses"),
+            ("final_state", "minecraft:oak_door[hinge=left]"),
+        ] {
+            assert_eq!(jigsaw.get(key).and_then(Tag::as_str), Some(want), "{key}");
+        }
+        let structure = at(4);
+        assert_eq!(structure.get("id").and_then(Tag::as_str), Some("minecraft:structure_block"));
+        assert_eq!(structure.get("name").and_then(Tag::as_str), Some("demo:house"));
+        assert_eq!(structure.get("mode").and_then(Tag::as_str), Some("SAVE"));
+        assert_eq!(structure.get("rotation").and_then(Tag::as_str), Some("CLOCKWISE_90"));
+        assert_eq!(structure.get("mirror").and_then(Tag::as_str), Some("LEFT_RIGHT"));
+        assert_eq!(structure.get("metadata").and_then(Tag::as_str), Some("note"));
+        assert_eq!(structure.get("ignoreEntities").and_then(Tag::as_int), Some(1));
+        assert_eq!(structure.get("seed").and_then(|s| match s { Tag::Long(n) => Some(*n), _ => None }), Some(42));
+        for (key, want) in [("posX", 1), ("posY", 2), ("posZ", 3), ("sizeX", 4), ("sizeY", 5), ("sizeZ", 6)] {
+            assert_eq!(structure.get(key).and_then(Tag::as_int), Some(want), "{key}");
+        }
+        // Both are sent in the chunk packet under their block-entity type numbers.
+        let sent = be.in_chunk((0, 0));
+        assert_eq!(sent.iter().find(|(p, ..)| *p == (1, 2, 3)).map(|(_, k, _)| *k), kind_number("jigsaw").map(|k| k as i32));
+        assert_eq!(sent.iter().find(|(p, ..)| *p == (4, 2, 3)).map(|(_, k, _)| *k), kind_number("structure_block").map(|k| k as i32));
+        let jigsaw_sent = crate::nbt::read_network(&sent.iter().find(|(p, ..)| *p == (1, 2, 3)).unwrap().2).unwrap().0;
+        assert_eq!(jigsaw_sent.get("final_state").and_then(Tag::as_str), Some("minecraft:oak_door[hinge=left]"));
+    }
+
+    #[test]
+    fn end_gateway_and_beacon_data_from_commands_round_trips() {
+        let be = BlockEntities::default();
+        let read = |text: &str| crate::script::snbt::parse(text).unwrap();
+        be.take_in_from_game(&[
+            read("{id:'minecraft:end_gateway',x:1,y:2,z:3,Age:7L,ExitPortal:[I;200,-40,300],ExactTeleport:1b,CreationCause:'COMMAND'}"),
+            read("{id:'minecraft:beacon',x:4,y:2,z:3,Levels:4,Primary:'minecraft:swiftness',Secondary:'minecraft:regeneration'}"),
+        ]);
+        let saved = be.to_game((0, 0), &|p| (p.0 == 4).then_some("beacon"));
+        let at = |x: i32| saved.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).unwrap();
+        let gateway = at(1);
+        assert_eq!(gateway.get("id").and_then(Tag::as_str), Some("minecraft:end_gateway"));
+        assert_eq!(gateway.get("Age").and_then(|t| match t { Tag::Long(n) => Some(*n), _ => None }), Some(7));
+        assert_eq!(gateway.get("ExactTeleport").and_then(Tag::as_int), Some(1));
+        assert_eq!(gateway.get("CreationCause").and_then(Tag::as_str), Some("COMMAND"));
+        assert_eq!(crate::script::snbt::entries(gateway.get("exit_portal").unwrap()).iter().filter_map(Tag::as_int).collect::<Vec<_>>(), vec![200, -40, 300]);
+        assert_eq!(crate::script::snbt::entries(gateway.get("ExitPortal").unwrap()).iter().filter_map(Tag::as_int).collect::<Vec<_>>(), vec![200, -40, 300]);
+        let beacon = at(4);
+        assert_eq!(beacon.get("id").and_then(Tag::as_str), Some("minecraft:beacon"));
+        assert_eq!(beacon.get("Levels").and_then(Tag::as_int), Some(4));
+        assert_eq!(beacon.get("Primary").and_then(Tag::as_str), Some("minecraft:swiftness"));
+        assert_eq!(beacon.get("Secondary").and_then(Tag::as_str), Some("minecraft:regeneration"));
+        // The same data is loaded back from a saved chunk.
+        let again = BlockEntities::default();
+        again.take_in_from_game(&saved);
+        let back = again.to_game((0, 0), &|p| (p.0 == 4).then_some("beacon"));
+        assert_eq!(back.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(1)).and_then(|t| t.get("CreationCause")), Some(&Tag::String("COMMAND".to_owned())));
+        assert_eq!(back.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(4)).and_then(|t| t.get("Levels")), Some(&Tag::Int(4)));
+    }
+
+    #[test]
+    fn command_block_data_from_game_and_commands_round_trips() {
+        let be = BlockEntities::default();
+        let read = |text: &str| crate::script::snbt::parse(text).unwrap();
+        be.take_in_from_game(std::slice::from_ref(&read("{id:'minecraft:command_block',x:1,y:2,z:3,Command:'say hi',SuccessCount:3,TrackOutput:1b,conditional:1b,auto:1b,powered:0b,conditionMet:1b,LastExecution:99L}")));
+        let c = be.command((1, 2, 3)).unwrap();
+        assert_eq!((c.command.as_str(), c.success, c.track, c.conditional, c.auto, c.condition_met, c.last), ("say hi", 3, true, true, true, true, 99));
+        let tag = be.to_game((0, 0), &|_| None).remove(0);
+        let field = |k: &str| tag.get(k);
+        assert_eq!(field("Command"), Some(&Tag::String("say hi".to_owned())));
+        assert_eq!(field("SuccessCount"), Some(&Tag::Int(3)));
+        assert_eq!(field("TrackOutput").and_then(Tag::as_int), Some(1));
+        assert_eq!(field("conditional").and_then(Tag::as_int), Some(1));
+        assert_eq!(field("auto").and_then(Tag::as_int), Some(1));
+        assert_eq!(field("LastExecution"), Some(&Tag::Long(99)));
+        // And it survives the file round trip.
+        let dir = std::env::temp_dir().join(format!("titan-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("blockentities.json");
+        be.save(&path).unwrap();
+        let back = BlockEntities::load(&path).command((1, 2, 3)).unwrap();
+        assert_eq!(back, c);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

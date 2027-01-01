@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{DataEntry, RemoveEntities, SetEntityData, TakeItemEntity};
+use titan_protocol::packets::play::{DataEntry, RemoveEntities, TakeItemEntity};
 use uuid::Uuid;
 
 use crate::nbt::Tag;
@@ -82,13 +82,13 @@ impl Orbs {
                 (o.count, o.age) = (o.count + 1, 0);
                 continue;
             }
-            // Too many about: it joins the nearest one instead.
+            // Too many about: it joins the nearest orb of the same value, as a
+            // merge does (one more pickup of that value, never a bigger orb).
             if list.len() >= MOST {
-                if let Some(near) = list.iter_mut().min_by(|a, b| dist2(a.pos, at).total_cmp(&dist2(b.pos, at))) {
-                    near.value += value;
-                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: near.id, entries: vec![DataEntry::Int(VALUE, near.value)] }), near.pos.0.floor() as i32, near.pos.2.floor() as i32);
+                if let Some(near) = list.iter_mut().filter(|o| o.value == value).min_by(|a, b| dist2(a.pos, at).total_cmp(&dist2(b.pos, at))) {
+                    (near.count, near.age) = (near.count + 1, 0);
+                    continue;
                 }
-                continue;
             }
             let vel = ((self.roll() * 0.2 - 0.1) * 2.0, self.roll() * 0.2 * 2.0, (self.roll() * 0.2 - 0.1) * 2.0);
             let mut orb = Orb { core: Core::new(shared, at, vel), value, count: 1, age: 0, health: 5 };
@@ -151,11 +151,13 @@ impl Orbs {
             let (at, value) = (list[me].pos, list[me].value);
             let alike = |o: &Orb| o.id != id && (o.id - id) % 40 == 0 && o.value == value && (o.pos.0 - at.0).abs() < 1.0 && (o.pos.1 - at.1).abs() < 1.0 && (o.pos.2 - at.2).abs() < 1.0;
             let (mut count, mut age) = (0, i32::MAX);
+            let mut merging = Vec::new();
             for o in list.iter().filter(|o| alike(o) && !gone.contains(&o.id)) {
                 (count, age) = (count + o.count, age.min(o.age));
+                merging.push(o.id);
             }
             if count > 0 {
-                gone.extend(list.iter().filter(|o| alike(o)).map(|o| o.id));
+                gone.extend(merging);
                 (list[me].count, list[me].age) = (list[me].count + count, list[me].age.min(age));
             }
         }
@@ -333,5 +335,19 @@ mod tests {
         assert_eq!(shared.orbs.values(), vec![7, 3], "a dead body neither draws nor takes orbs");
         assert_eq!((slot.xp().total, slot.xp().score), (0, 0));
         std::mem::forget(slot);
+    }
+
+    #[test]
+    fn past_the_orb_cap_merges_add_a_pickup_not_value() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, plugins: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        for i in 0..MOST {
+            shared.orbs.drop_xp(&shared, (i as f64 * 2.0 + 0.5, -60.0, 0.5), 1);
+        }
+        assert_eq!(shared.orbs.values().len(), MOST);
+        shared.orbs.drop_xp(&shared, (MOST as f64 * 2.0 + 0.5, -60.0, 0.5), 1);
+        let values = shared.orbs.values();
+        assert_eq!(values.len(), MOST + 1, "the extra orb joined one already there");
+        assert!(values.iter().all(|&v| v == 1), "no higher-value orb was made");
     }
 }
