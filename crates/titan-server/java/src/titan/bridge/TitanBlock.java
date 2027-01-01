@@ -140,6 +140,7 @@ public final class TitanBlock {
     public org.bukkit.SoundGroup getBlockSoundGroup() { return getBlockData().getSoundGroup(); }
     public org.bukkit.util.BoundingBox getBoundingBox() { return isPassable() ? new org.bukkit.util.BoundingBox() : new org.bukkit.util.BoundingBox(x, y, z, x + 1, y + 1, z + 1); }
     public org.bukkit.util.RayTraceResult rayTrace(Location from, org.bukkit.util.Vector way, double far, org.bukkit.FluidCollisionMode fluids) { org.bukkit.util.RayTraceResult hit = world.rayTraceBlocks(from, way, far, fluids, false); return hit != null && api.equals(hit.getHitBlock()) ? hit : null; }
+    public org.bukkit.util.VoxelShape getCollisionShape() { return getBlockData().getCollisionShape(getLocation()); }
     public double getTemperature() { return 0.8; }
     public double getHumidity() { return 0.4; }
     public String translationKey() { return "block.minecraft." + getType().getKey().getKey(); }

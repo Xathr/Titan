@@ -552,7 +552,9 @@ impl Arrow {
             }
         }
         self.pos = (from.0 + left.0, from.1 + left.1, from.2 + left.2);
-        if shared.props.struck(shared, self.pos, |id| crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, id, 1.0)) {
+        let by = self.what.by.map(|b| shared.players.game_mode_of(b.0).unwrap_or(0));
+        let cause = if self.kind == Kind::Trident { "trident" } else { "arrow" };
+        if shared.props.struck(shared, self.pos, cause, (by.is_none() && self.owner != 0, by), |id| crate::java::shot(shared, (self.id, self.kind.name(), self.pos), self.owner, id, 1.0)) {
             return false;
         }
         if let Some((_, cell, state)) = wall {

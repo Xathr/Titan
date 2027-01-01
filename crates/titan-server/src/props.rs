@@ -1610,16 +1610,7 @@ impl Props {
         }
         if p.kind.frame() && !fixed && get(&p.nbt, "Item").is_some() {
             // The first hit takes out what it holds.
-            let item = p.change(shared, |p| {
-                let item = stack_of(get(&p.nbt, "Item"));
-                p.nbt.retain(|(k, _)| k != "Item");
-                item
-            });
-            p.sound(shared, &format!("entity.{}.remove_item", p.kind.name()), 1.0, 1.0);
-            let framed = Some(p.cell);
-            if !creative && f64::from(fraction(&p.nbt, "ItemDropChance")) > shared.drops.roll() {
-                p.let_fall(shared, item);
-            }
+            let framed = Some(p.emptied(shared, !creative));
             drop(list);
             self.touched();
             notice(shared, framed);
@@ -1630,14 +1621,81 @@ impl Props {
         Some(false)
     }
 
-    /// `/damage` on one, which anything at all brings a hanging one down with (a stand only
-    /// minds blows, fire and explosions). False if it cannot be hurt.
-    pub fn harm(&self, shared: &Shared, id: i32) -> bool {
-        if !self.list().all.get(&id).is_some_and(|p| p.kind.whole() && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed")) {
+    /// Harm of a kind (`/damage`) on one, as `ArmorStand`, `ItemFrame` and `BlockAttachedEntity`
+    /// take it: how much does not matter, only from what, and whom (a creature, or a player in a
+    /// game mode). Whether it counts as hurt by it.
+    pub fn harm(&self, shared: &Shared, id: i32, cause: &str, creature: bool, by: Option<i32>) -> bool {
+        let of = |tag: &str| crate::powers::harm_is(shared, cause, tag);
+        let (through, creative) = (of("bypasses_invulnerability"), by == Some(1));
+        if creature && !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
             return false;
         }
-        self.fell(shared, id, true, true);
-        true
+        let mut list = self.list();
+        let Some(p) = list.all.get_mut(&id) else { return false };
+        if is(&p.nbt, "Invulnerable") && !through && !creative {
+            return false;
+        }
+        if p.kind.whole() {
+            let fixed = is(&p.nbt, "Fixed");
+            if fixed && !through && !creative || p.kind == Kind::Cushion && matches!(by, Some(2 | 3)) {
+                return false;
+            }
+            if p.kind.frame() && !fixed && !of("is_explosion") && get(&p.nbt, "Item").is_some() {
+                let framed = p.emptied(shared, !creative);
+                drop(list);
+                self.touched();
+                notice(shared, Some(framed));
+                return true;
+            }
+            drop(list);
+            self.fell(shared, id, !creative, !creative);
+            return true;
+        }
+        if p.kind != Kind::Stand {
+            return false;
+        }
+        if through {
+            drop(list);
+            self.remove(shared, id);
+            return false;
+        }
+        if is(&p.nbt, "Marker") || is(&p.nbt, "Invisible") {
+            return false;
+        }
+        // (What brings it down without being a blow: it is gone, but was not hurt.)
+        let breaks = if of("is_explosion") {
+            true
+        } else if of("ignites_armor_stands") {
+            if p.fire > 0 {
+                p.health -= 0.15;
+            } else {
+                p.fire = 100;
+                p.show_fire(shared);
+            }
+            p.health <= 0.5
+        } else if of("burns_armor_stands") && p.health > 0.5 {
+            p.health -= 4.0;
+            p.health <= 0.5
+        } else {
+            let kills = of("always_kills_armor_stands");
+            if !kills && !of("can_break_armor_stand") || matches!(by, Some(2 | 3)) {
+                return false;
+            }
+            let now = shared.world_ticks();
+            if !creative && !kills && now - p.last_hit > 5 {
+                p.last_hit = now;
+                p.tell(shared, frame(&EntityEvent { entity_id: id, event: 32 }));
+            } else {
+                drop(list);
+                self.fell(shared, id, !creative, !creative);
+            }
+            return true;
+        };
+        drop(list);
+        if breaks {
+            self.fell(shared, id, false, true);
+        }
+        false
     }
 
     /// Breaks one: its own item falls if `itself`, and what it holds if `contents`.
@@ -1713,34 +1771,23 @@ impl Props {
         }
     }
 
-    /// Something in flight at `at`: knocks out a frame's item, brings down what hangs, breaks
-    /// a stand. True if it hit one.
+    /// An arrow or a trident (`cause`) at `at`, shot by a creature or by a player in a game mode:
+    /// knocks out a frame's item, brings down what hangs, breaks a stand. True if it hit one.
     /// `spared` is asked, by its number, whether something is not to be hurt.
-    pub fn struck(&self, shared: &Shared, at: V3, spared: impl FnOnce(i32) -> bool) -> bool {
-        let (id, frame, hangs) = {
+    pub fn struck(&self, shared: &Shared, at: V3, cause: &str, (creature, by): (bool, Option<i32>), spared: impl FnOnce(i32) -> bool) -> bool {
+        let id = {
             let list = self.list();
             let spot = Aabb { min: [at.0 - 0.3, at.1 - 0.3, at.2 - 0.3], max: [at.0 + 0.3, at.1 + 0.3, at.2 + 0.3] };
             let Some(p) = list.near(&spot).find(|p| (p.kind.whole() || (p.kind == Kind::Stand && !is(&p.nbt, "Marker"))) && overlap(&p.bounds(), &spot)) else { return false };
             if is(&p.nbt, "Fixed") || is(&p.nbt, "Invulnerable") || (p.kind == Kind::Stand && is(&p.nbt, "Invisible")) {
                 return true;
             }
-            (p.id, p.kind.frame() && get(&p.nbt, "Item").is_some(), p.kind.whole())
+            p.id
         };
         if spared(id) {
             return false;
         }
-        if frame {
-            let item = self.stack(id, 0);
-            self.set_stack(shared, id, 0, &[0]);
-            let list = self.list();
-            if let Some(p) = list.all.get(&id) {
-                p.sound(shared, &format!("entity.{}.remove_item", p.kind.name()), 1.0, 1.0);
-                p.let_fall(shared, item);
-            }
-            return true;
-        }
-        // An arrow breaks a stand at once, and only a player's hand gets the stand itself back.
-        self.fell(shared, id, hangs, true);
+        self.harm(shared, id, cause, creature, by);
         true
     }
 
@@ -1925,8 +1972,7 @@ fn stand(shared: &Shared, p: &mut Prop, turn: u64) -> Fate {
             }
         }
         if before != (p.fire > 0) {
-            let flags = shown(p.kind, &p.nbt, p.facing, p.fire > 0).swap_remove(0);
-            p.tell(shared, frame(&SetEntityData { entity_id: p.id, entries: vec![DataEntry::Raw(flags.0, flags.1, flags.2)] }));
+            p.show_fire(shared);
         }
         if p.resting && !is(&p.nbt, "NoGravity") && !world.collides(&area.moved([0.0, -0.01, 0.0])) {
             p.resting = false;
@@ -1938,8 +1984,7 @@ fn stand(shared: &Shared, p: &mut Prop, turn: u64) -> Fate {
             p.health -= 4.0;
         }
         if p.fire == 0 {
-            let flags = shown(p.kind, &p.nbt, p.facing, false).swap_remove(0);
-            p.tell(shared, frame(&SetEntityData { entity_id: p.id, entries: vec![DataEntry::Raw(flags.0, flags.1, flags.2)] }));
+            p.show_fire(shared);
         }
         if p.health <= 0.5 {
             return Fate::Burnt;
@@ -2122,6 +2167,26 @@ fn without_ours(t: &mut Tag) {
 }
 
 impl Prop {
+    /// Takes what a frame holds out of it, and lets it fall if it `falls`. Where the frame is.
+    fn emptied(&mut self, shared: &Shared, falls: bool) -> Pos {
+        let item = self.change(shared, |p| {
+            let item = stack_of(get(&p.nbt, "Item"));
+            p.nbt.retain(|(k, _)| k != "Item");
+            item
+        });
+        self.sound(shared, &format!("entity.{}.remove_item", self.kind.name()), 1.0, 1.0);
+        if falls && f64::from(fraction(&self.nbt, "ItemDropChance")) > shared.drops.roll() {
+            self.let_fall(shared, item);
+        }
+        self.cell
+    }
+
+    /// Shows whether it is on fire.
+    fn show_fire(&self, shared: &Shared) {
+        let flags = shown(self.kind, &self.nbt, self.facing, self.fire > 0).swap_remove(0);
+        self.tell(shared, frame(&SetEntityData { entity_id: self.id, entries: vec![DataEntry::Raw(flags.0, flags.1, flags.2)] }));
+    }
+
     fn let_fall(&self, shared: &Shared, stack: Vec<u8>) {
         let d = if self.kind.hangs() { FACES[usize::from(self.facing)] } else { (0, 0, 0) };
         let down = if self.kind.frame() && self.facing == 0 { -0.25 } else { 0.0 };
@@ -2363,6 +2428,47 @@ mod tests {
             shared.props.tick(&shared, now);
         }
         assert_eq!(shared.props.seen(None).len(), 0);
+    }
+
+    #[test]
+    fn a_stand_minds_only_some_kinds_of_harm() {
+        let shared = flat(None);
+        let stand = |nbt: &str| shared.props.summon(&shared, Kind::Stand, (2.5, -60.0, 0.5), &crate::script::snbt::parse(nbt).unwrap());
+        let there = |id: i32| shared.props.seen_one(id).is_some();
+        let harm = |id: i32, cause: &str| shared.props.harm(&shared, id, cause, false, None);
+        shared.age_for_tests(100);
+        let id = stand("{}");
+        shared.props.set_stack(&shared, id, 5, &stack("diamond_helmet", 1));
+        for cause in ["generic", "fall", "magic", "mob_attack"] {
+            assert!(!harm(id, cause), "{cause} is nothing to it");
+        }
+        // Two blows, one soon after the other, and it comes apart.
+        assert!(harm(id, "player_attack") && there(id));
+        shared.age_for_tests(110);
+        assert!(harm(id, "player_attack") && there(id), "too long after the first");
+        shared.age_for_tests(113);
+        assert!(harm(id, "mace_smash") && !there(id));
+        assert_eq!(lying(&shared), ["armor_stand", "diamond_helmet"]);
+        let id = stand("{}");
+        assert!(harm(id, "arrow") && !there(id), "an arrow does it at once");
+        assert_eq!(lying(&shared), ["armor_stand"]);
+        // An explosion, and being told to go, do not count as hurting it.
+        let id = stand("{}");
+        shared.props.set_stack(&shared, id, 5, &stack("diamond_helmet", 1));
+        assert!(!harm(id, "explosion") && !there(id));
+        assert_eq!(lying(&shared), ["diamond_helmet"]);
+        let id = stand("{Invulnerable:1b}");
+        assert!(!harm(id, "player_attack") && !harm(id, "player_attack") && there(id));
+        assert!(!harm(id, "generic_kill") && !there(id) && lying(&shared).is_empty());
+        let id = stand("{}");
+        assert!(!harm(id, "in_fire") && there(id));
+        assert!(shared.props.nbt_of(id).and_then(|t| t.get("Fire").and_then(Tag::as_int)).is_some_and(|f| f == 100), "it is set alight");
+        for _ in 0..5 {
+            assert!(!harm(id, "on_fire"));
+        }
+        assert!(!there(id), "and burns down");
+        let id = stand("{Marker:1b}");
+        assert!(!harm(id, "player_attack") && !harm(id, "arrow") && there(id), "a marker cannot be hurt");
     }
 
     #[test]

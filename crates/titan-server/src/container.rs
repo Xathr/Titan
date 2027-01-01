@@ -757,7 +757,9 @@ pub fn item_of(raw: &[u8]) -> Option<i32> {
     if count == 0 {
         return None;
     }
-    Some(read_varint(&raw[used..])?.0 as i32)
+    // A count of air is an empty slot, as `menu::Stack::to_raw` agrees.
+    let id = read_varint(&raw[used..])?.0 as i32;
+    (id != 0).then_some(id)
 }
 
 /// The player's own stacks by inventory slot, as the client writes them.
@@ -1757,7 +1759,12 @@ pub fn return_items(shared: &Shared, who: uuid::Uuid, items: Vec<Vec<u8>>) {
 
 /// A window is no longer looked into: lids fall shut, and what lay in a crafting grid or on
 /// the cursor goes back to the player.
-pub fn shut(shared: &Shared, who: uuid::Uuid, mut window: Window) {
+pub fn shut(shared: &Shared, who: uuid::Uuid, window: Window) {
+    return_items(shared, who, shut_down(shared, who, window));
+}
+
+/// A window is shut. What lay in it that is the player's own.
+fn shut_down(shared: &Shared, who: uuid::Uuid, mut window: Window) -> Vec<Vec<u8>> {
     crate::windows::shut(shared, who, &mut window);
     match &window.kind {
         Kind::Chest(parts) => lid(shared, parts, false),
@@ -1772,7 +1779,23 @@ pub fn shut(shared: &Shared, who: uuid::Uuid, mut window: Window) {
     }
     let mut items = window.grid;
     items.push(window.carried);
-    return_items(shared, who, items);
+    items
+}
+
+/// Someone who died comes back: what they had on the cursor and in a grid then falls where they
+/// lay (`AbstractContainerMenu.dropOrPlaceInInventory`, for a player who is removed).
+pub fn fall_out(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let window = hotbar.window.borrow_mut().take();
+    if window.is_none() {
+        crate::windows::take_put(shared, slot, hotbar);
+    }
+    let mut items = std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]);
+    items.push(std::mem::replace(&mut *hotbar.inv_carried.borrow_mut(), EMPTY.to_vec()));
+    items.extend(window.into_iter().flat_map(|w| shut_down(shared, slot.uuid(), w)));
+    crate::windows::forget(slot.uuid());
+    for stack in items.into_iter().filter(|s| item_of(s).is_some()) {
+        shared.drops.scatter(&shared.players, shared.next_entity_id(), slot.position(), stack);
+    }
 }
 
 /// The player closed the window: what lay in a crafting grid or on the cursor goes back to them.
@@ -1920,5 +1943,32 @@ mod tests {
         let told = poll(&shared, &hotbar, slot.uuid());
         assert!(told.windows(planks.len()).any(|w| *w == *planks));
         assert!(poll(&shared, &hotbar, slot.uuid()).is_empty(), "told once");
+    }
+
+    #[test]
+    fn what_the_dead_held_on_the_cursor_falls_where_they_lay() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(2), "Amy", 99).unwrap();
+        let hotbar = Hotbar::default();
+        let stone = crate::drops::item_named("stone").unwrap();
+        *hotbar.inv_carried.borrow_mut() = crate::drops::stack_of(stone, 3);
+        hotbar.inv_grid.borrow_mut()[2] = crate::drops::stack_of(stone, 5);
+        fall_out(&shared, &slot, &hotbar);
+        let mut lying: Vec<u32> = shared.drops.seen().iter().filter_map(|d| shared.drops.stack(d.0)).map(|s| crate::drops::count_of(&s)).collect();
+        lying.sort_unstable();
+        assert_eq!(lying, [3, 5]);
+        // Empty hands, in the way a window's packets have them.
+        assert_eq!((hotbar.inv_carried.borrow().clone(), hotbar.inv_grid.borrow().clone()), (EMPTY.to_vec(), vec![EMPTY.to_vec(); 4]));
+        fall_out(&shared, &slot, &hotbar);
+        assert_eq!(shared.drops.seen().len(), 2, "nothing more to fall");
+    }
+
+    #[test]
+    fn a_count_of_air_is_an_empty_slot() {
+        let air = crate::drops::stack_of(0, 1);
+        assert_eq!(item_of(&air), None, "replacing a slot with air leaves nothing");
+        assert_eq!(item_of(&EMPTY), None);
+        let stone = crate::drops::item_named("stone").unwrap();
+        assert_eq!(item_of(&crate::drops::stack_of(stone, 3)), Some(stone));
     }
 }

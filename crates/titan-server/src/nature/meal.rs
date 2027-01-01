@@ -275,7 +275,7 @@ pub(super) fn feed(here: &Here<'_>, pos: Pos, state: u16) -> Option<bool> {
             here.set(pos, here.with(state, &[("age", "1")]));
             true
         }
-        "bush" | "firefly_bush" => here.beside(pos, name),
+        "bush" | "firefly_bush" | "red_shrub" => here.beside(pos, name),
         // Glow lichen and sculk vein creep onto a nearby face when fed bone meal.
         // (Sculk veins take no bone meal: only a catalyst spreads them.)
         "glow_lichen" => here.creep(pos, name, state),
@@ -457,5 +457,24 @@ mod tests {
         assert!((-60..top).all(|y| here.name((30, y, 30)) == "big_dripleaf_stem"));
         assert_eq!(meal(&shared, (30, -60, 30)), Some(true));
         assert_eq!(here.name((30, top + 1, 30)), "big_dripleaf");
+    }
+
+    #[test]
+    fn bone_meal_spreads_red_shrubs() {
+        let shared = flat(None);
+        let here = Here { shared: &shared };
+        let at = (30, -60, 30);
+        put(&shared, at, "red_shrub");
+        assert_eq!(meal(&shared, at), Some(true));
+        assert_eq!(here.name(at), "red_shrub");
+        assert_eq!(ROUND.iter().filter(|r| here.name(add(at, r.0)) == "red_shrub").count(), 1);
+        // No suitable ground beside it: nothing spreads.
+        for r in ROUND {
+            let side = add(at, r.0);
+            put(&shared, side, "air");
+            put(&shared, down(side, 1), "stone");
+        }
+        assert_eq!(meal(&shared, at), Some(false));
+        assert_eq!(ROUND.iter().filter(|r| here.name(add(at, r.0)) == "red_shrub").count(), 0);
     }
 }

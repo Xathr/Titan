@@ -77,6 +77,9 @@ public final class TitanPlayer extends Being {
     public void kickPlayer(String reason) { Host.backend.kick(name, reason == null ? "" : reason); }
     public void kick() { Host.backend.kick(name, ""); }
     public void kick(Component reason) { Host.backend.kick(name, plain(reason)); }
+    public void kick(Component reason, org.bukkit.event.player.PlayerKickEvent.Cause cause) { kick(reason); }
+    public java.net.SocketAddress getSocketAddress() { return getAddress(); }
+    public java.net.InetSocketAddress getHAProxyAddress() { return null; }
 
     public boolean isOp() { return Host.backend.isOp(name); }
     // Until Titan has permissions of its own, plugins' own defaults decide: see Host.allowed.

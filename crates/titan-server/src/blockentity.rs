@@ -309,6 +309,8 @@ pub const JUKEBOX_TYPE: i32 = 4;
 pub const SHELF_TYPE: i32 = 39;
 pub const STRUCTURE_TYPE: i32 = 21;
 pub const TEST_TYPE: i32 = 45;
+pub const SHRIEKER_TYPE: i32 = 37;
+pub const BRUSHABLE_TYPE: i32 = 40;
 pub const TEST_INSTANCE_TYPE: i32 = 46;
 
 /// The number of a colour by its name (black by none, as most writing is).
@@ -1352,6 +1354,12 @@ impl BlockEntities {
                     let data = ["Age", "exit_portal", "ExactTeleport"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data });
                 }
+                "brushable_block" | "sculk_shrieker" => {
+                    // What is buried in suspicious sand, and how often a shrieker has warned.
+                    let (kind, keys): (i32, &[&str]) = if id == "brushable_block" { (BRUSHABLE_TYPE, &["LootTable", "LootTableSeed", "item"]) } else { (SHRIEKER_TYPE, &["warning_level"]) };
+                    let data = keys.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    self.shown_all().insert(pos, Shown { kind, data });
+                }
                 n if crate::mapmaker::is_ours(n) => {
                     let Some(kind) = kind_number(n) else { continue };
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
@@ -1392,8 +1400,15 @@ impl BlockEntities {
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| {
-            // (Who had its reward, and what is in it, is the vault's own business.)
-            let told = s.data.iter().filter(|(k, _)| s.kind != VAULT_TYPE || k == "shared_data").cloned().collect();
+            // (Who had its reward, and what is in it, is the vault's own business; so is the table
+            // suspicious sand has its item from.)
+            let hushed = |k: &str| match s.kind {
+                VAULT_TYPE => k != "shared_data",
+                BRUSHABLE_TYPE => k != "item",
+                SHRIEKER_TYPE => true,
+                _ => false,
+            };
+            let told = s.data.iter().filter(|(k, _)| !hushed(k)).cloned().collect();
             (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(told)))
         }));
         out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
@@ -1778,5 +1793,27 @@ mod tests {
         let back = BlockEntities::load(&path).furnace((1, 2, 3)).unwrap();
         assert_eq!((back.items.clone(), back.cook, back.lit()), (entities.furnace((1, 2, 3)).unwrap().items, 10, true));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_buried_is_kept_and_only_its_item_is_shown() {
+        let be = BlockEntities::default();
+        let read = |text: &str| crate::script::snbt::parse(text).unwrap();
+        be.take_in_from_game(&[
+            read("{id:'minecraft:brushable_block',x:1,y:2,z:3,LootTable:'minecraft:archaeology/desert_pyramid',LootTableSeed:7L}"),
+            read("{id:'minecraft:brushable_block',x:2,y:2,z:3,item:{id:'minecraft:emerald',count:1}}"),
+            read("{id:'minecraft:sculk_shrieker',x:4,y:5,z:6,warning_level:2}"),
+        ]);
+        let all = be.to_game((0, 0), &|pos| Some(if pos.0 < 4 { "suspicious_sand" } else { "sculk_shrieker" }));
+        let field = |x: i32, key: &str| all.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).and_then(|t| t.get(key)).cloned();
+        assert_eq!(field(1, "LootTable"), Some(Tag::String("minecraft:archaeology/desert_pyramid".to_owned())));
+        assert_eq!(field(1, "LootTableSeed"), Some(Tag::Long(7)));
+        assert!(field(2, "item").is_some());
+        assert_eq!(field(4, "warning_level").as_ref().and_then(Tag::as_int), Some(2));
+        // A player's game is told of the item, but not which table one comes from.
+        let shown = be.in_chunk((0, 0));
+        let sent = |x: i32| crate::nbt::read_network(&shown.iter().find(|(p, ..)| p.0 == x).unwrap().2).unwrap().0;
+        assert_eq!((sent(1), sent(4)), (Tag::Compound(Vec::new()), Tag::Compound(Vec::new())));
+        assert!(sent(2).get("item").is_some());
     }
 }

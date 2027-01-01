@@ -680,6 +680,32 @@ public final class TitanServer {
     public boolean isOwnedByCurrentRegion(org.bukkit.block.Block block) { return Host.onMain(); }
     public boolean isOwnedByCurrentRegion(org.bukkit.Location at, int chunks) { return Host.onMain(); }
     public boolean isOwnedByCurrentRegion(org.bukkit.World world, int cx, int cz, int chunks) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.World world, int x, int z, int toX, int toZ) { return Host.onMain(); }
+    /** How many of a kind there may be, before the size of the land is counted in. */
+    public int getSpawnLimit(org.bukkit.entity.SpawnCategory of) {
+        return switch (of) {
+            case MONSTER -> 70;
+            case ANIMAL -> 10;
+            case WATER_AMBIENT -> 20;
+            case AMBIENT -> 15;
+            case WATER_ANIMAL, WATER_UNDERGROUND_CREATURE, AXOLOTL -> 5;
+            default -> -1;
+        };
+    }
+    // (Nothing of these is there, but asking for one is no error: what is asked of it says so.)
+    private static <T> T none(Class<T> what) { return Stub.of(what, new Object()); }
+    private final org.bukkit.ServerLinks serverLinks = none(org.bukkit.ServerLinks.class);
+    public org.bukkit.ServerLinks getServerLinks() { return serverLinks; }
+    private final org.bukkit.entity.EntityFactory entityFactory = none(org.bukkit.entity.EntityFactory.class);
+    public org.bukkit.entity.EntityFactory getEntityFactory() { return entityFactory; }
+    private final org.bukkit.structure.StructureManager structures = none(org.bukkit.structure.StructureManager.class);
+    public org.bukkit.structure.StructureManager getStructureManager() { return structures; }
+    private final com.destroystokyo.paper.entity.ai.MobGoals goals = none(com.destroystokyo.paper.entity.ai.MobGoals.class);
+    public com.destroystokyo.paper.entity.ai.MobGoals getMobGoals() { return goals; }
+    private final io.papermc.paper.datapack.DatapackManager datapacks = none(io.papermc.paper.datapack.DatapackManager.class);
+    public io.papermc.paper.datapack.DatapackManager getDatapackManager() { return datapacks; }
+    private final org.bukkit.potion.PotionBrewer brewer = none(org.bukkit.potion.PotionBrewer.class);
+    public org.bukkit.potion.PotionBrewer getPotionBrewer() { return brewer; }
     public boolean isTickingWorlds() { return false; }
     public boolean isPaused() { return false; }
     public String getWorldType() { return "minecraft:normal"; }

@@ -313,7 +313,8 @@ impl Mobs {
     pub fn summon_with(&self, shared: &Shared, name: &str, at: (f64, f64, f64), nbt: Option<&Tag>) -> Option<i32> {
         Kind::of_structure(name)?;
         let id = shared.next_entity_id();
-        if !self.summon_as(shared, name, at, id) {
+        let uuid = nbt.and_then(|t| t.get("UUID")).and_then(crate::script::uuid_of).unwrap_or_else(Uuid::new_v4);
+        if !self.summon_known(shared, name, at, (id, uuid)) {
             return None;
         }
         if let Some(nbt) = nbt {

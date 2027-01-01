@@ -906,6 +906,40 @@ where
                                         });
                                         titan_protocol::write_packet(w, play_id::RESOURCE_PACK_POP, &resource_pack_pop(id)).await?;
                                     }
+                                    // A URL string sets Server Links (Play 0x8D).
+                                    "titan:server_links" if !message.0.data.is_empty() && message.0.data.len() <= 1024 => {
+                                        if let Ok(url) = std::str::from_utf8(&message.0.data) {
+                                            use titan_protocol::packets::configuration::{ServerLinks, link_kind::REPORT_BUG};
+                                            let body = server_links(&ServerLinks { known: vec![(REPORT_BUG, url.to_owned())] });
+                                            titan_protocol::write_packet(w, play_id::SERVER_LINKS, &body).await?;
+                                        }
+                                    }
+                                    // `<key>\0<data>` stores a cookie (Play 0x7B).
+                                    "titan:store_cookie" => {
+                                        if let Some(split) = message.0.data.iter().position(|&b| b == 0) {
+                                            let (key, value) = message.0.data.split_at(split);
+                                            if !key.is_empty() && key.len() <= 256 && value.len() <= 5121 {
+                                                if let Ok(key) = std::str::from_utf8(key) {
+                                                    use titan_protocol::Encode;
+                                                    let mut body = Vec::new();
+                                                    titan_protocol::packets::configuration::StoreCookie {
+                                                        key: key.to_owned(),
+                                                        data: value[1..].to_vec(),
+                                                    }.encode(&mut body);
+                                                    titan_protocol::write_packet(w, play_id::STORE_COOKIE, &body).await?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // A key string asks the client for a cookie (Play 0x16).
+                                    "titan:cookie_request" if !message.0.data.is_empty() && message.0.data.len() <= 256 => {
+                                        if let Ok(key) = std::str::from_utf8(&message.0.data) {
+                                            use titan_protocol::Encode;
+                                            let mut body = Vec::new();
+                                            titan_protocol::packets::configuration::CookieRequest { key: key.to_owned() }.encode(&mut body);
+                                            titan_protocol::write_packet(w, play_id::COOKIE_REQUEST, &body).await?;
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1691,6 +1725,7 @@ where
                             travel = Some((0, None, 1));
                         }
                         if command.action == 0 && vitals.is_dead() {
+                            crate::container::fall_out(&shared, slot, &hotbar);
                             vitals.revive();
                             burning_until = None;
                             // (Their inventory, experience and score come along only where they are kept.)
@@ -4557,6 +4592,33 @@ mod play_messages {
         assert!(r.read_bool().unwrap(), "required");
         assert!(!r.read_bool().unwrap(), "no prompt");
         r.finish().unwrap();
+    }
+
+    #[test]
+    fn op_plugin_payloads_use_the_play_protocol() {
+        use titan_protocol::packets::configuration::{CookieRequest, StoreCookie};
+        use titan_protocol::{Decode, Reader};
+
+        let mut body = Vec::new();
+        StoreCookie { key: "titan:op".into(), data: b"ok".to_vec() }.encode(&mut body);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::STORE_COOKIE, &body).unwrap();
+        let mut r = Reader::new(&frame);
+        let len = r.read_varint().unwrap() as usize;
+        let packet = r.read_bytes(len).unwrap();
+        r.finish().unwrap();
+        let mut p = Reader::new(packet);
+        assert_eq!(p.read_varint().unwrap(), play_id::STORE_COOKIE);
+        let cookie = StoreCookie::decode(&mut p).unwrap();
+        assert_eq!(cookie.key, "titan:op");
+        assert_eq!(cookie.data, b"ok");
+        p.finish().unwrap();
+
+        let mut body = Vec::new();
+        CookieRequest { key: "titan:op".into() }.encode(&mut body);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, play_id::COOKIE_REQUEST, &body).unwrap();
+        assert_eq!(frame, [10, 0x16, 8, b't', b'i', b't', b'a', b'n', b':', b'o', b'p']);
     }
 
     #[test]
