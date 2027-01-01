@@ -1,10 +1,22 @@
 # Changelog
 
-## Since 1.0.1
+## Since 1.0.2-12.26_QuickFix
 
-- **Players turned away by a server behind the proxy see why.** When the reason had colours or several parts, the proxy wrote it in a way no game can read, and the player only saw "Failed to decode packet". In 1.0.0 and 1.0.1.
+- **The last eleven known bugs from the progress page.** A dead body leaves dropped experience alone and its cursor stack falls with the rest; NoAI shop villagers let customers go and infected villagers keep their names; `/forceload` keeps creatures in dimensions with nobody in them; `/damage` hurts boats, minecarts and armour stands; `/summon` honours UUID, coloured names and a creeper's Fuse and ExplosionRadius; `/item replace with air` clears the slot and `/data` reads ender chests; bone meal spreads red shrubs; commands' suspicious sand and shrieker data is kept.
 - **Even more of the Paper and Velocity plugin APIs.** Complete `World`, `Entity` and inventory-view coverage in the Paper bridge, 32 more event classes, more play/configuration message kinds (server links, resource pack push, tick end, pong, keep alive), and comprehensive Velocity player and event factories.
 - **The remaining Paper plugin API surfaces and all 90 remote-management calls.** Item meta components, entity/living-entity methods, registry and tag lookups, and the last plugin events are filled in; the management server's start-up and world-upgrade notifications and ordering match the game's.
+- **No more ghost items after a stopped click.** Where a plugin or the spawn's protection stops a right-click, on a potted plant for one, the player's own game had already put the plant in their hotbar, and it stayed there until they touched it. They are now shown what they really have.
+
+## 1.0.2-12.26_QuickFix: fast travel and riding
+
+- **Travelling very fast no longer brings the server down.** A move of thousands of blocks was checked against every block between the two places, which could take more memory than the computer has. A plugin's ship or teleport was enough to cause it, with nobody cheating. Such moves are now judged without looking at the blocks between, and nothing thrown about goes more than a hundred blocks a tick.
+- **Whoever rides something goes along with it every tick**, rather than four times a second, and their own moves are no longer checked meanwhile, as in the game. A ridden creature sent far away no longer disappears from under its rider.
+
+## 1.0.2-12.26: seeing why you were turned away
+
+- **Players turned away by a server behind the proxy see why.** When the reason had colours or several parts, as most bans do, the proxy wrote it in a way no game can read, and the player only saw "Failed to decode packet". 1.0.0 and 1.0.1 have this bug.
+- **More of the Paper and Velocity plugin APIs.** More of what plugins ask of worlds, creatures, windows, items, enchantments, registries and tags is answered, and more kinds of event are known. Not every new event is sent yet.
+- **The management server's start and world-upgrade notices** come in the game's order, and only once panels can hear them. A batch of nothing but notices gets no answer, as in the game.
 
 ## 1.0.1-12.26: older games can join again
 

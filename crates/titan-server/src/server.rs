@@ -1581,6 +1581,18 @@ mod tests {
         put((3, -60, 2), "flower_pot");
         used!("poppy", (3, -60, 2), 1);
         assert_eq!(blocks.name_of(at((3, -60, 2))), "potted_poppy");
+        // Out again in adventure mode, once: the second click finds it empty.
+        let poppies = || (9..46).filter_map(|key| shared.players.slot_of(shared.players.uuid_of("Alice").unwrap().0, key)).map(|s| crate::menu::Stack::from_raw(&s)).filter(|s| crate::drops::item_name(s.item) == Some("poppy")).map(|s| s.count).sum::<i32>();
+        shared.players.set_game_mode("Alice", 2);
+        select_slot(&mut s, 5).await;
+        let had = poppies();
+        for _ in 0..2 {
+            sequence += 1;
+            right_click(&mut s, (3, -60, 2), 1, sequence).await;
+            settle().await;
+            assert_eq!((blocks.name_of(at((3, -60, 2))), poppies()), ("flower_pot", had + 1));
+        }
+        shared.players.set_game_mode("Alice", 1);
         put((-2, -60, 0), "lodestone");
         used!("compass", (-2, -60, 0), 1);
         // (In creative the plain compass stays, and the other goes beside it.)
@@ -2006,11 +2018,12 @@ mod tests {
             heard(&mut s).await;
             assert_eq!(shared.mount_of(me().uuid).is_some(), rides);
         }
-        let at = me().pos.0;
         let (move_id, body) = move_packet(44.0, 0.5);
         write_packet(&mut s, move_id, &body).await.unwrap();
         heard(&mut s).await;
-        assert!((me().pos.0 - at).abs() < 0.5);
+        // (The next tick would do it too.)
+        shared.carry_riders();
+        assert!((me().pos.0 - 41.5).abs() < 0.1, "{}", me().pos.0);
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.

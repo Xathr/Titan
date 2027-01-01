@@ -4304,7 +4304,15 @@ impl Mobs {
         self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| (m.id, m.kind.name()))
     }
 
+    /// The players who ride a creature, each with where that is.
+    pub fn all_riders(&self, out: &mut Vec<(Uuid, (f64, f64, f64))>) {
+        for m in &self.state().list {
+            out.extend(m.rider.iter().chain(&m.passengers).map(|r| (r.0, m.pos)));
+        }
+    }
+
     /// Where the creature a player rides is, if they ride one.
+    #[cfg(test)]
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| m.pos)
     }
@@ -5768,6 +5776,8 @@ impl Mobs {
                 continue;
             }
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
+            // (Whoever rides it is with it, though it was put far off a moment ago and they not yet.)
+            let nearest = if m.rider.is_some() || !m.passengers.is_empty() { 0.0 } else { nearest };
             m.idle = if m.hunting || m.hurt > 0 || nearest < 32.0 { 0 } else { m.idle.saturating_add(1) };
             // One told to think of nothing (`NoAI`) stays where it is: it burns, drowns and chokes
             // like any other, and does nothing about it.
@@ -12281,6 +12291,25 @@ pub(crate) mod tests {
         assert!(shared.mobs.shear(&shared, id));
         assert!(!shared.mobs.shear(&shared, id), "nothing left to shear");
         assert_eq!(shared.drops.positions().len(), 1, "wool fell");
+    }
+
+    #[test]
+    fn a_ridden_creature_put_far_off_stays_and_takes_its_rider_along() {
+        let shared = flat();
+        let slot = shared.players.reserve(Uuid::from_u128(9), "Rider", 99).unwrap();
+        slot.announce();
+        let mut rng = Rng(5);
+        let pigs = [0.5, 3.5].map(|x| make(&shared, Kind::Pig, (x, -60.0, 0.5), None, &mut rng));
+        let (ridden, loose) = (pigs[0].id, pigs[1].id);
+        shared.mobs.state().list.extend(pigs);
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(9), 99), ridden, &touch::some_of("saddle", 1)), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(9), 99), ridden, &crate::menu::Stack::EMPTY), Some(false));
+        shared.mobs.state().list.iter_mut().for_each(|m| m.pos = (900_000.5, 200.0, 0.5));
+        shared.mobs.tick(&shared, 1);
+        let left: Vec<i32> = shared.mobs.state().list.iter().map(|m| m.id).collect();
+        assert!(left.contains(&ridden) && !left.contains(&loose), "{left:?}");
+        shared.carry_riders();
+        assert_eq!(slot.position(), (900_000.5, 200.0, 0.5));
     }
 
     #[test]

@@ -27,11 +27,9 @@ use crate::world::{World, frame_header};
 /// Play-state IDs for messages whose body is shared with the Configuration
 /// state or that carry no body at all.
 pub(crate) mod play_id {
-    pub const CLIENT_TICK_END: i32 = 0x0D;
     pub const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
     pub const COOKIE_RESPONSE: i32 = 0x15;
     pub const COOKIE_REQUEST: i32 = 0x16;
-    pub const PONG: i32 = 0x2D;
     pub const RESOURCE_PACK_RESPONSE: i32 = 0x32;
     pub const CUSTOM_CLICK_ACTION: i32 = 0x44;
     pub const RESOURCE_PACK_POP: i32 = 0x52;
@@ -842,6 +840,11 @@ where
                 // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
                 let verdict = match packet.id {
                     serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if awaiting_teleport.is_none() && steered.is_none() => match PlayerMove::decode(packet.id, &packet.body) {
+                        // Who rides is where that is, whatever their game says: there is nothing to check.
+                        Ok(mv) if is_sane(&mv) && mv.position.is_some() && shared.mount_of(slot.uuid()).is_some() => {
+                            moves.reset();
+                            crate::movement::Verdict::Fine
+                        }
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
@@ -853,7 +856,6 @@ where
                             };
                             match moves.judge(&shared, &mover, mv.position, mv.on_ground, shared.world_ticks()) {
                                 crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
-                                _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
                                 // Another size or step than usual: the server's own replay of the move does not hold.
                                 _ if slot.attribute("scale") != 1.0 || slot.attribute("step_height") != 0.6 => crate::movement::Verdict::Fine,
                                 refused => refused,
@@ -920,20 +922,6 @@ where
                     serverbound::PING_REQUEST => {
                         let time = titan_protocol::Reader::new(&packet.body).read_i64()?;
                         write_typed(w, &titan_protocol::packets::play::PongResponse { time }).await?;
-                    }
-                    // Answer to our Ping (0x3F): the game echoes the number back
-                    // as a VarInt (ServerboundPongPacket).
-                    play_id::PONG => {
-                        let mut r = titan_protocol::Reader::new(&packet.body);
-                        let id = r.read_varint()?;
-                        r.finish()?;
-                        trace!(%name, id, "pong");
-                        last_active = Instant::now();
-                    }
-                    // The game ends each tick; empty body, and a sign it is still there.
-                    play_id::CLIENT_TICK_END => {
-                        titan_protocol::Reader::new(&packet.body).finish()?;
-                        last_active = Instant::now();
                     }
                     // The debug screen's graph of the server's ticks: an operator who asks is told how long each takes.
                     serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
@@ -1741,7 +1729,7 @@ where
                         }
                         if slot.game_mode() != 3 && crate::java::touched(&shared, slot.uuid(), entity, false, hand != 0) {
                             // (Their game may have taken one from the stack: it is shown again as it is.)
-                            crate::books::show_hand(&shared, slot);
+                            crate::books::show_all(&shared, slot);
                             continue;
                         }
                         if slot.game_mode() != 3 {
@@ -1758,7 +1746,7 @@ where
                                 },
                             };
                             if stopped {
-                                crate::books::show_hand(&shared, slot);
+                                crate::books::show_all(&shared, slot);
                                 continue;
                             }
                         }
@@ -2404,9 +2392,8 @@ where
                     let wet = shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
                     crate::recipebook::look(&shared, slot, &mut found, wet || std::mem::take(&mut been_in_water));
                 }
-                // Riding a minecart: the player goes where it goes.
-                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
-                    slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
+                // Who rides does not fall (they go where it goes each tick: see `Shared::carry_riders`).
+                if shared.mount_of(slot.uuid()).is_some() {
                     vitals.forget_fall();
                 }
                 // One who sees through another's eyes goes along too, until that one is gone.

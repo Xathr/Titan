@@ -355,3 +355,22 @@ fn damage_hurts_boats_and_minecarts_and_breaks_them_when_they_have_had_enough() 
     assert!(shared.vehicles.list().is_empty());
     assert_eq!(shared.drops.positions().len(), 2, "both drop themselves");
 }
+
+#[test]
+fn who_rides_goes_along_every_tick() {
+    let shared = flat();
+    let slot = shared.players.reserve(ME.0, "Pilot", ME.1).unwrap();
+    slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((3.5, -60.0, 1.5)), rotation: Some((45.0, 0.0)), on_ground: true });
+    assert!(shared.vehicles.launch(&shared, "oak_boat", None, (3.5, -60.0, 0.5), 0.0));
+    let id = first(&shared, |v| v.id);
+    assert_eq!(shared.vehicles.mount(&shared, ME, (3.5, -60.0, 1.5), None, id), Some(false));
+    // A plugin takes it across the world in one go: its pilot is there the same tick, still looking the same way.
+    first(&shared, |v| v.pos = (90_000.5, 80.0, -4_000.5));
+    shared.carry_riders();
+    assert_eq!((slot.position(), slot.rotation()), ((90_000.5, 80.0, -4_000.5), (45.0, 0.0)));
+    // Not once they have got out.
+    shared.vehicles.dismount(&shared, ME.0).unwrap();
+    first(&shared, |v| v.pos = (0.5, 80.0, 0.5));
+    shared.carry_riders();
+    assert_eq!(slot.position(), (90_000.5, 80.0, -4_000.5));
+}
