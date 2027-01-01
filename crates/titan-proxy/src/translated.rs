@@ -170,7 +170,7 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, proxy: Arc<Proxy>) {
                 Action::CloseBackend => inner = None,
                 Action::Close(reason) => {
                     debug!("{peer} (Minecraft {}, translated) closed: {reason}", conn.client_version.name());
-                    let _ = client_write.shutdown().await;
+                    crate::wire::close_socket(&mut client_read, &mut client_write).await;
                     return;
                 }
                 Action::Log(line) => debug!("{}", titan_multiversion::color::strip(&line)),

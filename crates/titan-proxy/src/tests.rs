@@ -1676,3 +1676,39 @@ async fn a_proxy_plugin_checks_logins_says_who_may_do_what_and_speaks_with_the_s
     assert!(seen.packets.iter().any(|(_, _, b)| b.ends_with(b"fine")) && !seen.packets.iter().any(|(_, _, b)| b.ends_with(b"made up")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// How a connection ends for a game that goes on sending for a while, as games do. (A reset
+/// shows here in what is sent: Windows loses what was not read yet to it as well.)
+async fn ending(game: &mut Conn) -> std::io::ErrorKind {
+    for _ in 0..10 {
+        if let Err(e) = game.outbound.send(DATA, b"still here").await {
+            return e.kind();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    loop {
+        if let Err(e) = tokio::time::timeout(Duration::from_secs(5), game.inbound.next_packet()).await.expect("an end in time") {
+            return e.kind();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_player_sent_away_hears_why_and_is_not_just_cut_off() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy(&[("lobby", &lobby)]).await;
+    // A socket dropped with something unread in it is reset, and the reason may be lost with it.
+    let (mut game, _) = join(addr, "Steve").await;
+    crate::command(&proxy, "kick Steve");
+    assert_eq!(ending(&mut game).await, std::io::ErrorKind::UnexpectedEof);
+    // So is one turned away at login.
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    game.send(0, &handshake(1, "h", 2)).await;
+    assert_eq!(ending(&mut game).await, std::io::ErrorKind::UnexpectedEof);
+    // A game that sends what cannot be read is told so.
+    let (mut game, ids) = join(addr, "Alex").await;
+    game.outbound.write_raw(&mut [0xFF, 0xFF, 0xFF, 0xFF]).await.unwrap();
+    let last = game.recv_until(ids.c_disconnect).await;
+    let text = String::from_utf8_lossy(&last.last().unwrap().1).into_owned();
+    assert!(text.contains("could not be read"), "{text:?}");
+}

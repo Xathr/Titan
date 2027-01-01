@@ -2,6 +2,7 @@
 
 ## Since 1.0.2-12.26_QuickFix
 
+- **No more "Connection reset" in place of the reason.** When Titan Proxy sent a player away (a kick, a server that went down, a refused login, the proxy stopping), it dropped the connection while their game was still sending, and on Windows the game could then lose the message and show "Connection reset". The proxy now waits for the game to hang up, for a second at most, and so does the server for players on other versions and for those who refuse a required resource pack. A game that sends what the proxy cannot read is told so, and the proxy's console says it too.
 - **No more ghost items after a stopped click.** Where a plugin or the spawn's protection stops a right-click, on a potted plant for one, the player's own game had already put the plant in their hotbar, and it stayed there until they touched it. They are now shown what they really have.
 
 ## 1.0.2-12.26_QuickFix: fast travel and riding

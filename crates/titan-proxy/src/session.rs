@@ -26,7 +26,7 @@ use crate::ids::Ids;
 use crate::state::{Control, Identity, Player, Proxy};
 use crate::text;
 use crate::wire::{Inbound, Outbound, passes_as_is};
-use crate::{debug, info};
+use crate::{debug, info, warn};
 
 /// In the newest version of the game: the question of what may be typed next, and its answer.
 const S_SUGGEST: i32 = 0x0F;
@@ -84,6 +84,8 @@ struct Session {
     phase: Phase,
     /// The game has been told to go back to configuration and has not yet said it has.
     reconfiguring: bool,
+    /// What was wrong with what the player's game sent, if that is what ends the session.
+    fault: Option<String>,
     /// Writing to the server failed; it is dealt with once the frames in hand are.
     broken: bool,
     /// Boss bars the current server is showing: they outlast a move unless removed.
@@ -148,6 +150,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         pending: None,
         phase: if legacy { Phase::Play } else { Phase::Configuration },
         reconfiguring: false,
+        fault: None,
         broken: false,
         bars: Vec::new(),
         settings: None,
@@ -165,6 +168,11 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         entity: None,
     };
     session.serve().await;
+    if let Some(fault) = session.fault.take() {
+        warn!("§c! §f{}§r was disconnected: what their game sent could not be read ({fault})", session.who.name);
+        let reason = text::component(session.who.protocol, &format!("What your game sent could not be read: {fault}"));
+        session.disconnect(&reason).await;
+    }
     if let Some((_, connecting)) = session.pending.take() {
         connecting.abort();
     }
@@ -172,6 +180,9 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     info!("§c- §f{}§r left§7 ({} online)", session.who.name, proxy.online());
     proxy.plugins.on_leave(&proxy, &session.who.name);
     crate::java::left(session.who.uuid);
+    // (The server behind is let go of at once.)
+    (session.backend, session.next) = (None, None);
+    crate::wire::close(&mut session.client_in, &mut session.client_out).await;
 }
 
 async fn fill(backend: &mut Option<Backend>) -> std::io::Result<()> {
@@ -286,6 +297,12 @@ impl Session {
         }
     }
 
+    /// The player's game sent something that is no packet: the session ends, and they are told.
+    fn unreadable(&mut self, e: &std::io::Error) -> Gone {
+        self.fault = Some(e.to_string());
+        Gone
+    }
+
     async fn client_data(&mut self) -> Result<(), Gone> {
         // Frames that can go to the server as they are, as a stretch of the buffer.
         let mut run: Option<(usize, usize)> = None;
@@ -293,13 +310,19 @@ impl Session {
             let frame = match self.client_in.next_frame() {
                 Ok(Some(frame)) => frame,
                 Ok(None) => break,
-                Err(_) => return Err(Gone),
+                Err(e) => return Err(self.unreadable(&e)),
             };
-            let peek = self.client_in.peek(frame, false).map_err(|_| Gone)?;
+            let peek = match self.client_in.peek(frame, false) {
+                Ok(peek) => peek,
+                Err(e) => return Err(self.unreadable(&e)),
+            };
             if peek.id.is_some_and(|id| self.client_packet_matters(id)) {
                 // Whatever came before it goes first, so the order is kept.
                 self.flush_to_backend(&mut run).await;
-                let (id, body) = self.client_in.packet(frame).map_err(|_| Gone)?;
+                let (id, body) = match self.client_in.packet(frame) {
+                    Ok(packet) => packet,
+                    Err(e) => return Err(self.unreadable(&e)),
+                };
                 if !self.client_packet(id, &body).await? {
                     continue;
                 }
@@ -320,7 +343,9 @@ impl Session {
                     self.flush_to_backend(&mut run).await;
                 }
                 if let Some(backend) = self.backend.as_mut() {
-                    backend.outbound.queue_converted(&self.client_in.buf[frame.body..frame.end], self.client_in.compressed).map_err(|_| Gone)?;
+                    if let Err(e) = backend.outbound.queue_converted(&self.client_in.buf[frame.body..frame.end], self.client_in.compressed) {
+                        return Err(self.unreadable(&e));
+                    }
                 }
             }
         }
@@ -1253,7 +1278,7 @@ mod tests {
             pending: None,
             phase: Phase::Play,
             reconfiguring: false,
-            broken: false,
+            fault: None, broken: false,
             bars: Vec::new(),
             settings: None,
             brand: None,

@@ -90,6 +90,41 @@ impl WriteSide {
             Self::Pipe(write) => write.write_all(bytes).await,
         }
     }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(write) => write.shutdown().await,
+            Self::Pipe(write) => write.shutdown().await,
+        }
+    }
+}
+
+/// How long a game that has been sent away has to hang up itself.
+const GOODBYE: Duration = Duration::from_secs(1);
+
+/// Ends a connection so that the last thing written to it arrives. A socket dropped while the
+/// game still sends is reset by the system, and the game then shows "Connection reset" in
+/// place of why it was sent away. So this side is closed first, and what still comes is read
+/// and forgotten until the game closes its own.
+pub async fn close(inbound: &mut Inbound, outbound: &mut Outbound) {
+    if outbound.write.shutdown().await.is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(GOODBYE, async {
+        while inbound.fill().await.is_ok() {
+            inbound.pos = inbound.buf.len();
+        }
+    })
+    .await;
+}
+
+/// The same for a socket the translator holds itself.
+pub async fn close_socket(read: &mut OwnedReadHalf, write: &mut OwnedWriteHalf) {
+    if write.shutdown().await.is_err() {
+        return;
+    }
+    let mut lost = [0u8; 1024];
+    let _ = tokio::time::timeout(GOODBYE, async { while read.read(&mut lost).await.is_ok_and(|n| n > 0) {} }).await;
 }
 
 /// The longest frame the game allows (a three-byte length).
