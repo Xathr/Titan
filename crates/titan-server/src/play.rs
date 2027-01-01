@@ -4848,7 +4848,7 @@ mod play_messages {
         p::MerchantOffers { window: 2, offers, level: 3, xp: 4, show_progress: true, can_restock: false }.encode(&mut body);
         assert_eq!(body, [2, 0, 3, 4, 1, 0]);
 
-        let mut r = Reader::new(&[7, 0, 0, 0, 1, 2, 3, 42]);
+        let mut r = Reader::new(&[7, 1, 2, 3, 42]);
         let seen = p::SeenUpdate::decode(&mut r).unwrap();
         assert_eq!((seen.offset, seen.shown, seen.checksum), (7, 0x030201, 42));
         r.finish().unwrap();
