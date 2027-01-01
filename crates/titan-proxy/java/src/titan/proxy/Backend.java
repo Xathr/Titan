@@ -1,6 +1,7 @@
 package titan.proxy;
 
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
 import com.velocitypowered.api.proxy.server.PingOptions;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -120,6 +121,19 @@ public interface Backend {
         return Stub.of(RegisteredServer.class, new Status(this, name));
     }
 
+    /** A stand-in for a player's signing key, as Velocity's IdentifiedKey sees it. */
+    default IdentifiedKey identifiedKey() {
+        return Stub.of(IdentifiedKey.class, new Key());
+    }
+
+    /** What Velocity knows of a player's signed key. */
+    final class Key {
+        public java.security.PublicKey getSignedPublicKey() { return null; }
+        public boolean verifyDataSignature(byte[] data, byte[]... signature) { return false; }
+        public UUID getSignatureHolder() { return null; }
+        public IdentifiedKey.Revision getKeyRevision() { return null; }
+    }
+
     /** The server info, status and channels of one backend server, from what the bridge knows. */
     final class Status {
         private final Backend backend;
@@ -152,6 +166,7 @@ public interface Backend {
         public Version getVersion() { return backend.pingOf(name).getVersion(); }
         public Optional<Players> getPlayers() { return backend.pingOf(name).getPlayers(); }
         public Component getDescriptionComponent() { return backend.pingOf(name).getDescriptionComponent(); }
+        public Optional<com.velocitypowered.api.util.ModInfo> getModinfo() { return Optional.empty(); }
         public Builder asBuilder() { return backend.pingOf(name).asBuilder(); }
 
         public int getOnline() { return getPlayers().map(Players::getOnline).orElse(0); }

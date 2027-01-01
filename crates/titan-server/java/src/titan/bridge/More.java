@@ -39,7 +39,7 @@ final class More {
     /** The events plugins have come to listen for, by the names of their classes. */
     static final Set<String> HEARD = ConcurrentHashMap.newKeySet();
 
-    private static void on(String name, String... events) { FOR.put(name, events); }
+    static void on(String name, String... events) { FOR.put(name, events); }
 
     static {
         on("fish", P + "PlayerFishEvent", X + "entity.FishHookStateChangeEvent");
@@ -159,6 +159,13 @@ final class More {
         on("remote_command", "org.bukkit.event.server.RemoteServerCommandEvent", "org.bukkit.event.server.ServerCommandEvent");
         on("tick", D + "server.ServerTickStartEvent", D + "server.ServerTickEndEvent");
         on("craft", I + "CraftItemEvent", X + "inventory.ItemCraftedEvent");
+        MoreA.register();
+        MoreB.register();
+        MoreC.register();
+        MoreD.register();
+        MoreE.register();
+        MoreF.register();
+        MoreG.register();
     }
 
     /** The names of what some plugin listens for, to be told to the server. */
