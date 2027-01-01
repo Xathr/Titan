@@ -4809,7 +4809,7 @@ mod play_messages {
 
         let mut body = Vec::new();
         p::OpenMountScreen { window: 2, columns: 3, entity: 7 }.encode(&mut body);
-        assert_eq!(body, [2, 3, 7, 0, 0, 0]);
+        assert_eq!(body, [2, 3, 0, 0, 0, 7]);
 
         body.clear();
         p::TickingState { rate: 20.0, frozen: true }.encode(&mut body);
@@ -4821,7 +4821,7 @@ mod play_messages {
 
         body.clear();
         p::SetEntityLink { entity: 4, holder: Some(9) }.encode(&mut body);
-        assert_eq!(body, [4, 0, 0, 0, 9, 0, 0, 0]);
+        assert_eq!(body, [0, 0, 0, 4, 0, 0, 0, 9]);
 
         body.clear();
         p::ChunkBiomes { chunk: (1, 2), sections: vec![] }.encode(&mut body);

@@ -1897,7 +1897,7 @@ mod tests {
             read("{id:'minecraft:end_gateway',x:1,y:2,z:3,Age:7L,ExitPortal:[I;200,-40,300],ExactTeleport:1b,CreationCause:'COMMAND'}"),
             read("{id:'minecraft:beacon',x:4,y:2,z:3,Levels:4,Primary:'minecraft:swiftness',Secondary:'minecraft:regeneration'}"),
         ]);
-        let saved = be.to_game((0, 0), &|_| None);
+        let saved = be.to_game((0, 0), &|p| (p.0 == 4).then_some("beacon"));
         let at = |x: i32| saved.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).unwrap();
         let gateway = at(1);
         assert_eq!(gateway.get("id").and_then(Tag::as_str), Some("minecraft:end_gateway"));
