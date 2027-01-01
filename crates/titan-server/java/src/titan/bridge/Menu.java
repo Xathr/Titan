@@ -171,6 +171,19 @@ public final class Menu extends Slots {
     @Override public int getMaxStackSize() { return most; }
     @Override public void setMaxStackSize(int to) { most = to; }
 
+    /** Renames the menu, and the window of every player looking at it. */
+    public void setTitle(String to) {
+        title = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(to);
+        for (TitanPlayer one : viewers) {
+            if (one.view != null && one.view.menu == this) {
+                one.view.called = title;
+                if (one.view.shown()) {
+                    Host.backend.ask("window_title", one.name, GsonComponentSerializer.gson().serialize(title));
+                }
+            }
+        }
+    }
+
     public int close() { int n = viewers.size(); for (TitanPlayer one : new ArrayList<>(viewers)) one.closeInventory(); return n; }
     public List<HumanEntity> getViewers() { List<HumanEntity> out = new ArrayList<>(); viewers.forEach(v -> out.add(v.api)); return out; }
     public InventoryType getType() { return type; }
@@ -195,6 +208,7 @@ public final class Menu extends Slots {
         @Override public HumanEntity getPlayer() { return super.getPlayer(); }
         @Override public InventoryType getType() { return menu.type; }
         @Override Component usual() { return menu.title; }
+        @Override public void setTitle(String to) { menu.setTitle(to); }
         @Override long token() { return -menu.id; }
         @Override boolean shown() { return player.view == this; }
         @Override public org.bukkit.inventory.MenuType getMenuType() { return org.bukkit.Registry.MENU.get(org.bukkit.NamespacedKey.minecraft(Windows.MenuKind.ALL.get(menu.screen))); }

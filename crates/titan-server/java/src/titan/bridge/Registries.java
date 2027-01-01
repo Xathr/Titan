@@ -46,6 +46,83 @@ public final class Registries implements RegistryAccess {
         }
     }
 
+    /** The registry keys plugins reach for most often. */
+    public static final RegistryKey<org.bukkit.entity.EntityType> ENTITY_TYPE = RegistryKey.ENTITY_TYPE;
+    public static final RegistryKey<org.bukkit.enchantments.Enchantment> ENCHANTMENT = RegistryKey.ENCHANTMENT;
+    public static final RegistryKey<org.bukkit.attribute.Attribute> ATTRIBUTE = RegistryKey.ATTRIBUTE;
+    public static final RegistryKey<org.bukkit.potion.PotionEffectType> MOB_EFFECT = RegistryKey.MOB_EFFECT;
+    public static final RegistryKey<org.bukkit.block.BlockType> BLOCK = RegistryKey.BLOCK;
+    public static final RegistryKey<org.bukkit.inventory.ItemType> ITEM = RegistryKey.ITEM;
+    public static final RegistryKey<org.bukkit.block.Biome> BIOME = RegistryKey.BIOME;
+    public static final RegistryKey<org.bukkit.Sound> SOUND_EVENT = RegistryKey.SOUND_EVENT;
+    public static final RegistryKey<org.bukkit.Fluid> FLUID = RegistryKey.FLUID;
+    public static final RegistryKey<org.bukkit.GameEvent> GAME_EVENT = RegistryKey.GAME_EVENT;
+    public static final RegistryKey<org.bukkit.Particle> PARTICLE_TYPE = RegistryKey.PARTICLE_TYPE;
+    public static final RegistryKey<org.bukkit.damage.DamageType> DAMAGE_TYPE = RegistryKey.DAMAGE_TYPE;
+    public static final RegistryKey<org.bukkit.inventory.MenuType> MENU = RegistryKey.MENU;
+    public static final RegistryKey<org.bukkit.potion.PotionType> POTION = RegistryKey.POTION;
+    public static final RegistryKey<org.bukkit.GameRule<?>> GAME_RULE = RegistryKey.GAME_RULE;
+
+    /** The access every Paper static lookup goes through. */
+    public static RegistryAccess access() { return ACCESS; }
+
+    /** Every registry key the API declares. */
+    public static java.util.Collection<RegistryKey<?>> registryKeys() {
+        List<RegistryKey<?>> out = new ArrayList<>();
+        for (Object one : KINDS.keySet()) {
+            if (one instanceof RegistryKey<?> key) {
+                out.add(key);
+            }
+        }
+        return java.util.List.copyOf(out);
+    }
+
+    /** A registry key by its name or key string, e.g. "ENTITY_TYPE" or "minecraft:entity_type". */
+    public static RegistryKey<?> registryKey(String name) {
+        if (name == null) {
+            return null;
+        }
+        String wanted = name.trim();
+        for (Object one : KINDS.keySet()) {
+            if (one instanceof RegistryKey<?> key && (key.key().asString().equalsIgnoreCase(wanted) || key.key().value().equalsIgnoreCase(wanted))) {
+                return key;
+            }
+        }
+        try {
+            Object found = RegistryKey.class.getField(wanted.toUpperCase(java.util.Locale.ROOT).replace(' ', '_')).get(null);
+            return found instanceof RegistryKey<?> one ? one : null;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    /** All of the entries of a registry. */
+    public static <T extends Keyed> java.util.List<T> values(RegistryKey<T> registry) {
+        Registry<T> found = of(registry);
+        return found == null ? java.util.List.of() : java.util.List.copyOf(found.stream().toList());
+    }
+
+    /** A stream of the entries of a registry. */
+    public static <T extends Keyed> Stream<T> stream(RegistryKey<T> registry) {
+        Registry<T> found = of(registry);
+        return found == null ? Stream.empty() : found.stream();
+    }
+
+    /** Whether a registry has an entry of this name. */
+    public static <T extends Keyed> boolean has(RegistryKey<T> registry, NamespacedKey name) { return get(registry, name) != null; }
+
+    /** The key of a registry entry, or null if it has none. */
+    public static NamespacedKey keyOf(Keyed entry) {
+        if (entry == null) {
+            return null;
+        }
+        try {
+            return entry.getKey();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public <T extends Keyed> Registry<T> getRegistry(Class<T> kind) {
@@ -164,6 +241,184 @@ public final class Registries implements RegistryAccess {
         io.papermc.paper.registry.tag.Tag<T> found = tag(registry, name);
         return found == null ? List.of() : found.resolve();
     }
+
+    /** A tag key of a Paper registry by its name. */
+    public static <T extends Keyed> io.papermc.paper.registry.tag.TagKey<T> tagKey(RegistryKey<T> registry, String name) {
+        NamespacedKey found = key(name);
+        return registry == null || found == null ? null : io.papermc.paper.registry.tag.TagKey.create(registry, found);
+    }
+
+    /** A tag of a Paper registry by its key. */
+    public static <T extends Keyed> io.papermc.paper.registry.tag.Tag<T> tag(RegistryKey<T> registry, NamespacedKey name) {
+        return tag(tagKey(registry, name == null ? null : name.toString()));
+    }
+
+    /** A tag of a Paper registry by its tag key. */
+    @SuppressWarnings("unchecked")
+    public static <T extends Keyed> io.papermc.paper.registry.tag.Tag<T> tag(io.papermc.paper.registry.tag.TagKey<T> tagKey) {
+        if (tagKey == null) {
+            return null;
+        }
+        Registry<T> found = of(tagKey.registryKey());
+        return found == null ? null : (io.papermc.paper.registry.tag.Tag<T>) found.getTag(tagKey);
+    }
+
+    /** Whether a Paper registry knows a tag of this key. */
+    public static <T extends Keyed> boolean hasTag(io.papermc.paper.registry.tag.TagKey<T> tagKey) {
+        if (tagKey == null) {
+            return false;
+        }
+        Registry<T> found = of(tagKey.registryKey());
+        return found != null && found.hasTag(tagKey);
+    }
+
+    /** Whether a Paper registry knows a tag of this name. */
+    public static <T extends Keyed> boolean hasTag(RegistryKey<T> registry, String name) { return tag(registry, name) != null; }
+
+    /** The resolved entries in a Paper tag key. */
+    public static <T extends Keyed> java.util.Collection<T> tagValues(io.papermc.paper.registry.tag.TagKey<T> tagKey) {
+        io.papermc.paper.registry.tag.Tag<T> found = tag(tagKey);
+        return found == null ? List.of() : found.resolve();
+    }
+
+    /** All of the tags a Paper registry knows. */
+    public static <T extends Keyed> java.util.Collection<io.papermc.paper.registry.tag.Tag<T>> tags(RegistryKey<T> registry) {
+        Registry<T> found = of(registry);
+        return found == null ? List.of() : found.getTags();
+    }
+
+    /** Whether an entry is in a named tag of a Paper registry. */
+    public static <T extends Keyed> boolean isTagged(RegistryKey<T> registry, String tagName, Keyed entry) {
+        NamespacedKey one = keyOf(entry);
+        return one != null && tagValues(registry, tagName).stream().anyMatch(found -> one.equals(keyOf(found)));
+    }
+
+    /** A Bukkit tag by its registry ("blocks", "items", ...) and tag name. */
+    public static org.bukkit.Tag<org.bukkit.Material> bukkitTag(String registry, String name) {
+        String lower = registry == null ? "" : registry.toLowerCase(java.util.Locale.ROOT);
+        String which = lower.equals(org.bukkit.Tag.REGISTRY_ITEMS) || lower.equals("item") ? "item" : "block";
+        NamespacedKey found = key(name);
+        String[] known = Host.backend.tagNames(which);
+        return found == null || known == null || !java.util.Arrays.asList(known).contains(found.toString())
+            ? null : new BukkitTag<>(found, which, org.bukkit.Material.class);
+    }
+
+    /** A Bukkit block tag by name, e.g. "stone" or "minecraft:stone". */
+    public static org.bukkit.Tag<org.bukkit.Material> blockTag(String name) { return bukkitTag(org.bukkit.Tag.REGISTRY_BLOCKS, name); }
+
+    /** A Bukkit item tag by name, e.g. "planks" or "minecraft:planks". */
+    public static org.bukkit.Tag<org.bukkit.Material> itemTag(String name) { return bukkitTag(org.bukkit.Tag.REGISTRY_ITEMS, name); }
+
+    /** Whether an entry is in a Bukkit tag. */
+    public static <T extends Keyed> boolean isTagged(org.bukkit.Tag<T> tag, T entry) {
+        return tag != null && entry != null && tag.isTagged(entry);
+    }
+
+    /** A Bukkit tag backed by the tag names Titan's backend knows. */
+    public static final class BukkitTag<T extends Keyed> implements org.bukkit.Tag<T> {
+        private final NamespacedKey key;
+        private final String which;
+        private final Class<T> kind;
+        private volatile String[] names;
+
+        BukkitTag(NamespacedKey key, String which, Class<T> kind) {
+            this.key = key;
+            this.which = which;
+            this.kind = kind;
+        }
+
+        private String[] names() {
+            if (names == null) {
+                String[] found = Host.backend.tag(which, key.toString());
+                names = found == null ? new String[0] : found;
+            }
+            return names;
+        }
+
+        @Override public NamespacedKey getKey() { return key; }
+
+        @Override public boolean isTagged(T entry) {
+            NamespacedKey one = keyOf(entry);
+            return one != null && java.util.Arrays.asList(names()).contains(one.toString());
+        }
+
+        @Override @SuppressWarnings("unchecked")
+        public java.util.Set<T> getValues() {
+            java.util.Set<T> out = new java.util.LinkedHashSet<>();
+            for (String name : names()) {
+                NamespacedKey one = NamespacedKey.fromString(name);
+                T found = one == null ? null : (T) resolve(one);
+                if (found != null) {
+                    out.add(found);
+                }
+            }
+            return out;
+        }
+
+        private Keyed resolve(NamespacedKey one) {
+            if ("block".equals(which) || "item".equals(which)) {
+                org.bukkit.Material found = matchMaterial(one.toString());
+                return found != null ? found : matchMaterial(one.getKey());
+            }
+            Registry<?> registry = switch (which) {
+                case "entity_type", "entity" -> org.bukkit.Registry.ENTITY_TYPE;
+                case "fluid" -> org.bukkit.Registry.FLUID;
+                case "game_event" -> org.bukkit.Registry.GAME_EVENT;
+                default -> kind == null ? null : ACCESS.getRegistry(kind);
+            };
+            return registry == null ? null : registry.get(one);
+        }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof BukkitTag<?> tag && tag.key.equals(key) && tag.which.equals(which);
+        }
+        @Override public int hashCode() { return key.hashCode(); }
+        @Override public String toString() { return key.toString(); }
+    }
+
+    /** The static lookups of {@link org.bukkit.enchantments.Enchantment}. */
+    public static final class Enchantments {
+        private Enchantments() { }
+        public static org.bukkit.enchantments.Enchantment getByKey(NamespacedKey key) { return getEnchantment(key); }
+        public static org.bukkit.enchantments.Enchantment getByName(String name) { return getEnchantment(name); }
+        public static org.bukkit.enchantments.Enchantment[] values() {
+            return Registries.values(RegistryKey.ENCHANTMENT).toArray(new org.bukkit.enchantments.Enchantment[0]);
+        }
+    }
+
+    /** The static lookups of {@link org.bukkit.potion.PotionEffectType}. */
+    public static final class PotionEffects {
+        private PotionEffects() { }
+        public static org.bukkit.potion.PotionEffectType getByKey(NamespacedKey key) { return getPotionEffectType(key); }
+        public static org.bukkit.potion.PotionEffectType getById(int id) {
+            org.bukkit.potion.PotionEffectType found = org.bukkit.potion.PotionEffectType.getById(id);
+            if (found != null) {
+                return found;
+            }
+            for (org.bukkit.potion.PotionEffectType one : org.bukkit.Registry.EFFECT) {
+                if (one.getId() == id) {
+                    return one;
+                }
+            }
+            return null;
+        }
+        public static org.bukkit.potion.PotionEffectType getByName(String name) { return getPotionEffectType(name); }
+        public static org.bukkit.potion.PotionEffectType[] values() {
+            return Registries.values(RegistryKey.MOB_EFFECT).toArray(new org.bukkit.potion.PotionEffectType[0]);
+        }
+    }
+
+    /** The static lookups of {@link org.bukkit.attribute.Attribute}. */
+    public static final class Attributes {
+        private Attributes() { }
+        public static org.bukkit.attribute.Attribute valueOf(String name) { return getAttribute(name); }
+        public static org.bukkit.attribute.Attribute[] values() {
+            return Registries.values(RegistryKey.ATTRIBUTE).toArray(new org.bukkit.attribute.Attribute[0]);
+        }
+    }
+
+    /** An attribute by name, matching Paper's {@code Attribute.valueOf}. */
+    public static org.bukkit.attribute.Attribute valueOf(String name) { return getAttribute(name); }
 
     /** A key from an Adventure key. */
     public static NamespacedKey key(net.kyori.adventure.key.Key key) {
@@ -566,6 +821,8 @@ public final class Registries implements RegistryAccess {
 
         public NamespacedKey getKey() { return key; }
         public NamespacedKey getKeyOrThrow() { return key; }
+        public Class<? extends org.bukkit.entity.Entity> getEntityClass() { return Kinds.entityClass(key.getKey()); }
+        public short getTypeId() { return (short) order; }
         public NamespacedKey getKeyOrNull() { return key; }
         public boolean isRegistered() { return true; }
         public net.kyori.adventure.key.Key key() { return key; }

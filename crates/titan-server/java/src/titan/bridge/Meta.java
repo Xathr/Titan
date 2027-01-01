@@ -158,7 +158,7 @@ public final class Meta {
         ItemFlag.HIDE_UNBREAKABLE, List.of("unbreakable"),
         ItemFlag.HIDE_DESTROYS, List.of("can_break"),
         ItemFlag.HIDE_PLACED_ON, List.of("can_place_on"),
-        ItemFlag.HIDE_ADDITIONAL_TOOLTIP, List.of("potion_contents", "fireworks", "firework_explosion", "written_book_content", "banner_patterns", "bundle_contents", "charged_projectiles", "container", "map_id", "instrument", "jukebox_playable", "ominous_bottle_amplifier", "suspicious_stew_effects", "tropical_fish_pattern", "pot_decorations", "bees", "block_state", "painting_variant", "chicken_variant"),
+        ItemFlag.HIDE_ADDITIONAL_TOOLTIP, List.of("potion_contents", "fireworks", "firework_explosion", "written_book_content", "banner_patterns", "bundle_contents", "charged_projectiles", "container", "map_id", "instrument", "jukebox_playable", "ominous_bottle_amplifier", "suspicious_stew_effects", "tropical_fish_pattern", "pot_decorations", "bees", "block_state", "painting_variant", "chicken_variant", "axolotl_variant", "tropical_fish_base_color", "tropical_fish_pattern_color", "recipes", "base_color"),
         ItemFlag.HIDE_DYE, List.of("dyed_color"),
         ItemFlag.HIDE_ARMOR_TRIM, List.of("trim"),
         ItemFlag.HIDE_STORED_ENCHANTS, List.of("stored_enchantments"));
@@ -683,6 +683,60 @@ public final class Meta {
     public NamespacedKey getNoteBlockSound() { return key("note_block_sound"); }
     public void setNoteBlockSound(NamespacedKey to) { part("note_block_sound", to == null ? null : to.toString()); }
 
+    // ---- Aquatic buckets ----
+
+    public boolean hasVariant() {
+        return has("axolotl_variant") || has("tropical_fish_pattern") || has("tropical_fish_base_color") || has("tropical_fish_pattern_color") || inside("entity_data").containsKey("variant");
+    }
+    public org.bukkit.entity.Axolotl.Variant getVariant() {
+        Object v = part("axolotl_variant");
+        if (v == null) v = inside("entity_data").get("variant");
+        if (v == null) return null;
+        if (v instanceof Number n) {
+            var all = org.bukkit.entity.Axolotl.Variant.values();
+            int one = (int) Nbt.number(n, -1);
+            return one >= 0 && one < all.length ? all[one] : null;
+        }
+        String name = String.valueOf(v);
+        int cut = name.lastIndexOf(':');
+        if (cut >= 0) name = name.substring(cut + 1);
+        for (org.bukkit.entity.Axolotl.Variant one : org.bukkit.entity.Axolotl.Variant.values()) {
+            if (one.name().equalsIgnoreCase(name)) return one;
+        }
+        return null;
+    }
+    public void setVariant(org.bukkit.entity.Axolotl.Variant to) {
+        part("axolotl_variant", to == null ? null : to.name().toLowerCase(java.util.Locale.ROOT));
+        inside("entity_data", "variant", null);
+    }
+
+    private static org.bukkit.DyeColor dye(Object value) {
+        if (value == null) return null;
+        String name = String.valueOf(value);
+        int cut = name.lastIndexOf(':');
+        if (cut >= 0) name = name.substring(cut + 1);
+        try { return org.bukkit.DyeColor.valueOf(name.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+    private static String dyeName(org.bukkit.DyeColor to) { return to == null ? null : to.name().toLowerCase(java.util.Locale.ROOT); }
+    public boolean hasPattern() { return has("tropical_fish_pattern"); }
+    public org.bukkit.entity.TropicalFish.Pattern getPattern() {
+        Object v = part("tropical_fish_pattern");
+        if (v == null) return null;
+        String name = String.valueOf(v);
+        int cut = name.lastIndexOf(':');
+        if (cut >= 0) name = name.substring(cut + 1);
+        try { return org.bukkit.entity.TropicalFish.Pattern.valueOf(name.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+    public void setPattern(org.bukkit.entity.TropicalFish.Pattern to) { part("tropical_fish_pattern", to == null ? null : to.name().toLowerCase(java.util.Locale.ROOT)); }
+    public boolean hasBodyColor() { return has("tropical_fish_base_color"); }
+    public org.bukkit.DyeColor getBodyColor() { return dye(part("tropical_fish_base_color")); }
+    public void setBodyColor(org.bukkit.DyeColor to) { part("tropical_fish_base_color", dyeName(to)); }
+    public boolean hasPatternColor() { return has("tropical_fish_pattern_color"); }
+    public org.bukkit.DyeColor getPatternColor() { return dye(part("tropical_fish_pattern_color")); }
+    public void setPatternColor(org.bukkit.DyeColor to) { part("tropical_fish_pattern_color", dyeName(to)); }
+
     // ---- Books ----
 
     private String book() { return type == Material.WRITABLE_BOOK ? "writable_book_content" : "written_book_content"; }
@@ -745,6 +799,35 @@ public final class Meta {
         @Override public void setPages(net.md_5.bungee.api.chat.BaseComponent[]... to) { setPages(List.of(to)); }
         @Override public void addPage(net.md_5.bungee.api.chat.BaseComponent[]... more) { for (net.md_5.bungee.api.chat.BaseComponent[] p : more) addPages(both().deserialize(p)); }
     }
+
+    // ---- Knowledge books, instruments, omens and shields ----
+
+    public boolean hasRecipes() { return !list(part("recipes")).isEmpty(); }
+    public List<NamespacedKey> getRecipes() {
+        List<NamespacedKey> out = new ArrayList<>();
+        for (Object one : list(part("recipes"))) {
+            NamespacedKey key = NamespacedKey.fromString(String.valueOf(one));
+            if (key != null) out.add(key);
+        }
+        return out;
+    }
+    public void setRecipes(List<NamespacedKey> to) { part("recipes", to == null || to.isEmpty() ? null : to.stream().map(NamespacedKey::toString).toList()); }
+    public void addRecipe(NamespacedKey... more) { List<NamespacedKey> all = getRecipes(); all.addAll(List.of(more)); setRecipes(all); }
+
+    public org.bukkit.MusicInstrument getInstrument() {
+        Object raw = part("instrument");
+        String id = raw instanceof Map<?, ?> m ? String.valueOf(m.get("sound_id")) : raw == null ? null : String.valueOf(raw);
+        NamespacedKey key = id == null ? null : NamespacedKey.fromString(id);
+        return key == null ? null : org.bukkit.MusicInstrument.getByKey(key);
+    }
+    public void setInstrument(org.bukkit.MusicInstrument to) { part("instrument", to == null ? null : to.getKey().toString()); }
+
+    public boolean hasAmplifier() { return has("ominous_bottle_amplifier"); }
+    public int getAmplifier() { return number("ominous_bottle_amplifier", 0); }
+    public void setAmplifier(int to) { part("ominous_bottle_amplifier", to); }
+
+    public org.bukkit.DyeColor getBaseColor() { return dye(part("base_color")); }
+    public void setBaseColor(org.bukkit.DyeColor to) { part("base_color", dyeName(to)); }
 
     // ---- Potions ----
 
