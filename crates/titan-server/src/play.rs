@@ -4780,7 +4780,7 @@ mod play_messages {
         assert_eq!(id, p::PlayerInfoUpdate::ID);
         let mut expected = vec![1 << 5, 1];
         expected.extend_from_slice(uuid.as_bytes());
-        expected.extend_from_slice(&[1, 1, b'A']);
+        expected.extend_from_slice(&[1, 8, 0, 1, b'A']);
         assert_eq!(body, expected);
         let (_, body) = frame_of(&p::PlayerListName { player: uuid, name: None });
         assert_eq!(body.last(), Some(&0));
