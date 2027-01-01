@@ -1914,7 +1914,7 @@ mod tests {
         // The same data is loaded back from a saved chunk.
         let again = BlockEntities::default();
         again.take_in_from_game(&saved);
-        let back = again.to_game((0, 0), &|_| None);
+        let back = again.to_game((0, 0), &|p| (p.0 == 4).then_some("beacon"));
         assert_eq!(back.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(1)).and_then(|t| t.get("CreationCause")), Some(&Tag::String("COMMAND".to_owned())));
         assert_eq!(back.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(4)).and_then(|t| t.get("Levels")), Some(&Tag::Int(4)));
     }

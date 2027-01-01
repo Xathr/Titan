@@ -4825,7 +4825,7 @@ mod play_messages {
 
         body.clear();
         p::ChunkBiomes { chunk: (1, 2), sections: vec![] }.encode(&mut body);
-        assert_eq!(body, [1, 0, 0, 0, 1, 0, 0, 0, 2, 0]);
+        assert_eq!(body, [1, 0, 0, 0, 2, 0, 0, 0, 1, 0]);
 
         body.clear();
         p::SetTitleNbt(vec![1, 2, 3]).encode(&mut body);
