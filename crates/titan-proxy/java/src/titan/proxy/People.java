@@ -279,7 +279,13 @@ public final class People {
                     .withDynamic(PermissionChecker.POINTER, this::getPermissionChecker)
                     .build();
         }
-        public PermissionChecker getPermissionChecker() { return this::getPermissionValue; }
+        public PermissionChecker getPermissionChecker() {
+            return permission -> switch (getPermissionValue(permission)) {
+                case TRUE -> net.kyori.adventure.util.TriState.TRUE;
+                case FALSE -> net.kyori.adventure.util.TriState.FALSE;
+                case UNDEFINED -> net.kyori.adventure.util.TriState.NOT_SET;
+            };
+        }
         public HoverEvent<HoverEvent.ShowEntity> asHoverEvent(UnaryOperator<HoverEvent.ShowEntity> operator) {
             return HoverEvent.showEntity(operator.apply(HoverEvent.ShowEntity.showEntity(api, uuid, Component.text(name))));
         }
