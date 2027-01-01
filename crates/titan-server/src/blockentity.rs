@@ -1797,7 +1797,7 @@ mod tests {
             be.to_game((0, 0), &|pos| Some(if pos.0 == 1 { "suspicious_sand" } else { "sculk_shrieker" }))
         };
         let tags = read(&be);
-        fn field(tags: &[Tag], x: i32, key: &str) -> Option<&Tag> {
+        fn field<'a>(tags: &'a [Tag], x: i32, key: &str) -> Option<&'a Tag> {
             tags.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).and_then(|t| t.get(key))
         }
         assert_eq!(field(&tags, 1, "brushes").and_then(Tag::as_int), Some(7));
