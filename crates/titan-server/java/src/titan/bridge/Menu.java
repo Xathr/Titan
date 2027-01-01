@@ -24,6 +24,16 @@ import org.bukkit.inventory.ItemStack;
  * the player's game is shown and what their clicks change.
  */
 public final class Menu extends Slots {
+    @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+    @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+    @Override public boolean contains(ItemStack what) { return super.contains(what); }
+    @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+    @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+    @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+    @Override public int first(ItemStack what) { return super.first(what); }
+    @Override public void remove(ItemStack what) { super.remove(what); }
+    @Override public void clear(int slot) { super.clear(slot); }
+    @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
     private static final AtomicLong NEXT = new AtomicLong(1);
     /** The menus somebody has open, by number. */
     static final Map<Long, Menu> OPEN = new ConcurrentHashMap<>();
@@ -223,5 +233,6 @@ public final class Menu extends Slots {
         @Override public int countSlots() { return super.countSlots(); }
         @Override public org.bukkit.event.inventory.InventoryType.SlotType getSlotType(int raw) { return super.getSlotType(raw); }
         @Override public boolean isInTop(int raw) { return super.isInTop(raw); }
+        @Override public boolean setProperty(InventoryView.Property what, int to) { return super.setProperty(what, to); }
     }
 }

@@ -304,6 +304,50 @@ public final class Items {
         public org.bukkit.material.MaterialData getData() { return new org.bukkit.material.MaterialData(type); }
         public void setData(org.bukkit.material.MaterialData to) { setType(to == null ? Material.AIR : to.getItemType()); }
 
+        private ItemStack enchant(int levels, java.util.Random random, List<Enchantment> pool) {
+            if (isEmpty() || levels <= 0 || pool.isEmpty()) return api();
+            java.util.Random dice = random == null ? new java.util.Random() : random;
+            Enchantment one = pool.get(dice.nextInt(pool.size()));
+            int level = Math.max(one.getStartLevel(), Math.min(one.getMaxLevel(), Math.max(1, levels / 10)));
+            edit(m -> m.addEnchant(one, level, true));
+            return api();
+        }
+        public ItemStack enchantWithLevels(int levels, boolean allowTreasure, java.util.Random random) {
+            List<Enchantment> pool = new ArrayList<>();
+            for (Enchantment one : Enchantment.values()) if (allowTreasure || !one.isTreasure()) pool.add(one);
+            return enchant(levels, random, pool);
+        }
+        public ItemStack enchantWithLevels(int levels, io.papermc.paper.registry.set.RegistryKeySet<Enchantment> allowed, java.util.Random random) {
+            List<Enchantment> pool = new ArrayList<>();
+            if (allowed != null) pool.addAll(allowed.resolve());
+            return enchant(levels, random, pool);
+        }
+        public int getMaxItemUseDuration() { return facts(type)[2] > 0 ? 32 : 0; }
+        public int getMaxItemUseDuration(org.bukkit.entity.LivingEntity entity) { return getMaxItemUseDuration(); }
+        public boolean isRepairableBy(ItemStack other) { return other != null && other.getType() == type && facts(type)[1] > 0; }
+        public boolean canRepair(ItemStack other) { return other != null && other.isRepairableBy(api()); }
+        public java.util.List<Component> computeTooltipLines(io.papermc.paper.inventory.tooltip.TooltipContext context, org.bukkit.entity.Player player) {
+            List<Component> out = new ArrayList<>();
+            out.add(called());
+            List<Component> more = look().lore();
+            if (more != null) out.addAll(more);
+            return out;
+        }
+
+        public <T> T getData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type) { return null; }
+        public <T> T getDataOrDefault(io.papermc.paper.datacomponent.DataComponentType.Valued<? extends T> type, T otherwise) { return otherwise; }
+        public boolean hasData(io.papermc.paper.datacomponent.DataComponentType type) { return false; }
+        public Set<io.papermc.paper.datacomponent.DataComponentType> getDataTypes() { return Set.of(); }
+        public <T> void setData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type, io.papermc.paper.datacomponent.DataComponentBuilder<T> builder) { }
+        public <T> void setData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type, T value) { }
+        public void setData(io.papermc.paper.datacomponent.DataComponentType.NonValued type) { }
+        public void unsetData(io.papermc.paper.datacomponent.DataComponentType type) { }
+        public void resetData(io.papermc.paper.datacomponent.DataComponentType type) { }
+        public void copyDataFrom(ItemStack from, java.util.function.Predicate<io.papermc.paper.datacomponent.DataComponentType> which) { }
+        public boolean isDataOverridden(io.papermc.paper.datacomponent.DataComponentType type) { return false; }
+        public boolean matchesWithoutData(ItemStack other, Set<io.papermc.paper.datacomponent.DataComponentType> ignored) { return matchesWithoutData(other, ignored, false); }
+        public boolean matchesWithoutData(ItemStack other, Set<io.papermc.paper.datacomponent.DataComponentType> ignored, boolean compareMaterials) { return isSimilar(other); }
+
         /** As Paper has it in a config file: each of its parts as text. */
         public Map<String, Object> serialize() {
             Map<String, Object> out = new LinkedHashMap<>();

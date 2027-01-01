@@ -181,7 +181,7 @@ public abstract class Being {
     public void setTicksLived(int to) { put("Age", to); }
     public int getRemainingAir() { return (int) number("Air", 300); }
     public void setRemainingAir(int to) { put("Air", (short) to); }
-    public int getMaximumAir() { return 300; }
+    public int getMaximumAir() { return (int) number("MaxAir", 300); }
     public Set<String> getScoreboardTags() { Set<String> out = new LinkedHashSet<>(); if (look("Tags") instanceof List<?> l) l.forEach(t -> out.add(String.valueOf(t))); return out; }
     public boolean addScoreboardTag(String tag) { return run("tag " + who() + " add " + tag).worked(); }
     public boolean removeScoreboardTag(String tag) { return run("tag " + who() + " remove " + tag).worked(); }
@@ -658,6 +658,144 @@ public abstract class Being {
     public void removeAdditionalAlliedRule(com.destroystokyo.paper.Namespaced key) {
         if (key != null) allies.keySet().removeIf(k -> k.namespace().equals(key.getNamespace()) && k.value().equals(key.getKey()));
     }
+
+    // ---- Parity with Entity and LivingEntity ----
+
+    private final Map<String, List<org.bukkit.metadata.MetadataValue>> metadata = new LinkedHashMap<>();
+    private final Set<UUID> collidableExemptions = new LinkedHashSet<>();
+    private final Map<org.bukkit.entity.memory.MemoryKey<?>, Object> memories = new LinkedHashMap<>();
+    private ItemStack activeItem;
+    private int activeItemRemaining;
+    private int activeItemUsed;
+
+    public void setMetadata(String metadataKey, org.bukkit.metadata.MetadataValue metadataValue) {
+        if (metadataKey == null || metadataValue == null) return;
+        metadata.computeIfAbsent(metadataKey, k -> new ArrayList<>()).add(metadataValue);
+    }
+
+    public List<org.bukkit.metadata.MetadataValue> getMetadata(String metadataKey) {
+        return new ArrayList<>(metadata.getOrDefault(metadataKey, List.of()));
+    }
+
+    public boolean hasMetadata(String metadataKey) {
+        List<org.bukkit.metadata.MetadataValue> kept = metadata.get(metadataKey);
+        return kept != null && !kept.isEmpty();
+    }
+
+    public void removeMetadata(String metadataKey, org.bukkit.plugin.Plugin owningPlugin) {
+        List<org.bukkit.metadata.MetadataValue> kept = metadata.get(metadataKey);
+        if (kept == null) return;
+        kept.removeIf(value -> owningPlugin != null && owningPlugin.equals(value.getOwningPlugin()));
+        if (kept.isEmpty()) metadata.remove(metadataKey);
+    }
+
+    public void sendMessage(String message) { }
+    public void sendMessage(String... messages) { if (messages != null) for (String one : messages) sendMessage(one); }
+    public void sendMessage(UUID sender, String message) { sendMessage(message); }
+    public void sendMessage(UUID sender, String... messages) { sendMessage(messages); }
+
+    public <V> net.kyori.adventure.text.event.HoverEvent<V> asHoverEvent(java.util.function.UnaryOperator<V> op) { return null; }
+    public net.kyori.adventure.sound.Sound.Source soundSource() { return net.kyori.adventure.sound.Sound.Source.NEUTRAL; }
+
+    public org.bukkit.block.Block getTargetBlock(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) {
+        return getTargetBlockExact(maxDistance, org.bukkit.FluidCollisionMode.NEVER);
+    }
+    public org.bukkit.block.BlockFace getTargetBlockFace(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) {
+        return getTargetBlockFace(maxDistance, org.bukkit.FluidCollisionMode.NEVER);
+    }
+    public com.destroystokyo.paper.block.TargetBlockInfo getTargetBlockInfo(int maxDistance, com.destroystokyo.paper.block.TargetBlockInfo.FluidMode fluidMode) { return null; }
+    public com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance, boolean ignoreBlocks) { return null; }
+
+    public void setMaximumAir(int to) { put("MaxAir", to); }
+    public ItemStack getItemInUse() { return hasActiveItem() ? activeItem : null; }
+    public int getItemInUseTicks() { return activeItemUsed; }
+    public void setItemInUseTicks(int to) { activeItemUsed = to; }
+    public int getArrowCooldown() { return (int) number("ArrowCooldown", 0); }
+    public void setArrowCooldown(int to) { put("ArrowCooldown", to); }
+    public int getArrowsInBody() { return (int) number("ArrowsInBody", 0); }
+    public void setArrowsInBody(int to, boolean update) { put("ArrowsInBody", to); }
+    public int getBeeStingerCooldown() { return (int) number("BeeStingerCooldown", 0); }
+    public void setBeeStingerCooldown(int to) { put("BeeStingerCooldown", to); }
+    public int getBeeStingersInBody() { return (int) number("BeeStingersInBody", 0); }
+    public void setBeeStingersInBody(int to) { put("BeeStingersInBody", to); }
+    public void setMaximumNoDamageTicks(int to) { put("MaxNoDamageTicks", to); }
+    public double getLastDamage() { return number("LastDamage", 0); }
+    public void setLastDamage(double to) { put("LastDamage", to); }
+    public void setNoDamageTicks(int to) { put("HurtTime", (short) to); }
+    public int getNoActionTicks() { return (int) number("NoActionTicks", 0); }
+    public void setNoActionTicks(int to) { put("NoActionTicks", to); }
+    public void setKiller(Player to) { if (to == null) Game.drop(who(), "Killer"); else put("Killer", Profile.ints(to.getUniqueId())); }
+
+    public void setCanPickupItems(boolean to) { flag("CanPickupItems", to); }
+    public boolean setLeashHolder(Entity to) { if (to == null) Game.drop(who(), "leash"); return to == null; }
+    public void setGliding(boolean to) { flag("FallFlying", to); }
+    public void setSwimming(boolean to) { flag("Swimming", to); }
+    public boolean isRiptiding() { return flag("Riptiding"); }
+    public void setRiptiding(boolean to) { flag("Riptiding", to); }
+    public boolean isClimbing() { return flag("Climbing"); }
+    public void setAI(boolean to) { flag("NoAI", !to); }
+    public boolean hasAI() { return !flag("NoAI"); }
+    public void attack(Entity other) { swingMainHand(); if (other != null) run("damage " + Being.who(other) + " 1 minecraft:mob_attack by " + who()); }
+    public void playHurtAnimation(float yaw) { broadcastHurtAnimation(getTrackedBy()); }
+    public void setCollidable(boolean to) { flag("Collidable", to); }
+    public Set<UUID> getCollidableExemptions() { return new LinkedHashSet<>(collidableExemptions); }
+
+    @SuppressWarnings("unchecked")
+    public <T> T getMemory(org.bukkit.entity.memory.MemoryKey<T> key) { return key == null ? null : (T) memories.get(key); }
+    public <T> void setMemory(org.bukkit.entity.memory.MemoryKey<T> key, T value) {
+        if (key == null) return;
+        if (value == null) memories.remove(key); else memories.put(key, value);
+    }
+
+    public float getSoundVolume() { return 1.0f; }
+    public float getSoundPitch() { return 1.0f; }
+    public org.bukkit.Sound getHurtSound() { return org.bukkit.Sound.ENTITY_GENERIC_HURT; }
+    public org.bukkit.Sound getHurtSound(org.bukkit.damage.DamageSource source) { return getHurtSound(); }
+    public org.bukkit.Sound getDeathSound() { return org.bukkit.Sound.ENTITY_GENERIC_DEATH; }
+    public org.bukkit.Sound getFallDamageSound(int height) { return height > 3 ? getFallDamageSoundBig() : getFallDamageSoundSmall(); }
+    public org.bukkit.Sound getFallDamageSoundSmall() { return org.bukkit.Sound.ENTITY_GENERIC_SMALL_FALL; }
+    public org.bukkit.Sound getFallDamageSoundBig() { return org.bukkit.Sound.ENTITY_GENERIC_BIG_FALL; }
+    public org.bukkit.Sound getDrinkingSound(ItemStack item) { return org.bukkit.Sound.ENTITY_GENERIC_DRINK; }
+    public org.bukkit.Sound getEatingSound(ItemStack item) { return org.bukkit.Sound.ENTITY_GENERIC_EAT; }
+    public boolean canBreatheUnderwater() { return false; }
+    public org.bukkit.entity.EntityCategory getCategory() { return null; }
+    public float getSidewaysMovement() { return (float) number("sideways_speed", 0); }
+    public float getUpwardsMovement() { return (float) number("upwards_speed", 0); }
+    public float getForwardsMovement() { return (float) number("forward_speed", 0); }
+
+    public void startUsingItem(EquipmentSlot slot) {
+        activeItem = getEquipment().getItem(slot);
+        activeItemRemaining = activeItem == null ? 0 : 72000;
+        activeItemUsed = 0;
+    }
+    public void completeUsingActiveItem() { clearActiveItem(); }
+    public ItemStack getActiveItem() { return activeItem; }
+    public void clearActiveItem() { activeItem = null; activeItemRemaining = 0; activeItemUsed = 0; }
+    public int getActiveItemRemainingTime() { return activeItemRemaining; }
+    public void setActiveItemRemainingTime(int to) { activeItemRemaining = to; }
+    public boolean hasActiveItem() { return activeItem != null; }
+    public int getActiveItemUsedTime() { return activeItemUsed; }
+    public boolean isJumping() { return flag("Jumping"); }
+    public void setJumping(boolean to) { flag("Jumping", to); }
+    public void playPickupItemAnimation(org.bukkit.entity.Item item, int amount) { }
+    public float getHurtDirection() { return (float) number("HurtDirection", 0); }
+    public void setHurtDirection(float to) { put("HurtDirection", to); }
+    public void swingHand(EquipmentSlot slot, io.papermc.paper.datacomponent.item.SwingAnimation animation) {
+        if (slot == EquipmentSlot.OFF_HAND) swingOffHand(); else swingMainHand();
+    }
+    public void knockback(double x, double y, double z) { setVelocity(getVelocity().add(new Vector(x, y, z))); }
+    public void broadcastSlotBreak(EquipmentSlot slot) { broadcastSlotBreak(slot, getTrackedBy()); }
+    public void broadcastSlotBreak(EquipmentSlot slot, java.util.Collection<Player> to) { }
+    public ItemStack damageItemStack(ItemStack item, int amount) { return item; }
+    public void damageItemStack(EquipmentSlot slot, int amount) { getEquipment().setItem(slot, damageItemStack(getEquipment().getItem(slot), amount)); }
+    public float getBodyYaw() { return (float) number("BodyYaw", getYaw()); }
+    public void setBodyYaw(float to) { put("BodyYaw", to); }
+    public boolean canUseEquipmentSlot(EquipmentSlot slot) { return true; }
+    public io.papermc.paper.world.damagesource.CombatTracker getCombatTracker() { return Stub.of(io.papermc.paper.world.damagesource.CombatTracker.class, this); }
+    public void setWaypointStyle(net.kyori.adventure.key.Key style) { if (style == null) Game.drop(who(), "waypointStyle"); else put("waypointStyle", style.asString()); }
+    public void setWaypointColor(org.bukkit.Color color) { if (color == null) Game.drop(who(), "waypointColor"); else put("waypointColor", color.asRGB()); }
+    public net.kyori.adventure.key.Key getWaypointStyle() { return named(look("waypointStyle")); }
+    public org.bukkit.Color getWaypointColor() { Object kept = look("waypointColor"); return kept instanceof Number n ? org.bukkit.Color.fromRGB(n.intValue()) : null; }
 
     static NamespacedKey named(Object value) { return value == null ? null : NamespacedKey.fromString(String.valueOf(value)); }
 }

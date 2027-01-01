@@ -29,6 +29,10 @@ public final class Kinds {
         return stack == null ? Any.class : of(stack.getType());
     }
 
+    /** The meta kind for Paper's item and block types. */
+    public static Class<? extends Any> of(org.bukkit.inventory.ItemType type) { return type == null ? Any.class : of(type.asMaterial()); }
+    public static Class<? extends Any> of(org.bukkit.block.BlockType type) { return type == null ? Any.class : of(type.asMaterial()); }
+
     /** The meta kind for a material by name, or the plain kind when it is not known. */
     public static Class<? extends Any> of(String material) {
         org.bukkit.Material type = Registries.matchMaterial(material);
@@ -38,9 +42,11 @@ public final class Kinds {
     public static boolean isArmor(org.bukkit.Material type) { return type != null && Armor.class.isAssignableFrom(of(type)); }
     public static boolean isArmor(String material) { return isArmor(Registries.matchMaterial(material)); }
     public static boolean isArmor(org.bukkit.inventory.ItemStack stack) { return stack != null && isArmor(stack.getType()); }
+    public static boolean isArmor(org.bukkit.inventory.ItemType type) { return type != null && isArmor(type.asMaterial()); }
     public static boolean isBlockItem(org.bukkit.Material type) { return type != null && Block.class.isAssignableFrom(of(type)); }
     public static boolean isBlockItem(String material) { return isBlockItem(Registries.matchMaterial(material)); }
     public static boolean isBlockItem(org.bukkit.inventory.ItemStack stack) { return stack != null && isBlockItem(stack.getType()); }
+    public static boolean isBlockItem(org.bukkit.block.BlockType type) { return type != null && isBlockItem(type.asMaterial()); }
 
     /** The kind of thing a material is, by the meta it wears. */
     public static boolean isLeatherArmor(org.bukkit.Material type) { return type != null && Leather.class.isAssignableFrom(of(type)); }
@@ -154,6 +160,7 @@ public final class Kinds {
         public static Class<? extends org.bukkit.entity.Entity> getEntityClass(org.bukkit.entity.EntityType type) { return Kinds.getEntityClass(type); }
         @SuppressWarnings("deprecation")
         public static short getTypeId(org.bukkit.entity.EntityType type) { return Kinds.getTypeId(type); }
+        public static Class<? extends org.bukkit.entity.Entity> entityClass(String name) { return Kinds.entityClass(name); }
     }
 
     static Class<? extends Any> of(org.bukkit.Material type) {

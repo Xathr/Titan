@@ -1,11 +1,26 @@
 package titan.bridge;
 
+import java.util.HashMap;
+import java.util.ListIterator;
 import org.bukkit.Material;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 
 /** What a player carries, as plugins see it. Slots are the game's own: 0 to 8 the hotbar, 9 to 35 the rest. */
 public final class TitanInventory extends Slots {
+    @Override public void setMaxStackSize(int to) { super.setMaxStackSize(to); }
+    @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+    @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+    @Override public boolean contains(ItemStack what) { return super.contains(what); }
+    @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+    @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+    @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+    @Override public int first(ItemStack what) { return super.first(what); }
+    @Override public void remove(ItemStack what) { super.remove(what); }
+    @Override public void clear(int slot) { super.clear(slot); }
+    @Override public InventoryHolder getHolder(boolean snapshot) { return super.getHolder(snapshot); }
+    @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
     final TitanPlayer owner;
     final PlayerInventory api = Stub.of(PlayerInventory.class, this);
 

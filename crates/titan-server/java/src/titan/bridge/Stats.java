@@ -10,7 +10,21 @@ import org.bukkit.Statistic;
 final class Stats {
     private Stats() { }
 
-    private static String criterion(Statistic what, Keyed of) {
+    /** The static lookups of {@link org.bukkit.Statistic}. */
+    static org.bukkit.Statistic[] values() { return Statistic.values(); }
+
+    static org.bukkit.Statistic valueOf(String name) {
+        if (name == null) {
+            return null;
+        }
+        try {
+            return Statistic.valueOf(name.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    static String criterion(Statistic what, Keyed of) {
         String kind = switch (what) {
             case MINE_BLOCK -> "mined";
             case USE_ITEM -> "used";
@@ -78,6 +92,8 @@ final class Stats {
     }
 
     /** Adds to what is already counted, without letting it fall below zero. */
+    static void increment(UUID who, Statistic what, int by) { increment(who, what, null, by); }
+
     static void increment(UUID who, Statistic what, Keyed of, int by) {
         set(who, what, of, Math.max(0, get(who, what, of) + by));
     }

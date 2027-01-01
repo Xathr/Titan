@@ -143,6 +143,9 @@ public final class TitanBlock {
     public org.bukkit.util.VoxelShape getCollisionShape() { return getBlockData().getCollisionShape(getLocation()); }
     public double getTemperature() { return 0.8; }
     public double getHumidity() { return 0.4; }
+    public float getBreakSpeed(org.bukkit.entity.Player by) { return 1.0f; }
+    public void fluidTick() { /* Fluid flow is handled by the backend simulation. */ }
+    public void randomTick() { /* Random ticks are handled by the backend simulation. */ }
     public String translationKey() { return "block.minecraft." + getType().getKey().getKey(); }
     @Override public boolean equals(Object other) { return other instanceof TitanBlock b && b.world == world && b.x == x && b.y == y && b.z == z; }
     @Override public int hashCode() { return (x * 31 + y) * 31 + z; }

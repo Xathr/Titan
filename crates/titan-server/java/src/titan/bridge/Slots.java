@@ -265,6 +265,18 @@ public abstract class Slots {
 
     /** What a block or an entity holds, in the slots {@code /item} knows them by. */
     public static final class Held extends Slots {
+        @Override public void setMaxStackSize(int to) { super.setMaxStackSize(to); }
+        @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+        @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+        @Override public boolean contains(ItemStack what) { return super.contains(what); }
+        @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+        @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+        @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+        @Override public int first(ItemStack what) { return super.first(what); }
+        @Override public void remove(ItemStack what) { super.remove(what); }
+        @Override public void clear(int slot) { super.clear(slot); }
+        @Override public InventoryHolder getHolder(boolean snapshot) { return super.getHolder(snapshot); }
+        @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
         private final String who;
         private final int first, size;
         private final InventoryType type;
@@ -326,6 +338,18 @@ public abstract class Slots {
 
     /** Two chests side by side, as the one large chest they are opened as. */
     public static final class Pair extends Slots {
+        @Override public void setMaxStackSize(int to) { super.setMaxStackSize(to); }
+        @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+        @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+        @Override public boolean contains(ItemStack what) { return super.contains(what); }
+        @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+        @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+        @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+        @Override public int first(ItemStack what) { return super.first(what); }
+        @Override public void remove(ItemStack what) { super.remove(what); }
+        @Override public void clear(int slot) { super.clear(slot); }
+        @Override public InventoryHolder getHolder(boolean snapshot) { return super.getHolder(snapshot); }
+        @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
         private final Snapshot left, right;
         private final Slots a, b;
         final org.bukkit.inventory.DoubleChestInventory api = Stub.of(org.bukkit.inventory.DoubleChestInventory.class, this);
@@ -351,6 +375,18 @@ public abstract class Slots {
 
     /** What is in a box that is itself an item. */
     public static final class OfItem extends Slots {
+        @Override public void setMaxStackSize(int to) { super.setMaxStackSize(to); }
+        @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+        @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+        @Override public boolean contains(ItemStack what) { return super.contains(what); }
+        @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+        @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+        @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+        @Override public int first(ItemStack what) { return super.first(what); }
+        @Override public void remove(ItemStack what) { super.remove(what); }
+        @Override public void clear(int slot) { super.clear(slot); }
+        @Override public InventoryHolder getHolder(boolean snapshot) { return super.getHolder(snapshot); }
+        @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
         private final Meta item;
         private final int size;
         private final InventoryType type;

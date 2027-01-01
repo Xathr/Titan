@@ -2,6 +2,7 @@ package titan.bridge;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
@@ -298,6 +299,12 @@ final class Windows {
 
     /** A window of the game's own. */
     static final class Look extends Sight {
+        @Override public void setItem(int raw, ItemStack to) { super.setItem(raw, to); }
+        @Override public ItemStack getItem(int raw) { return super.getItem(raw); }
+        @Override public void setCursor(ItemStack to) { super.setCursor(to); }
+        @Override public Inventory getInventory(int raw) { return super.getInventory(raw); }
+        @Override public boolean setProperty(InventoryView.Property what, int to) { return super.setProperty(what, to); }
+        @Override public void setTitle(String to) { super.setTitle(to); }
         private static final java.util.concurrent.atomic.AtomicLong NEXT = new java.util.concurrent.atomic.AtomicLong(1);
         final String name;
         int cost, pick;
@@ -570,6 +577,18 @@ final class Windows {
 
     /** A grid or workstation: what lies in it is its player's, and only while they look. */
     static final class Grid extends Slots {
+        @Override public void setMaxStackSize(int to) { super.setMaxStackSize(to); }
+        @Override public ItemStack getItem(int slot) { return super.getItem(slot); }
+        @Override public void setItem(int slot, ItemStack to) { super.setItem(slot, to); }
+        @Override public boolean contains(ItemStack what) { return super.contains(what); }
+        @Override public boolean contains(ItemStack what, int stacks) { return super.contains(what, stacks); }
+        @Override public boolean containsAtLeast(ItemStack what, int atLeast) { return super.containsAtLeast(what, atLeast); }
+        @Override public HashMap<Integer, ItemStack> all(ItemStack what) { return super.all(what); }
+        @Override public int first(ItemStack what) { return super.first(what); }
+        @Override public void remove(ItemStack what) { super.remove(what); }
+        @Override public void clear(int slot) { super.clear(slot); }
+        @Override public InventoryHolder getHolder(boolean snapshot) { return super.getHolder(snapshot); }
+        @Override public ListIterator<ItemStack> iterator(int from) { return super.iterator(from); }
         private final Look look;
         private final InventoryType type;
         private final int size;
