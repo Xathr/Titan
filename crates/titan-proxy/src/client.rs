@@ -78,7 +78,10 @@ impl Connection {
                 Some(slot) => Ok(Some(Client { inbound: self.inbound, outbound: self.outbound, identity, slot, here: self.here })),
                 None => Ok(None),
             },
-            Ok(Ok(None)) => Ok(None),
+            Ok(Ok(None)) => {
+                crate::wire::close(&mut self.inbound, &mut self.outbound).await;
+                Ok(None)
+            }
             Ok(Err(e)) => Err(e),
             Err(_) => Err(io::ErrorKind::TimedOut.into()),
         }

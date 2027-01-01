@@ -6595,7 +6595,7 @@ impl Mobs {
                                 if let Some(sound) = crate::sounds::id("entity.frostbite.throw") {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                                 }
-                                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), cell(m.pos.0), cell(m.pos.2));
+                                shared.players.broadcast_near(frame(&titan_protocol::packets::play::SwingAnimation { entity_id: m.id, off_hand: false }), cell(m.pos.0), cell(m.pos.2));
                             }
                             if m.view.attack_time <= 0 {
                                 m.view.attack_time = (least + (most - least) * far) as i32;
@@ -8833,7 +8833,7 @@ fn batter_door(shared: &Shared, m: &mut Mob, ahead: (i32, i32, i32)) {
     m.burst = m.burst.saturating_add(1);
     if m.burst % 20 == 0 {
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1019, pos: door, data: 0 }), door.0, door.2);
-        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), door.0, door.2);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::SwingAnimation { entity_id: m.id, off_hand: false }), door.0, door.2);
     }
     if m.burst >= 240 {
         m.burst = 0;
@@ -11803,6 +11803,13 @@ pub(crate) mod tests {
         assert!(list.iter().any(|m| m.kind == Kind::Skeleton), "the spawner made nothing");
     }
 
+    /// The packets heard that move an arm, or that did before 26.4 and now wake a player:
+    /// a game told that of a creature leaves the server.
+    pub(crate) fn arms_moved(heard: &mut tokio::sync::broadcast::Receiver<crate::players::Message>) -> Vec<i32> {
+        use titan_protocol::{Packet, packets::play::{Animate, SwingAnimation}};
+        std::iter::from_fn(|| heard.try_recv().ok()).map(|m| i32::from(m.frame[1])).filter(|id| [Animate::ID, SwingAnimation::ID].contains(id)).collect()
+    }
+
     #[test]
     fn zombies_break_doors_on_hard() {
         let mut rng = Rng(77);
@@ -11818,12 +11825,16 @@ pub(crate) mod tests {
         }
         let mut z = make(&shared, Kind::Zombie, (1.5, -60.0, 0.5), None, &mut rng);
         z.on_ground = true;
+        let (mut heard, mut arms) = (shared.players.subscribe(), Vec::new());
         for _ in 0..300 {
             z.hunting = true;
             z.target = Some((6.5, 0.5));
             step(&shared, &mut z, &mut rng);
             shared.mobs.grant(&shared);
+            arms.extend(arms_moved(&mut heard));
         }
+        // It swings its arm at each knock, by the packet made for that.
+        assert!(!arms.is_empty() && arms.iter().all(|id| *id == <titan_protocol::packets::play::SwingAnimation as titan_protocol::Packet>::ID), "{arms:?}");
         assert!(shared.world.blocks().is_air(shared.world.block_at(2, -60, 0).unwrap()), "the door is still there");
         assert!(shared.world.blocks().is_air(shared.world.block_at(2, -59, 0).unwrap()));
     }
@@ -12023,6 +12034,28 @@ pub(crate) mod tests {
             }
         }
         assert!(shot, "the crossbow piglin shot at the player");
+    }
+
+    #[test]
+    fn a_frostbite_throws_its_ice_ball_with_a_swing_of_the_arm() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        let mut rng = Rng(21);
+        let mut thrower = make(&shared, Kind::Frostbite, (21.5, -60.0, 12.5), Some((0, 0)), &mut rng);
+        thrower.gear = vec![(0, "ice_ball").into()];
+        thrower.baby = 0;
+        shared.mobs.state().list.push(thrower);
+        let (mut heard, mut arms) = (shared.players.subscribe(), Vec::new());
+        // (By night: it burns by day.)
+        shared.set_day_time(18_000);
+        for t in 1..300 {
+            shared.mobs.tick(&shared, t);
+            arms.extend(arms_moved(&mut heard));
+            if !arms.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(arms, [<titan_protocol::packets::play::SwingAnimation as titan_protocol::Packet>::ID]);
     }
 
     #[test]

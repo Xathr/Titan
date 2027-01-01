@@ -169,8 +169,8 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
         player.ask(Control::Kick(proxy.say(|m| &m.shutdown, &player.identity.name, &[])));
     }
     // Long enough for the goodbyes to be written.
-    for _ in 0..20 {
-        if proxy.online() == 0 {
+    for _ in 0..50 {
+        if proxy.online() == 0 && proxy.connections.load(Relaxed) == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

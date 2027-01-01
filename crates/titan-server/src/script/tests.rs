@@ -1352,3 +1352,18 @@ fn a_command_is_not_let_through_by_another_name() {
         assert!(said.contains("may not use"), "{line}: {said}");
     }
 }
+
+#[test]
+fn arms_are_swung_by_the_packet_for_it() {
+    use titan_protocol::{Packet, packets::play::SwingAnimation};
+    let shared = flat(None);
+    let _amy = player(&shared, "Amy", (0.5, -60.0, 0.5));
+    say(&shared, "summon pig 2 -60 0 {Tags:[\"p\"],NoAI:1b}").unwrap();
+    let mut heard = shared.players.subscribe();
+    for (line, hand) in [("swing @e[tag=p]", 0), ("swing @e[tag=p] mainhand", 0), ("swing @e[tag=p] offhand", 1), ("swing Amy offhand", 1)] {
+        assert_eq!(say(&shared, line), Ok(1), "{line}");
+        let sent: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|m| m.frame.to_vec()).filter(|f| [3, SwingAnimation::ID as u8].contains(&f[1])).collect();
+        assert_eq!(sent.len(), 1, "{line}");
+        assert_eq!((i32::from(sent[0][1]), &sent[0][sent[0].len() - 3..]), (SwingAnimation::ID, &[hand, 1, 6][..]), "{line}");
+    }
+}
