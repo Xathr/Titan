@@ -790,6 +790,11 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                // What was on the cursor falls with the rest when the player dies.
+                if vitals.is_dead() {
+                    let cursor = std::mem::take(&mut *hotbar.inv_carried.borrow_mut());
+                    shared.drops.scatter_carried(&shared.players, shared.next_entity_id(), slot.position(), cursor);
+                }
                 if shared.config.rate_limit > 0 && let Some(seen) = rate.count(Instant::now()) && seen > shared.config.rate_limit as f32 {
                     info!("{name}'s game sent {seen:.0} packets a second, more than rate_limit allows");
                     return kick(w, name, &crate::lang::tr("kick_too_many_packets")).await;
@@ -1213,7 +1218,7 @@ where
                                 }
                                 if damage > 0.0 {
                                     let cause = if y < shared.void_y() && !mv.on_ground { "out_of_world" } else { landing.cause };
-                                    suffer(w, &shared, slot, &hotbar, &mut vitals, damage, cause).await?;
+                                    suffer(w, &shared, slot, &mut vitals, damage, cause).await?;
                                 }
                             } else if mv.on_ground || slot.game_mode() == 3 || slot.is_flying() {
                                 if let Some(from) = dropped_from.take().filter(|_| mv.on_ground && slot.game_mode() != 3) {
@@ -2593,7 +2598,7 @@ where
                     if !immune && let Some((lands, afresh)) = vitals.lands(blow.amount, bypasses) {
                         let lands = shielded_by_armour(&shared, slot, strike.as_ref(), blow.cause, lands);
                         let shoved = afresh && !crate::powers::harm_is(&shared, blow.cause, "no_knockback");
-                        hurt(w, &shared, slot, &hotbar, &mut vitals, lands, &blow, shoved).await?;
+                        hurt(w, &shared, slot, &mut vitals, lands, &blow, shoved).await?;
                         // What their armour's enchantments, and the weapon's, do once it has landed.
                         if let Some(strike) = strike.filter(|_| blow.by != 0) {
                             strike.landed(&shared);
@@ -2780,7 +2785,7 @@ where
                                 // The bubbles of a drowning breath.
                                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 67 }), x.floor() as i32, z.floor() as i32);
                                 if shared.rules.on(crate::gamerules::rule::DROWNING_DAMAGE) {
-                                    suffer(w, &shared, slot, &hotbar, &mut vitals, 2.0, "drown").await?;
+                                    suffer(w, &shared, slot, &mut vitals, 2.0, "drown").await?;
                                 }
                             }
                         }
@@ -2880,7 +2885,7 @@ where
                         }
                     }
                     if vitals.take_starving() && vulnerable {
-                        suffer(w, &shared, slot, &hotbar, &mut vitals, 1.0, "starve").await?;
+                        suffer(w, &shared, slot, &mut vitals, 1.0, "starve").await?;
                     }
                 }
                 if vitals.food() != last_food {
@@ -3358,7 +3363,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
             if vitals.is_dead() || spares && vitals.health() <= 1.0 {
                 continue;
             }
-            suffer(w, shared, slot, &hotbar, vitals, amount, cause).await?;
+            suffer(w, shared, slot, vitals, amount, cause).await?;
         }
     }
     if changed {
@@ -3821,12 +3826,12 @@ fn sliding_on_honey(shared: &Shared, at: (f64, f64, f64)) -> Option<u16> {
 }
 
 /// Harm nobody dealt them (a fall, poison, no air): what the last hurt and their enchantments let through.
-async fn suffer<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, carried: &Hotbar, vitals: &mut crate::vitals::Vitals, amount: f32, cause: &'static str) -> Result<(), ConnectionError> {
+async fn suffer<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &mut crate::vitals::Vitals, amount: f32, cause: &'static str) -> Result<(), ConnectionError> {
     let Some((lands, _)) = vitals.lands(amount, false) else { return Ok(()) };
     let bare = crate::menu::Stack::EMPTY;
     let strike = crate::script::select::player_of(shared, slot.uuid()).map(|victim| crate::powers::Strike { cause, victim, by: None, direct: None, weapon: &bare });
     let lands = shielded_by_armour(shared, slot, strike.as_ref(), cause, lands);
-    hurt(w, shared, slot, carried, vitals, lands, &Blow::of(cause), false).await?;
+    hurt(w, shared, slot, vitals, lands, &Blow::of(cause), false).await?;
     Ok(())
 }
 
@@ -3835,7 +3840,6 @@ async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
     shared: &Shared,
     slot: &PlayerSlot<'_>,
-    carried: &Hotbar,
     vitals: &mut crate::vitals::Vitals,
     amount: f32,
     blow: &Blow,
@@ -4024,9 +4028,6 @@ async fn hurt<W: AsyncWrite + Unpin>(
                     }
                 }
                 write_typed(w, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks: vec![vec![0]; 46], carried: vec![0] }).await?;
-                // What was on the cursor falls with the rest of what the player carried.
-                let cursor = std::mem::take(&mut *carried.inv_carried.borrow_mut());
-                shared.drops.scatter_carried(&shared.players, shared.next_entity_id(), at, cursor);
             }
             // Seven points for each level they had, up to a hundred, fall as orbs; the rest is gone.
             let points = (slot.xp().level.min(100) * 7).min(100) as u32;
