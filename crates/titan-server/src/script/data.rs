@@ -29,6 +29,7 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
             f.retain(|(k, _)| !k.starts_with("Titan") && k != "DataVersion");
             for (_, list) in f.iter_mut().filter(|(k, _)| k == "Inventory") {
                 if let Tag::List(items) = list {
+                    items.retain(|item| !matches!(item.get("id"), Some(Tag::String(id)) if id.as_str() == "minecraft:air"));
                     for item in items {
                         if let Tag::Compound(i) = item {
                             i.retain(|(k, _)| k != "titan_stack");
@@ -36,6 +37,17 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
                     }
                 }
             }
+            let ender = home.world.entities().ender(&b.uuid.to_string()).into_iter().enumerate()
+                .filter(|(_, stack)| crate::container::item_of(stack).is_some())
+                .filter_map(|(slot, stack)| crate::playerdata::item_tag(slot as i8, stack))
+                .map(|mut item| {
+                    if let Tag::Compound(fields) = &mut item {
+                        fields.retain(|(k, _)| k != "titan_stack");
+                    }
+                    item
+                })
+                .collect();
+            snbt::put(&mut f, "EnderItems", Tag::List(ender));
             if let Some(v) = home.players.plugin_view(&b.name) {
                 snbt::put(&mut f, "Health", Tag::Float(v.health));
                 snbt::put(&mut f, "foodLevel", Tag::Int(v.food));
@@ -219,6 +231,7 @@ fn without_ours(mut tag: Tag) -> Tag {
         }
         for (_, v) in f.iter_mut().filter(|(k, _)| k == "Items") {
             if let Tag::List(items) = v {
+                items.retain(|i| !matches!(i.get("id"), Some(Tag::String(id)) if id.as_str() == "minecraft:air"));
                 for i in items {
                     if let Tag::Compound(i) = i {
                         i.retain(|(k, _)| k != "titan_stack");
@@ -430,4 +443,22 @@ pub fn next_place(src: &Source, r: &mut Reader<'_>) -> Res<Option<Place>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_players_ender_chest_shows_under_ender_items() {
+        let shared = crate::script::tests::flat(None);
+        let amy = crate::script::tests::player(&shared, "Amy", (0.5, -60.0, 0.5));
+        let key = amy.to_string();
+        let mut all = shared.world.entities().ender(&key);
+        all[3] = crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 4);
+        // An air stack left in a slot must not appear as an item in the ender chest.
+        all[4] = crate::drops::stack_of(0, 1);
+        shared.world.entities().set_ender(&key, all);
+        let say = |line: &str| crate::script::tests::say(&shared, line);
+        assert_eq!(say("data get entity Amy EnderItems"), Ok(1));
+        assert_eq!(say("data get entity Amy EnderItems[0].count"), Ok(4));
+    }
 }

@@ -4036,6 +4036,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
                     }
                 }
                 write_typed(w, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks: vec![vec![0]; 46], carried: vec![0] }).await?;
+                // What was on the cursor falls with the rest of what the player carried.
+                let carried = std::mem::take(&mut *hotbar.inv_carried.borrow_mut());
+                shared.drops.scatter_carried(&shared.players, shared.next_entity_id(), at, carried);
             }
             // Seven points for each level they had, up to a hundred, fall as orbs; the rest is gone.
             let points = (slot.xp().level.min(100) * 7).min(100) as u32;

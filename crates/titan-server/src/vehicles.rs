@@ -720,6 +720,17 @@ impl Vehicles {
         }
     }
 
+    /// `/damage` on one: it wobbles, and breaks into its item once it has had enough.
+    /// False if there is no such vehicle.
+    pub fn damage(&self, shared: &Shared, id: i32, amount: f32) -> bool {
+        let found = self.list().iter().any(|v| v.id == id);
+        if !found {
+            return false;
+        }
+        self.hurt(shared, id, amount, Hurt::Other);
+        true
+    }
+
     /// One is gone, and what it carried falls out; so does it itself, if told.
     fn wreck(&self, shared: &Shared, id: i32, drops: bool) {
         let Some((at, item, name)) = self.list().iter().find(|v| v.id == id).map(|v| (v.pos, item_of(v.kind), v.more.iter().find(|(k, _)| k == "CustomName").map(|(_, n)| crate::script::rich::plain(n)))) else { return };

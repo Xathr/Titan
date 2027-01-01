@@ -1632,13 +1632,36 @@ impl Props {
         Some(false)
     }
 
-    /// `/damage` on one, which anything at all brings a hanging one down with (a stand only
-    /// minds blows, fire and explosions). False if it cannot be hurt.
+    /// `/damage` on one, which brings a hanging thing or a stand down with any amount.
+    /// False if it cannot be hurt.
     pub fn harm(&self, shared: &Shared, id: i32) -> bool {
-        if !self.list().all.get(&id).is_some_and(|p| p.kind.whole() && !is(&p.nbt, "Invulnerable") && !is(&p.nbt, "Fixed")) {
-            return false;
+        self.damage(shared, id, f32::MAX)
+    }
+
+    /// `/damage <amount>` on one: anything brings a hanging thing down, while a stand takes
+    /// 6 points to break and a smaller blow only shakes it. False if it cannot be hurt.
+    pub fn damage(&self, shared: &Shared, id: i32, amount: f32) -> bool {
+        let breaks = {
+            let mut list = self.list();
+            let Some(p) = list.all.get_mut(&id) else { return false };
+            if is(&p.nbt, "Invulnerable") || is(&p.nbt, "Fixed") {
+                return false;
+            }
+            let stand = p.kind == Kind::Stand && !is(&p.nbt, "Marker") && !is(&p.nbt, "Invisible");
+            if !(p.kind.whole() || stand) {
+                return false;
+            }
+            if stand && amount < 6.0 {
+                p.last_hit = shared.world_ticks();
+                p.tell(shared, frame(&EntityEvent { entity_id: id, event: 32 }));
+                false
+            } else {
+                true
+            }
+        };
+        if breaks {
+            self.fell(shared, id, true, true);
         }
-        self.fell(shared, id, true, true);
         true
     }
 
@@ -2365,6 +2388,27 @@ mod tests {
             shared.props.tick(&shared, now);
         }
         assert_eq!(shared.props.seen(None).len(), 0);
+    }
+
+    #[test]
+    fn damage_hurts_an_armor_stand_and_respects_its_amount() {
+        let shared = flat(None);
+        shared.props.summon(&shared, Kind::Stand, (2.5, -60.0, 0.5), &Tag::Compound(Vec::new()));
+        let id = only(&shared, "armor_stand");
+        shared.props.set_stack(&shared, id, 5, &stack("diamond_helmet", 1));
+        // A small blow shakes it, without breaking it.
+        assert!(shared.props.damage(&shared, id, 1.0));
+        assert_eq!((shared.props.seen_one(id).is_some(), lying(&shared)), (true, Vec::<String>::new()));
+        // `/damage` with enough, or plain `/damage`, breaks it and drops what it wore.
+        assert!(shared.props.damage(&shared, id, 6.0));
+        assert_eq!((shared.props.seen(None).len(), lying(&shared)), (0, vec!["armor_stand".to_owned(), "diamond_helmet".to_owned()]));
+        shared.props.summon(&shared, Kind::Stand, (2.5, -60.0, 0.5), &crate::script::snbt::parse("{Marker:1b}").unwrap());
+        let marker = only(&shared, "armor_stand");
+        assert!(!shared.props.harm(&shared, marker), "a marker cannot be hurt");
+        shared.props.summon(&shared, Kind::Stand, (3.5, -60.0, 0.5), &Tag::Compound(Vec::new()));
+        let plain = shared.props.seen(Some("armor_stand")).into_iter().find(|p| p.id != marker).unwrap().id;
+        assert!(shared.props.harm(&shared, plain));
+        assert!(shared.props.seen_one(plain).is_none());
     }
 
     #[test]

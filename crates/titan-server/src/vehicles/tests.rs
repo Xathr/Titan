@@ -337,3 +337,21 @@ fn with_the_experiment_a_cart_picks_up_a_creature_and_pushes_a_cart_it_runs_into
     let other = shared.vehicles.list()[1].pos;
     assert!(other.0 > 10.6, "pushed along: {other:?}");
 }
+
+#[test]
+fn damage_hurts_boats_and_minecarts_and_breaks_them_when_they_have_had_enough() {
+    let shared = flat();
+    put(&shared, (0, -60, 0), "rail[shape=north_south,waterlogged=false]");
+    assert!(shared.vehicles.place(&shared, "minecart", None, (0, -60, 0)));
+    assert!(shared.vehicles.launch(&shared, "oak_boat", None, (3.5, -60.0, 0.5), 0.0));
+    let cart = shared.vehicles.list().iter().find(|v| v.kind == "minecart").unwrap().id;
+    let boat = shared.vehicles.list().iter().find(|v| v.kind == "oak_boat").unwrap().id;
+    assert!(!shared.vehicles.damage(&shared, i32::MAX, 5.0));
+    assert!(shared.vehicles.damage(&shared, cart, 4.0));
+    assert!(shared.vehicles.what(cart).is_some(), "one blow does not break it");
+    assert!(shared.vehicles.damage(&shared, cart, 1.0));
+    assert!(shared.vehicles.what(cart).is_none(), "enough blows break it");
+    assert!(shared.vehicles.damage(&shared, boat, 5.0));
+    assert!(shared.vehicles.list().is_empty());
+    assert_eq!(shared.drops.positions().len(), 2, "both drop themselves");
+}
