@@ -1883,8 +1883,8 @@ mod tests {
         }
         // Both are sent in the chunk packet under their block-entity type numbers.
         let sent = be.in_chunk((0, 0));
-        assert_eq!(sent.iter().find(|(p, ..)| *p == (1, 2, 3)).map(|(_, k, _)| *k), Some(kind_number("jigsaw").map(|k| k as i32)));
-        assert_eq!(sent.iter().find(|(p, ..)| *p == (4, 2, 3)).map(|(_, k, _)| *k), Some(kind_number("structure_block").map(|k| k as i32)));
+        assert_eq!(sent.iter().find(|(p, ..)| *p == (1, 2, 3)).map(|(_, k, _)| *k), kind_number("jigsaw").map(|k| k as i32));
+        assert_eq!(sent.iter().find(|(p, ..)| *p == (4, 2, 3)).map(|(_, k, _)| *k), kind_number("structure_block").map(|k| k as i32));
         let jigsaw_sent = crate::nbt::read_network(&sent.iter().find(|(p, ..)| *p == (1, 2, 3)).unwrap().2).unwrap().0;
         assert_eq!(jigsaw_sent.get("final_state").and_then(Tag::as_str), Some("minecraft:oak_door[hinge=left]"));
     }
@@ -1927,7 +1927,7 @@ mod tests {
         let c = be.command((1, 2, 3)).unwrap();
         assert_eq!((c.command.as_str(), c.success, c.track, c.conditional, c.auto, c.condition_met, c.last), ("say hi", 3, true, true, true, true, 99));
         let tag = be.to_game((0, 0), &|_| None).remove(0);
-        let field = |k: &str| tag.get(k).cloned();
+        let field = |k: &str| tag.get(k);
         assert_eq!(field("Command"), Some(Tag::String("say hi".to_owned())));
         assert_eq!(field("SuccessCount"), Some(Tag::Int(3)));
         assert_eq!(field("TrackOutput").and_then(Tag::as_int), Some(1));
