@@ -349,6 +349,7 @@ mod tests {
         shared.sculk.heard(sensor, Some(player));
         shared.sculk.tick(&shared, 1000);
         assert!(shared.sculk.shrieking.lock().unwrap().contains_key(&shrieker), "an unoccluded sensor sets off the shrieker");
+        set(&shared, shrieker, "shrieking", "false");
         shared.sculk.shrieking.lock().unwrap().clear();
         shared.edit_block((2, -61, 0), blocks.parse_state("white_wool").unwrap()).unwrap();
         shared.sculk.heard(sensor, Some(player));

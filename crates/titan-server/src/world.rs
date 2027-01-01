@@ -3598,6 +3598,7 @@ mod tests {
         let w = std::sync::Arc::new(open(&dir));
         w.set_block((3, -60, 3), 1, |_| {}).unwrap();
         w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
+        w.set_block((16 * 41, -60, 0), 3, |_| {}).unwrap();
         w.save().unwrap();
         // `/forceload` makes its chunks on a thread of its own.
         let there = std::sync::Arc::clone(&w);
