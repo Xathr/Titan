@@ -680,6 +680,138 @@ public final class TitanServer {
     public boolean isOwnedByCurrentRegion(org.bukkit.block.Block block) { return Host.onMain(); }
     public boolean isOwnedByCurrentRegion(org.bukkit.Location at, int chunks) { return Host.onMain(); }
     public boolean isOwnedByCurrentRegion(org.bukkit.World world, int cx, int cz, int chunks) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(org.bukkit.World world, int x, int y, int z, int radius) { return Host.onMain(); }
+
+    // The remaining Paper server API: what Titan has comes from its config, the rest stands in.
+    public List<String> getInitialEnabledPacks() { return new ArrayList<>(); }
+    public List<String> getInitialDisabledPacks() { return new ArrayList<>(); }
+
+    private final org.bukkit.ServerTickManager tickManager = Stub.of(org.bukkit.ServerTickManager.class, new TickManager());
+    public org.bukkit.ServerTickManager getServerTickManager() { return tickManager; }
+
+    /** The speed and freeze of the ticks, kept here where the backend has no tick manager of its own. */
+    public static final class TickManager {
+        private float rate = 20f;
+        private boolean frozen;
+        public boolean isFrozen() { return frozen; }
+        public void setFrozen(boolean to) { frozen = to; Host.backend.command(to ? "tick freeze" : "tick unfreeze"); }
+        public void pause() { setFrozen(true); }
+        public void unpause() { setFrozen(false); }
+        public float getTickRate() { return rate; }
+        public void setTickRate(float to) { rate = Math.max(1f, to); }
+    }
+
+    public static final class Pack {
+        public String getUrl() { return Host.backend.setting("resource_pack"); }
+        public String getHash() { return Host.backend.setting("resource_pack_sha1"); }
+        public boolean isRequired() { return "true".equals(Host.backend.setting("resource_pack_required")); }
+    }
+    private final org.bukkit.packs.ResourcePack serverPack = Stub.of(org.bukkit.packs.ResourcePack.class, new Pack());
+    public org.bukkit.packs.ResourcePack getServerResourcePack() { return serverPack; }
+
+    private Boolean enforced;
+    public boolean isWhitelistEnforced() {
+        if (enforced != null) return enforced;
+        return "true".equals(Host.backend.setting("enforce_whitelist")) || "true".equals(Host.backend.setting("enforce_allowlist"));
+    }
+    public void setWhitelistEnforced(boolean to) { enforced = to; }
+
+    private final java.util.Map<Integer, org.bukkit.map.MapView> maps = new java.util.concurrent.ConcurrentHashMap<>();
+    private int nextMap = 1;
+    public org.bukkit.map.MapView getMap(int id) { return maps.get(id); }
+    public org.bukkit.map.MapView createMap(World world) {
+        int id = nextMap++;
+        Maps.View made = new Maps.View(id, world);
+        org.bukkit.map.MapView api = Stub.of(org.bukkit.map.MapView.class, made);
+        maps.put(id, api);
+        return api;
+    }
+
+    /** A map a plugin makes, identified by number and shown through its renderers. */
+    public static final class Maps {
+        static final class View {
+            final int id;
+            World world;
+            boolean virtual;
+            org.bukkit.map.MapView.Scale scale = org.bukkit.map.MapView.Scale.NORMAL;
+            final java.util.List<org.bukkit.map.MapRenderer> renderers = new java.util.ArrayList<>();
+            View(int id, World world) { this.id = id; this.world = world; }
+            public int getId() { return id; }
+            public World getWorld() { return world; }
+            public void setWorld(World to) { world = to; }
+            public boolean isVirtual() { return virtual; }
+            public void setVirtual(boolean to) { virtual = to; }
+            public org.bukkit.map.MapView.Scale getScale() { return scale; }
+            public void setScale(org.bukkit.map.MapView.Scale to) { scale = to; }
+            public java.util.List<org.bukkit.map.MapRenderer> getRenderers() { return renderers; }
+            public void addRenderer(org.bukkit.map.MapRenderer renderer) { renderers.add(renderer); }
+            public void removeRenderer(org.bukkit.map.MapRenderer renderer) { renderers.remove(renderer); }
+        }
+    }
+
+    private org.bukkit.inventory.ItemStack explorerMap(World world) {
+        org.bukkit.inventory.ItemStack stack = Items.stack(org.bukkit.Material.FILLED_MAP, 1);
+        if (stack != null && stack.getItemMeta() instanceof org.bukkit.inventory.meta.MapMeta meta) {
+            meta.setMapView(createMap(world));
+            stack.setItemMeta(meta);
+        }
+        return stack;
+    }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location location, org.bukkit.StructureType type, int radius, boolean trackPlayer) { return explorerMap(world); }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location location, org.bukkit.generator.structure.StructureType type, org.bukkit.map.MapCursor.Type cursor, int radius, boolean trackPlayer) { return explorerMap(world); }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location location, org.bukkit.generator.structure.Structure structure, org.bukkit.map.MapCursor.Type cursor, int radius, boolean trackPlayer) { return explorerMap(world); }
+
+    public boolean forcesDefaultGameMode() { return "true".equals(Host.backend.setting("force_game_mode")); }
+    public int getMaxChainedNeighborUpdates() { int at = number("max_chained_neighbor_updates"); return at > 0 ? at : 1_000_000; }
+    public int getSpawnLimit(org.bukkit.entity.SpawnCategory category) {
+        if (category == null) return -1;
+        return switch (category) {
+            case MONSTER -> 70;
+            case ANIMAL -> 10;
+            case WATER_ANIMAL -> 5;
+            case WATER_AMBIENT -> 20;
+            case AMBIENT -> 15;
+            default -> -1;
+        };
+    }
+
+    private final org.bukkit.ServerLinks serverLinks = Stub.of(org.bukkit.ServerLinks.class, new Object());
+    public org.bukkit.ServerLinks getServerLinks() { return serverLinks; }
+    private final org.bukkit.entity.EntityFactory entityFactory = Stub.of(org.bukkit.entity.EntityFactory.class, new Object());
+    public org.bukkit.entity.EntityFactory getEntityFactory() { return entityFactory; }
+
+    private int pauseTime = -1;
+    public int getPauseWhenEmptyTime() { return pauseTime >= 0 ? pauseTime : number("pause_when_empty_seconds") * 20; }
+    public void setPauseWhenEmptyTime(int ticks) { pauseTime = Math.max(0, ticks); }
+
+    /** A chunk's worth of blocks for a generator to fill before it is made into a world. */
+    public static final class Chunk {
+        public org.bukkit.block.data.BlockData getBlockData(int x, int y, int z) { return Host.server.createBlockData(org.bukkit.Material.AIR); }
+        public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData data) { }
+        public void setBlock(int x, int y, int z, org.bukkit.Material material) { }
+        public org.bukkit.Material getType(int x, int y, int z) { return org.bukkit.Material.AIR; }
+        public int getMinHeight() { return -64; }
+        public int getMaxHeight() { return 320; }
+    }
+    public org.bukkit.generator.ChunkGenerator.ChunkData createChunkData(World world) { return Stub.of(org.bukkit.generator.ChunkGenerator.ChunkData.class, new Chunk()); }
+
+    private final org.bukkit.structure.StructureManager structureManager = Stub.of(org.bukkit.structure.StructureManager.class, new Object());
+    public org.bukkit.structure.StructureManager getStructureManager() { return structureManager; }
+    public boolean reloadCommandAliases() { return true; }
+
+    private final com.destroystokyo.paper.entity.ai.MobGoals mobGoals = Stub.of(com.destroystokyo.paper.entity.ai.MobGoals.class, new Object());
+    public com.destroystokyo.paper.entity.ai.MobGoals getMobGoals() { return mobGoals; }
+    private final io.papermc.paper.datapack.DatapackManager datapacks = Stub.of(io.papermc.paper.datapack.DatapackManager.class, new Object());
+    public io.papermc.paper.datapack.DatapackManager getDatapackManager() { return datapacks; }
+
+    private final org.bukkit.potion.PotionBrewer potionBrewer = Stub.of(org.bukkit.potion.PotionBrewer.class, new Object());
+    public org.bukkit.potion.PotionBrewer getPotionBrewer() { return potionBrewer; }
+    public void allowPausing(org.bukkit.plugin.Plugin plugin, boolean allow) { }
+    public String getContact() {
+        String contact = Host.backend.setting("status_contact_details");
+        if (contact == null || contact.isEmpty()) contact = Host.backend.setting("contact");
+        return contact == null ? "" : contact;
+    }
     public boolean isTickingWorlds() { return false; }
     public boolean isPaused() { return false; }
     public String getWorldType() { return "minecraft:normal"; }
