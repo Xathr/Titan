@@ -259,7 +259,8 @@ fn told(shared: &Shared, pos: Pos) -> Option<crate::blockentity::Shown> {
 fn flag(shared: &Shared, pos: Pos, property: &str) -> Option<bool> {
     if let Some(tag) = told(shared, pos).and_then(|s| s.data.into_iter().find(|(k, _)| k == property).map(|(_, v)| v)) {
         return Some(match tag {
-            crate::nbt::Tag::Byte(n) | crate::nbt::Tag::Int(n) => n != 0,
+            crate::nbt::Tag::Byte(n) => n != 0,
+            crate::nbt::Tag::Int(n) => n != 0,
             crate::nbt::Tag::String(s) => s == "true",
             _ => false,
         });

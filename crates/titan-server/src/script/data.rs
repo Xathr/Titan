@@ -39,7 +39,7 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
             }
             let ender = home.world.entities().ender(&b.uuid.to_string()).into_iter().enumerate()
                 .filter(|(_, stack)| crate::container::item_of(stack).is_some())
-                .filter_map(|(slot, stack)| crate::playerdata::item_tag(slot as i8, stack))
+                .filter_map(|(slot, stack)| crate::playerdata::item_tag(slot as i8, &stack))
                 .map(|mut item| {
                     if let Tag::Compound(fields) = &mut item {
                         fields.retain(|(k, _)| k != "titan_stack");

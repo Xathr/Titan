@@ -84,7 +84,7 @@ fn buried(shared: &Shared, who: uuid::Uuid, pos: Pos, plain: &str) -> Vec<Vec<u8
         },
     };
     crate::advancements::award(shared, who, "player_generates_container_loot", &crate::advancements::Event { table: Some(table.trim_start_matches("minecraft:")), ..Default::default() });
-    crate::script::loot::gift(shared, table, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5))
+    crate::script::loot::gift(shared, &table, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5))
 }
 
 /// A stroke of the brush on a block, from the side `face`. Whether it is done: what was in it

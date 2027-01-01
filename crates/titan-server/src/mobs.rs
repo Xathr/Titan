@@ -5536,7 +5536,7 @@ impl Mobs {
                 wake(shared, &mut state, c);
             }
             if !state.list.is_empty() {
-                let (kept, list): (Vec<_>, Vec<_>) = state.list.into_iter()
+                let (kept, list): (Vec<_>, Vec<_>) = std::mem::take(&mut state.list).into_iter()
                     .partition(|m| forced.contains(&(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
                 let gone: Vec<i32> = list.iter().map(|m| m.id).collect();
                 for m in list {
