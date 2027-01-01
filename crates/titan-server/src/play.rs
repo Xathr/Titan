@@ -4767,7 +4767,7 @@ mod play_messages {
         assert_eq!(body.len(), 61);
         assert_eq!(&body[..4], &[7, 0, 0, 0]);
         assert_eq!(&body[9..17], &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(&body[57..], &[0xFF, 0x01, 0, 0]);
+        assert_eq!(&body[57..], &[0, 0, 1, 0xFF]);
 
         let (id, body) = frame_of(&p::OpenBook { off_hand: false });
         assert_eq!(id, 0x3C);
