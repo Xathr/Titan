@@ -1,3 +1,5 @@
+package titan.bridge;
+
 final class MoreA {
     private MoreA() { }
 
