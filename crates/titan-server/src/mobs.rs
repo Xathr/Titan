@@ -3768,7 +3768,8 @@ impl Mobs {
         let now = (**trader).clone();
         let id = m.id;
         if m.kind == Kind::Villager {
-            repute::of(m).add(who, repute::TRADING, 2);
+            // Four points of `trading` gossip for every trade made (`GossipType.TRADING`).
+            repute::of(m).add(who, repute::TRADING, 4 * made.len() as i32);
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 14 }), cell(m.pos.0), cell(m.pos.2));
         }
         if levelled > 0 {
@@ -12696,6 +12697,23 @@ pub(crate) mod tests {
         }
         assert!(!shared.mobs.engaged(id, ben), "free for the next customer");
         assert!(shared.mobs.serve(id, ben, (12.0, -60.0, 12.0), 7.0));
+    }
+
+    #[test]
+    fn trading_earns_four_gossip_points_per_trade() {
+        let shared = flat_with_a_player();
+        let amy = Uuid::from_u128(1);
+        shared.mobs.summon(&shared, "villager", (5.5, -60.0, 12.0));
+        let id = shared.mobs.state().list[0].id;
+        let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
+        shared.mobs.with(id, |m| {
+            m.trader = Some(Box::new(crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains)));
+        }).unwrap();
+        assert_eq!(shared.mobs.reputation(id, amy), 0);
+        shared.mobs.record_trades(&shared, amy, id, &[0]).unwrap();
+        assert_eq!(shared.mobs.reputation(id, amy), 4);
+        shared.mobs.record_trades(&shared, amy, id, &[0, 1]).unwrap();
+        assert_eq!(shared.mobs.reputation(id, amy), 12);
     }
 
     /// How long the creatures' ticks take: `cargo test --release bench_creature_ticks -- --ignored --nocapture`.

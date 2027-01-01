@@ -485,8 +485,8 @@ pub fn gateway_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(f64, f64,
                 }
             }
         }
-        on = best.unwrap_or((to.0, to.1 + 2, to.2));
-        on.1 += 1;
+        // Two blocks above the exit portal when nothing safe stands around it (`TheEndGatewayBlockEntity.getPortalPosition`).
+        on = best.map_or((to.0, to.1 + 2, to.2), |b| (b.0, b.1 + 1, b.2));
     }
     Some((f64::from(on.0) + 0.5, f64::from(on.1), f64::from(on.2) + 0.5))
 }
@@ -501,9 +501,10 @@ fn told_exit(shared: &Shared, feet: (f64, f64, f64)) -> Option<(Pos, bool)> {
     (x.abs() < 30_000_000 && z.abs() < 30_000_000 && y.abs() < 20_000_000).then(|| ((x, y, z), field("ExactTeleport").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0)))
 }
 
-/// Whether a body is in a gateway that goes somewhere: any in the end, one told where elsewhere.
+/// Whether a body is in a gateway that goes somewhere (`EndGatewayBlock.entityInside`).
+/// A gateway without an exit portal is still generating and takes nobody, so its cooldown stays untouched.
 pub fn by_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
-    if !in_gateway(shared, feet) || !(shared.dim == 2 || told_exit(shared, feet).is_some()) {
+    if !in_gateway(shared, feet) || told_exit(shared, feet).is_none() {
         return false;
     }
     let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
@@ -892,6 +893,30 @@ mod ring_tests {
         }
         shared.advance_world();
         assert!(super::by_gateway(&shared, feet), "ready again after forty ticks");
+    }
+
+    /// With no safe ground near the exit portal, the body arrives two blocks above it.
+    #[test]
+    fn a_gateway_with_no_ground_lands_above_its_exit() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -58 10 end_gateway{exit_portal:[I;200,-40,300],ExactTeleport:0b}").unwrap();
+        say(&shared, "forceload add 200 300").unwrap();
+        let _ = say(&shared, "fill 195 -64 295 205 -50 305 air");
+        let _ = say(&shared, "fill 195 -60 295 205 -50 305 air");
+        assert_eq!(super::gateway_exit(&shared, (10.5, -58.0, 10.5)), Some((200.5, -38.0, 300.5)));
+    }
+
+    /// A gateway with no exit portal takes nobody and does not start cooling down.
+    #[test]
+    fn a_gateway_with_no_exit_does_not_cool_down() {
+        let shared = flat(None);
+        say(&shared, "setblock 10 -58 10 end_gateway").unwrap();
+        let feet = (10.5, -58.0, 10.5);
+        assert!(!super::by_gateway(&shared, feet));
+        assert_eq!(super::gateway_exit(&shared, feet), None);
+        shared.advance_world();
+        say(&shared, "data merge block 10 -58 10 {exit_portal:[I;200,-40,300],ExactTeleport:1b}").unwrap();
+        assert!(super::by_gateway(&shared, feet), "an arrival should not have used up the cooldown");
     }
 
     /// In a stronghold the game made: the frames that came without an eye get one, and the portal opens.
