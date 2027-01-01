@@ -297,7 +297,7 @@ final class More {
                 if (wants(X + "inventory.ItemCraftedEvent")) out(new io.papermc.paper.event.inventory.ItemCraftedEvent(api, made));
                 var event = new org.bukkit.event.inventory.CraftItemEvent(Recipes.named(made.getType().getKey().getKey()), api.getOpenInventory(), org.bukkit.event.inventory.InventoryType.SlotType.RESULT, 0, org.bukkit.event.inventory.ClickType.LEFT, org.bukkit.event.inventory.InventoryAction.PICKUP_ALL, 1);
                 ItemStack result = event.getInventory().getResult();
-                return out(event) != null ? "no" : made.equals(result) ? null : "=" + Items.of(result == null ? new ItemStack(Material.AIR) : result).text();
+                return out(event) != null ? "no" : made.equals(result) ? null : "=" + Items.of(result == null ? new ItemStack(org.bukkit.Material.AIR) : result).text();
             }
             case "commands_shown": {
                 List<String> all = new ArrayList<>(List.of(w[1].split(" ")));
@@ -824,8 +824,7 @@ final class More {
                 if (wants(B + "CampfireStartEvent")) out(new org.bukkit.event.block.CampfireStartEvent(at, item(w[4]), null));
                 else if (wants(B + "InventoryBlockStartEvent")) out(new org.bukkit.event.block.InventoryBlockStartEvent(at, item(w[4])));
                 var event = new org.bukkit.event.block.BlockCookEvent(at, item(w[4]), made.clone(), null);
-                ItemStack result = event.getInventory().getResult();
-                return out(event) != null ? "no" : made.equals(result) ? null : "=" + Items.of(result == null ? new ItemStack(Material.AIR) : result).text();
+                return out(event) != null ? "no" : event.getResult().equals(made) ? null : "=" + Items.of(event.getResult()).text();
             }
             case "tnt_prime": {
                 Block at = block(in, w, 1);
@@ -846,8 +845,7 @@ final class More {
                 ItemStack made = item(w[4]);
                 if (wants(X + "inventory.ItemCraftedEvent")) out(new io.papermc.paper.event.inventory.ItemCraftedEvent(null, made));
                 var event = new org.bukkit.event.block.CrafterCraftEvent(block(in, w, 1), null, made.clone());
-                ItemStack result = event.getInventory().getResult();
-                return out(event) != null ? "no" : made.equals(result) ? null : "=" + Items.of(result == null ? new ItemStack(Material.AIR) : result).text();
+                return out(event) != null ? "no" : event.getResult().equals(made) ? null : "=" + Items.of(event.getResult()).text();
             }
             case "brew_fuel": {
                 var event = new org.bukkit.event.inventory.BrewingStandFuelEvent(block(in, w, 1), item(w[4]), n(w[5]));
