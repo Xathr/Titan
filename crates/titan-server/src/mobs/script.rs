@@ -32,7 +32,8 @@ fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
     let grown = if m.baby > 0 { 0.5 } else { 1.0 };
     let mut riders = riders_of(m);
     riders.extend(on_it);
-    Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name: m.name.clone(), pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
+    let name = m.name.as_deref().map(|n| if n.contains('§') { titan_protocol::text::styled_runs(n).into_iter().map(|r| r.text).collect() } else { n.to_owned() });
+    Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name, pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
 }
 
 /// Drops what a creature that died leaves: what its table says, and a wither its star.
@@ -77,6 +78,17 @@ fn whole(m: &Mob) -> Tag {
     put(&mut fields, "Fire", Tag::Short(m.burning as i16));
     put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
     put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
+    if let Some(name) = &m.name_text {
+        if let Some((tag, _)) = crate::nbt::read_network(name) {
+            put(&mut fields, "CustomName", tag);
+        }
+    }
+    if m.kind == Kind::Creeper {
+        let lit = m.marks.has(LIT) || m.fuse > 0 || m.view.swell_dir > 0;
+        let left = if lit { m.fuse_len.saturating_sub(m.fuse).min(i16::MAX as u32) as i16 } else { -1 };
+        put(&mut fields, "Fuse", Tag::Short(left));
+        put(&mut fields, "ExplosionRadius", Tag::Byte(m.power.clamp(0.0, 127.0) as i8));
+    }
     if m.kind.raider() && m.gear.iter().any(|g| g.0 == 5 && g.1 == CAPTAIN_BANNER) {
         put(&mut fields, "PatrolLeader", Tag::Byte(1));
     }
@@ -616,6 +628,42 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
             m.view.lead = k.lead.map(leads::Lead::kept);
         }
         m.tamed = m.owner.is_some() || tag.get("Tame").and_then(Tag::as_int).is_some_and(|t| t != 0);
+        // A summoned or merged UUID takes effect with the id the players know.
+        if !k.uuid.is_nil() && k.uuid != m.uuid {
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![m.id] }));
+            m.uuid = k.uuid;
+            shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw }));
+        }
+    }
+    // Keep the looks of a custom name, whether written with § codes or as a text component.
+    m.name_text = match tag.get("CustomName") {
+        Some(Tag::String(s)) if s.contains('§') => {
+            let mut out = Vec::new();
+            titan_protocol::text::write_styled_nbt(&mut out, s);
+            Some(out)
+        }
+        Some(t @ Tag::Compound(_)) => Some(crate::nbt::write_network(t)),
+        _ => None,
+    };
+    if m.name.is_none() {
+        m.name = tag.get("CustomName").map(crate::script::rich::plain).filter(|n| !n.is_empty());
+    }
+    if m.kind == Kind::Creeper {
+        if let Some(radius) = number("ExplosionRadius") {
+            m.power = radius.clamp(0.0, 127.0) as f32;
+        }
+        if let Some(fuse) = number("Fuse") {
+            if fuse <= 0.0 {
+                m.fuse = 0;
+                m.fuse_len = CREEPER_FUSE;
+                m.marks.set &= !LIT;
+            } else {
+                let left = fuse.clamp(1.0, 30_000.0) as u32;
+                m.fuse_len = m.fuse_len.max(left);
+                m.fuse = m.fuse_len - left;
+                m.marks.set |= LIT;
+            }
+        }
     }
     if let Some(own) = breeding::attributes(m) {
         shared.players.broadcast(own.into());

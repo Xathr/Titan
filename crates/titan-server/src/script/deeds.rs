@@ -484,7 +484,10 @@ pub fn damage(src: &Source, r: &mut Reader<'_>) -> Deed {
             let by = by.filter(|b| b.who == Who::Player).map(|b| (b.uuid, b.id));
             home.mobs.harm(&home, b.id, amount, cause, by, from);
         }
-        Who::Prop if home.props.harm(&home, b.id) => {}
+        Who::Thing if crate::vehicles::is_vehicle(b.kind) => {
+            home.vehicles.damage(&home, b.id, amount);
+        }
+        Who::Prop if home.props.damage(&home, b.id, amount) => {}
         _ => return Err("! Target is invulnerable to the given damage type".to_owned()),
     }
     Ok((1, format!("Applied {amount:.1} damage to {}", b.name)))
@@ -1166,7 +1169,15 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
 pub fn words_of(src: &Source, tag: &Tag) -> Res<Tag> {
     let Tag::Compound(f) = tag else { return Ok(tag.clone()) };
     let eyes = super::rich::Eyes { src: Some(src), reader: None };
-    f.iter().map(|(k, v)| Ok((k.clone(), if matches!(k.as_str(), "text" | "CustomName") { super::rich::tidy(v, eyes)? } else { v.clone() }))).collect::<Res<_>>().map(Tag::Compound)
+    f.iter().map(|(k, v)| Ok((k.clone(), match k.as_str() {
+        "text" => super::rich::tidy(v, eyes)?,
+        // A custom name in quotes may hold a JSON component, as the game writes it.
+        "CustomName" => match v {
+            Tag::String(s) if s.trim().starts_with(['{', '[', '"', '\'']) => super::rich::read(s, eyes)?,
+            _ => super::rich::tidy(v, eyes)?,
+        },
+        _ => v.clone(),
+    }))).collect::<Res<_>>().map(Tag::Compound)
 }
 
 /// `/summon <entity> [place] [nbt]`.
@@ -1611,5 +1622,31 @@ mod tests {
         assert_eq!(shared.scoreboard.get("a", "n"), Some(12));
         assert_eq!(shared.scoreboard.get("Amy", "n"), Some(2));
         assert_eq!(shared.scoreboard.get("Boris", "n"), Some(2));
+    }
+
+    #[test]
+    fn summon_honours_uuid_and_coloured_custom_names() {
+        let shared = crate::script::tests::flat(None);
+        crate::script::tests::say(&shared, "summon zombie 1 -60 1 {UUID:[I;1,2,3,4],CustomName:'{\"text\":\"Bob\",\"color\":\"red\"}',CustomNameVisible:1b}").unwrap();
+        let (id, got_uuid) = shared.mobs.names_now()[0];
+        assert_eq!(got_uuid, uuid::Uuid::from_u128((1u128 << 96) | (2 << 64) | (3 << 32) | 4));
+        assert_eq!(shared.mobs.seen_one(id).unwrap().name.as_deref(), Some("Bob"));
+        let nbt = shared.mobs.nbt_of(id).unwrap();
+        assert_eq!(nbt.get("CustomName").and_then(|n| n.get("color")).and_then(crate::nbt::Tag::as_str), Some("red"));
+
+        crate::script::tests::say(&shared, "summon zombie 2 -60 1 {CustomName:'\"§cSam\"'}").unwrap();
+        let sam = shared.mobs.seen().into_iter().find(|m| m.name.as_deref() == Some("Sam")).unwrap();
+        let nbt = shared.mobs.nbt_of(sam.id).unwrap();
+        assert!(nbt.get("CustomName").and_then(|n| n.get("extra")).is_some(), "§ styling is kept");
+    }
+
+    #[test]
+    fn summon_honours_creeper_fuse_and_explosion_radius() {
+        let shared = crate::script::tests::flat(None);
+        crate::script::tests::say(&shared, "summon creeper 3 -60 1 {Fuse:10s,ExplosionRadius:6b}").unwrap();
+        let id = shared.mobs.names_now()[0].0;
+        let nbt = shared.mobs.nbt_of(id).unwrap();
+        assert_eq!(crate::script::snbt::number(nbt.get("Fuse").unwrap()), Some(10.0));
+        assert_eq!(crate::script::snbt::number(nbt.get("ExplosionRadius").unwrap()), Some(6.0));
     }
 }

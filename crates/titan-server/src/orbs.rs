@@ -107,7 +107,11 @@ impl Orbs {
         if list.is_empty() {
             return;
         }
-        let players = shared.players.collectors();
+        // A dead body is still in the world and not a spectator, but it must
+        // neither draw nor take the experience it just dropped.
+        let players: Vec<_> = shared.players.collectors().into_iter()
+            .filter(|p| shared.players.health_of(p.0).is_some_and(|h| h > 0.0))
+            .collect();
         let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
         let mut gone = Vec::new();
         let mut gains: Vec<(Uuid, u32)> = Vec::new();
@@ -311,6 +315,23 @@ mod tests {
             shared.orbs.tick(&shared, t);
         }
         assert_eq!(shared.orbs.values(), vec![3]);
+        std::mem::forget(slot);
+    }
+
+    #[test]
+    fn a_dead_body_leaves_the_experience_it_dropped_alone() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, plugins: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let slot = shared.players.reserve(Uuid::from_u128(2), "Bob", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        slot.set_health(0.0);
+        shared.orbs.drop_xp(&shared, (3.5, -59.0, 0.5), 10);
+        for t in 0..200 {
+            shared.orbs.tick(&shared, t);
+        }
+        assert_eq!(shared.orbs.values(), vec![7, 3], "a dead body neither draws nor takes orbs");
+        assert_eq!((slot.xp().total, slot.xp().score), (0, 0));
         std::mem::forget(slot);
     }
 }

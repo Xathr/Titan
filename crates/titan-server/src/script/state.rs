@@ -700,6 +700,10 @@ pub fn forceload(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     }
     if what == "add" {
         keep_forced(&src.shared);
+    } else {
+        for c in cells {
+            src.shared.world.unanchor(c);
+        }
     }
     Ok((changed as i32, format!("{} {changed} chunk(s) in {} for force loading", if what == "add" { "Marked" } else { "Unmarked" }, src.shared.dimension_name())))
 }

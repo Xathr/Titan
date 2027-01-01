@@ -1352,6 +1352,13 @@ impl BlockEntities {
                     let data = ["Age", "exit_portal", "ExactTeleport"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data });
                 }
+                "brushable_block" | "sculk_shrieker" => {
+                    // What a command (or the game) put in suspicious sand or a shrieker.
+                    let Some(kind) = kind_number(id) else { continue };
+                    let keys: &[&str] = if id == "brushable_block" { &["brushes", "loot_table", "item", "components"] } else { &["shrieking", "can_summon", "warning_level", "player", "components"] };
+                    let data = keys.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    self.shown_all().insert(pos, Shown { kind: kind as i32, data });
+                }
                 n if crate::mapmaker::is_ours(n) => {
                     let Some(kind) = kind_number(n) else { continue };
                     self.shown_all().insert(pos, Shown { kind: kind as i32, data: crate::mapmaker::kept(n, tag) });
@@ -1778,5 +1785,25 @@ mod tests {
         let back = BlockEntities::load(&path).furnace((1, 2, 3)).unwrap();
         assert_eq!((back.items.clone(), back.cook, back.lit()), (entities.furnace((1, 2, 3)).unwrap().items, 10, true));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commands_keep_what_they_put_in_suspicious_sand_and_shriekers() {
+        let be = BlockEntities::default();
+        let sand = crate::script::snbt::parse("{id:'minecraft:brushable_block',x:1,y:2,z:3,brushes:7,loot_table:'minecraft:archaeology/desert_pyramid'}").unwrap();
+        let shrieker = crate::script::snbt::parse("{id:'minecraft:sculk_shrieker',x:4,y:5,z:6,shrieking:1b,can_summon:1b}").unwrap();
+        be.take_in_from_game(&[sand, shrieker]);
+        let read = |be: &BlockEntities| -> Vec<Tag> {
+            be.to_game((0, 0), &|pos| Some(if pos.0 == 1 { "suspicious_sand" } else { "sculk_shrieker" }))
+        };
+        let tags = read(&be);
+        fn field<'a>(tags: &'a [Tag], x: i32, key: &str) -> Option<&'a Tag> {
+            tags.iter().find(|t| t.get("x").and_then(Tag::as_int) == Some(x)).and_then(|t| t.get(key))
+        }
+        assert_eq!(field(&tags, 1, "brushes").and_then(Tag::as_int), Some(7));
+        assert_eq!(field(&tags, 1, "loot_table").and_then(Tag::as_str), Some("minecraft:archaeology/desert_pyramid"));
+        assert_eq!(field(&tags, 4, "shrieking").and_then(Tag::as_int), Some(1));
+        assert_eq!(field(&tags, 4, "can_summon").and_then(Tag::as_int), Some(1));
+        assert!(be.in_chunk((0, 0)).len() == 2, "what commands put there is sent with the chunk");
     }
 }

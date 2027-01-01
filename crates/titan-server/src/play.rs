@@ -790,6 +790,11 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                // What was on the cursor falls with the rest when the player dies.
+                if vitals.is_dead() {
+                    let cursor = std::mem::take(&mut *hotbar.inv_carried.borrow_mut());
+                    shared.drops.scatter_carried(&shared.players, shared.next_entity_id(), slot.position(), cursor);
+                }
                 if shared.config.rate_limit > 0 && let Some(seen) = rate.count(Instant::now()) && seen > shared.config.rate_limit as f32 {
                     info!("{name}'s game sent {seen:.0} packets a second, more than rate_limit allows");
                     return kick(w, name, &crate::lang::tr("kick_too_many_packets")).await;

@@ -620,6 +620,8 @@ pub struct World {
     fetching: std::sync::atomic::AtomicBool,
     /// Chunks creatures stand by that are not in memory: read back with the land near players.
     wanted: Mutex<Vec<(i32, i32)>>,
+    /// Chunks `/forceload` holds in this dimension, kept in memory with nobody near.
+    anchored: Mutex<HashSet<(i32, i32), ChunkHash>>,
     chunks: RwLock<ChunkMap>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -731,6 +733,7 @@ impl World {
             cache: Mutex::default(),
             fetching: Default::default(),
             wanted: Default::default(),
+            anchored: Mutex::default(),
             chunks: RwLock::default(),
             storage: None,
             gen_store: None,
@@ -918,12 +921,14 @@ impl World {
                 cx >= rx * 32 - radius && cx < rx * 32 + 32 + radius && cz >= rz * 32 - radius && cz < rz * 32 + 32 + radius
             })
         };
+        // What `/forceload` holds in this dimension stays too, with nobody in it.
+        let kept: HashSet<(i32, i32)> = self.anchored.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|c| region_of(c.0, c.1)).collect();
         let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
         let mut chunks = self.write();
         // Read under the chunks' lock, which edits mark regions dirty under: none slips in between.
         let mut dirty: HashSet<(i32, i32)> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         dirty.extend(self.grown.lock().unwrap_or_else(|e| e.into_inner()).keys());
-        let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).collect();
+        let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).filter(|r| !kept.contains(r)).collect();
         let gone: HashSet<(i32, i32)> = regions.into_iter().filter(|r| !dirty.contains(r) && !near(*r)).collect();
         if gone.is_empty() {
             return 0;
@@ -1026,15 +1031,34 @@ impl World {
         Some(kept)
     }
 
-    /// Keeps the land round the players (their block positions) in memory. Returns the chunks
-    /// there that are only on disk, to be read back with [`World::fetch`] away from the tick.
+    /// Marks a chunk `/forceload` holds in this dimension, so its land (and the
+    /// chunks round it, which creatures look at) stays with nobody near.
+    pub fn anchor(&self, (cx, cz): (i32, i32)) {
+        self.anchored.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz));
+    }
+
+    /// Stops holding a chunk `/forceload` let go of.
+    pub fn unanchor(&self, (cx, cz): (i32, i32)) {
+        self.anchored.lock().unwrap_or_else(|e| e.into_inner()).remove(&(cx, cz));
+    }
+
+    /// The chunks `/forceload` holds in this dimension.
+    pub fn anchored(&self) -> Vec<(i32, i32)> {
+        self.anchored.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect()
+    }
+
+    /// Keeps the land round the players (their block positions), and what `/forceload`
+    /// holds in this dimension, in memory. Returns the chunks there that are only on
+    /// disk, to be read back with [`World::fetch`] away from the tick.
     pub fn keep_near(&self, players: &[(f64, f64, f64)]) -> Vec<(i32, i32)> {
         if !self.generator.kind().is_generated() {
             return Vec::new();
         }
+        let forced: Vec<(i32, i32)> = self.anchored();
         let near: std::collections::HashSet<(i32, i32), ChunkHash> = players
             .iter()
             .map(|p| ((p.0.floor() as i32) >> 4, (p.2.floor() as i32) >> 4))
+            .chain(forced)
             .flat_map(|(x, z)| (-KEEP_NEAR..=KEEP_NEAR).flat_map(move |dx| (-KEEP_NEAR..=KEEP_NEAR).map(move |dz| (x + dx, z + dz))))
             .collect();
         let wanted = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1363,7 +1387,17 @@ impl World {
         let _ = self.generator.trim_if_idle(std::time::Duration::ZERO);
         // With nobody here the generator itself goes too; chunks already made are on disk.
         self.generator.release();
-        crate::stats::locked("the chunk cache", &self.cache).clear();
+        let forced = self.anchored();
+        {
+            let mut cache = crate::stats::locked("the chunk cache", &self.cache);
+            if forced.is_empty() {
+                cache.clear();
+            } else {
+                // What `/forceload` holds in this dimension stays resident for its creatures.
+                cache.sections.retain(|k, _| forced.contains(k));
+                cache.bodies.retain(|k, _| forced.contains(k));
+            }
+        }
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -1588,6 +1622,11 @@ impl World {
     pub fn block_at(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         if !Self::in_bounds(x, y, z) {
             return None;
+        }
+        // `/forceload` makes its chunks on a thread of its own: remember them, so the
+        // land they stand on is kept even when there is nobody in this dimension.
+        if std::thread::current().name() == Some("forceload") {
+            self.anchor((x >> 4, z >> 4));
         }
         self.touch((x >> 4, z >> 4));
         // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
@@ -3550,6 +3589,28 @@ mod tests {
         assert_eq!(w.block_at(16 * 40, -60, 0), Some(2), "read back when asked for");
         assert_eq!(w.unload_far(&[], 0), 2);
         assert_eq!(chunk(&w, 0, 0).sections[0][block_index(3, -60, 3)], sent, "and sent the same");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forceloaded_land_stays_when_nobody_is_in_the_dimension() {
+        let dir = temp_dir("forceload");
+        let w = std::sync::Arc::new(open(&dir));
+        w.set_block((3, -60, 3), 1, |_| {}).unwrap();
+        w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
+        w.save().unwrap();
+        // `/forceload` makes its chunks on a thread of its own.
+        let there = std::sync::Arc::clone(&w);
+        std::thread::Builder::new().name("forceload".to_owned()).spawn(move || {
+            assert_eq!(there.block_at(16 * 40, -60, 0), Some(2));
+        }).unwrap().join().unwrap();
+        assert_eq!(w.anchored(), vec![(40, 0)]);
+        assert_eq!(w.unload_far(&[], 0), 1, "only the unforced region goes");
+        assert!(w.is_resident(40, 0), "the forced chunk stays for its creatures");
+        w.trim_caches();
+        assert!(w.is_resident(40, 0), "and stays when caches are trimmed");
+        w.unanchor((40, 0));
+        assert_eq!(w.unload_far(&[], 0), 1, "and it goes once `/forceload` lets it go");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

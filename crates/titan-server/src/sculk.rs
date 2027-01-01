@@ -117,6 +117,25 @@ impl Sculk {
         }
         let heard = std::mem::take(&mut *self.heard.lock().unwrap_or_else(|e| e.into_inner()));
         let shriekers: Vec<Pos> = self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+        // Commands may put shrieking or can_summon in a shrieker directly.
+        let mut stopped = Vec::new();
+        {
+            let mut shrieking = self.shrieking.lock().unwrap_or_else(|e| e.into_inner());
+            for pos in &shriekers {
+                if gone(pos) {
+                    continue;
+                }
+                if flag(shared, *pos, "shrieking").unwrap_or(false) {
+                    shrieking.entry(*pos).or_insert(now + SHRIEK_TICKS);
+                } else if shrieking.remove(pos).is_some() {
+                    stopped.push(*pos);
+                }
+            }
+        }
+        for pos in stopped {
+            set(shared, pos, "shrieking", "false");
+            self.responses.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos);
+        }
         if shriekers.is_empty() {
             return;
         }
@@ -160,7 +179,7 @@ impl Sculk {
         crate::vibrations::emit(shared, "shriek", centre, crate::vibrations::Who::Player(player));
         crate::particles::show(shared, "sculk_soul", (centre.0, centre.1 + 0.6, centre.2), (0.2, 0.2, 0.2), 0.02, 6);
         // Only an ancient city's shriekers warn, and call the warden.
-        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
+        if !flag(shared, pos, "can_summon").unwrap_or(false) || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
             return;
         }
         let level = {
@@ -230,9 +249,33 @@ fn middle(a: Pos) -> (f64, f64, f64) {
     (f64::from(a.0) + 0.5, f64::from(a.1) + 0.5, f64::from(a.2) + 0.5)
 }
 
+/// What a command put in a shrieker, if anything.
+fn told(shared: &Shared, pos: Pos) -> Option<crate::blockentity::Shown> {
+    let shown = shared.world.entities().shown(pos)?;
+    (shown.kind == crate::blockentity::kind_number("sculk_shrieker")? as i32).then_some(shown)
+}
+
+/// A flag of a shrieker, from what a command put in it or from the block's state.
+fn flag(shared: &Shared, pos: Pos, property: &str) -> Option<bool> {
+    if let Some(tag) = told(shared, pos).and_then(|s| s.data.into_iter().find(|(k, _)| k == property).map(|(_, v)| v)) {
+        return Some(match tag {
+            crate::nbt::Tag::Byte(n) => n != 0,
+            crate::nbt::Tag::Int(n) => n != 0,
+            crate::nbt::Tag::String(s) => s == "true",
+            _ => false,
+        });
+    }
+    shared.world.block_at_resident(pos.0, pos.1, pos.2).and_then(|s| shared.world.blocks().property(s, property)).map(|v| v == "true")
+}
+
 fn set(shared: &Shared, pos: Pos, property: &str, value: &str) {
     if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
         let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[(property, value)]));
+    }
+    let entities = shared.world.entities();
+    if let Some(mut shown) = told(shared, pos) {
+        crate::script::snbt::put(&mut shown.data, property, crate::nbt::Tag::Byte(i8::from(value == "true")));
+        entities.set_shown(pos, shown);
     }
 }
 
@@ -306,10 +349,44 @@ mod tests {
         shared.sculk.heard(sensor, Some(player));
         shared.sculk.tick(&shared, 1000);
         assert!(shared.sculk.shrieking.lock().unwrap().contains_key(&shrieker), "an unoccluded sensor sets off the shrieker");
+        set(&shared, shrieker, "shrieking", "false");
         shared.sculk.shrieking.lock().unwrap().clear();
         shared.edit_block((2, -61, 0), blocks.parse_state("white_wool").unwrap()).unwrap();
         shared.sculk.heard(sensor, Some(player));
         shared.sculk.tick(&shared, 1100);
         assert!(shared.sculk.shrieking.lock().unwrap().is_empty(), "wool between them stops the vibration");
+    }
+
+    #[test]
+    fn commands_put_shrieking_and_can_summon_in_a_shrieker() {
+        let shared = crate::script::tests::flat(None);
+        let say = |line: &str| crate::script::tests::say(&shared, line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let shrieker = (0, -61, 0);
+        say("setblock 0 -61 0 sculk_shrieker");
+        say("data modify block 0 -61 0 shrieking set value 1b");
+        say("data modify block 0 -61 0 can_summon set value 1b");
+        assert_eq!(say("data get block 0 -61 0 shrieking"), 1);
+        assert_eq!(say("data get block 0 -61 0 can_summon"), 1);
+        shared.sculk.shriekers.lock().unwrap().insert(shrieker);
+        shared.sculk.tick(&shared, 1000);
+        assert!(shared.sculk.shrieking.lock().unwrap().contains_key(&shrieker), "command-set shrieking is remembered");
+        shared.sculk.tick(&shared, 1000 + SHRIEK_TICKS);
+        assert!(shared.sculk.shrieking.lock().unwrap().is_empty(), "the shriek ends");
+        assert_eq!(say("data get block 0 -61 0 shrieking"), 0);
+        shared.sculk.shriek(&shared, shrieker, Uuid::from_u128(5), 1400);
+        assert!(shared.sculk.responses.lock().unwrap().contains_key(&shrieker), "command-set can_summon is honoured");
+        say("data modify block 0 -61 0 shrieking set value 0b");
+        shared.sculk.tick(&shared, 1401);
+        assert!(shared.sculk.shrieking.lock().unwrap().is_empty(), "a command stops the shriek");
+        assert!(shared.sculk.responses.lock().unwrap().is_empty());
+        assert_eq!(shared.world.blocks().property(shared.world.block_at(0, -61, 0).unwrap(), "shrieking"), Some("false"));
+        // The block's own state, as `/setblock` writes it, works the same way.
+        say("setblock 0 -61 0 sculk_shrieker[can_summon=true,shrieking=true]");
+        shared.sculk.shriekers.lock().unwrap().insert(shrieker);
+        shared.sculk.tick(&shared, 1500);
+        assert!(shared.sculk.shrieking.lock().unwrap().contains_key(&shrieker));
+        shared.sculk.tick(&shared, 1500 + SHRIEK_TICKS);
+        assert!(shared.sculk.shrieking.lock().unwrap().is_empty());
+        assert_eq!(shared.world.blocks().property(shared.world.block_at(0, -61, 0).unwrap(), "shrieking"), Some("false"));
     }
 }

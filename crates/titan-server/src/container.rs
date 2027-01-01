@@ -757,7 +757,9 @@ pub fn item_of(raw: &[u8]) -> Option<i32> {
     if count == 0 {
         return None;
     }
-    Some(read_varint(&raw[used..])?.0 as i32)
+    // A count of air is an empty slot, as `menu::Stack::to_raw` agrees.
+    let id = read_varint(&raw[used..])?.0 as i32;
+    (id != 0).then_some(id)
 }
 
 /// The player's own stacks by inventory slot, as the client writes them.
@@ -1920,5 +1922,14 @@ mod tests {
         let told = poll(&shared, &hotbar, slot.uuid());
         assert!(told.windows(planks.len()).any(|w| *w == *planks));
         assert!(poll(&shared, &hotbar, slot.uuid()).is_empty(), "told once");
+    }
+
+    #[test]
+    fn a_count_of_air_is_an_empty_slot() {
+        let air = crate::drops::stack_of(0, 1);
+        assert_eq!(item_of(&air), None, "replacing a slot with air leaves nothing");
+        assert_eq!(item_of(&EMPTY), None);
+        let stone = crate::drops::item_named("stone").unwrap();
+        assert_eq!(item_of(&crate::drops::stack_of(stone, 3)), Some(stone));
     }
 }
