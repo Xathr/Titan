@@ -1,6 +1,6 @@
 # Changelog
 
-## Since 1.0.2-12.26_QuickFix
+## 1.0.3-01.27: known bugs fixed, nobody thrown off by a swinging arm
 
 - **Eleven known bugs fixed.** Those who lie dead draw no experience to them, and what they had on the cursor or in a crafting grid falls where they lay when they come back. Villagers told to think of nothing (`NoAI`) let a customer go, and one a zombie turned keeps its name. `/forceload` keeps the land and its creatures with nobody in the dimension. `/damage` hurts boats and minecarts, and armour stands by what hurts them in the game (arrows, blows, fire, explosions; not plain `/damage`). `/summon` gives a creature the UUID it is told, and refuses one that is taken; coloured names keep their colour, also when the world is loaded again; and a creeper's `Fuse` and `ExplosionRadius` count, as does `ignited`. `/item replace … with air` empties the slot, and `/data` reads ender chests. Bone meal spreads red shrubs.
 - **Suspicious sand keeps what is buried in it.** What a command or a world from the game put there (`item`, `LootTable`) is what comes out, and it is settled with the first stroke of the brush, as in the game. Sand somebody only put down has nothing in it.
