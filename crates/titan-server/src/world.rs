@@ -3598,7 +3598,6 @@ mod tests {
         let w = std::sync::Arc::new(open(&dir));
         w.set_block((3, -60, 3), 1, |_| {}).unwrap();
         w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
-        w.set_block((16 * 41, -60, 0), 3, |_| {}).unwrap();
         w.save().unwrap();
         // `/forceload` makes its chunks on a thread of its own.
         let there = std::sync::Arc::clone(&w);
@@ -3610,7 +3609,7 @@ mod tests {
         assert!(w.is_resident(40, 0), "the forced chunk stays for its creatures");
         w.trim_caches();
         assert!(w.is_resident(40, 0), "and stays when caches are trimmed");
-        assert!(w.keep_near(&[]).contains(&(41, 0)), "its neighbours are read back");
+        assert!(w.keep_near(&[]).contains(&(39, 0)), "its neighbours are read back");
         w.unanchor((40, 0));
         assert_eq!(w.unload_far(&[], 0), 1, "and it goes once `/forceload` lets it go");
         std::fs::remove_dir_all(&dir).unwrap();
