@@ -4766,7 +4766,7 @@ mod play_messages {
         assert_eq!(id, p::SyncPlayerPosition::ID);
         assert_eq!(body.len(), 61);
         assert_eq!(&body[..4], &[7, 0, 0, 0]);
-        assert_eq!(&body[12..20], &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&body[9..17], &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0]);
         assert_eq!(&body[57..], &[0xFF, 0x01, 0, 0]);
 
         let (id, body) = frame_of(&p::OpenBook { off_hand: false });
