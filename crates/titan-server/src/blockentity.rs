@@ -1928,12 +1928,12 @@ mod tests {
         assert_eq!((c.command.as_str(), c.success, c.track, c.conditional, c.auto, c.condition_met, c.last), ("say hi", 3, true, true, true, true, 99));
         let tag = be.to_game((0, 0), &|_| None).remove(0);
         let field = |k: &str| tag.get(k);
-        assert_eq!(field("Command"), Some(Tag::String("say hi".to_owned())));
-        assert_eq!(field("SuccessCount"), Some(Tag::Int(3)));
+        assert_eq!(field("Command"), Some(&Tag::String("say hi".to_owned())));
+        assert_eq!(field("SuccessCount"), Some(&Tag::Int(3)));
         assert_eq!(field("TrackOutput").and_then(Tag::as_int), Some(1));
         assert_eq!(field("conditional").and_then(Tag::as_int), Some(1));
         assert_eq!(field("auto").and_then(Tag::as_int), Some(1));
-        assert_eq!(field("LastExecution"), Some(Tag::Long(99)));
+        assert_eq!(field("LastExecution"), Some(&Tag::Long(99)));
         // And it survives the file round trip.
         let dir = std::env::temp_dir().join(format!("titan-cmd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
