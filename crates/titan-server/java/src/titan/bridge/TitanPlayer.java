@@ -780,6 +780,131 @@ public final class TitanPlayer extends Being {
     public void playNote(Location at, byte instrument, byte note) { playNote(at, org.bukkit.Instrument.getByType(instrument), new org.bukkit.Note(note)); }
     public void stopSound(org.bukkit.SoundCategory category) { Game.run("stopsound " + name + " " + TitanWorld.source(category)); }
 
+    // ---- Remaining Player / HumanEntity / CommandSender / Audience surface ----
+
+    private int listOrder;
+    private int expCooldown;
+    private boolean seenWinScreen;
+    private net.kyori.adventure.util.TriState flyingFallDamage = net.kyori.adventure.util.TriState.NOT_SET;
+    private int viewDistance = -1, simulationDistance = -1, sendViewDistance = -1;
+    private int titleIn = 10, titleStay = 70, titleOut = 20;
+    private String subtitle = "";
+    private int wardenWarningCooldown, wardenTimeSinceLastWarning, wardenWarningLevel;
+    private int deathScreenScore;
+    private final java.util.Set<UUID> unlisted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public java.lang.Iterable<? extends net.kyori.adventure.bossbar.BossBar> activeBossBars() { return java.util.List.of(); }
+    public int getPlayerListOrder() { return listOrder; }
+    public void setPlayerListOrder(int to) { listOrder = to; }
+    public java.util.concurrent.CompletableFuture<byte[]> retrieveCookie(org.bukkit.NamespacedKey key) { return java.util.concurrent.CompletableFuture.completedFuture(new byte[0]); }
+    public void storeCookie(org.bukkit.NamespacedKey key, byte[] data) { }
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(String target, java.util.Date expires, String reason, boolean kick) { return null; }
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(String target, java.time.Instant expires, String reason, boolean kick) { return null; }
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(String target, java.time.Duration expires, String reason, boolean kick) { return null; }
+    public org.bukkit.BanEntry<java.net.InetAddress> banIp(String address, java.util.Date expires, String reason, boolean kick) { return null; }
+    public org.bukkit.BanEntry<java.net.InetAddress> banIp(String address, java.time.Instant expires, String reason, boolean kick) { return null; }
+    public org.bukkit.BanEntry<java.net.InetAddress> banIp(String address, java.time.Duration expires, String reason, boolean kick) { return null; }
+    public void setSneaking(boolean to) { }
+    public void setSprinting(boolean to) { }
+    public void saveData() { }
+    public void loadData() { }
+    public java.util.Collection<org.bukkit.entity.EnderPearl> getEnderPearls() { return java.util.List.of(); }
+    public org.bukkit.Input getCurrentInput() { return null; }
+    public boolean breakBlock(org.bukkit.block.Block block) { return block != null && block.breakNaturally(); }
+    public void sendBlockDamage(Location at, float progress, org.bukkit.entity.Entity by) { }
+    public void sendBlockDamage(Location at, float progress, int stage) { }
+    public void sendEquipmentChange(org.bukkit.entity.LivingEntity entity, org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack item) { }
+    public void sendEquipmentChange(org.bukkit.entity.LivingEntity entity, java.util.Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> items) { }
+    public void sendSignChange(Location at, java.util.List<? extends Component> lines, org.bukkit.DyeColor color, boolean hasGlowingText) { }
+    public void sendSignChange(Location at, String[] lines, org.bukkit.DyeColor color, boolean hasGlowingText) { }
+    public void sendPotionEffectChange(org.bukkit.entity.LivingEntity entity, org.bukkit.potion.PotionEffect effect) { }
+    public void sendPotionEffectChangeRemove(org.bukkit.entity.LivingEntity entity, org.bukkit.potion.PotionEffectType type) { }
+    public void sendMap(org.bukkit.map.MapView map) { }
+    public void showWinScreen() { seenWinScreen = true; }
+    public boolean hasSeenWinScreen() { return seenWinScreen; }
+    public void setHasSeenWinScreen(boolean to) { seenWinScreen = to; }
+    public void sendActionBar(char attribute, String message) { sendActionBar("§" + attribute + (message == null ? "" : message)); }
+    public void sendActionBar(net.md_5.bungee.api.chat.BaseComponent... parts) { sendActionBar(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(parts)); }
+    public void setPlayerListHeaderFooter(net.md_5.bungee.api.chat.BaseComponent[] over, net.md_5.bungee.api.chat.BaseComponent[] under) { setPlayerListHeaderFooter(over == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(over), under == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(under)); }
+    public void setPlayerListHeaderFooter(net.md_5.bungee.api.chat.BaseComponent over, net.md_5.bungee.api.chat.BaseComponent under) { setPlayerListHeaderFooter(new net.md_5.bungee.api.chat.BaseComponent[] {over}, new net.md_5.bungee.api.chat.BaseComponent[] {under}); }
+    public void setTitleTimes(int in, int stay, int out) { titleIn = in; titleStay = stay; titleOut = out; }
+    public void setSubtitle(net.md_5.bungee.api.chat.BaseComponent[] lines) { subtitle = lines == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(lines); }
+    public void setSubtitle(net.md_5.bungee.api.chat.BaseComponent line) { setSubtitle(new net.md_5.bungee.api.chat.BaseComponent[] {line}); }
+    public void showTitle(net.md_5.bungee.api.chat.BaseComponent[] lines) { sendTitle(lines == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(lines), subtitle, titleIn, titleStay, titleOut); }
+    public void showTitle(net.md_5.bungee.api.chat.BaseComponent line) { showTitle(new net.md_5.bungee.api.chat.BaseComponent[] {line}); }
+    public void showTitle(net.md_5.bungee.api.chat.BaseComponent[] over, net.md_5.bungee.api.chat.BaseComponent[] under, int in, int stay, int out) { sendTitle(over == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(over), under == null ? "" : net.md_5.bungee.api.chat.BaseComponent.toLegacyText(under), in, stay, out); }
+    public void showTitle(net.md_5.bungee.api.chat.BaseComponent over, net.md_5.bungee.api.chat.BaseComponent under, int in, int stay, int out) { showTitle(new net.md_5.bungee.api.chat.BaseComponent[] {over}, new net.md_5.bungee.api.chat.BaseComponent[] {under}, in, stay, out); }
+    public void updateTitle(com.destroystokyo.paper.Title title) { sendTitle(title); }
+    public void sendHurtAnimation(float yaw) { }
+    public void sendLinks(org.bukkit.ServerLinks links) { }
+    public int getExpCooldown() { return expCooldown; }
+    public void setExpCooldown(int ticks) { expCooldown = ticks; }
+    public int applyMending(int points) { return 0; }
+    public void sendExperienceChange(float progress) { }
+    public void sendExperienceChange(float progress, int level) { }
+    public void setFlyingFallDamage(net.kyori.adventure.util.TriState to) { flyingFallDamage = to == null ? net.kyori.adventure.util.TriState.NOT_SET : to; }
+    public net.kyori.adventure.util.TriState hasFlyingFallDamage() { return flyingFallDamage; }
+    public void resetFlyingTicks() { }
+    public boolean isListed(Player other) { return other != null && !unlisted.contains(other.getUniqueId()); }
+    public boolean unlistPlayer(Player other) { return other != null && unlisted.add(other.getUniqueId()); }
+    public boolean listPlayer(Player other) { return other != null && unlisted.remove(other.getUniqueId()); }
+    public void setResourcePack(String url, byte[] hash, String prompt, boolean force) { }
+    public void setResourcePack(UUID id, String url, byte[] hash, String prompt, boolean force) { }
+    public void setResourcePack(UUID id, String url, byte[] hash, Component prompt, boolean force) { }
+    public org.bukkit.event.player.PlayerResourcePackStatusEvent.Status getResourcePackStatus() { return null; }
+    public void addResourcePack(UUID id, String url, byte[] hash, String prompt, boolean force) { }
+    public void removeResourcePack(UUID id) { }
+    public void removeResourcePacks() { }
+    public void sendHealthUpdate(double health, int food, float saturation) { sendHealthUpdate(); }
+    public <T> void spawnParticle(org.bukkit.Particle particle, double x, double y, double z, int count, double a, double b, double c, double d, double e, double f, T data, boolean force, org.bukkit.Particle.RandomizationType randomization) { spawnParticle(particle, x, y, z, count, a, b, c, e, data, force); }
+    public org.bukkit.advancement.AdvancementProgress getAdvancementProgress(org.bukkit.advancement.Advancement advancement) { return null; }
+    public void setViewDistance(int distance) { viewDistance = distance; }
+    public void setSimulationDistance(int distance) { simulationDistance = distance; }
+    public int getSendViewDistance() { return sendViewDistance < 0 ? getClientViewDistance() : sendViewDistance; }
+    public void setSendViewDistance(int distance) { sendViewDistance = distance; }
+    public void openSign(org.bukkit.block.Sign sign, org.bukkit.block.sign.Side side) { }
+    public void openVirtualSign(io.papermc.paper.math.Position at, org.bukkit.block.sign.Side side) { }
+    public void showDemoScreen() { }
+    public boolean isAllowingServerListings() { return true; }
+    public void setPlayerProfile(com.destroystokyo.paper.profile.PlayerProfile profile) { }
+    public float getCooldownPeriod() { return 0; }
+    public float getCooledAttackStrength(float adjustTicks) { return 1; }
+    public void resetCooldown() { }
+    public <T> T getClientOption(com.destroystokyo.paper.ClientOption<T> option) { return null; }
+    public void sendOpLevel(byte level) { }
+    public void addAdditionalChatCompletions(java.util.Collection<String> words) { addCustomChatCompletions(words); }
+    public void removeAdditionalChatCompletions(java.util.Collection<String> words) { removeCustomChatCompletions(words); }
+    public io.papermc.paper.mods.ModList getModList() { return null; }
+    public void setRotation(float yaw, float pitch) { Host.backend.teleport(name, getX(), getY(), getZ(), yaw, pitch); }
+    public void setRotation(io.papermc.paper.math.Angle yaw, io.papermc.paper.math.Angle pitch) { setRotation(yaw == null ? getYaw() : yaw.degrees(), pitch == null ? getPitch() : pitch.degrees()); }
+    public void lookAt(org.bukkit.entity.Entity target, io.papermc.paper.entity.LookAnchor myEyes, io.papermc.paper.entity.LookAnchor theirEyes) {
+        if (target == null) return;
+        Location from = getEyeLocation(), to = target.getLocation();
+        double dx = to.getX() - from.getX(), dy = to.getY() - from.getY(), dz = to.getZ() - from.getZ();
+        double flat = Math.sqrt(dx * dx + dz * dz);
+        setRotation((float) Math.toDegrees(Math.atan2(-dx, dz)), (float) -Math.toDegrees(Math.atan2(dy, flat)));
+    }
+    public void showElderGuardian(boolean visible) { }
+    public int getWardenWarningCooldown() { return wardenWarningCooldown; }
+    public void setWardenWarningCooldown(int ticks) { wardenWarningCooldown = ticks; }
+    public int getWardenTimeSinceLastWarning() { return wardenTimeSinceLastWarning; }
+    public void setWardenTimeSinceLastWarning(int ticks) { wardenTimeSinceLastWarning = ticks; }
+    public int getWardenWarningLevel() { return wardenWarningLevel; }
+    public void setWardenWarningLevel(int level) { wardenWarningLevel = level; }
+    public void increaseWardenWarningLevel() { wardenWarningLevel++; }
+    public java.time.Duration getIdleDuration() { return java.time.Duration.ZERO; }
+    public void resetIdleDuration() { }
+    public java.util.Set<java.lang.Long> getSentChunkKeys() { return java.util.Set.of(); }
+    public java.util.Set<org.bukkit.Chunk> getSentChunks() { return java.util.Set.of(); }
+    public boolean isChunkSent(long key) { return false; }
+    public void sendEntityEffect(org.bukkit.EntityEffect effect, org.bukkit.entity.Entity entity) { }
+    public io.papermc.paper.entity.PlayerGiveResult give(java.util.Collection<org.bukkit.inventory.ItemStack> items, boolean animate) { return null; }
+    public int getDeathScreenScore() { return deathScreenScore; }
+    public void setDeathScreenScore(int score) { deathScreenScore = score; }
+    public io.papermc.paper.connection.PlayerGameConnection getConnection() { return null; }
+    public void unsetFixedPose() { }
+    public io.papermc.paper.entity.PlayerPostEffects postEffects() { return null; }
+
     @Override public boolean equals(Object other) { return other instanceof TitanPlayer p && p.uuid.equals(uuid); }
     @Override public int hashCode() { return uuid.hashCode(); }
     @Override public String toString() { return "TitanPlayer{" + name + "}"; }

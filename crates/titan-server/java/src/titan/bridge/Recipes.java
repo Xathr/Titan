@@ -51,6 +51,13 @@ final class Recipes {
 
     private static boolean nothing(RecipeChoice of) { return of == null || of == RecipeChoice.empty(); }
 
+    /** Paper's ways of making a recipe ingredient. */
+    static RecipeChoice emptyChoice() { return RecipeChoice.empty(); }
+    static RecipeChoice exactChoice(ItemStack first, ItemStack... more) { return RecipeChoice.exactChoice(first, more); }
+    static RecipeChoice exactChoice(List<ItemStack> all) { return RecipeChoice.exactChoice(all); }
+    static RecipeChoice itemType(org.bukkit.inventory.ItemType first, org.bukkit.inventory.ItemType... more) { return RecipeChoice.itemType(first, more); }
+    static RecipeChoice predicateChoice(java.util.function.Predicate<? super ItemStack> test, ItemStack param) { return RecipeChoice.predicateChoice(test, param); }
+
     static boolean add(Recipe recipe) {
         if (!(recipe instanceof Keyed keyed)) {
             return false;
@@ -278,6 +285,8 @@ final class Recipes {
         }
         return out;
     }
+
+    static List<Recipe> of(org.bukkit.inventory.ItemType what) { return what == null ? List.of() : of(what.createItemStack()); }
 
     /** What a grid of nine makes: the recipe's name, then the stack; nothing if it makes nothing. */
     private static String[] made(ItemStack[] grid) {

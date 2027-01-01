@@ -832,5 +832,53 @@ public final class TitanServer {
     public void setRespawnWorld(World to) { respawn = to; }
     public World getRespawnWorld() { return respawn != null ? respawn : Host.world.api; }
 
+    public java.util.List<String> getInitialEnabledPacks() { return List.of(); }
+    public java.util.List<String> getInitialDisabledPacks() { return List.of(); }
+    public org.bukkit.ServerTickManager getServerTickManager() { return Stub.of(org.bukkit.ServerTickManager.class, new Object()); }
+    public org.bukkit.packs.ResourcePack getServerResourcePack() { return null; }
+    private Boolean whitelistEnforced;
+    public boolean isWhitelistEnforced() {
+        return whitelistEnforced != null ? whitelistEnforced : "true".equals(Host.backend.setting("enforce_whitelist"));
+    }
+    public void setWhitelistEnforced(boolean to) {
+        whitelistEnforced = to;
+        Host.backend.command(to ? "whitelist enforce" : "whitelist unenforce");
+    }
+    public org.bukkit.map.MapView getMap(int id) { return null; }
+    public org.bukkit.map.MapView createMap(World world) { return Stub.of(org.bukkit.map.MapView.class, new Object()); }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location at, org.bukkit.StructureType type, int radius, boolean showOrigin) { return null; }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location at, org.bukkit.generator.structure.StructureType type, org.bukkit.map.MapCursor.Type cursor, int radius, boolean showOrigin) { return null; }
+    public org.bukkit.inventory.ItemStack createExplorerMap(World world, org.bukkit.Location at, org.bukkit.generator.structure.Structure structure, org.bukkit.map.MapCursor.Type cursor, int radius, boolean showOrigin) { return null; }
+    @SuppressWarnings("unchecked")
+    public <B extends org.bukkit.BanList<E>, E> B getBanList(io.papermc.paper.ban.BanListType<B> type) {
+        return (B) Stub.of(org.bukkit.BanList.class, new Bans(type != null && type.toString().toUpperCase(java.util.Locale.ROOT).contains("IP")));
+    }
+    public boolean forcesDefaultGameMode() { return "true".equals(Host.backend.setting("force_default_gamemode")); }
+    public int getMaxChainedNeighborUpdates() { return 1000000; }
+    private Integer pauseWhenEmpty;
+    public int getPauseWhenEmptyTime() {
+        if (pauseWhenEmpty != null) return pauseWhenEmpty;
+        String to = Host.backend.setting("pause_when_empty_seconds");
+        if (to != null) try { return Integer.parseInt(to); } catch (NumberFormatException ignored) { }
+        return -1;
+    }
+    public void setPauseWhenEmptyTime(int seconds) { pauseWhenEmpty = seconds; }
+    public org.bukkit.generator.ChunkGenerator.ChunkData createChunkData(World world) {
+        return Stub.of(org.bukkit.generator.ChunkGenerator.ChunkData.class, new Object());
+    }
+    public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material type, java.util.function.Consumer<? super org.bukkit.block.data.BlockData> consumer) {
+        org.bukkit.block.data.BlockData data = createBlockData(type);
+        if (consumer != null) consumer.accept(data);
+        return data;
+    }
+    public boolean reloadCommandAliases() { return true; }
+    public boolean isOwnedByCurrentRegion(World world, io.papermc.paper.math.Position at) { return Host.onMain(); }
+    public boolean isOwnedByCurrentRegion(World world, io.papermc.paper.math.Position at, int chunks) { return Host.onMain(); }
+    public void allowPausing(org.bukkit.plugin.Plugin plugin, boolean to) { }
+    public String getContact() {
+        String contact = Host.backend.setting("contact");
+        return contact != null ? contact : "";
+    }
+
     @Override public String toString() { return "TitanServer"; }
 }

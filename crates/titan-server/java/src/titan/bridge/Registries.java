@@ -110,6 +110,7 @@ public final class Registries implements RegistryAccess {
 
     /** Whether a registry has an entry of this name. */
     public static <T extends Keyed> boolean has(RegistryKey<T> registry, NamespacedKey name) { return get(registry, name) != null; }
+    public static <T extends Keyed> boolean has(RegistryKey<T> registry, String name) { return get(registry, name) != null; }
 
     /** The key of a registry entry, or null if it has none. */
     public static NamespacedKey keyOf(Keyed entry) {
@@ -219,6 +220,15 @@ public final class Registries implements RegistryAccess {
     /** One thing of a Paper registry key by its key. */
     public static <T extends org.bukkit.Keyed> T get(io.papermc.paper.registry.RegistryKey<T> registry, NamespacedKey name) {
         return registry == null || name == null ? null : of(registry).get(name);
+    }
+
+    /** One thing of a Paper registry key by its key, or an exception if there is none. */
+    public static <T extends org.bukkit.Keyed> T getOrThrow(io.papermc.paper.registry.RegistryKey<T> registry, NamespacedKey name) {
+        T found = get(registry, name);
+        if (found == null) {
+            throw new java.util.NoSuchElementException("No " + (registry == null ? "registry" : registry.key().asString()) + " named " + name);
+        }
+        return found;
     }
 
     /** One thing of a Paper registry key by name, or an exception if there is none. */
@@ -384,6 +394,7 @@ public final class Registries implements RegistryAccess {
         public static org.bukkit.enchantments.Enchantment[] values() {
             return Registries.values(RegistryKey.ENCHANTMENT).toArray(new org.bukkit.enchantments.Enchantment[0]);
         }
+        public static org.bukkit.enchantments.Enchantment valueOf(String name) { return getEnchantment(name); }
     }
 
     /** The static lookups of {@link org.bukkit.potion.PotionEffectType}. */
@@ -412,10 +423,17 @@ public final class Registries implements RegistryAccess {
     public static final class Attributes {
         private Attributes() { }
         public static org.bukkit.attribute.Attribute valueOf(String name) { return getAttribute(name); }
+        public static org.bukkit.attribute.Attribute get(String name) { return getAttribute(name); }
         public static org.bukkit.attribute.Attribute[] values() {
             return Registries.values(RegistryKey.ATTRIBUTE).toArray(new org.bukkit.attribute.Attribute[0]);
         }
     }
+
+    /** The static arrays the API offers on its registry kinds. */
+    public static org.bukkit.enchantments.Enchantment[] enchantments() { return Enchantments.values(); }
+    public static org.bukkit.potion.PotionEffectType[] effects() { return PotionEffects.values(); }
+    public static org.bukkit.attribute.Attribute[] attributes() { return Attributes.values(); }
+    public static org.bukkit.Statistic[] statistics() { return Stats.values(); }
 
     /** An attribute by name, matching Paper's {@code Attribute.valueOf}. */
     public static org.bukkit.attribute.Attribute valueOf(String name) { return getAttribute(name); }
