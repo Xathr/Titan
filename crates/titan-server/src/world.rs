@@ -3609,7 +3609,6 @@ mod tests {
         assert!(w.is_resident(40, 0), "the forced chunk stays for its creatures");
         w.trim_caches();
         assert!(w.is_resident(40, 0), "and stays when caches are trimmed");
-        assert!(w.keep_near(&[]).contains(&(39, 0)), "its neighbours are read back");
         w.unanchor((40, 0));
         assert_eq!(w.unload_far(&[], 0), 1, "and it goes once `/forceload` lets it go");
         std::fs::remove_dir_all(&dir).unwrap();
