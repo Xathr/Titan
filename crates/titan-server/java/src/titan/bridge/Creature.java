@@ -487,6 +487,175 @@ public final class Creature extends Breed {
     public int getVillagerExperience() { return whole("Xp", 0); }
     public void setVillagerExperience(int to) { put("Xp", to); }
 
+    // ---- Wider mob APIs, by kind ----
+
+    private boolean shouldBurnInDay = true;
+    private long dancingUntil;
+
+    private static int[] spot(Location at) { return at == null ? null : new int[]{(int) Math.floor(at.getX()), (int) Math.floor(at.getY()), (int) Math.floor(at.getZ())}; }
+    private Location spot(Object kept) { return kept instanceof int[] n && n.length == 3 ? new Location(getWorld(), n[0], n[1], n[2]) : null; }
+
+    // Villagers: levels, trades, restocking, sleep and reputation.
+    public boolean increaseLevel(int to) { setVillagerLevel(getVillagerLevel() + Math.max(1, to)); return true; }
+    public boolean addTrades(int to) { return to > 0; }
+    public int getRestocksToday() { return whole("RestocksToday", 0); }
+    public void setRestocksToday(int to) { put("RestocksToday", Math.max(0, to)); }
+    public boolean sleep(Location at) { if (at != null) teleport(at); flag("Sleeping", true); return true; }
+    public void wakeup() { flag("Sleeping", false); }
+    public void shakeHead() { }
+    public void updateDemand() { }
+    public void restock() { setRestocksToday(2); }
+    public org.bukkit.entity.ZombieVillager zombify() {
+        Map<String, Object> all = Nbt.map(look(""));
+        all.keySet().removeAll(List.of("UUID", "Pos", "id"));
+        return in.make(getLocation(), "zombie_villager", all) instanceof org.bukkit.entity.ZombieVillager z ? z : null;
+    }
+    private final Map<UUID, com.destroystokyo.paper.entity.villager.Reputation> reputations = new java.util.concurrent.ConcurrentHashMap<>();
+    public com.destroystokyo.paper.entity.villager.Reputation getReputation(UUID by) { return by == null ? null : reputations.get(by); }
+    public Map<UUID, com.destroystokyo.paper.entity.villager.Reputation> getReputations() { return java.util.Collections.unmodifiableMap(reputations); }
+    public void setReputation(UUID by, com.destroystokyo.paper.entity.villager.Reputation to) { if (by != null) { if (to == null) reputations.remove(by); else reputations.put(by, to); } }
+    public void setReputations(Map<UUID, com.destroystokyo.paper.entity.villager.Reputation> to) { reputations.clear(); if (to != null) reputations.putAll(to); }
+    public void clearReputations() { reputations.clear(); }
+
+    // Zombies.
+    public boolean isVillager() { return flag("IsVillager") || kind.equals("zombie_villager") || look("VillagerData") != null; }
+    public void setVillager(boolean to) { flag("IsVillager", to); }
+    public void startConverting(UUID by) { if (by != null) put("ConversionTime", 300); }
+    public boolean canBreakDoors() { return flag("CanBreakDoors"); }
+    public void setCanBreakDoors(boolean to) { flag("CanBreakDoors", to); }
+    public boolean supportsBreakingDoors() { return true; }
+    public boolean isDrowning() { return whole("DrownedConversionTime", -1) >= 0; }
+    public void startDrowning(int to) { put("DrownedConversionTime", Math.max(0, to)); }
+    public void stopDrowning() { Game.drop(who(), "DrownedConversionTime"); }
+    public boolean isArmsRaised() { return flag("ArmsRaised"); }
+    public void setArmsRaised(boolean to) { flag("ArmsRaised", to); }
+    public boolean shouldBurnInDay() { return shouldBurnInDay; }
+    public void setShouldBurnInDay(boolean to) { shouldBurnInDay = to; }
+
+    // Creepers.
+    public void explode() { put("Fuse", (short) 0); }
+    public void ignite(org.bukkit.entity.Entity to) { if (to != null) put("Igniter", Profile.ints(to.getUniqueId())); setIgnited(true); }
+    public org.bukkit.entity.Entity getIgniter() { UUID by = id(look("Igniter")); return by == null ? null : of(by.toString()); }
+
+    // Piglins and allays: what they barter, want and dance to.
+    private final java.util.Set<Material> barterMaterials = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Material> interestMaterials = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    public boolean addBarterMaterial(Material to) { return to != null && barterMaterials.add(to); }
+    public boolean removeBarterMaterial(Material to) { return to != null && barterMaterials.remove(to); }
+    public boolean addMaterialOfInterest(Material to) { return to != null && interestMaterials.add(to); }
+    public boolean removeMaterialOfInterest(Material to) { return to != null && interestMaterials.remove(to); }
+    public java.util.Set<Material> getInterestList() { return java.util.Collections.unmodifiableSet(interestMaterials); }
+    public java.util.Set<Material> getBarterList() { return java.util.Collections.unmodifiableSet(barterMaterials); }
+    public boolean isChargingCrossbow() { return flag("ChargingCrossbow"); }
+    public void setChargingCrossbow(boolean to) { flag("ChargingCrossbow", to); }
+    public boolean isChargingAttack() { return isChargingCrossbow(); }
+    public void setChargingAttack(boolean to) { setChargingCrossbow(to); }
+    public boolean isJohnny() { return flag("Johnny"); }
+    public void setJohnny(boolean to) { flag("Johnny", to); }
+    public org.bukkit.entity.Spellcaster.Spell getSpell() { return one(org.bukkit.entity.Spellcaster.Spell.class, "Spell", org.bukkit.entity.Spellcaster.Spell.NONE); }
+    public void setSpell(org.bukkit.entity.Spellcaster.Spell to) { one("Spell", to); }
+    public float getPeek() { return (float) number("Peek", 0); }
+    public void setPeek(float to) { put("Peek", to); }
+    public void setDancing(boolean to) { dancingUntil = to ? Long.MAX_VALUE : 0; }
+    public void setDancing(long to) { dancingUntil = to > 0 ? System.currentTimeMillis() + to * 50L : 0; }
+    public boolean isDancing() { return dancingUntil > System.currentTimeMillis(); }
+    public boolean canDuplicate() { return number("CanDuplicate", 1) != 0; }
+    public void setCanDuplicate(boolean to) { put("CanDuplicate", (byte) (to ? 1 : 0)); }
+    public long getDuplicationCooldown() { return (long) number("DuplicationCooldown", 0); }
+    public void setDuplicationCooldown(long to) { put("DuplicationCooldown", to); }
+    public void resetDuplicationCooldown() { setDuplicationCooldown(0); }
+    public void startDancing() { setDancing(600L); }
+    public void startDancing(Location at) { if (at != null) put("jukebox_pos", spot(at)); setDancing(600L); }
+    public void stopDancing() { setDancing(0L); Game.drop(who(), "jukebox_pos"); }
+    public org.bukkit.entity.Allay duplicateAllay() {
+        Map<String, Object> all = Nbt.map(look(""));
+        all.keySet().removeAll(List.of("UUID", "Pos", "id"));
+        return in.make(getLocation(), "allay", all) instanceof org.bukkit.entity.Allay a ? a : null;
+    }
+    public Location getJukebox() { return spot(look("jukebox_pos")); }
+
+    // Endermen.
+    public boolean teleportRandomly() {
+        Location at = getLocation();
+        if (at == null) return false;
+        double a = Math.random() * Math.PI * 2, r = Math.random() * 16;
+        return teleport(at.clone().add(Math.cos(a) * r, 0, Math.sin(a) * r));
+    }
+    public boolean teleport() { return teleportRandomly(); }
+    public boolean teleportTowards(org.bukkit.entity.Entity to) {
+        if (to == null) return false;
+        Location at = to.getLocation();
+        return at != null && teleport(at);
+    }
+    public org.bukkit.material.MaterialData getCarriedMaterial() {
+        org.bukkit.block.data.BlockData b = getCarriedBlock();
+        return new org.bukkit.material.MaterialData(b == null ? Material.AIR : b.getMaterial());
+    }
+    public void setCarriedMaterial(org.bukkit.material.MaterialData to) { setCarriedBlock(to == null ? null : to.getItemType().createBlockData()); }
+    public boolean hasBeenStaredAt() { return flag("HasBeenStaredAt"); }
+    public void setHasBeenStaredAt(boolean to) { flag("HasBeenStaredAt", to); }
+
+    // Wolves and cats.
+    public boolean isWet() { return flag("Wet"); }
+    public float getTailAngle() { return 0f; }
+    public boolean isInterested() { return flag("Interested"); }
+    public void setInterested(boolean to) { flag("Interested", to); }
+    public void setVariant(org.bukkit.entity.Wolf.Variant to) { setVariant((Object) to); }
+    public void setSoundVariant(org.bukkit.entity.Wolf.SoundVariant to) { setSoundVariant((Object) to); }
+    public void setSoundVariant(org.bukkit.entity.Cat.SoundVariant to) { setSoundVariant((Object) to); }
+    public void setCatType(org.bukkit.entity.Cat.Type to) { setCatType((Object) to); }
+    public void setLyingDown(boolean to) { flag("LyingDown", to); }
+    public boolean isLyingDown() { return flag("LyingDown"); }
+    public void setHeadUp(boolean to) { flag("HeadUp", to); }
+    public boolean isHeadUp() { return flag("HeadUp") || !isLyingDown(); }
+
+    // Wardens.
+    private final Map<UUID, Integer> wardenAnger = new java.util.concurrent.ConcurrentHashMap<>();
+    public int getAnger(org.bukkit.entity.Entity to) { return to == null ? 0 : wardenAnger.getOrDefault(to.getUniqueId(), 0); }
+    public int getHighestAnger() { int max = 0; for (int n : wardenAnger.values()) max = Math.max(max, n); return max; }
+    public void increaseAnger(org.bukkit.entity.Entity to, int by) { if (to != null) wardenAnger.merge(to.getUniqueId(), Math.max(0, by), Integer::sum); }
+    public void setAnger(org.bukkit.entity.Entity to, int level) { if (to == null) return; if (level <= 0) wardenAnger.remove(to.getUniqueId()); else wardenAnger.put(to.getUniqueId(), level); }
+    public void clearAnger(org.bukkit.entity.Entity to) { if (to != null) wardenAnger.remove(to.getUniqueId()); }
+    public org.bukkit.entity.LivingEntity getEntityAngryAt() {
+        UUID angriest = null; int best = 0;
+        for (Map.Entry<UUID, Integer> e : wardenAnger.entrySet()) if (e.getValue() > best) { best = e.getValue(); angriest = e.getKey(); }
+        return angriest == null ? null : of(angriest.toString()) instanceof org.bukkit.entity.LivingEntity one ? one : null;
+    }
+    public void setDisturbanceLocation(Location at) { if (at == null) Game.drop(who(), "disturbance_location"); else put("disturbance_location", spot(at)); }
+    public org.bukkit.entity.Warden.AngerLevel getAngerLevel() { org.bukkit.entity.Warden.AngerLevel[] all = org.bukkit.entity.Warden.AngerLevel.values(); return all[Math.min(all.length - 1, getHighestAnger() / 20)]; }
+
+    // Ghasts.
+    public boolean isCharging() { return flag("Charging"); }
+    public void setCharging(boolean to) { flag("Charging", to); }
+    public int getExplosionPower() { return whole("ExplosionPower", 1); }
+    public void setExplosionPower(int to) { put("ExplosionPower", (byte) to); }
+
+    // Ender dragons.
+    public org.bukkit.entity.EnderDragon.Phase getPhase() { org.bukkit.entity.EnderDragon.Phase[] all = org.bukkit.entity.EnderDragon.Phase.values(); return all[Math.max(0, Math.min(all.length - 1, whole("DragonPhase", 0)))]; }
+    public void setPhase(org.bukkit.entity.EnderDragon.Phase to) { put("DragonPhase", to.ordinal()); }
+    public org.bukkit.boss.DragonBattle getDragonBattle() { return null; }
+    public int getDeathAnimationTicks() { return whole("DeathAnimationTime", 0); }
+    public Location getPodium() { return spot(look("podium_pos")); }
+    public void setPodium(Location at) { if (at == null) Game.drop(who(), "podium_pos"); else put("podium_pos", spot(at)); }
+
+    // Phantoms.
+    public UUID getSpawningEntity() { return id(look("SpawningEntity")); }
+    public Location getAnchorLocation() { return spot(look("anchor_pos")); }
+    public void setAnchorLocation(Location at) { if (at == null) Game.drop(who(), "anchor_pos"); else put("anchor_pos", spot(at)); }
+
+    // Raiders.
+    public org.bukkit.Raid getRaid() { return null; }
+    public void setRaid(org.bukkit.Raid to) { }
+    public int getWave() { return whole("Wave", 0); }
+    public void setWave(int to) { put("Wave", to); }
+    public org.bukkit.block.Block getPatrolTarget() { Location at = spot(look("patrol_target")); return at == null ? null : at.getBlock(); }
+    public void setPatrolTarget(org.bukkit.block.Block to) { if (to == null) Game.drop(who(), "patrol_target"); else put("patrol_target", spot(to.getLocation())); }
+    public int getTicksOutsideRaid() { return whole("TicksOutsideRaid", 0); }
+    public void setTicksOutsideRaid(int to) { put("TicksOutsideRaid", to); }
+    public boolean isCelebrating() { return flag("Celebrating"); }
+    public void setCelebrating(boolean to) { flag("Celebrating", to); }
+    public org.bukkit.Sound getCelebrationSound() { return sound("CELEBRATE", null); }
+
     // ---- What was let go of, shot or thrown ----
 
     private String itemAt() { return switch (kind) { case "item", "item_frame", "glow_item_frame", "potion", "splash_potion", "lingering_potion", "snowball", "egg", "ender_pearl", "eye_of_ender", "fireball", "small_fireball", "experience_bottle" -> "Item"; case "firework_rocket" -> "FireworksItem"; default -> "item"; }; }
@@ -512,8 +681,8 @@ public final class Creature extends Breed {
     public void setExperience(int to) { put("Value", (short) to); }
     public Entity getSource() { UUID by = id(look("owner")); return by == null ? null : of(by.toString()); }
     public void setSource(Entity to) { if (to != null) put("owner", Profile.ints(to.getUniqueId())); }
-    public int getFuseTicks() { return whole("fuse", 80); }
-    public void setFuseTicks(int to) { put("fuse", (short) to); }
+    public int getFuseTicks() { return kind.equals("creeper") ? whole("Fuse", 0) : whole("fuse", 80); }
+    public void setFuseTicks(int to) { if (kind.equals("creeper")) put("Fuse", (short) Math.max(0, to)); else put("fuse", (short) to); }
     public org.bukkit.projectiles.ProjectileSource getShooter() {
         if (shooter == null) {
             UUID by = id(look("Owner"));

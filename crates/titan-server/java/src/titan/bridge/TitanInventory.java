@@ -15,7 +15,7 @@ public final class TitanInventory extends Slots {
 
     @Override public int getSize() { return 41; }
     @Override int store() { return 36; }
-    @Override public org.bukkit.inventory.InventoryHolder getHolder() { return owner.api; }
+    @Override public org.bukkit.entity.HumanEntity getHolder() { return owner.api; }
     @Override public org.bukkit.event.inventory.InventoryType getType() { return org.bukkit.event.inventory.InventoryType.PLAYER; }
     @Override public org.bukkit.Location getLocation() { return owner.getLocation(); }
 

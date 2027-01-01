@@ -247,10 +247,21 @@ public abstract class Slots {
     public void setFirstItem(ItemStack to) { setItem(0, to); }
     public ItemStack getSecondItem() { return getItem(1); }
     public void setSecondItem(ItemStack to) { setItem(1, to); }
-    public int getRepairCost() { return 0; }
-    public void setRepairCost(int to) { }
+    private int repair, material;
+    private boolean beyond;
+    public int getRepairCost() { return repair; }
+    public void setRepairCost(int to) { repair = Math.max(0, to); }
     public int getRepairCostAmount() { return getRepairCost(); }
     public void setRepairCostAmount(int to) { setRepairCost(to); }
+    public int getRepairItemCountCost() { return material; }
+    public void setRepairItemCountCost(int to) { material = Math.max(0, to); }
+    public boolean bypassesEnchantmentLevelRestriction() { return beyond; }
+    public void bypassEnchantmentLevelRestriction(boolean to) { beyond = to; }
+    // A horse's saddle and armor.
+    public ItemStack getSaddle() { return getItem(0); }
+    public void setSaddle(ItemStack to) { setItem(0, to); }
+    public ItemStack getArmor() { return getItem(1); }
+    public void setArmor(ItemStack to) { setItem(1, to); }
 
     /** What a block or an entity holds, in the slots {@code /item} knows them by. */
     public static final class Held extends Slots {

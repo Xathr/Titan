@@ -940,6 +940,126 @@ where
                                             titan_protocol::write_packet(w, play_id::COOKIE_REQUEST, &body).await?;
                                         }
                                     }
+                                    // Clientbound Play structs that only an operator may send.
+                                    // Bodies are plain little-endian numbers, with UTF-8 text and
+                                    // sizes checked before anything is written to the client.
+                                    "titan:nudge_player" => {
+                                        use titan_protocol::packets::play::NudgePlayer;
+                                        if message.0.data.len() == 12 {
+                                            let teleport_id = i32::from_le_bytes(message.0.data[..4].try_into().unwrap());
+                                            let up = f64::from_be_bytes(message.0.data[4..12].try_into().unwrap());
+                                            if up.is_finite() && up.abs() <= 1000.0 {
+                                                write_typed(w, &NudgePlayer { teleport_id, up }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:open_book" => {
+                                        use titan_protocol::packets::play::OpenBook;
+                                        if message.0.data.is_empty() || (message.0.data.len() == 1 && message.0.data[0] <= 1) {
+                                            write_typed(w, &OpenBook { off_hand: message.0.data.first() == Some(&1) }).await?;
+                                        }
+                                    }
+                                    "titan:player_list_name" => {
+                                        use titan_protocol::packets::play::PlayerListName;
+                                        let data = &message.0.data;
+                                        if data.len() >= 16 && data.len() <= 16 + 32767 && data[16..].iter().all(|&b| b != 0) {
+                                            if let Ok(text) = std::str::from_utf8(&data[16..]) {
+                                                let mut bytes = [0u8; 16];
+                                                bytes.copy_from_slice(&data[..16]);
+                                                let name = (!text.is_empty()).then(|| text.to_owned());
+                                                write_typed(w, &PlayerListName { player: uuid::Uuid::from_bytes(bytes), name }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:player_latency" => {
+                                        use titan_protocol::packets::play::PlayerLatency;
+                                        let data = &message.0.data;
+                                        if !data.is_empty() && data.len() % 20 == 0 && data.len() <= 20 * 1000 {
+                                            let players = data.chunks_exact(20).map(|entry| {
+                                                let mut bytes = [0u8; 16];
+                                                bytes.copy_from_slice(&entry[..16]);
+                                                (uuid::Uuid::from_bytes(bytes), i32::from_le_bytes(entry[16..20].try_into().unwrap()))
+                                            }).collect();
+                                            write_typed(w, &PlayerLatency { players }).await?;
+                                        }
+                                    }
+                                    "titan:stop_sound" => {
+                                        use titan_protocol::packets::play::StopSound;
+                                        let data = &message.0.data;
+                                        if data.is_empty() {
+                                            write_typed(w, &StopSound { source: None, name: None }).await?;
+                                        } else if data.len() >= 4 && data.len() <= 4 + 32767 && data[4..].iter().all(|&b| b != 0) {
+                                            if let Ok(text) = std::str::from_utf8(&data[4..]) {
+                                                let source = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                                let source = (source >= 0).then_some(source);
+                                                let name = (!text.is_empty()).then(|| text.to_owned());
+                                                write_typed(w, &StopSound { source, name }).await?;
+                                            }
+                                        }
+                                    }
+                                    "titan:named_sound" => {
+                                        use titan_protocol::packets::play::NamedSound;
+                                        let data = &message.0.data;
+                                        if let Some(split) = data.iter().position(|&b| b == 0) {
+                                            let (id, tail) = data.split_at(split);
+                                            if !id.is_empty() && id.len() <= 32767 && tail.len() == 36 {
+                                                if let Ok(name) = std::str::from_utf8(id) {
+                                                    let source = i32::from_le_bytes(tail[..4].try_into().unwrap());
+                                                    let pos = (
+                                                        f64::from_be_bytes(tail[4..12].try_into().unwrap()),
+                                                        f64::from_be_bytes(tail[12..20].try_into().unwrap()),
+                                                        f64::from_be_bytes(tail[20..28].try_into().unwrap()),
+                                                    );
+                                                    let volume = f32::from_be_bytes(tail[28..32].try_into().unwrap());
+                                                    let pitch = f32::from_be_bytes(tail[32..36].try_into().unwrap());
+                                                    if source >= 0 && pos.0.is_finite() && pos.1.is_finite() && pos.2.is_finite()
+                                                        && volume.is_finite() && pitch.is_finite() && volume >= 0.0 && pitch > 0.0
+                                                    {
+                                                        write_typed(w, &NamedSound { name: name.to_owned(), source, pos, volume, pitch }).await?;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "titan:set_camera" => {
+                                        use titan_protocol::packets::play::SetCamera;
+                                        if message.0.data.len() == 4 {
+                                            let entity_id = i32::from_le_bytes(message.0.data.try_into().unwrap());
+                                            write_typed(w, &SetCamera { entity_id }).await?;
+                                        }
+                                    }
+                                    "titan:block_destruction" => {
+                                        use titan_protocol::packets::play::BlockDestruction;
+                                        let data = &message.0.data;
+                                        if data.len() == 17 {
+                                            let entity_id = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let pos = (
+                                                i32::from_le_bytes(data[4..8].try_into().unwrap()),
+                                                i32::from_le_bytes(data[8..12].try_into().unwrap()),
+                                                i32::from_le_bytes(data[12..16].try_into().unwrap()),
+                                            );
+                                            write_typed(w, &BlockDestruction { entity_id, pos, stage: data[16] as i8 }).await?;
+                                        }
+                                    }
+                                    "titan:show_dialog" => {
+                                        use titan_protocol::packets::play::ShowDialog;
+                                        let data = &message.0.data;
+                                        if data.len() >= 4 && data.len() <= 4 + MAX_PACK_PUSH {
+                                            let id = i32::from_le_bytes(data[..4].try_into().unwrap());
+                                            let (known, written) = if id < 0 {
+                                                (None, data[4..].to_vec())
+                                            } else {
+                                                (Some(id), Vec::new())
+                                            };
+                                            write_typed(w, &ShowDialog { known, written }).await?;
+                                        }
+                                    }
+                                    "titan:clear_dialog" => {
+                                        use titan_protocol::packets::play::ClearDialog;
+                                        if message.0.data.is_empty() {
+                                            write_typed(w, &ClearDialog).await?;
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -4619,6 +4739,92 @@ mod play_messages {
         let mut frame = Vec::new();
         encode_frame(&mut frame, play_id::COOKIE_REQUEST, &body).unwrap();
         assert_eq!(frame, [10, 0x16, 8, b't', b'i', b't', b'a', b'n', b':', b'o', b'p']);
+    }
+
+    #[test]
+    fn op_play_structs_encode_and_frame_round_trip() {
+        use titan_protocol::packets::play as p;
+        use titan_protocol::{Packet, Reader};
+
+        fn frame_of<T: Encode + Packet>(value: &T) -> (i32, Vec<u8>) {
+            let mut body = Vec::new();
+            value.encode(&mut body);
+            let mut frame = Vec::new();
+            encode_frame(&mut frame, T::ID, &body).unwrap();
+            assert_eq!(frame[0] as usize, frame.len() - 1, "frame length is the id plus the body");
+            let mut r = Reader::new(&frame);
+            let len = r.read_varint().unwrap() as usize;
+            let packet = r.read_bytes(len).unwrap();
+            r.finish().unwrap();
+            let mut p = Reader::new(packet);
+            let id = p.read_varint().unwrap();
+            let rest = p.remaining();
+            (id, packet[packet.len() - rest..].to_vec())
+        }
+
+        let (id, body) = frame_of(&p::NudgePlayer { teleport_id: 7, up: 1.5 });
+        assert_eq!(id, p::SyncPlayerPosition::ID);
+        assert_eq!(body.len(), 61);
+        assert_eq!(&body[..4], &[7, 0, 0, 0]);
+        assert_eq!(&body[9..17], &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&body[57..], &[0, 0, 1, 0xFF]);
+
+        let (id, body) = frame_of(&p::OpenBook { off_hand: false });
+        assert_eq!(id, 0x3C);
+        assert_eq!(body, [0]);
+        let (_, body) = frame_of(&p::OpenBook { off_hand: true });
+        assert_eq!(body, [1]);
+
+        let uuid = uuid::Uuid::from_u128(7);
+        let (id, body) = frame_of(&p::PlayerListName { player: uuid, name: Some("A".into()) });
+        assert_eq!(id, p::PlayerInfoUpdate::ID);
+        let mut expected = vec![1 << 5, 1];
+        expected.extend_from_slice(uuid.as_bytes());
+        expected.extend_from_slice(&[1, 8, 0, 1, b'A']);
+        assert_eq!(body, expected);
+        let (_, body) = frame_of(&p::PlayerListName { player: uuid, name: None });
+        assert_eq!(body.last(), Some(&0));
+
+        let (id, body) = frame_of(&p::StopSound { source: None, name: None });
+        assert_eq!(id, 0x7A);
+        assert_eq!(body, [0]);
+        let (_, body) = frame_of(&p::StopSound { source: Some(0), name: Some("minecraft:click".into()) });
+        let mut expected = vec![3, 0, 15];
+        expected.extend_from_slice(b"minecraft:click");
+        assert_eq!(body, expected);
+
+        let (id, body) = frame_of(&p::NamedSound { name: "bell".into(), source: 0, pos: (1.0, 2.0, 3.0), volume: 1.0, pitch: 1.0 });
+        assert_eq!(id, p::Sound::ID);
+        assert_eq!(body.len(), 36);
+        assert_eq!(&body[..6], &[0, 4, b'b', b'e', b'l', b'l']);
+        assert_eq!(body[6], 0, "no fixed range");
+
+        let (id, body) = frame_of(&p::SetCamera { entity_id: 42 });
+        assert_eq!(id, 0x60);
+        assert_eq!(body, [42]);
+
+        let (id, body) = frame_of(&p::BlockDestruction { entity_id: 9, pos: (1, 2, 3), stage: 4 });
+        assert_eq!(id, 0x06);
+        assert_eq!(body.len(), 10);
+        assert_eq!(body[0], 9);
+        assert_eq!(body[9], 4);
+
+        let (id, body) = frame_of(&p::PlayerLatency { players: vec![(uuid, 42)] });
+        assert_eq!(id, p::PlayerInfoUpdate::ID);
+        let mut expected = vec![0b1_0000, 1];
+        expected.extend_from_slice(uuid.as_bytes());
+        expected.push(42);
+        assert_eq!(body, expected);
+
+        let (id, body) = frame_of(&p::ShowDialog { known: Some(3), written: Vec::new() });
+        assert_eq!(id, 0x90);
+        assert_eq!(body, [4]);
+        let (_, body) = frame_of(&p::ShowDialog { known: None, written: vec![9, 0] });
+        assert_eq!(body, [0, 9, 0]);
+
+        let (id, body) = frame_of(&p::ClearDialog);
+        assert_eq!(id, 0x8F);
+        assert!(body.is_empty());
     }
 
     #[test]

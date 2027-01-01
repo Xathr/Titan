@@ -387,6 +387,337 @@ public final class Snapshot {
     public int getPage() { return number("Page", 0); }
     public void setPage(int to) { put("Page", to); }
 
+    // ---- Helpers for block entities with positions, identifiers and timers ----
+
+    private static int[] uuidBits(java.util.UUID id) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(16);
+        buf.putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits());
+        int[] out = new int[4];
+        buf.flip().asIntBuffer().get(out);
+        return out;
+    }
+
+    private static java.util.UUID uuidOf(Object value) {
+        if (value instanceof int[] a && a.length == 4) {
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(16);
+            for (int n : a) buf.putInt(n);
+            buf.flip();
+            return new java.util.UUID(buf.getLong(), buf.getLong());
+        }
+        if (value instanceof String s) {
+            try { return java.util.UUID.fromString(s); } catch (IllegalArgumentException e) { return null; }
+        }
+        return null;
+    }
+
+    private org.bukkit.Location placeAt(Map<String, Object> pos, String xKey, String yKey, String zKey) {
+        if (pos == null || pos.isEmpty()) return null;
+        return new org.bukkit.Location(getWorld(), Nbt.number(pos.get(xKey), 0), Nbt.number(pos.get(yKey), 0), Nbt.number(pos.get(zKey), 0));
+    }
+
+    private List<Object> timers(String key) {
+        Object value = get(key);
+        List<Object> out = value instanceof int[] a
+            ? java.util.Arrays.stream(a).boxed().collect(java.util.stream.Collectors.toList())
+            : new ArrayList<>(Nbt.list(value));
+        while (out.size() < 4) out.add(0);
+        return out;
+    }
+
+    // ---- Remaining Paper sub-interface methods ----
+
+    // Sign: who may edit, which side faces the click, and operator features.
+    public org.bukkit.entity.Player getAllowedEditor() { java.util.UUID id = getAllowedEditorUniqueId(); return id == null ? null : Host.server.getPlayer(id); }
+    public java.util.UUID getAllowedEditorUniqueId() { return uuidOf(get("allowed_editor")); }
+    public void setAllowedEditorUniqueId(java.util.UUID to) { put("allowed_editor", to == null ? null : uuidBits(to)); }
+    public org.bukkit.block.sign.Side getInteractableSideFor(double x, double y) { return org.bukkit.block.sign.Side.FRONT; }
+    public boolean isOperatorFeaturesAllowed() { return number("is_operator_features_allowed", 0) != 0; }
+    public void setOperatorFeaturesAllowed(boolean to) { put("is_operator_features_allowed", (byte) (to ? 1 : 0)); }
+
+    // Chests and ender chests: whether a block above stops them opening.
+    public boolean isBlocked() { return block != null && block.api.getRelative(org.bukkit.block.BlockFace.UP).getType().isOccluding(); }
+
+    // Jukeboxes: whether a disc is spinning, and getting it back.
+    public boolean isPlaying() { return hasRecord() && number("playing", 0) != 0; }
+    public boolean startPlaying() { if (!hasRecord()) return false; put("playing", (byte) 1); put("tick_count", 0); return true; }
+    public void stopPlaying() { put("playing", null); put("tick_count", null); }
+    public boolean eject() {
+        if (!hasRecord()) return false;
+        ItemStack one = getRecord();
+        put("RecordItem", null);
+        put("playing", null);
+        put("tick_count", null);
+        if (block != null && !Slots.nothing(one)) {
+            Game.run(block.world.dim, "summon minecraft:item " + (x + 0.5) + " " + (y + 1.2) + " " + (z + 0.5) + " {Item:" + Nbt.write(Items.of(one).text()) + "}");
+        }
+        return true;
+    }
+
+    // Furnaces: cooking speed and the recipes cooked.
+    public java.util.Map<org.bukkit.inventory.CookingRecipe<?>, java.lang.Integer> getRecipesUsed() { return java.util.Map.of(); }
+    public double getCookSpeedMultiplier() { return Nbt.number(get("cook_speed"), 1.0); }
+    public void setCookSpeedMultiplier(double to) { put("cook_speed", (float) to); }
+    public int getRecipeUsedCount(org.bukkit.NamespacedKey recipe) { return (int) Nbt.number(Nbt.map(get("RecipesUsed")).get(recipe.toString()), 0); }
+    public boolean hasRecipeUsedCount(org.bukkit.NamespacedKey recipe) { return Nbt.map(get("RecipesUsed")).containsKey(recipe.toString()); }
+    public void setRecipeUsedCount(org.bukkit.inventory.CookingRecipe<?> recipe, int count) {
+        Map<String, Object> all = Nbt.map(get("RecipesUsed"));
+        String key = recipe.getKey().toString();
+        if (count <= 0) all.remove(key); else all.put(key, count);
+        put("RecipesUsed", all.isEmpty() ? null : all);
+    }
+    public void setRecipesUsed(java.util.Map<org.bukkit.inventory.CookingRecipe<?>, java.lang.Integer> to) {
+        Map<String, Object> all = new LinkedHashMap<>();
+        if (to != null) to.forEach((recipe, count) -> { if (recipe != null && count != null) all.put(recipe.getKey().toString(), count); });
+        put("RecipesUsed", all.isEmpty() ? null : all);
+    }
+
+    // Hoppers, droppers, dispensers and brewing stands.
+    public int getTransferCooldown() { return number("TransferCooldown", 0); }
+    public void setTransferCooldown(int to) { put("TransferCooldown", to); }
+    public void drop() { /* Dropping an item needs a live dispenser tick, which a snapshot cannot start. */ }
+    public org.bukkit.projectiles.BlockProjectileSource getBlockProjectileSource() { return null; }
+    public boolean dispense() { return false; }
+    public int getRecipeBrewTime() { return number("RecipeBrewTime", 400); }
+    public void setRecipeBrewTime(int to) { put("RecipeBrewTime", to); }
+
+    // Crafters.
+    public int getCraftingTicks() { return number("crafting_ticks", 0); }
+    public void setCraftingTicks(int to) { put("crafting_ticks", to); }
+    public boolean isSlotDisabled(int slot) {
+        for (Object one : Nbt.list(get("disabled_slots"))) if (Nbt.number(one, -1) == slot) return true;
+        return false;
+    }
+    public void setSlotDisabled(int slot, boolean to) {
+        List<Object> all = new ArrayList<>();
+        for (Object one : Nbt.list(get("disabled_slots"))) if (Nbt.number(one, -1) != slot) all.add(one);
+        if (to) all.add((byte) slot);
+        put("disabled_slots", all.isEmpty() ? null : all);
+    }
+    public boolean isTriggered() { return number("triggered", 0) != 0; }
+    public void setTriggered(boolean to) { put("triggered", (byte) (to ? 1 : 0)); }
+
+    // Beacons.
+    public int getTier() { return number("Levels", 0); }
+    public java.util.Collection<org.bukkit.entity.LivingEntity> getEntitiesInRange() {
+        if (getWorld() == null) return java.util.List.of();
+        double range = getEffectRange();
+        return getWorld().getNearbyEntities(getLocation(), range, range, range).stream()
+            .filter(e -> e instanceof org.bukkit.entity.LivingEntity)
+            .map(e -> (org.bukkit.entity.LivingEntity) e).toList();
+    }
+    private org.bukkit.potion.PotionEffect potion(String key) {
+        String name = Nbt.readString(get(key), null);
+        org.bukkit.potion.PotionEffectType type = name == null ? null : org.bukkit.potion.PotionEffectType.getByName(name.substring(name.lastIndexOf(':') + 1));
+        return type == null ? null : new org.bukkit.potion.PotionEffect(type, 200, 0);
+    }
+    private void potion(String key, org.bukkit.potion.PotionEffectType to) { put(key, to == null ? null : to.getKey().toString()); }
+    public org.bukkit.potion.PotionEffect getPrimaryEffect() { return potion("Primary"); }
+    public void setPrimaryEffect(org.bukkit.potion.PotionEffectType to) { potion("Primary", to); }
+    public org.bukkit.potion.PotionEffect getSecondaryEffect() { return potion("Secondary"); }
+    public void setSecondaryEffect(org.bukkit.potion.PotionEffectType to) { potion("Secondary", to); }
+    public double getEffectRange() { return Nbt.number(get("effect_range"), (getTier() + 1) * 10.0); }
+    public void setEffectRange(double to) { put("effect_range", to); }
+    public void resetEffectRange() { put("effect_range", null); }
+
+    // Command blocks.
+    public Component name() { return customName(); }
+    public void name(Component to) { customName(to); }
+
+    // Beehives.
+    public org.bukkit.Location getFlower() { return placeAt(Nbt.map(get("FlowerPos")), "x", "y", "z"); }
+    public void setFlower(org.bukkit.Location to) {
+        put("FlowerPos", to == null ? null : new LinkedHashMap<>(Map.of("x", to.getBlockX(), "y", to.getBlockY(), "z", to.getBlockZ())));
+    }
+    public boolean isSedated() { return number("sedated_ticks", 0) != 0; }
+
+    // Bells.
+    public boolean ring(org.bukkit.entity.Entity by, org.bukkit.block.BlockFace face) { put("ticks", 60); put("resonating_ticks", 120); return true; }
+    public int getShakingTicks() { return number("ticks", 0); }
+    public boolean isShaking() { return getShakingTicks() > 0; }
+    public int getResonatingTicks() { return number("resonating_ticks", 0); }
+    public boolean isResonating() { return getResonatingTicks() > 0; }
+
+    // Campfires: four slots, their items and cooking timers.
+    private Map<String, Object> campfireItem(int slot) {
+        for (Object one : Nbt.list(get("Items"))) {
+            Map<String, Object> m = Nbt.map(one);
+            if (Nbt.getInt(m, "Slot", -1) == slot) return m;
+        }
+        return null;
+    }
+    public int getSize() { return 4; }
+    public org.bukkit.inventory.ItemStack getItem(int slot) { ItemStack one = Items.api(Items.read(campfireItem(slot))); return one == null ? Items.stack(Material.AIR, 0) : one; }
+    public void setItem(int slot, org.bukkit.inventory.ItemStack to) {
+        List<Object> all = new ArrayList<>();
+        for (Object one : Nbt.list(get("Items"))) {
+            Map<String, Object> m = Nbt.map(one);
+            if (Nbt.getInt(m, "Slot", -1) != slot) all.add(m);
+        }
+        if (!Slots.nothing(to)) {
+            Map<String, Object> m = Nbt.map(Nbt.read(Items.of(to).text()));
+            m.put("Slot", (byte) slot);
+            all.add(m);
+        }
+        put("Items", all.isEmpty() ? null : all);
+    }
+    private int cookTimer(String key, int slot) {
+        List<Object> all = timers(key);
+        return slot >= 0 && slot < all.size() ? (int) Nbt.number(all.get(slot), 0) : 0;
+    }
+    private void cookTimer(String key, int slot, int to) {
+        List<Object> all = timers(key);
+        all.set(slot, to);
+        int[] out = new int[all.size()];
+        for (int i = 0; i < all.size(); i++) out[i] = (int) Nbt.number(all.get(i), 0);
+        put(key, out);
+    }
+    public int getCookTime(int slot) { return cookTimer("CookingTimes", slot); }
+    public void setCookTime(int slot, int to) { cookTimer("CookingTimes", slot, to); }
+    public int getCookTimeTotal(int slot) { return cookTimer("CookingTotalTimes", slot); }
+    public void setCookTimeTotal(int slot, int to) { cookTimer("CookingTotalTimes", slot, to); }
+    public void stopCooking() { for (int i = 0; i < 4; i++) stopCooking(i); }
+    public void startCooking() { for (int i = 0; i < 4; i++) startCooking(i); }
+    public boolean stopCooking(int slot) {
+        if (slot < 0 || slot >= 4) return false;
+        boolean was = getCookTimeTotal(slot) > 0 && getCookTime(slot) >= 0;
+        setCookTime(slot, -1);
+        return was;
+    }
+    public boolean startCooking(int slot) {
+        if (slot < 0 || slot >= 4 || Slots.nothing(getItem(slot))) return false;
+        if (getCookTimeTotal(slot) <= 0) setCookTimeTotal(slot, 600);
+        setCookTime(slot, 0);
+        return true;
+    }
+    public boolean isCookingDisabled(int slot) { return getCookTime(slot) < 0; }
+
+    // Conduits: the frame of prismarine around it, and its target.
+    public java.util.Collection<org.bukkit.block.Block> getFrameBlocks() {
+        if (block == null) return java.util.List.of();
+        List<org.bukkit.block.Block> out = new ArrayList<>();
+        for (int dx = -2; dx <= 2; dx++) for (int dy = -2; dy <= 2; dy++) for (int dz = -2; dz <= 2; dz++) {
+            if (Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz))) != 2) continue;
+            org.bukkit.block.Block one = block.api.getRelative(dx, dy, dz);
+            String name = one.getType().name();
+            if (name.contains("PRISMARINE") || name.equals("SEA_LANTERN")) out.add(one);
+        }
+        return out;
+    }
+    public int getFrameBlockCount() { return getFrameBlocks().size(); }
+    public int getRange() { int n = getFrameBlockCount(); return n >= 42 ? 16 : n >= 28 ? 12 : n >= 18 ? 8 : 0; }
+    public boolean isActive() { return block != null && getFrameBlockCount() >= 18; }
+    public boolean isHunting() { return hasTarget(); }
+    public boolean setTarget(org.bukkit.entity.LivingEntity to) { put("target_uuid", to == null ? null : uuidBits(to.getUniqueId())); return to != null; }
+    public org.bukkit.entity.LivingEntity getTarget() {
+        org.bukkit.entity.Entity one = Host.server.getEntity(uuidOf(get("target_uuid")));
+        return one instanceof org.bukkit.entity.LivingEntity living ? living : null;
+    }
+    public boolean hasTarget() { return get("target_uuid") != null; }
+    public org.bukkit.util.BoundingBox getHuntingArea() {
+        double r = getRange();
+        return new org.bukkit.util.BoundingBox(x - r, y - r, z - r, x + r, y + r, z + r);
+    }
+
+    // Decorated pots: which sherds are on each of its four sides.
+    public org.bukkit.Material getSherd(org.bukkit.block.DecoratedPot.Side side) {
+        int i = side == null ? -1 : side.ordinal();
+        List<Object> all = Nbt.list(get("sherds"));
+        if (i < 0 || i >= all.size()) return null;
+        String name = String.valueOf(all.get(i));
+        return name.isEmpty() ? null : States.named(name.substring(name.lastIndexOf(':') + 1));
+    }
+    public void setSherd(org.bukkit.block.DecoratedPot.Side side, org.bukkit.Material to) {
+        if (side == null) return;
+        List<Object> all = timers("sherds");
+        while (all.size() <= side.ordinal()) all.add("");
+        all.set(side.ordinal(), to == null || to == Material.AIR ? "" : to.getKey().toString());
+        put("sherds", all);
+    }
+    public java.util.Map<org.bukkit.block.DecoratedPot.Side, org.bukkit.Material> getSherds() {
+        Map<org.bukkit.block.DecoratedPot.Side, org.bukkit.Material> out = new LinkedHashMap<>();
+        for (org.bukkit.block.DecoratedPot.Side side : org.bukkit.block.DecoratedPot.Side.values()) {
+            org.bukkit.Material sherd = getSherd(side);
+            if (sherd != null) out.put(side, sherd);
+        }
+        return out;
+    }
+    public java.util.List<org.bukkit.Material> getShards() { return new ArrayList<>(getSherds().values()); }
+    public void startWobble(org.bukkit.block.DecoratedPot.WobbleStyle style) { /* Wobbling needs a live entity tick. */ }
+
+    // Chiseled bookshelves: the last slot used, and where a vector lands.
+    public int getLastInteractedSlot() { return number("last_interacted_slot", 0); }
+    public void setLastInteractedSlot(int to) { put("last_interacted_slot", to); }
+    public int getSlot(org.bukkit.util.Vector at) {
+        if (at == null) return -1;
+        int row = Math.min(2, Math.max(0, (int) (at.getY() * 3.0)));
+        int col = Math.min(1, Math.max(0, (int) (at.getX() * 2.0)));
+        return row * 2 + col;
+    }
+
+    // Banners.
+    public void setBaseColor(DyeColor to) {
+        if (to == null) return;
+        String suffix = getType().name().endsWith("WALL_BANNER") ? "WALL_BANNER" : "BANNER";
+        Material target = Material.matchMaterial((to.name() + "_" + suffix).toLowerCase(java.util.Locale.ROOT));
+        if (target != null) setType(target);
+    }
+    public org.bukkit.block.banner.Pattern removePattern(int n) {
+        var all = getPatterns();
+        if (n < 0 || n >= all.size()) return null;
+        org.bukkit.block.banner.Pattern gone = all.remove(n);
+        setPatterns(all);
+        return gone;
+    }
+    public void setPattern(int n, org.bukkit.block.banner.Pattern one) { var all = getPatterns(); all.set(n, one); setPatterns(all); }
+
+    // Heads: profiles, notes, rotation and type.
+    public io.papermc.paper.datacomponent.item.ResolvableProfile getProfile() {
+        com.destroystokyo.paper.profile.PlayerProfile p = getPlayerProfile();
+        return p == null ? null : io.papermc.paper.datacomponent.item.ResolvableProfile.resolvableProfile(p);
+    }
+    public void setProfile(io.papermc.paper.datacomponent.item.ResolvableProfile to) { put("profile", to == null ? null : new Profile(to.uuid(), to.name()).write()); }
+    public org.bukkit.NamespacedKey getNoteBlockSound() {
+        String name = Nbt.readString(get("note_block_sound"), null);
+        return name == null ? null : org.bukkit.NamespacedKey.fromString(name);
+    }
+    public void setNoteBlockSound(org.bukkit.NamespacedKey to) { put("note_block_sound", to == null ? null : to.toString()); }
+    public org.bukkit.block.BlockFace getRotation() { return data instanceof org.bukkit.block.data.Directional d ? d.getFacing() : org.bukkit.block.BlockFace.NORTH; }
+    public void setRotation(org.bukkit.block.BlockFace to) { if (data instanceof org.bukkit.block.data.Directional d && to != null) { d.setFacing(to); data = d; } }
+    public org.bukkit.SkullType getSkullType() {
+        String name = getType().name();
+        if (name.contains("WITHER")) return org.bukkit.SkullType.WITHER;
+        if (name.contains("ZOMBIE")) return org.bukkit.SkullType.ZOMBIE;
+        if (name.contains("CREEPER")) return org.bukkit.SkullType.CREEPER;
+        if (name.contains("DRAGON")) return org.bukkit.SkullType.DRAGON;
+        if (name.contains("PIGLIN")) return org.bukkit.SkullType.PIGLIN;
+        if (name.contains("PLAYER")) return org.bukkit.SkullType.PLAYER;
+        return org.bukkit.SkullType.SKELETON;
+    }
+    public void setSkullType(org.bukkit.SkullType to) {
+        if (to == null) return;
+        String name = switch (to) {
+            case WITHER -> "WITHER_SKELETON_SKULL";
+            case ZOMBIE -> "ZOMBIE_HEAD";
+            case CREEPER -> "CREEPER_HEAD";
+            case DRAGON -> "DRAGON_HEAD";
+            case PIGLIN -> "PIGLIN_HEAD";
+            case PLAYER -> "PLAYER_HEAD";
+            case SKELETON -> "SKELETON_SKULL";
+        };
+        Material target = Material.matchMaterial((getType().name().startsWith("WALL_") ? "WALL_" : "") + name);
+        if (target != null) setType(target);
+    }
+
+    // End gateways.
+    public org.bukkit.Location getExitLocation() { return placeAt(Nbt.map(get("ExitPortal")), "X", "Y", "Z"); }
+    public void setExitLocation(org.bukkit.Location to) {
+        put("ExitPortal", to == null ? null : new LinkedHashMap<>(Map.of("X", to.getBlockX(), "Y", to.getBlockY(), "Z", to.getBlockZ())));
+    }
+    public boolean isExactTeleport() { return number("ExactTeleport", 0) != 0; }
+    public void setExactTeleport(boolean to) { put("ExactTeleport", (byte) (to ? 1 : 0)); }
+    public long getAge() { return (long) Nbt.number(get("Age"), 0); }
+    public void setAge(long to) { put("Age", to); }
+
     @Override public boolean equals(Object other) { return other instanceof Snapshot s && java.util.Objects.equals(s.block, block) && s.data.equals(data); }
     @Override public int hashCode() { return (x * 31 + y) * 31 + z; }
     @Override public String toString() { return "BlockState{" + x + "," + y + "," + z + " " + data.getAsString() + "}"; }

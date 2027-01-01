@@ -52,6 +52,110 @@ public final class Kinds {
     public static boolean isLeggings(org.bukkit.Material type) { return type != null && type.name().endsWith("_LEGGINGS"); }
     public static boolean isBoots(org.bukkit.Material type) { return type != null && type.name().endsWith("_BOOTS"); }
 
+    // ---- Entity kinds ----
+
+    /** All of the game's entity types. */
+    public static org.bukkit.entity.EntityType[] values() {
+        return org.bukkit.Registry.ENTITY_TYPE.stream().toArray(org.bukkit.entity.EntityType[]::new);
+    }
+
+    /** The entity type of an enum name, with or without its namespace. */
+    public static org.bukkit.entity.EntityType valueOf(String name) {
+        if (name == null) {
+            return null;
+        }
+        String trimmed = name.trim();
+        String plain = trimmed.startsWith("minecraft:") ? trimmed.substring("minecraft:".length()) : trimmed;
+        try {
+            return org.bukkit.entity.EntityType.valueOf(plain.toUpperCase(java.util.Locale.ROOT).replace(' ', '_'));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return fromName(trimmed);
+        }
+    }
+
+    /** The entity type of a game name, or null if there is none. */
+    public static org.bukkit.entity.EntityType fromName(String name) { return Registries.getEntityType(name); }
+
+    /** The entity type of a legacy numeric id, or null if there is none. */
+    @SuppressWarnings("deprecation")
+    public static org.bukkit.entity.EntityType fromId(int id) { return org.bukkit.entity.EntityType.fromId(id); }
+
+    @SuppressWarnings("deprecation")
+    public static String getName(org.bukkit.entity.EntityType type) { return type == null ? null : type.getName(); }
+
+    public static org.bukkit.NamespacedKey getKey(org.bukkit.entity.EntityType type) {
+        if (type == null) {
+            return null;
+        }
+        try {
+            return type.getKey();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static Class<? extends org.bukkit.entity.Entity> getEntityClass(org.bukkit.entity.EntityType type) {
+        if (type == null) {
+            return null;
+        }
+        Class<? extends org.bukkit.entity.Entity> found = type.getEntityClass();
+        return found != null ? found : entityClass(type.getName());
+    }
+
+    @SuppressWarnings("deprecation")
+    public static short getTypeId(org.bukkit.entity.EntityType type) {
+        if (type == null) {
+            return -1;
+        }
+        short found = type.getTypeId();
+        return found >= 0 ? found : (short) type.ordinal();
+    }
+
+    /** The entity interface an entity type stands for, when the API has no class of its own. */
+    public static Class<? extends org.bukkit.entity.Entity> entityClass(String name) {
+        return switch (name == null ? "" : name) {
+            case "player" -> org.bukkit.entity.Player.class;
+            case "zombie", "husk", "drowned", "zombie_villager", "zombified_piglin" -> org.bukkit.entity.Zombie.class;
+            case "creeper" -> org.bukkit.entity.Creeper.class;
+            case "skeleton", "stray", "bogged", "wither_skeleton" -> org.bukkit.entity.Skeleton.class;
+            case "spider", "cave_spider" -> org.bukkit.entity.Spider.class;
+            case "enderman" -> org.bukkit.entity.Enderman.class;
+            case "cow", "mooshroom" -> org.bukkit.entity.Cow.class;
+            case "pig" -> org.bukkit.entity.Pig.class;
+            case "chicken" -> org.bukkit.entity.Chicken.class;
+            case "sheep" -> org.bukkit.entity.Sheep.class;
+            case "wolf" -> org.bukkit.entity.Wolf.class;
+            case "horse", "donkey", "mule", "skeleton_horse", "zombie_horse" -> org.bukkit.entity.Horse.class;
+            case "villager" -> org.bukkit.entity.Villager.class;
+            case "bat" -> org.bukkit.entity.Bat.class;
+            case "arrow", "spectral_arrow", "trident" -> org.bukkit.entity.Arrow.class;
+            case "item" -> org.bukkit.entity.Item.class;
+            case "armor_stand" -> org.bukkit.entity.ArmorStand.class;
+            case "falling_block" -> org.bukkit.entity.FallingBlock.class;
+            case "experience_orb" -> org.bukkit.entity.ExperienceOrb.class;
+            default -> name.endsWith("minecart") ? org.bukkit.entity.Minecart.class
+                : name.endsWith("boat") || name.endsWith("raft") ? org.bukkit.entity.Boat.class
+                : name.endsWith("projectile") || name.endsWith("arrow") || name.endsWith("fireball") || name.endsWith("pearl") ? org.bukkit.entity.Projectile.class
+                : org.bukkit.entity.Entity.class;
+        };
+    }
+
+    /** The methods of {@link org.bukkit.entity.EntityType} as static calls. */
+    public static final class EntityTypes {
+        private EntityTypes() { }
+        public static org.bukkit.entity.EntityType[] values() { return Kinds.values(); }
+        public static org.bukkit.entity.EntityType valueOf(String name) { return Kinds.valueOf(name); }
+        public static org.bukkit.entity.EntityType fromName(String name) { return Kinds.fromName(name); }
+        @SuppressWarnings("deprecation")
+        public static org.bukkit.entity.EntityType fromId(int id) { return Kinds.fromId(id); }
+        public static String getName(org.bukkit.entity.EntityType type) { return Kinds.getName(type); }
+        public static org.bukkit.NamespacedKey getKey(org.bukkit.entity.EntityType type) { return Kinds.getKey(type); }
+        public static Class<? extends org.bukkit.entity.Entity> getEntityClass(org.bukkit.entity.EntityType type) { return Kinds.getEntityClass(type); }
+        @SuppressWarnings("deprecation")
+        public static short getTypeId(org.bukkit.entity.EntityType type) { return Kinds.getTypeId(type); }
+    }
+
     static Class<? extends Any> of(org.bukkit.Material type) {
         String name = type.name();
         return switch (type) {

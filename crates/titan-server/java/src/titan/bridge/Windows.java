@@ -95,6 +95,40 @@ final class Windows {
         public void open() { player.openInventory(api); }
         public org.bukkit.inventory.MenuType getMenuType() { return getType().getMenuType(); }
 
+        /** The state of the inventory above, when it is one of Titan's own; null otherwise. */
+        private Slots above() { return Stub.behind(getTopInventory()) instanceof Slots s ? s : null; }
+
+        // Workstation settings, where the window's own inventory keeps them.
+        public int getRepairItemCountCost() { Slots s = above(); return s == null ? 0 : s.getRepairItemCountCost(); }
+        public void setRepairItemCountCost(int to) { Slots s = above(); if (s != null) s.setRepairItemCountCost(to); }
+        public boolean bypassesEnchantmentLevelRestriction() { Slots s = above(); return s != null && s.bypassesEnchantmentLevelRestriction(); }
+        public void bypassEnchantmentLevelRestriction(boolean to) { Slots s = above(); if (s != null) s.bypassEnchantmentLevelRestriction(to); }
+        public int getSelectedRecipeIndex() { return -1; }
+        public int getSelectedPatternIndex() { return -1; }
+        public List<org.bukkit.block.banner.PatternType> getSelectablePatterns() {
+            List<org.bukkit.block.banner.PatternType> out = new java.util.ArrayList<>();
+            org.bukkit.Registry.BANNER_PATTERN.forEach(out::add);
+            return out;
+        }
+
+        public List<org.bukkit.inventory.StonecuttingRecipe> getRecipes() {
+            List<org.bukkit.inventory.StonecuttingRecipe> out = new java.util.ArrayList<>();
+            ItemStack laid = getTopInventory().getItem(0);
+            if (!Slots.nothing(laid)) {
+                Recipes.all().forEachRemaining(r -> { if (r instanceof org.bukkit.inventory.StonecuttingRecipe s && s.getInputChoice().test(laid)) out.add(s); });
+            }
+            return out;
+        }
+
+        public int getRecipeAmount() { return getRecipes().size(); }
+        public org.bukkit.inventory.Merchant getMerchant() { return null; }
+        public org.bukkit.inventory.MerchantRecipe getSelectedRecipe() {
+            org.bukkit.inventory.Merchant of = getMerchant();
+            int n = getSelectedRecipeIndex();
+            return of == null || n < 0 || n >= of.getRecipeCount() ? null : of.getRecipe(n);
+        }
+        public void updateRecipes() { }
+
         /** The numbers beside its slots (how far a furnace is, and such), as plugins have set them. */
         final int[] data = new int[10];
 
@@ -483,11 +517,6 @@ final class Windows {
 
         public int getMaximumRepairCost() { return dearest; }
         public void setMaximumRepairCost(int to) { dearest = to; }
-        public List<org.bukkit.block.banner.PatternType> getSelectablePatterns() {
-            List<org.bukkit.block.banner.PatternType> out = new java.util.ArrayList<>();
-            org.bukkit.Registry.BANNER_PATTERN.forEach(out::add);
-            return out;
-        }
         public int getRepairItemCountCost() { return material; }
         public void setRepairItemCountCost(int to) { material = to; }
         public boolean bypassesEnchantmentLevelRestriction() { return beyond; }
@@ -495,17 +524,6 @@ final class Windows {
         // A stonecutter's or loom's choice.
         public int getSelectedRecipeIndex() { settle(); return pick; }
         public int getSelectedPatternIndex() { settle(); return pick; }
-
-        public List<org.bukkit.inventory.StonecuttingRecipe> getRecipes() {
-            List<org.bukkit.inventory.StonecuttingRecipe> out = new java.util.ArrayList<>();
-            ItemStack laid = top.getItem(0);
-            if (!Slots.nothing(laid)) {
-                Recipes.all().forEachRemaining(r -> { if (r instanceof org.bukkit.inventory.StonecuttingRecipe s && s.getInputChoice().test(laid)) out.add(s); });
-            }
-            return out;
-        }
-
-        public int getRecipeAmount() { return getRecipes().size(); }
 
         // An enchanting table's.
         public int getEnchantmentSeed() { return data[3]; }
@@ -548,10 +566,6 @@ final class Windows {
         // A villager's.
         public void updateRecipes() { Host.backend.ask("window_offers", player.name, ""); }
         public org.bukkit.inventory.Merchant getMerchant() { return shop != null ? shop.api : Being.of(String.valueOf(entity)) instanceof org.bukkit.inventory.Merchant m ? m : null; }
-        public org.bukkit.inventory.MerchantRecipe getSelectedRecipe() {
-            org.bukkit.inventory.Merchant of = getMerchant();
-            return of == null || pick < 0 || pick >= of.getRecipeCount() ? null : of.getRecipe(pick);
-        }
     }
 
     /** A grid or workstation: what lies in it is its player's, and only while they look. */
@@ -656,6 +670,10 @@ final class Windows {
         public void setRepairCost(int to) { look.setRepairCost(to); }
         public int getMaximumRepairCost() { return look.getMaximumRepairCost(); }
         public void setMaximumRepairCost(int to) { look.setMaximumRepairCost(to); }
+        public int getRepairItemCountCost() { return look.getRepairItemCountCost(); }
+        public void setRepairItemCountCost(int to) { look.setRepairItemCountCost(to); }
+        public boolean bypassesEnchantmentLevelRestriction() { return look.bypassesEnchantmentLevelRestriction(); }
+        public void bypassEnchantmentLevelRestriction(boolean to) { look.bypassEnchantmentLevelRestriction(to); }
         // A grindstone's.
         public ItemStack getUpperItem() { return getItem(0); }
         public void setUpperItem(ItemStack to) { setItem(0, to); }

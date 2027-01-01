@@ -13,6 +13,8 @@ import com.velocitypowered.api.plugin.PluginManager;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.plugin.meta.PluginDependency;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
+import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.net.URL;
@@ -148,7 +150,27 @@ public final class Plugins {
     }
 
     final Map<String, Held> byId = new LinkedHashMap<>();
+    final java.util.Set<String> channels = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final PluginManager api = Stub.of(PluginManager.class, this);
+
+    /** Plugin channels registered by the plugins, by their id. */
+    public void register(ChannelIdentifier... channels) {
+        for (ChannelIdentifier one : channels) {
+            this.channels.add(one.getId());
+        }
+    }
+
+    public void unregister(ChannelIdentifier... channels) {
+        for (ChannelIdentifier one : channels) {
+            this.channels.remove(one.getId());
+        }
+    }
+
+    public boolean isRegistered(ChannelIdentifier channel) { return channels.contains(channel.getId()); }
+
+    public static MinecraftChannelIdentifier forDefaultNamespace(String name) { return MinecraftChannelIdentifier.forDefaultNamespace(name); }
+    public static MinecraftChannelIdentifier create(String namespace, String name) { return MinecraftChannelIdentifier.create(namespace, name); }
+    public static MinecraftChannelIdentifier from(String id) { return MinecraftChannelIdentifier.from(id); }
 
     public Optional<PluginContainer> getPlugin(String id) { Held one = byId.get(id); return one == null ? Optional.empty() : Optional.of(one.api); }
     public Collection<PluginContainer> getPlugins() { List<PluginContainer> out = new ArrayList<>(); byId.values().forEach(h -> out.add(h.api)); return out; }
