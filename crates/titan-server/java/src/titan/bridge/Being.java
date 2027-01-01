@@ -735,7 +735,7 @@ public abstract class Being {
     public boolean isClimbing() { return flag("Climbing"); }
     public void setAI(boolean to) { flag("NoAI", !to); }
     public boolean hasAI() { return !flag("NoAI"); }
-    public void attack(Entity other) { swingMainHand(); if (other != null) other.damage(1, self()); }
+    public void attack(Entity other) { swingMainHand(); if (other != null) run("damage " + Being.who(other) + " 1 minecraft:mob_attack by " + who()); }
     public void playHurtAnimation(float yaw) { broadcastHurtAnimation(getTrackedBy()); }
     public void setCollidable(boolean to) { flag("Collidable", to); }
     public Set<UUID> getCollidableExemptions() { return new LinkedHashSet<>(collidableExemptions); }

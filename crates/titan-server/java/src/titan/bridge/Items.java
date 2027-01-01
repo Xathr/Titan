@@ -319,10 +319,7 @@ public final class Items {
         }
         public ItemStack enchantWithLevels(int levels, io.papermc.paper.registry.set.RegistryKeySet<Enchantment> allowed, java.util.Random random) {
             List<Enchantment> pool = new ArrayList<>();
-            if (allowed != null) for (var key : allowed.values()) {
-                Enchantment one = Enchantment.getByKey(key.key());
-                if (one != null) pool.add(one);
-            }
+            if (allowed != null) pool.addAll(allowed.resolve());
             return enchant(levels, random, pool);
         }
         public int getMaxItemUseDuration() { return facts(type)[2] > 0 ? 32 : 0; }
