@@ -697,9 +697,9 @@ pub fn dialog(src: &Source, r: &mut Reader<'_>) -> Deed {
 /// `/swing [targets] [mainhand|offhand]`.
 pub fn swing(src: &Source, r: &mut Reader<'_>) -> Deed {
     let who = if done(r) { vec![src.me()?.clone()] } else { beings(src, r)? };
-    let action = match if done(r) { "mainhand" } else { word(r, "mainhand or offhand")? } {
-        "mainhand" => 0,
-        "offhand" => 3,
+    let off_hand = match if done(r) { "mainhand" } else { word(r, "mainhand or offhand")? } {
+        "mainhand" => false,
+        "offhand" => true,
         other => return Err(format!("! {other}? Use mainhand or offhand")),
     };
     let who: Vec<Being> = who.into_iter().filter(|b| matches!(b.who, Who::Player | Who::Creature)).collect();
@@ -707,7 +707,7 @@ pub fn swing(src: &Source, r: &mut Reader<'_>) -> Deed {
         return Err("! Nobody there has arms to swing".to_owned());
     }
     for b in &who {
-        b.home(src).players.broadcast(frame(&titan_protocol::packets::play::Animate { entity_id: b.id, action }));
+        b.home(src).players.broadcast(frame(&titan_protocol::packets::play::SwingAnimation { entity_id: b.id, off_hand }));
     }
     Ok(count(&who, format!("Swung the arm of {}", whom(&who))))
 }

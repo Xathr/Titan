@@ -647,7 +647,7 @@ where
 {
     let info = match configuration_phase(r, w, shared, slot).await? {
         ConfigOutcome::Play(info) => info,
-        ConfigOutcome::Refused => return Ok(()),
+        ConfigOutcome::Refused => return finish(r, w).await,
     };
 
     // Now in the play state. When it ends, close without losing a final kick.

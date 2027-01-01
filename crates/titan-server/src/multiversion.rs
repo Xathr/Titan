@@ -188,7 +188,11 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
                     }
                     #[cfg(test)]
                     eprintln!("translated connection closed: {reason}");
+                    // (What still comes is read and forgotten for a moment: a socket dropped with
+                    // something unread is reset, and the reason may be lost with it.)
                     let _ = client_write.shutdown().await;
+                    let hang_up = async { while client_read.read(&mut from_client).await.is_ok_and(|n| n > 0) {} };
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), hang_up).await;
                     return;
                 }
                 Action::Log(line) => info!("{}", titan_multiversion::color::strip(&line)),

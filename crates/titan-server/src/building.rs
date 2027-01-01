@@ -867,7 +867,7 @@ fn stopped_pouring(shared: &Shared, slot: &PlayerSlot<'_>, what: &str, at: (i32,
         return false;
     }
     resync(shared, slot, at);
-    crate::books::show_hand(shared, slot);
+    crate::books::show_all(shared, slot);
     true
 }
 
@@ -1004,8 +1004,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         if let Some((dx, dy, dz)) = face_offset(click.face) {
             resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
         }
-        // (Their game took one from the stack in hand: it is shown again as it is.)
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: slot.held_stack().to_raw() }));
+        crate::books::show_all(shared, slot);
         acknowledge(shared, slot, click.sequence);
         return;
     }

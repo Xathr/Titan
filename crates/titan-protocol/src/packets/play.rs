@@ -1940,7 +1940,7 @@ impl Decode for Punch {
     }
 }
 
-/// Clientbound, Play state, ID 0x7B (Swing Animation): an entity swings an arm.
+/// Clientbound, Play state, ID 0x7C (Swing Animation): an entity swings an arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwingAnimation {
     pub entity_id: i32,

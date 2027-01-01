@@ -1729,7 +1729,7 @@ where
                         }
                         if slot.game_mode() != 3 && crate::java::touched(&shared, slot.uuid(), entity, false, hand != 0) {
                             // (Their game may have taken one from the stack: it is shown again as it is.)
-                            crate::books::show_hand(&shared, slot);
+                            crate::books::show_all(&shared, slot);
                             continue;
                         }
                         if slot.game_mode() != 3 {
@@ -1746,7 +1746,7 @@ where
                                 },
                             };
                             if stopped {
-                                crate::books::show_hand(&shared, slot);
+                                crate::books::show_all(&shared, slot);
                                 continue;
                             }
                         }
