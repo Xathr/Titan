@@ -59,6 +59,19 @@ public final class Items {
         return plain;
     }
 
+    /** Which material repairs which kind of gear. */
+    private static final Map<String, Material> REPAIR_MATERIALS = Map.ofEntries(
+        Map.entry("WOODEN", Material.OAK_PLANKS),
+        Map.entry("STONE", Material.COBBLESTONE),
+        Map.entry("IRON", Material.IRON_INGOT),
+        Map.entry("CHAINMAIL", Material.IRON_INGOT),
+        Map.entry("GOLDEN", Material.GOLD_INGOT),
+        Map.entry("DIAMOND", Material.DIAMOND),
+        Map.entry("NETHERITE", Material.NETHERITE_INGOT),
+        Map.entry("LEATHER", Material.LEATHER));
+    private static final Set<String> TOOLS = Set.of("SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE");
+    private static final Set<String> ARMORS = Set.of("HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS", "HORSE_ARMOR");
+
     private static final Map<String, Material> NAMED = new java.util.concurrent.ConcurrentHashMap<>();
 
     static Material material(String name) {
@@ -272,6 +285,62 @@ public final class Items {
         public int removeEnchantment(Enchantment e) { int had = getEnchantmentLevel(e); if (had > 0) edit(m -> m.removeEnchant(e)); return had; }
         public void removeEnchantments() { edit(Meta::removeEnchantments); }
 
+        /** Enchants as an enchanting table would, at the given level. */
+        public ItemStack enchantWithLevels(int levels, boolean allowTreasure, java.util.Random random) {
+            if (levels <= 0 || isEmpty()) return api();
+            java.util.Random rng = random == null ? new java.util.Random() : random;
+            List<Enchantment> candidates = new ArrayList<>();
+            for (Enchantment e : Enchantment.values()) {
+                if (!allowTreasure && e.isTreasure()) continue;
+                try {
+                    if (e.canEnchantItem(api())) candidates.add(e);
+                } catch (RuntimeException ex) {
+                    // this enchantment does not know this stack
+                }
+            }
+            if (candidates.isEmpty()) return api();
+            int count = Math.max(1, Math.min(3, levels / 10 + 1));
+            for (int i = 0; i < count && !candidates.isEmpty(); i++) {
+                Enchantment e = candidates.get(rng.nextInt(candidates.size()));
+                int max = e.getMaxLevel();
+                int level = Math.max(e.getStartLevel(), Math.min(max, Math.max(1, levels / 10 + 1 + rng.nextInt(Math.max(1, max)))));
+                addUnsafeEnchantment(e, level);
+                candidates.remove(e);
+            }
+            return api();
+        }
+
+        public int getMaxItemUseDuration() {
+            Object own = parts == null ? null : parts.get("minecraft:max_use_duration");
+            if (own instanceof Number n) return n.intValue();
+            String name = type.name();
+            if (name.equals("CROSSBOW")) return 18;
+            if (name.endsWith("_BOW") || name.equals("TRIDENT") || name.equals("SPYGLASS")) return 20;
+            if (name.equals("SHIELD")) return 10;
+            return look().hasFood() ? 32 : 0;
+        }
+        public int getMaxItemUseDuration(org.bukkit.entity.LivingEntity entity) { return getMaxItemUseDuration(); }
+
+        public boolean isRepairableBy(ItemStack other) { return repairableBy(other); }
+        public boolean canRepair(ItemStack other) { return repairableBy(other); }
+        private boolean repairableBy(ItemStack other) {
+            Stack fix = of(other);
+            if (fix == null || fix.isEmpty()) return false;
+            String name = type.name();
+            if (name.equals("ELYTRA")) return fix.type == Material.PHANTOM_MEMBRANE;
+            if (name.equals("TURTLE_HELMET")) return fix.type == Material.TURTLE_SCUTE;
+            for (Map.Entry<String, Material> e : REPAIR_MATERIALS.entrySet()) {
+                String prefix = e.getKey() + "_";
+                if (!name.startsWith(prefix)) continue;
+                String kind = name.substring(prefix.length());
+                if (!TOOLS.contains(kind) && !ARMORS.contains(kind)) continue;
+                Material needed = e.getValue();
+                if (needed == Material.OAK_PLANKS) return fix.type.name().endsWith("_PLANKS") || fix.type == Material.OAK_PLANKS;
+                return fix.type == needed;
+            }
+            return false;
+        }
+
         public List<String> getLore() { return look().getLore(); }
         public void setLore(List<String> to) { edit(m -> m.setLore(to)); }
         public List<Component> lore() { return look().lore(); }
@@ -351,6 +420,50 @@ public final class Items {
             return out == null ? stack(Material.AIR, 0) : out.api();
         } catch (java.io.IOException e) {
             throw new IllegalArgumentException("Not an item", e);
+        }
+    }
+
+    // ---- What ItemStack does as a type, rather than on one stack ----
+
+    public static ItemStack of(Material type, int amount) { return stack(type, amount); }
+
+    public static ItemStack empty() { return stack(Material.AIR, 0); }
+
+    public static ItemStack deserializeBytes(byte[] bytes) { return unpack(bytes); }
+
+    public static byte[] serializeItemsAsBytes(java.util.Collection<ItemStack> items) {
+        List<Object> all = new ArrayList<>();
+        if (items != null) {
+            for (ItemStack one : items) {
+                Stack mine = of(one);
+                if (mine != null && !mine.isEmpty()) {
+                    all.add(Nbt.readMap(mine.text()));
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", all);
+        return Nbt.pack(out);
+    }
+
+    public static byte[] serializeItemsAsBytes(ItemStack[] items) {
+        return serializeItemsAsBytes(items == null ? null : Arrays.asList(items));
+    }
+
+    public static ItemStack[] deserializeItemsFromBytes(byte[] bytes) {
+        try {
+            Object root = Nbt.unpack(bytes);
+            Map<String, Object> map = root instanceof String text ? Nbt.readMap(text) : Nbt.map(root);
+            Object found = map.get("items");
+            List<?> all = found instanceof List<?> many ? many : List.of();
+            List<ItemStack> out = new ArrayList<>();
+            for (Object one : all) {
+                Stack mine = read(one);
+                if (mine != null) out.add(mine.api());
+            }
+            return out.toArray(new ItemStack[0]);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("Not items", e);
         }
     }
 

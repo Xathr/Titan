@@ -6,6 +6,7 @@ import com.velocitypowered.api.event.Continuation;
 import com.velocitypowered.api.event.EventHandler;
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.PostOrder;
+import com.velocitypowered.api.event.ResultedEvent;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.command.PlayerAvailableCommandsEvent;
@@ -417,4 +418,42 @@ public final class Events {
     public PlayerFinishedConfigurationEvent finishedConfiguration(Player player, ServerConnection server) {
         return tell(new PlayerFinishedConfigurationEvent(player, server));
     }
+
+    /** Short forms of events whose constructors allow leaving out optional details. */
+    public PlayerResourcePackStatusEvent resourcePackStatus(Player player, PlayerResourcePackStatusEvent.Status status) {
+        return resourcePackStatus(player, status, null);
+    }
+    public PlayerResourcePackStatusEvent resourcePackStatus(Player player, UUID packId, PlayerResourcePackStatusEvent.Status status, ResourcePackInfo pack) {
+        PlayerResourcePackStatusEvent event = tell(new PlayerResourcePackStatusEvent(player, packId, status, pack));
+        if (Stub.behind(player) instanceof People.One one) {
+            one.answered(status, pack);
+        }
+        return event;
+    }
+    public ServerPreConnectEvent serverPreConnect(Player player, RegisteredServer to) {
+        return tell(new ServerPreConnectEvent(player, to));
+    }
+    public ServerConnectedEvent serverConnected(Player player, RegisteredServer now) {
+        return serverConnected(player, now, null);
+    }
+    public ServerPostConnectEvent serverPostConnect(Player player) {
+        return serverPostConnect(player, null);
+    }
+
+    /** Results Velocity event listeners set on the events told above. */
+    public ResultedEvent.ComponentResult loginAllowed() { return ResultedEvent.ComponentResult.allowed(); }
+    public ResultedEvent.ComponentResult loginDenied(Component why) { return ResultedEvent.ComponentResult.denied(why); }
+    public PreLoginEvent.PreLoginComponentResult preLoginAllowed() { return PreLoginEvent.PreLoginComponentResult.allowed(); }
+    public PreLoginEvent.PreLoginComponentResult preLoginDenied(Component why) { return PreLoginEvent.PreLoginComponentResult.denied(why); }
+    public PluginMessageEvent.ForwardResult pluginMessageForward() { return PluginMessageEvent.ForwardResult.forward(); }
+    public PluginMessageEvent.ForwardResult pluginMessageHandled() { return PluginMessageEvent.ForwardResult.handled(); }
+    public CommandExecuteEvent.CommandResult commandRun(String line) { return CommandExecuteEvent.CommandResult.command(line); }
+    public PlayerChatEvent.ChatResult chatAllowed() { return PlayerChatEvent.ChatResult.allowed(); }
+    public ServerPreConnectEvent.ServerResult serverAllowed(RegisteredServer to) { return ServerPreConnectEvent.ServerResult.allowed(to); }
+    public ServerPreConnectEvent.ServerResult serverDenied() { return ServerPreConnectEvent.ServerResult.denied(); }
+    public KickedFromServerEvent.ServerKickResult kickDisconnect(Component why) { return KickedFromServerEvent.DisconnectPlayer.create(why); }
+    public KickedFromServerEvent.ServerKickResult kickNotify(Component message) { return KickedFromServerEvent.Notify.create(message); }
+    public KickedFromServerEvent.ServerKickResult kickRedirect(RegisteredServer to, Component message) { return KickedFromServerEvent.RedirectPlayer.create(to, message); }
+    public ServerLoginPluginMessageEvent.ResponseResult loginPluginReply(byte[] response) { return ServerLoginPluginMessageEvent.ResponseResult.reply(response); }
+    public PreTransferEvent.TransferResult transferTo(InetSocketAddress address) { return PreTransferEvent.TransferResult.transferTo(address); }
 }

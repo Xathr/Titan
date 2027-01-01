@@ -39,9 +39,19 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
+import net.kyori.adventure.identity.Identity;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.permission.PermissionChecker;
+import net.kyori.adventure.pointer.Pointers;
+import net.kyori.adventure.sound.Sound;
+import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentLike;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.object.PlayerHeadObjectContents;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.title.Title;
 
 /** The players, the servers behind the proxy and the console, as plugins hold them. */
 public final class People {
@@ -259,7 +269,51 @@ public final class People {
         public UUID getSessionId() { return uuid; }
         public Tristate getPermissionValue(String permission) { return permissions.getPermissionValue(permission); }
         public boolean hasPermission(String permission) { return getPermissionValue(permission).asBoolean(); }
+        public Identity identity() { return Identity.identity(uuid); }
+        public Key key() { return Key.key("player"); }
+        public Pointers pointers() {
+            return Pointers.builder()
+                    .withDynamic(Identity.UUID, this::uuid)
+                    .withDynamic(Identity.NAME, this::getUsername)
+                    .withDynamic(Identity.LOCALE, this::getEffectiveLocale)
+                    .withDynamic(PermissionChecker.POINTER, this::getPermissionChecker)
+                    .build();
+        }
+        public PermissionChecker getPermissionChecker() { return this::getPermissionValue; }
+        public HoverEvent<HoverEvent.ShowEntity> asHoverEvent(UnaryOperator<HoverEvent.ShowEntity> operator) {
+            return HoverEvent.showEntity(operator.apply(HoverEvent.ShowEntity.showEntity(api, uuid, Component.text(name))));
+        }
+        public void applySkinToPlayerHeadContents(PlayerHeadObjectContents.Builder builder) {
+            builder.name(name).id(uuid);
+            if (hasSentPlayerSettings()) {
+                builder.hat(settings.getSkinParts().hasHat());
+            }
+        }
+        public void clearHeaderAndFooter() { clearPlayerListHeaderAndFooter(); }
+        public void sendPlayerListHeader(Component text) {
+            header = text == null ? Component.empty() : text;
+            tabs.setHeaderAndFooter(header, footer);
+        }
+        public void sendPlayerListFooter(Component text) {
+            footer = text == null ? Component.empty() : text;
+            tabs.setHeaderAndFooter(header, footer);
+        }
+        public void sendPlayerListHeaderAndFooter(Component head, Component foot) {
+            header = head == null ? Component.empty() : head;
+            footer = foot == null ? Component.empty() : foot;
+            tabs.setHeaderAndFooter(header, footer);
+        }
         public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
+        public void sendMessage(ComponentLike text) { sendMessage(text == null ? Component.empty() : text.asComponent()); }
+        public void sendActionBar(ComponentLike text) { sendActionBar(text == null ? Component.empty() : text.asComponent()); }
+        /** Titles have no separate packet on the proxy: show the heading as chat text. */
+        public void showTitle(Title title) {
+            if (title != null) {
+                Host.backend.tell(name, plain(title.title()));
+            }
+        }
+        public void playSound(Sound sound) { }
+        public void stopSound(SoundStop stop) { }
         public void sendPlainMessage(String text) { Host.backend.tell(name, text == null ? "" : text); }
         public void sendRichMessage(String text) { sendMessage(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(text)); }
         public void sendActionBar(Component text) { Host.backend.tell(name, plain(text)); }

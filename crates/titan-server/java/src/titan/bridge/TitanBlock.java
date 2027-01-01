@@ -60,6 +60,13 @@ public final class TitanBlock {
     public Block getRelative(BlockFace face, int far) { return getRelative(face.getModX() * far, face.getModY() * far, face.getModZ() * far); }
     public org.bukkit.block.BlockState getState() { return new Snapshot(this).api; }
     public org.bukkit.block.BlockState getState(boolean snapshot) { return getState(); }
+    public Block getBlock() { return api; }
+    public org.bukkit.block.BlockState copy() { return getState(); }
+    public org.bukkit.block.BlockState copy(Location at) { return at == null ? null : at.getBlock().getState(); }
+    public boolean update() { return true; }
+    public boolean update(boolean force) { return update(); }
+    public boolean update(boolean force, boolean physics) { return update(); }
+    public boolean isPlaced() { return true; }
     public org.bukkit.Chunk getChunk() { return world.getChunkAt(x >> 4, z >> 4); }
     /** The light at the block, as "sky block"; nothing where the server has not worked it out. */
     private int light(int which) {
@@ -139,6 +146,11 @@ public final class TitanBlock {
     public String getTranslationKey() { return translationKey(); }
     public org.bukkit.SoundGroup getBlockSoundGroup() { return getBlockData().getSoundGroup(); }
     public org.bukkit.util.BoundingBox getBoundingBox() { return isPassable() ? new org.bukkit.util.BoundingBox() : new org.bukkit.util.BoundingBox(x, y, z, x + 1, y + 1, z + 1); }
+    public org.bukkit.util.VoxelShape getCollisionShape() { return getBlockData().getCollisionShape(getLocation()); }
+    public void tick() { /* Nothing to schedule on a block without a backing tick queue. */ }
+    public void fluidTick() { /* Nothing to schedule on a fluid without a backing tick queue. */ }
+    public void randomTick() { /* Nothing to schedule on a block without a backing tick queue. */ }
+    public float getBreakSpeed(org.bukkit.entity.Player who) { return 1.0f; }
     public org.bukkit.util.RayTraceResult rayTrace(Location from, org.bukkit.util.Vector way, double far, org.bukkit.FluidCollisionMode fluids) { org.bukkit.util.RayTraceResult hit = world.rayTraceBlocks(from, way, far, fluids, false); return hit != null && api.equals(hit.getHitBlock()) ? hit : null; }
     public double getTemperature() { return 0.8; }
     public double getHumidity() { return 0.4; }
