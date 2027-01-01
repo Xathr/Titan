@@ -181,9 +181,7 @@ public abstract class Being {
     public void setTicksLived(int to) { put("Age", to); }
     public int getRemainingAir() { return (int) number("Air", 300); }
     public void setRemainingAir(int to) { put("Air", (short) to); }
-    private int maximumAir = 300;
-    public int getMaximumAir() { return maximumAir; }
-    public void setMaximumAir(int to) { maximumAir = Math.max(0, to); }
+    public int getMaximumAir() { return 300; }
     public Set<String> getScoreboardTags() { Set<String> out = new LinkedHashSet<>(); if (look("Tags") instanceof List<?> l) l.forEach(t -> out.add(String.valueOf(t))); return out; }
     public boolean addScoreboardTag(String tag) { return run("tag " + who() + " add " + tag).worked(); }
     public boolean removeScoreboardTag(String tag) { return run("tag " + who() + " remove " + tag).worked(); }
@@ -210,9 +208,6 @@ public abstract class Being {
     private org.bukkit.event.entity.EntityRemoveEvent.Cause removal;
     private org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason spawnedBy;
     private Location origin;
-    private Player killerBy;
-    private int maximumNoDamage = 10;
-    private double latestDamage;
     private final Map<net.kyori.adventure.key.Key, java.util.function.Predicate<Entity>> allies = new LinkedHashMap<>();
 
     /** What plugins keep on it for good. */
@@ -246,11 +241,6 @@ public abstract class Being {
     public double getAbsorptionAmount() { return number("AbsorptionAmount", 0); }
     public void setAbsorptionAmount(double to) { put("AbsorptionAmount", (float) to); }
     public int getNoDamageTicks() { return (int) number("HurtTime", 0); }
-    public void setNoDamageTicks(int to) { put("HurtTime", (short) Math.max(0, to)); }
-    public int getMaximumNoDamageTicks() { return maximumNoDamage; }
-    public void setMaximumNoDamageTicks(int to) { maximumNoDamage = Math.max(0, to); }
-    public double getLastDamage() { return latestDamage; }
-    public void setLastDamage(double to) { latestDamage = Math.max(0, to); }
 
     // ---- Attributes ----
 
@@ -438,52 +428,6 @@ public abstract class Being {
     public boolean isSleeping() { return look("sleeping_pos") != null; }
     public boolean isGliding() { return flag("FallFlying"); }
     public boolean isLeashed() { return look("leash") != null; }
-
-    // ---- What it remembers of a fight, what is stuck in it, and how it moves ----
-
-    public Player getKiller() { return killerBy; }
-    public void setKiller(Player to) { killerBy = to; }
-    public ItemStack getItemInUse() { ItemStack one = Items.api(Items.read(look("active_item"))); return one == null ? Items.stack(Material.AIR, 0) : one; }
-    public int getItemInUseTicks() { return (int) number("active_item_remaining", 0); }
-    public void setItemInUseTicks(int to) { put("active_item_remaining", Math.max(0, to)); }
-    public int getArrowCooldown() { return (int) number("ArrowCooldown", 0); }
-    public void setArrowCooldown(int to) { put("ArrowCooldown", Math.max(0, to)); }
-    public int getArrowsInBody() { return (int) number("StuckArrows", number("ArrowCount", 0)); }
-    public void setArrowsInBody(int to) { put("StuckArrows", Math.max(0, to)); }
-    public void setArrowsInBody(int to, boolean update) { setArrowsInBody(to); }
-    public int getBeeStingerCooldown() { return (int) number("BeeStingerCooldown", 0); }
-    public void setBeeStingerCooldown(int to) { put("BeeStingerCooldown", Math.max(0, to)); }
-    public int getBeeStingersInBody() { return (int) number("BeeStingersInBody", 0); }
-    public void setBeeStingersInBody(int to) { put("BeeStingersInBody", Math.max(0, to)); }
-    public int getNoActionTicks() { return (int) number("NoActionTicks", 0); }
-    public void setNoActionTicks(int to) { put("NoActionTicks", Math.max(0, to)); }
-    public boolean getCanPickupItems() { return flag("CanPickUpLoot"); }
-    public void setCanPickupItems(boolean to) { flag("CanPickUpLoot", to); }
-    public boolean setLeashHolder(Entity to) {
-        if (to == null) Game.drop(who(), "leash");
-        else put("leash", new LinkedHashMap<>(Map.of("UUID", Profile.ints(to.getUniqueId()))));
-        return true;
-    }
-    public void setGliding(boolean to) { flag("FallFlying", to); }
-    public boolean isSwimming() { return flag("Swimming"); }
-    public void setSwimming(boolean to) { flag("Swimming", to); }
-    public boolean isRiptiding() { return flag("Riptiding"); }
-    public void setRiptiding(boolean to) { flag("Riptiding", to); }
-    public boolean isClimbing() {
-        if (flag("Climbing")) return true;
-        Location at = getLocation();
-        if (at == null) return false;
-        Material m = at.getBlock().getType();
-        return m == Material.LADDER || m == Material.VINE || m == Material.SCAFFOLDING || m == Material.WEEPING_VINES || m == Material.TWISTING_VINES;
-    }
-    public boolean hasAI() { return !flag("NoAI"); }
-    public void setAI(boolean to) { flag("NoAI", !to); }
-    public void attack(Entity to) {
-        if (to != null && !to.equals(self())) {
-            run("damage " + who(to) + " 1 minecraft:mob_attack by " + who());
-            swingMainHand();
-        }
-    }
     public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> kind) { return launchProjectile(kind, null); }
     public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> kind, Vector way) { return launchProjectile(kind, way, null); }
     public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> kind, Vector way, java.util.function.Consumer<? super T> first) {

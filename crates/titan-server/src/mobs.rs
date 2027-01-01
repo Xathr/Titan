@@ -452,7 +452,7 @@ fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) 
         }
     }
     m.fuse = if dir > 0 { m.fuse + 1 } else { m.fuse.saturating_sub(1) };
-    m.fuse >= m.fuse_len.max(1)
+    m.fuse >= m.fuse_len
 }
 
 /// Where a spellcaster's spell is in its entity data: none, vexes, fangs.
@@ -2461,6 +2461,10 @@ struct Mind {
     food: u8,
     size: Option<u8>,
     holds: Option<u16>,
+    /// A creeper's fuse, in ticks, and how far its blast reaches.
+    primed: Option<(i16, i8)>,
+    /// Its name, where that is more than plain text.
+    called: Option<Vec<u8>>,
     /// What it counts down or up, where the game keeps that (see `counts`).
     timer: u32,
     charge: u16,
@@ -2522,6 +2526,8 @@ impl Mind {
             face: quirk.face,
             trusting: quirk.trusting,
             johnny: m.view.habit.johnny,
+            primed: (m.kind == Kind::Creeper).then(|| (m.fuse_len.min(i16::MAX as u32) as i16, m.power as i8)),
+            called: m.name_text.clone(),
             trap: m.view.habit.trap,
             on: m.view.on.filter(|on| m.mount == Some(on.0)).map(|on| on.1).or(m.view.awaits),
             ..Self::default()
@@ -2559,6 +2565,10 @@ impl Mind {
         }
         (m.view.quirk.horns_lost, m.view.quirk.face, m.view.quirk.trusting) = (self.horns, self.face, self.trusting);
         (m.view.habit.johnny, m.view.habit.trap) = (self.johnny, self.trap);
+        if let Some((fuse, reach)) = self.primed {
+            (m.fuse_len, m.power) = (fuse.max(0) as u32, f32::from(reach));
+        }
+        m.name_text = self.called;
         let (timer, charge) = counts(m.kind);
         if timer.is_some() {
             m.timer = self.timer;
@@ -2566,6 +2576,10 @@ impl Mind {
         if charge.is_some() {
             m.charge = self.charge;
         }
+    }
+
+    fn called_tag(&self) -> Option<crate::nbt::Tag> {
+        Some(crate::nbt::read_network(self.called.as_ref()?)?.0)
     }
 
     /// For `creatures.txt`: as the game writes it, and what the game does not keep beside it, in hex.
@@ -2577,6 +2591,7 @@ impl Mind {
         let mut all = self.to_game(kind);
         all.push(("id".to_owned(), Tag::String(format!("minecraft:{}", kind.name()))));
         all.extend(self.yaw.map(|y| ("Rotation".to_owned(), Tag::List(vec![Tag::Float(y), Tag::Float(0.0)]))));
+        all.extend(self.called_tag().map(|t| ("CustomName".to_owned(), t)));
         all.extend(self.voice.map(|v| ("titan:voice".to_owned(), Tag::Int(i32::from(v)))));
         all.extend(self.note.map(|((x, y, z), left)| ("titan:note".to_owned(), Tag::IntArray(vec![x, y, z, i32::from(left)]))));
         all.extend(self.on.map(|u| ("titan:on".to_owned(), crate::script::uuid_tag(u))));
@@ -2716,6 +2731,11 @@ impl Mind {
             Kind::Shulker => put("AttachFace", Tag::Byte(self.face as i8)),
             Kind::Ocelot => put("Trusting", yes(self.trusting)),
             Kind::Vindicator if self.johnny => put("Johnny", yes(true)),
+            Kind::Creeper => {
+                let (fuse, reach) = self.primed.unwrap_or((CREEPER_FUSE as i16, CREEPER_POWER as i8));
+                put("Fuse", Tag::Short(fuse));
+                put("ExplosionRadius", Tag::Byte(reach));
+            }
             Kind::SkeletonHorse => {
                 put("SkeletonTrap", yes(self.trap.is_some()));
                 put("SkeletonTrapTime", Tag::Int(self.trap.unwrap_or(0) as i32));
@@ -2803,6 +2823,8 @@ impl Mind {
             face: number("AttachFace").filter(|_| kind == Kind::Shulker).map_or(0, |n| n.clamp(0.0, 5.0) as u8),
             trusting: kind == Kind::Ocelot && yes("Trusting"),
             johnny: kind == Kind::Vindicator && yes("Johnny"),
+            primed: (kind == Kind::Creeper).then(|| (number("Fuse").map_or(CREEPER_FUSE as i16, |n| n as i16), number("ExplosionRadius").map_or(CREEPER_POWER as i8, |n| n as i8))),
+            called: tag.get("CustomName").filter(|t| !matches!(t, Tag::String(_))).map(crate::nbt::write_network),
             trap: (kind == Kind::SkeletonHorse && yes("SkeletonTrap")).then(|| count(Some("SkeletonTrapTime"), 1e6) as u32),
             ..Self::default()
         }
@@ -2888,9 +2910,7 @@ impl Kept {
         if !self.marks.has(STAYS) {
             tag.push(("PersistenceRequired".to_owned(), Tag::Byte(1)));
         }
-        if let Some(name) = &self.name {
-            tag.push(("CustomName".to_owned(), Tag::String(name.clone())));
-        }
+        tag.extend(self.mind.called_tag().or_else(|| self.name.clone().map(Tag::String)).map(|name| ("CustomName".to_owned(), name)));
         if matches!(self.kind, Kind::Wolf | Kind::Cat) {
             tag.push(("CollarColor".to_owned(), Tag::Byte(self.collar as i8)));
         }
@@ -3062,12 +3082,8 @@ impl Kept {
         // Only what the game keeps: animals, the creatures of villages, tamed ones and any told
         // to stay. A wild monster in the file is passed over, as it would have wandered off.
         let stays = tag.get("PersistenceRequired").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
-        // The name may be plain text or a text component; only its text is kept.
-        let name = match tag.get("CustomName") {
-            Some(Tag::String(s)) => Some(s.clone()),
-            Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
-            None => None,
-        }.filter(|n| !n.is_empty());
+        // The name may be plain text or a text component. (Its looks are kept beside it.)
+        let name = tag.get("CustomName").map(crate::script::rich::plain).filter(|n| !n.is_empty());
         if !(kind.kept_when_far() || matches!(kind, Kind::Cat) || kind == Kind::Ocelot && tag.get("Trusting").and_then(Tag::as_int) == Some(1) || kind == Kind::ZombieVillager && tag.get("ConversionTime").and_then(crate::script::snbt::number).is_some_and(|n| n > 0.0) || owner.is_some() || stays || name.is_some()) {
             return None;
         }
@@ -4537,13 +4553,18 @@ impl Mobs {
 
     /// Makes a creature with a given entity id (one a plugin was promised). False if there is no such creature.
     pub fn summon_as(&self, shared: &Shared, name: &str, at: (f64, f64, f64), id: i32) -> bool {
+        self.summon_known(shared, name, at, (id, Uuid::new_v4()))
+    }
+
+    /// The same, with a UUID it is to have too.
+    fn summon_known(&self, shared: &Shared, name: &str, at: (f64, f64, f64), (id, uuid): (i32, Uuid)) -> bool {
         let Some(kind) = Kind::of_structure(name) else { return false };
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
         let m = make(shared, kind, at, None, rng);
         // Shown under the promised id instead of the one it was made with.
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![m.id] }));
-        let m = Mob { id, ..m };
+        let m = Mob { id, uuid, ..m };
         shared.players.broadcast(frame(&SpawnMob { entity_id: id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
         show_variety(shared, &m);
         if !m.gear.is_empty() {
@@ -4993,13 +5014,13 @@ impl Mobs {
                 if crate::happen::tell(crate::happen::Of::Transform, || about![id, into, "lightning"]).no() {
                     continue;
                 }
-                let name = self.with(id, |m| m.name.clone()).flatten();
+                let name = self.with(id, |m| (m.name.clone(), m.name_text.clone())).unwrap_or_default();
                 self.despawn(shared, id);
                 let new = shared.next_entity_id();
                 if self.summon_as(shared, into, pos, new) {
                     self.with(new, |m| {
                         m.marks.set |= STAYS;
-                        m.name = name;
+                        (m.name, m.name_text) = name;
                     });
                     hit.push(new);
                 }
@@ -7304,7 +7325,7 @@ impl Mobs {
             crate::explosion::explode_lit(shared, (at.0, at.1 + 0.06, at.2), power, fire, by, crate::explosion::Setter::Creature(id), "sulfur_cube");
         }
         for (at, id, blast) in booms {
-            let power = if charged.contains(&at) { blast * 2.0 } else { blast };
+            let power = if charged.contains(&at) { blast * 2.0 } else { blast }.max(0.0);
             // What a charged creeper's blast may take the head off: those of these kinds near it now.
             let heads: Vec<(i32, &'static str, (f64, f64, f64))> = if charged.contains(&at) {
                 let near = |p: (f64, f64, f64)| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 144.0;
@@ -10718,7 +10739,7 @@ fn pricked(shared: &Shared, m: &mut Mob, (x, y, z): (i32, i32, i32), fireproof: 
 /// who led it and what commands put on it stay with it (`ConversionType.convertCommon`).
 fn turned(shared: &Shared, m: &mut Mob, was: &Kept) {
     const STAY: u16 = NO_AI | SILENT | INVULNERABLE | NAME_SHOWN | STAYS | NO_GRAVITY;
-    m.name = was.name.clone();
+    (m.name, m.name_text) = (was.name.clone(), was.mind.called.clone());
     m.marks.tags = was.marks.tags.clone();
     m.marks.set |= was.marks.set & STAY;
     if m.kind != Kind::Frog {
@@ -10734,8 +10755,7 @@ fn turned(shared: &Shared, m: &mut Mob, was: &Kept) {
 /// A creature that was put away, among the others again.
 fn back(shared: &Shared, k: Kept, home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
     let m = crate::java::heard::because("", || make(shared, k.kind, k.pos, home, rng));
-    let name_text = k.name.as_deref().filter(|n| n.contains('§')).map(|n| { let mut out = Vec::new(); titan_protocol::text::write_styled_nbt(&mut out, n); out });
-    let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, name_text, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
+    let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
     let mut m = m;
     let size = k.mind.size;
     k.mind.put(&mut m);
@@ -13715,25 +13735,29 @@ pub(crate) mod tests {
     #[test]
     fn a_creeper_summoned_with_nbt_keeps_its_fuse_and_blast_radius() {
         let shared = flat();
-        let tag = crate::script::snbt::parse("{id:\"minecraft:creeper\",Pos:[0.5d,-60.0d,0.5d],Fuse:10s,ExplosionRadius:6b,PersistenceRequired:1b}").unwrap();
-        let id = shared.mobs.summon_with(&shared, "creeper", (0.5, -60.0, 0.5), Some(&tag)).unwrap();
-        let (fuse, fuse_len, power, lit) = {
-            let state = shared.mobs.state();
-            let m = state.list.iter().find(|m| m.id == id).unwrap();
-            (m.fuse, m.fuse_len, m.power, m.marks.has(LIT))
-        };
-        assert_eq!((fuse, fuse_len, power), (20, CREEPER_FUSE, 6.0));
-        assert!(lit);
-        let mut creeper = pig((0.5, -60.0, 0.5));
-        creeper.kind = Kind::Creeper;
-        (creeper.fuse, creeper.fuse_len, creeper.power) = (fuse, fuse_len, power);
-        creeper.marks.set |= LIT;
-        let mut ticks = 0;
-        while !creeper_swell(&shared, &mut creeper, None) {
-            ticks += 1;
-            assert!(ticks < 30);
-        }
-        assert_eq!(ticks, 9);
+        let parse = |text: &str| crate::script::snbt::parse(text).unwrap();
+        let summon = |nbt: &str| shared.mobs.summon_with(&shared, "creeper", (0.5, -60.0, 0.5), Some(&parse(nbt))).unwrap();
+        // How long it takes is not how long is left: it is as calm as any other.
+        let id = summon("{Fuse:10s,ExplosionRadius:6b}");
+        shared.mobs.with(id, |m| {
+            assert_eq!((m.fuse, m.fuse_len, m.power, m.marks.has(LIT)), (0, 10, 6.0, false));
+            assert!((0..40).all(|_| !creeper_swell(&shared, m, None)), "nothing sets it off");
+        });
+        let saved = Kept::from_game(&whole_of(&shared, id), &mut Rng(1)).map(|k| k.mind.primed);
+        assert!(saved.is_none(), "a wild one is not kept");
+        // Lit, it goes off in that time; and it is the same one when it is read back.
+        let id = summon("{Fuse:10s,ExplosionRadius:6b,ignited:1b,PersistenceRequired:1b}");
+        let kept = Kept::from_game(&whole_of(&shared, id), &mut Rng(1)).unwrap();
+        let mut m = back(&shared, kept, None, &mut Rng(1));
+        assert_eq!((m.fuse_len, m.power, m.marks.has(LIT)), (10, 6.0, true));
+        assert_eq!((1..40).find(|_| creeper_swell(&shared, &mut m, None)), Some(10));
+        let id = summon("{}");
+        let all = whole_of(&shared, id);
+        assert_eq!((all.get("Fuse"), all.get("ExplosionRadius")), (Some(&crate::nbt::Tag::Short(30)), Some(&crate::nbt::Tag::Byte(3))), "as the game saves one");
+    }
+
+    fn whole_of(shared: &Shared, id: i32) -> crate::nbt::Tag {
+        shared.mobs.nbt_of(id).unwrap()
     }
 
     #[test]

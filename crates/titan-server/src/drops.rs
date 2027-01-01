@@ -277,16 +277,6 @@ impl Drops {
         self.spawn_moving(players, id, (feet.0, feet.1 + 1.32, feet.2), (-way.sin() * far, 0.2, way.cos() * far), stack, 40);
     }
 
-    /// What the player held on the cursor falls with the rest of their inventory
-    /// when they die (`Player.drop`); the caller then empties the cursor.
-    pub fn scatter_carried(&self, players: &Players, id: i32, feet: (f64, f64, f64), stack: Vec<u8>) -> bool {
-        if count_of(&stack) == 0 {
-            return false;
-        }
-        self.scatter(players, id, feet, stack);
-        true
-    }
-
     /// Throws a stack from a player's hands the way they are looking.
     pub fn throw(&self, shared: &crate::state::Shared, slot: &crate::players::PlayerSlot<'_>, stack: Vec<u8>) {
         let (feet, (yaw, pitch), id) = (slot.position(), slot.rotation(), shared.next_entity_id());
@@ -789,20 +779,6 @@ mod tests {
         assert!(ways.iter().all(|v| v.0.hypot(v.2) <= 0.5 && v.1 == 0.2));
         assert!(ways.iter().any(|v| v.0.hypot(v.2) > 0.25), "some of it far");
         assert!([1.0, -1.0].iter().all(|s| ways.iter().any(|v| v.0 * s > 0.0) && ways.iter().any(|v| v.2 * s > 0.0)));
-    }
-
-    #[test]
-    fn a_carried_stack_falls_with_the_rest_on_death() {
-        let shared = crate::mobs::tests::flat_with_a_player();
-        let mut cursor = stack_of(1, 3);
-        assert!(shared.drops.scatter_carried(&shared.players, 5100, (0.5, -60.0, 0.5), cursor.clone()));
-        // The cursor is emptied once its stack has fallen, like every other slot.
-        cursor = vec![0];
-        assert!(!shared.drops.scatter_carried(&shared.players, 5101, (0.5, -60.0, 0.5), cursor));
-        let list = shared.drops.list();
-        assert_eq!(list.len(), 1, "only what was on the cursor fell");
-        assert_eq!(list[0].stack, stack_of(1, 3));
-        assert_eq!(list[0].delay, 40, "death drops lie two seconds before pickup");
     }
 
     #[test]

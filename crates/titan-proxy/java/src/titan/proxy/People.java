@@ -44,14 +44,10 @@ import net.kyori.adventure.identity.Identity;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.permission.PermissionChecker;
 import net.kyori.adventure.pointer.Pointers;
-import net.kyori.adventure.sound.Sound;
-import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.ComponentLike;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.object.PlayerHeadObjectContents;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
-import net.kyori.adventure.title.Title;
 
 /** The players, the servers behind the proxy and the console, as plugins hold them. */
 public final class People {
@@ -310,16 +306,6 @@ public final class People {
             tabs.setHeaderAndFooter(header, footer);
         }
         public void sendMessage(Component text) { Host.backend.tell(name, plain(text)); }
-        public void sendMessage(ComponentLike text) { sendMessage(text == null ? Component.empty() : text.asComponent()); }
-        public void sendActionBar(ComponentLike text) { sendActionBar(text == null ? Component.empty() : text.asComponent()); }
-        /** Titles have no separate packet on the proxy: show the heading as chat text. */
-        public void showTitle(Title title) {
-            if (title != null) {
-                Host.backend.tell(name, plain(title.title()));
-            }
-        }
-        public void playSound(Sound sound) { }
-        public void stopSound(SoundStop stop) { }
         public void sendPlainMessage(String text) { Host.backend.tell(name, text == null ? "" : text); }
         public void sendRichMessage(String text) { sendMessage(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(text)); }
         public void sendActionBar(Component text) { Host.backend.tell(name, plain(text)); }

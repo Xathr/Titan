@@ -673,6 +673,7 @@ pub fn forceload(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let shown = |list: &[(i32, i32)]| list.iter().map(|c| format!("[{}, {}]", c.0, c.1)).collect::<Vec<_>>().join(", ");
     if what == "remove" && take(r, "all") {
         script.change(|k| k.forced.retain(|f| f.0 != dim));
+        keep_forced(&src.shared);
         return Ok((0, format!("Unmarked all force loaded chunks in {}", src.shared.dimension_name())));
     }
     if what == "query" && done(r) {
@@ -698,19 +699,15 @@ pub fn forceload(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     if changed == 0 {
         return Err(format!("! No chunks were {} for force loading", if what == "add" { "marked" } else { "removed" }));
     }
-    if what == "add" {
-        keep_forced(&src.shared);
-    } else {
-        for c in cells {
-            src.shared.world.unanchor(c);
-        }
-    }
+    keep_forced(&src.shared);
     Ok((changed as i32, format!("{} {changed} chunk(s) in {} for force loading", if what == "add" { "Marked" } else { "Unmarked" }, src.shared.dimension_name())))
 }
 
 /// Has the chunks `/forceload` keeps in memory (made or read away from the tick, where they are not).
 pub fn keep_forced(shared: &std::sync::Arc<Shared>) {
-    let missing: Vec<(i32, i32)> = shared.script.forced(shared.dim).into_iter().filter(|c| !shared.world.is_resident(c.0, c.1)).collect();
+    let forced = shared.script.forced(shared.dim);
+    shared.world.hold(&forced);
+    let missing: Vec<(i32, i32)> = forced.into_iter().filter(|c| !shared.world.is_resident(c.0, c.1)).collect();
     if missing.is_empty() {
         return;
     }

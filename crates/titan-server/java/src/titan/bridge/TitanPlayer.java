@@ -77,6 +77,9 @@ public final class TitanPlayer extends Being {
     public void kickPlayer(String reason) { Host.backend.kick(name, reason == null ? "" : reason); }
     public void kick() { Host.backend.kick(name, ""); }
     public void kick(Component reason) { Host.backend.kick(name, plain(reason)); }
+    public void kick(Component reason, org.bukkit.event.player.PlayerKickEvent.Cause cause) { kick(reason); }
+    public java.net.SocketAddress getSocketAddress() { return getAddress(); }
+    public java.net.InetSocketAddress getHAProxyAddress() { return null; }
 
     public boolean isOp() { return Host.backend.isOp(name); }
     // Until Titan has permissions of its own, plugins' own defaults decide: see Host.allowed.
@@ -231,9 +234,8 @@ public final class TitanPlayer extends Being {
     public void giveExpLevels(int levels) { Host.backend.command("xp add " + name + " " + levels + " levels"); }
     public void giveExp(int points) { Host.backend.command("xp add " + name + " " + points + " points"); }
     public void setTotalExperience(int points) { Host.backend.command("xp set " + name + " 0 levels"); Host.backend.command("xp set " + name + " 0 points"); giveExp(Math.max(0, points)); }
-    private Boolean sneaking, sprinting;
-    public boolean isSneaking() { return sneaking != null ? sneaking : more(3, 0) == 1; }
-    public boolean isSprinting() { return sprinting != null ? sprinting : more(4, 0) == 1; }
+    public boolean isSneaking() { return more(3, 0) == 1; }
+    public boolean isSprinting() { return more(4, 0) == 1; }
     @Override public boolean isGliding() { return more(5, 0) == 1; }
     public boolean isSwimming() { return more(6, 0) == 1; }
     @Override public int getFireTicks() { return more(8, 0) == 1 ? 20 : 0; }
@@ -345,8 +347,7 @@ public final class TitanPlayer extends Being {
     public Location getPotentialRespawnLocation() { return getRespawnLocation(); }
     public Location getBedSpawnLocation() { return getRespawnLocation(); }
     public Location getPotentialBedLocation() { return getRespawnLocation(); }
-    private Location lastDeath;
-    public Location getLastDeathLocation() { return lastDeath != null ? lastDeath : kept("LastDeathLocation"); }
+    public Location getLastDeathLocation() { return kept("LastDeathLocation"); }
     public void setRespawnLocation(Location at) { if (at != null) Game.run(Game.world(at.getWorld()).dim, "spawnpoint " + uuid + " " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " " + Game.n(at.getYaw())); }
     public void setRespawnLocation(Location at, boolean force) { setRespawnLocation(at); }
     public void setBedSpawnLocation(Location at) { setRespawnLocation(at); }
@@ -778,55 +779,6 @@ public final class TitanPlayer extends Being {
     public void playNote(Location at, org.bukkit.Instrument instrument, org.bukkit.Note note) { if (instrument.getSound() != null) playSound(at, instrument.getSound(), org.bukkit.SoundCategory.RECORDS, 3, note.getPitch()); }
     public void playNote(Location at, byte instrument, byte note) { playNote(at, org.bukkit.Instrument.getByType(instrument), new org.bukkit.Note(note)); }
     public void stopSound(org.bukkit.SoundCategory category) { Game.run("stopsound " + name + " " + TitanWorld.source(category)); }
-
-    // ---- Paper Player / HumanEntity details Titan does not track itself ----
-
-    private int playerListOrder;
-    public int getPlayerListOrder() { return playerListOrder; }
-    public void setPlayerListOrder(int to) { playerListOrder = to; }
-
-    public java.net.SocketAddress getSocketAddress() { return getAddress(); }
-    public java.net.InetSocketAddress getHAProxyAddress() { return getAddress(); }
-
-    private final java.util.Map<org.bukkit.NamespacedKey, byte[]> cookies = new java.util.concurrent.ConcurrentHashMap<>();
-    public java.util.concurrent.CompletableFuture<byte[]> retrieveCookie(org.bukkit.NamespacedKey key) {
-        return java.util.concurrent.CompletableFuture.completedFuture(cookies.get(key));
-    }
-    public void storeCookie(org.bukkit.NamespacedKey key, byte[] data) {
-        if (data == null) cookies.remove(key); else cookies.put(key, data.clone());
-    }
-
-    public void kick(Component reason, org.bukkit.event.player.PlayerKickEvent.Cause cause) { kick(reason); }
-
-    public void saveData() { }
-    public void loadData() { }
-
-    public boolean isOnGround() { return false; }
-    public void setSneaking(boolean to) { sneaking = to; }
-    public void setSprinting(boolean to) { sprinting = to; }
-
-    private int enchantmentSeed;
-    public int getEnchantmentSeed() { return enchantmentSeed; }
-    public void setEnchantmentSeed(int to) { enchantmentSeed = to; }
-
-    public boolean isDeeplySleeping() { return isSleeping(); }
-    public Location getBedLocation() { return isSleeping() ? getRespawnLocation() : null; }
-
-    public float getAttackCooldown() { return 1.0f; }
-
-    private int saturatedRegenRate = 20;
-    public int getSaturatedRegenRate() { return saturatedRegenRate; }
-    public void setSaturatedRegenRate(int to) { saturatedRegenRate = to; }
-    private int unsaturatedRegenRate = 80;
-    public int getUnsaturatedRegenRate() { return unsaturatedRegenRate; }
-    public void setUnsaturatedRegenRate(int to) { unsaturatedRegenRate = to; }
-    private int starvationRate = 80;
-    public int getStarvationRate() { return starvationRate; }
-    public void setStarvationRate(int to) { starvationRate = to; }
-
-    public void setLastDeathLocation(Location at) { lastDeath = at; }
-
-    public java.util.Collection<org.bukkit.entity.EnderPearl> getEnderPearls() { return java.util.List.of(); }
 
     @Override public boolean equals(Object other) { return other instanceof TitanPlayer p && p.uuid.equals(uuid); }
     @Override public int hashCode() { return uuid.hashCode(); }

@@ -121,10 +121,10 @@ fn watch(shared: &Arc<Shared>, beat: &Arc<Beat>) {
 /// Lets go of what is only kept for players: read again when someone comes near it.
 fn let_go(shared: &Arc<Shared>) {
     for dim in shared.dimensions() {
-        dim.world.unload_far(&[], 0);
-        dim.world.trim_caches();
         // (What `/forceload` holds stays.)
         crate::script::keep_forced(&dim);
+        dim.world.unload_far(&[], 0);
+        dim.world.trim_caches();
     }
 }
 

@@ -1012,6 +1012,11 @@ impl World {
         made
     }
 
+    /// What was at a place when the world was made, whatever has been done there since.
+    pub fn made_with(&self, (x, y, z): (i32, i32, i32)) -> Option<u16> {
+        Self::in_bounds(x, y, z).then(|| self.generated((x >> 4, z >> 4))[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)))
+    }
+
     /// A chunk as it was made, if it need not be made for that: from memory, or from the disk
     /// (and then `keep`t in memory or not).
     fn made_before(&self, key: (i32, i32), keep: bool) -> Option<Arc<Vec<Section>>> {
@@ -1031,15 +1036,10 @@ impl World {
         Some(kept)
     }
 
-    /// Marks a chunk `/forceload` holds in this dimension, so its land (and the
-    /// chunks round it, which creatures look at) stays with nobody near.
-    pub fn anchor(&self, (cx, cz): (i32, i32)) {
-        self.anchored.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz));
-    }
-
-    /// Stops holding a chunk `/forceload` let go of.
-    pub fn unanchor(&self, (cx, cz): (i32, i32)) {
-        self.anchored.lock().unwrap_or_else(|e| e.into_inner()).remove(&(cx, cz));
+    /// What `/forceload` holds in this dimension: its land (and the chunks round it, which
+    /// creatures look at) stays in memory with nobody near.
+    pub fn hold(&self, chunks: &[(i32, i32)]) {
+        *self.anchored.lock().unwrap_or_else(|e| e.into_inner()) = chunks.iter().copied().collect();
     }
 
     /// The chunks `/forceload` holds in this dimension.
@@ -1622,11 +1622,6 @@ impl World {
     pub fn block_at(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         if !Self::in_bounds(x, y, z) {
             return None;
-        }
-        // `/forceload` makes its chunks on a thread of its own: remember them, so the
-        // land they stand on is kept even when there is nobody in this dimension.
-        if std::thread::current().name() == Some("forceload") {
-            self.anchor((x >> 4, z >> 4));
         }
         self.touch((x >> 4, z >> 4));
         // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
@@ -3595,21 +3590,17 @@ mod tests {
     #[test]
     fn forceloaded_land_stays_when_nobody_is_in_the_dimension() {
         let dir = temp_dir("forceload");
-        let w = std::sync::Arc::new(open(&dir));
+        let w = open(&dir);
         w.set_block((3, -60, 3), 1, |_| {}).unwrap();
         w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
         w.save().unwrap();
-        // `/forceload` makes its chunks on a thread of its own.
-        let there = std::sync::Arc::clone(&w);
-        std::thread::Builder::new().name("forceload".to_owned()).spawn(move || {
-            assert_eq!(there.block_at(16 * 40, -60, 0), Some(2));
-        }).unwrap().join().unwrap();
+        w.hold(&[(40, 0)]);
         assert_eq!(w.anchored(), vec![(40, 0)]);
         assert_eq!(w.unload_far(&[], 0), 1, "only the unforced region goes");
         assert!(w.is_resident(40, 0), "the forced chunk stays for its creatures");
         w.trim_caches();
         assert!(w.is_resident(40, 0), "and stays when caches are trimmed");
-        w.unanchor((40, 0));
+        w.hold(&[]);
         assert_eq!(w.unload_far(&[], 0), 1, "and it goes once `/forceload` lets it go");
         std::fs::remove_dir_all(&dir).unwrap();
     }

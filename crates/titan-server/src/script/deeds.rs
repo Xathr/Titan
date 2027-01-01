@@ -487,7 +487,7 @@ pub fn damage(src: &Source, r: &mut Reader<'_>) -> Deed {
         Who::Thing if crate::vehicles::is_vehicle(b.kind) => {
             home.vehicles.damage(&home, b.id, amount);
         }
-        Who::Prop if home.props.damage(&home, b.id, amount) => {}
+        Who::Prop if home.props.harm(&home, b.id, cause, by.as_ref().is_some_and(|b| b.who == Who::Creature), by.as_ref().filter(|b| b.who == Who::Player).map(|b| b.mode)) => {}
         _ => return Err("! Target is invulnerable to the given damage type".to_owned()),
     }
     Ok((1, format!("Applied {amount:.1} damage to {}", b.name)))
@@ -1128,8 +1128,12 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
     if !crate::world::World::in_bounds(at.0.floor() as i32, (at.1.floor() as i32).clamp(shared.limits().0, shared.limits().1), at.2.floor() as i32) {
         return Err("! Invalid position for summon".to_owned());
     }
+    let uuid = nbt.and_then(|t| t.get("UUID")).and_then(super::uuid_of);
+    if uuid.is_some_and(|u| super::select::again(src, u).is_some()) {
+        return Err("! Unable to summon entity due to duplicate UUIDs".to_owned());
+    }
     if kind == "marker" {
-        let uuid = uuid::Uuid::new_v4();
+        let uuid = uuid.unwrap_or_else(uuid::Uuid::new_v4);
         let mut m = Marker { id: shared.next_entity_id(), uuid, dim: shared.dim, pos: at, rot: (0.0, 0.0), nbt: Tag::Compound(Vec::new()) };
         if let Some(nbt) = nbt {
             dress_marker(&mut m, nbt);
@@ -1169,15 +1173,7 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
 pub fn words_of(src: &Source, tag: &Tag) -> Res<Tag> {
     let Tag::Compound(f) = tag else { return Ok(tag.clone()) };
     let eyes = super::rich::Eyes { src: Some(src), reader: None };
-    f.iter().map(|(k, v)| Ok((k.clone(), match k.as_str() {
-        "text" => super::rich::tidy(v, eyes)?,
-        // A custom name in quotes may hold a JSON component, as the game writes it.
-        "CustomName" => match v {
-            Tag::String(s) if s.trim().starts_with(['{', '[', '"', '\'']) => super::rich::read(s, eyes)?,
-            _ => super::rich::tidy(v, eyes)?,
-        },
-        _ => v.clone(),
-    }))).collect::<Res<_>>().map(Tag::Compound)
+    f.iter().map(|(k, v)| Ok((k.clone(), if matches!(k.as_str(), "text" | "CustomName") { super::rich::tidy(v, eyes)? } else { v.clone() }))).collect::<Res<_>>().map(Tag::Compound)
 }
 
 /// `/summon <entity> [place] [nbt]`.
@@ -1625,28 +1621,25 @@ mod tests {
     }
 
     #[test]
-    fn summon_honours_uuid_and_coloured_custom_names() {
+    fn what_is_summoned_has_the_uuid_and_the_name_it_was_given() {
         let shared = crate::script::tests::flat(None);
-        crate::script::tests::say(&shared, "summon zombie 1 -60 1 {UUID:[I;1,2,3,4],CustomName:'{\"text\":\"Bob\",\"color\":\"red\"}',CustomNameVisible:1b}").unwrap();
-        let (id, got_uuid) = shared.mobs.names_now()[0];
-        assert_eq!(got_uuid, uuid::Uuid::from_u128((1u128 << 96) | (2 << 64) | (3 << 32) | 4));
+        let say = |line: &str| crate::script::tests::say(&shared, line);
+        say("summon zombie 1 -60 1 {UUID:[I;1,2,3,4],CustomName:{text:\"Bob\",color:\"red\"}}").unwrap();
+        let (id, uuid) = shared.mobs.names_now()[0];
+        assert_eq!(uuid, uuid::Uuid::from_u128((1u128 << 96) | (2 << 64) | (3 << 32) | 4));
         assert_eq!(shared.mobs.seen_one(id).unwrap().name.as_deref(), Some("Bob"));
-        let nbt = shared.mobs.nbt_of(id).unwrap();
-        assert_eq!(nbt.get("CustomName").and_then(|n| n.get("color")).and_then(crate::nbt::Tag::as_str), Some("red"));
-
-        crate::script::tests::say(&shared, "summon zombie 2 -60 1 {CustomName:'\"§cSam\"'}").unwrap();
-        let sam = shared.mobs.seen().into_iter().find(|m| m.name.as_deref() == Some("Sam")).unwrap();
-        let nbt = shared.mobs.nbt_of(sam.id).unwrap();
-        assert!(nbt.get("CustomName").and_then(|n| n.get("extra")).is_some(), "§ styling is kept");
-    }
-
-    #[test]
-    fn summon_honours_creeper_fuse_and_explosion_radius() {
-        let shared = crate::script::tests::flat(None);
-        crate::script::tests::say(&shared, "summon creeper 3 -60 1 {Fuse:10s,ExplosionRadius:6b}").unwrap();
-        let id = shared.mobs.names_now()[0].0;
-        let nbt = shared.mobs.nbt_of(id).unwrap();
-        assert_eq!(crate::script::snbt::number(nbt.get("Fuse").unwrap()), Some(10.0));
-        assert_eq!(crate::script::snbt::number(nbt.get("ExplosionRadius").unwrap()), Some(6.0));
+        let color = || shared.mobs.nbt_of(id).unwrap().get("CustomName").and_then(|n| n.get("color")).and_then(crate::nbt::Tag::as_str).map(str::to_owned);
+        assert_eq!(color().as_deref(), Some("red"));
+        // No two have the same, and one there is keeps its own whatever it is told.
+        for kind in ["cow", "marker", "armor_stand", "item"] {
+            assert!(say(&format!("summon {kind} 1 -60 1 {{UUID:[I;1,2,3,4]}}")).is_err_and(|e| e.contains("duplicate")), "{kind}");
+        }
+        say("data merge entity @e[type=zombie,limit=1] {UUID:[I;5,6,7,8],Health:3f}").unwrap();
+        assert_eq!((shared.mobs.names_now()[0].1, color().as_deref()), (uuid, Some("red")));
+        say("summon marker 1 -60 1 {UUID:[I;0,0,0,9]}").unwrap();
+        assert!(say("data get entity 00000000-0000-0000-0000-000000000009").is_ok());
+        // Quoted, it is the text as it stands.
+        say("summon cow 2 -60 1 {CustomName:'{\"text\":\"Sam\"}'}").unwrap();
+        assert!(shared.mobs.seen().iter().any(|m| m.name.as_deref() == Some("{\"text\":\"Sam\"}")));
     }
 }

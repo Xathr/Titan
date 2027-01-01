@@ -49,7 +49,7 @@ final class More {
         on("level", P + "PlayerLevelChangeEvent");
         on("fly", P + "PlayerToggleFlightEvent");
         on("glide", N + "EntityToggleGlideEvent");
-        on("portal", P + "PlayerPortalEvent", N + "EntityPortalExitEvent", P + "PlayerChangedWorldEvent", N + "EntityPortalEnterEvent");
+        on("portal", P + "PlayerPortalEvent", N + "EntityPortalExitEvent");
         on("jump", D + "player.PlayerJumpEvent", D + "entity.EntityJumpEvent");
         on("item_despawn", N + "ItemDespawnEvent", N + "EntityRemoveEvent");
         on("transform", N + "EntityTransformEvent", N + "EntityRemoveEvent");
@@ -57,16 +57,16 @@ final class More {
         on("vehicle_create", V + "VehicleCreateEvent");
         on("vehicle_destroy", V + "VehicleDestroyEvent", N + "EntityRemoveEvent");
         on("sponge", B + "SpongeAbsorbEvent");
-        on("tree_grow", W + "StructureGrowEvent", B + "BlockGrowEvent");
+        on("tree_grow", W + "StructureGrowEvent");
         on("respawned", D + "player.PlayerPostRespawnEvent");
         on("totem", N + "EntityResurrectEvent");
         on("shield_disable", "io.papermc.paper.event.player.PlayerShieldDisableEvent");
-        on("open_sign", "io.papermc.paper.event.player.PlayerOpenSignEvent", B + "SignChangeEvent");
-        on("unknown_command", "org.bukkit.event.command.UnknownCommandEvent", P + "PlayerCommandPreprocessEvent");
-        on("egg_land", P + "PlayerEggThrowEvent", D + "entity.ThrownEggHatchEvent", N + "ProjectileHitEvent");
+        on("open_sign", "io.papermc.paper.event.player.PlayerOpenSignEvent");
+        on("unknown_command", "org.bukkit.event.command.UnknownCommandEvent");
+        on("egg_land", P + "PlayerEggThrowEvent", D + "entity.ThrownEggHatchEvent");
         on("experience_bottle", N + "ExpBottleEvent");
         on("creeper_power", N + "CreeperPowerEvent");
-        on("block_experience", B + "BlockExpEvent", D + "block.BlockDestroyEvent", X + "block.BlockBreakBlockEvent", B + "BlockBreakEvent");
+        on("block_experience", B + "BlockExpEvent", D + "block.BlockDestroyEvent", X + "block.BlockBreakBlockEvent");
         on("moisture", B + "MoistureChangeEvent");
         on("potion_linger", N + "LingeringPotionSplashEvent");
         on("shear", P + "PlayerShearEntityEvent");
@@ -78,7 +78,7 @@ final class More {
         on("recipe_learn", P + "PlayerRecipeDiscoverEvent");
         on("statistic", P + "PlayerStatisticIncrementEvent");
         on("armor_change", D + "player.PlayerArmorChangeEvent", X + "entity.EntityEquipmentChangedEvent");
-        on("shoot_bow", N + "EntityShootBowEvent", D + "player.PlayerReadyArrowEvent", N + "ProjectileLaunchEvent");
+        on("shoot_bow", N + "EntityShootBowEvent", D + "player.PlayerReadyArrowEvent");
         on("client_settings", P + "PlayerLocaleChangeEvent");
         on("heal", N + "EntityRegainHealthEvent");
         on("burn", N + "EntityCombustEvent");
@@ -92,7 +92,7 @@ final class More {
         on("explosion_prime", N + "ExplosionPrimeEvent");
         on("lightning", "org.bukkit.event.weather.LightningStrikeEvent");
         on("item_spawn", N + "ItemSpawnEvent");
-        on("block_change", B + "BlockPhysicsEvent", B + "BlockRedstoneEvent", B + "BlockBurnEvent", B + "BlockFadeEvent", B + "LeavesDecayEvent");
+        on("block_change", B + "BlockPhysicsEvent", B + "BlockRedstoneEvent");
         on("dispense", B + "BlockDispenseEvent", X + "block.BlockPreDispenseEvent", X + "block.BlockFailedDispenseEvent", B + "BlockDispenseArmorEvent", B + "BlockDispenseLootEvent");
         on("furnace_burn", I + "FurnaceBurnEvent");
         on("smelt", I + "FurnaceSmeltEvent");
@@ -107,34 +107,34 @@ final class More {
         on("tab_complete", "org.bukkit.event.server.TabCompleteEvent", D + "server.AsyncTabCompleteEvent");
         on("harvest", P + "PlayerHarvestBlockEvent");
         on("name_creature", X + "player.PlayerNameEntityEvent");
-        on("riptide", P + "PlayerRiptideEvent", P + "PlayerVelocityEvent");
+        on("riptide", P + "PlayerRiptideEvent");
         on("elytra_boost", D + "player.PlayerElytraBoostEvent");
         on("mend", P + "PlayerItemMendEvent");
         on("swim", N + "EntityToggleSwimEvent");
         on("beacon_set", X + "player.PlayerChangeBeaconEffectEvent", D + "block.BeaconEffectEvent", X + "block.BeaconActivatedEvent", X + "block.BeaconDeactivatedEvent");
         on("furnace_extract", I + "FurnaceExtractEvent");
-        on("set_spawn", D + "player.PlayerSetSpawnEvent", P + "PlayerSpawnChangeEvent", P + "PlayerBedEnterEvent", P + "PlayerBedLeaveEvent");
+        on("set_spawn", D + "player.PlayerSetSpawnEvent", P + "PlayerSpawnChangeEvent");
         on("lectern_put", X + "player.PlayerInsertLecternBookEvent");
         on("lectern_page", X + "player.PlayerLecternPageChangeEvent");
-        on("creative_slot", I + "InventoryCreativeEvent", I + "InventoryClickEvent", X + "player.PlayerInventorySlotChangeEvent", P + "PlayerItemHeldEvent", P + "PlayerSwapHandItemsEvent", P + "PlayerDropItemEvent");
+        on("creative_slot", I + "InventoryCreativeEvent", I + "InventoryClickEvent", X + "player.PlayerInventorySlotChangeEvent");
         on("enchant", "org.bukkit.event.enchantment.EnchantItemEvent");
         on("trade", X + "player.PlayerTradeEvent", X + "player.PlayerPurchaseEvent");
         on("slime_split", N + "SlimeSplitEvent");
         on("barter", N + "PiglinBarterEvent");
         on("wool_regrow", N + "SheepRegrowWoolEvent");
         on("creeper_lit", D + "entity.CreeperIgniteEvent", X + "entity.EntityIgniteEvent");
-        on("entity_teleport", N + "EntityTeleportEvent", D + "entity.EntityTeleportEndGatewayEvent", D + "player.PlayerTeleportEndGatewayEvent", P + "PlayerMoveEvent");
+        on("entity_teleport", N + "EntityTeleportEvent", D + "entity.EntityTeleportEndGatewayEvent", D + "player.PlayerTeleportEndGatewayEvent");
         on("firework_burst", N + "FireworkExplodeEvent");
         on("vehicle_move", V + "VehicleMoveEvent", V + "VehicleUpdateEvent");
         on("hopper_pickup", I + "InventoryPickupItemEvent");
         on("compost", X + "block.CompostItemEvent");
-        on("cauldron", B + "CauldronLevelChangeEvent", B + "FluidLevelChangeEvent", B + "BlockFromToEvent");
+        on("cauldron", B + "CauldronLevelChangeEvent", B + "FluidLevelChangeEvent");
         on("campfire_cook", B + "BlockCookEvent", B + "CampfireStartEvent", B + "InventoryBlockStartEvent");
         on("tnt_prime", B + "TNTPrimeEvent");
         on("crafter", B + "CrafterCraftEvent", X + "inventory.ItemCraftedEvent");
         on("commands_shown", P + "PlayerCommandSendEvent");
         on("client_loaded", X + "player.PlayerClientLoadedWorldEvent");
-        on("input", P + "PlayerInputEvent", P + "PlayerToggleSneakEvent", P + "PlayerToggleSprintEvent");
+        on("input", P + "PlayerInputEvent");
         on("pick_block", X + "player.PlayerPickBlockEvent");
         on("pick_entity", X + "player.PlayerPickEntityEvent");
         on("trade_select", I + "TradeSelectEvent", X + "inventory.TradeResultUpdateEvent");
@@ -143,7 +143,7 @@ final class More {
         on("spectate_end", D + "player.PlayerStopSpectatingEntityEvent");
         on("wool_dye", N + "SheepDyeWoolEvent", X + "entity.EntityDyeEvent");
         on("cloud_touch", N + "AreaEffectCloudApplyEvent");
-        on("frost_walk", B + "EntityBlockFormEvent", B + "BlockFormEvent", B + "BlockSpreadEvent");
+        on("frost_walk", B + "EntityBlockFormEvent", B + "BlockFormEvent");
         on("window_open", I + "InventoryOpenEvent");
         on("window_close", I + "InventoryCloseEvent");
         on("window_click", I + "InventoryClickEvent", I + "CraftItemEvent", I + "SmithItemEvent", X + "player.CartographyItemEvent");
@@ -158,7 +158,6 @@ final class More {
         on("whitelist", D + "server.WhitelistToggleEvent");
         on("remote_command", "org.bukkit.event.server.RemoteServerCommandEvent");
         on("tick", D + "server.ServerTickStartEvent", D + "server.ServerTickEndEvent");
-        on("raid", R + "RaidTriggerEvent", R + "RaidFinishEvent");
     }
 
     /** The names of what some plugin listens for, to be told to the server. */
@@ -211,7 +210,7 @@ final class More {
                 Entity it = Being.of(w[0]);
                 yield it == null ? null : alive(name, it, w);
             }
-            case "cloud_touch", "frost_walk", "slime_split", "firework_burst", "hopper_pickup", "compost", "cauldron", "campfire_cook", "tnt_prime", "crafter", "brew_fuel", "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger", "raid" -> somewhere(name, world(w[0]), w);
+            case "cloud_touch", "frost_walk", "slime_split", "firework_burst", "hopper_pickup", "compost", "cauldron", "campfire_cook", "tnt_prime", "crafter", "brew_fuel", "potion_splash", "explosion_prime", "lightning", "block_change", "dispense", "furnace_burn", "smelt", "brew", "note", "bell", "hopper_move", "portal_create", "sponge", "tree_grow", "experience_bottle", "moisture", "potion_linger" -> somewhere(name, world(w[0]), w);
             case "spawn_change" -> {
                 org.bukkit.World world = Host.worlds[0].api;
                 yield out(new org.bukkit.event.world.SpawnChangeEvent(world, new Location(world, d(w[0]), d(w[1]), d(w[2]))));
@@ -244,7 +243,6 @@ final class More {
                 for (TitanPlayer one : Host.players.values()) if (one.api.getName().equals(w[0])) who = one;
                 org.bukkit.command.CommandSender by = who == null ? Host.console.api : who.api;
                 Location at = who == null ? Host.worlds[0].api.getSpawnLocation() : who.api.getLocation();
-                if (who != null && wants(P + "PlayerCommandPreprocessEvent") && out(new org.bukkit.event.player.PlayerCommandPreprocessEvent(who.api, "/" + w[1])) != null) yield "no";
                 var from = Stub.of(io.papermc.paper.command.brigadier.CommandSourceStack.class, new Asker(by, at));
                 String usual = "Unknown command. Type \"/help\" for help.";
                 var event = new org.bukkit.event.command.UnknownCommandEvent(from, w[1], net.kyori.adventure.text.Component.text(usual));
@@ -296,12 +294,7 @@ final class More {
                 return all.size() == before ? null : all.isEmpty() ? "no" : "=" + String.join(" ", all);
             }
             case "client_loaded": return out(new io.papermc.paper.event.player.PlayerClientLoadedWorldEvent(api, false));
-            case "input": {
-                int keys = n(w[1]);
-                if (wants(P + "PlayerToggleSneakEvent")) out(new org.bukkit.event.player.PlayerToggleSneakEvent(api, (keys & 32) != 0));
-                if (wants(P + "PlayerToggleSprintEvent")) out(new org.bukkit.event.player.PlayerToggleSprintEvent(api, (keys & 64) != 0));
-                return out(new org.bukkit.event.player.PlayerInputEvent(api, Stub.of(org.bukkit.Input.class, new Keys(keys))));
-            }
+            case "input": return out(new org.bukkit.event.player.PlayerInputEvent(api, Stub.of(org.bukkit.Input.class, new Keys(n(w[1])))));
             case "pick_block": return out(new io.papermc.paper.event.player.PlayerPickBlockEvent(api, block(who.world(), w, 1), new ItemStack(block(who.world(), w, 1).getType().isItem() ? block(who.world(), w, 1).getType() : org.bukkit.Material.AIR), w[4].equals("true"), api.getInventory().getHeldItemSlot(), -1));
             case "pick_entity": return Being.of(w[1]) instanceof Entity it ? out(new io.papermc.paper.event.player.PlayerPickEntityEvent(api, it, new ItemStack(org.bukkit.Material.AIR), w[2].equals("true"), api.getInventory().getHeldItemSlot(), -1)) : null;
             case "trade_select": {
@@ -378,8 +371,6 @@ final class More {
                 Location at = api.getLocation();
                 double scale = w[3].equals("nether_portal") ? from.api.getCoordinateScale() / to.api.getCoordinateScale() : 1;
                 Location there = w[3].equals("end_portal") ? to.api.getSpawnLocation() : new Location(to.api, at.getX() * scale, at.getY(), at.getZ() * scale, at.getYaw(), at.getPitch());
-                if (wants(P + "PlayerChangedWorldEvent")) out(new org.bukkit.event.player.PlayerChangedWorldEvent(api, from.api));
-                if (wants(N + "EntityPortalEnterEvent")) out(new org.bukkit.event.entity.EntityPortalEnterEvent(api, at, w[3].equals("end_portal") ? org.bukkit.PortalType.ENDER : org.bukkit.PortalType.NETHER));
                 if (wants(N + "EntityPortalExitEvent") && out(new org.bukkit.event.entity.EntityPortalExitEvent(api, at, there, api.getVelocity(), api.getVelocity())) != null) return "no";
                 return out(new org.bukkit.event.player.PlayerPortalEvent(api, at, there, PlayerTeleportEvent.TeleportCause.valueOf(w[3].toUpperCase(java.util.Locale.ROOT))));
             }
@@ -404,10 +395,7 @@ final class More {
                 String now = event.getName() == null ? w[2] : words.serialize(event.getName());
                 return now.equals(w[2]) ? null : "=" + now;
             }
-            case "riptide": {
-                if (wants(P + "PlayerVelocityEvent") && out(new org.bukkit.event.player.PlayerVelocityEvent(api, api.getVelocity())) != null) return "no";
-                return out(new org.bukkit.event.player.PlayerRiptideEvent(api, item(w[1]), api.getVelocity()));
-            }
+            case "riptide": return out(new org.bukkit.event.player.PlayerRiptideEvent(api, item(w[1]), api.getVelocity()));
             case "elytra_boost": {
                 Location at = api.getLocation();
                 Entity rocket = ghost(who.world(), "-1", "firework_rocket", new String[] {"" + at.getX(), "" + at.getY(), "" + at.getZ()}, 0, item(w[1]));
@@ -448,8 +436,6 @@ final class More {
                 Location at = new Location(world(w[1]).api, d(w[2]), d(w[3]), d(w[4]));
                 String why = w[5].toUpperCase(java.util.Locale.ROOT);
                 boolean forced = why.equals("COMMAND");
-                if (wants(P + "PlayerBedEnterEvent")) out(new org.bukkit.event.player.PlayerBedEnterEvent(api, at.getBlock(), org.bukkit.event.player.PlayerBedEnterEvent.BedEnterResult.OK, Stub.of(io.papermc.paper.block.bed.BedEnterAction.class, new Object())));
-                if (wants(P + "PlayerBedLeaveEvent")) out(new org.bukkit.event.player.PlayerBedLeaveEvent(api, at.getBlock(), forced));
                 if (wants(P + "PlayerSpawnChangeEvent") && out(new org.bukkit.event.player.PlayerSpawnChangeEvent(api, at, forced, org.bukkit.event.player.PlayerSpawnChangeEvent.Cause.valueOf(why))) != null) return "no";
                 return wants(D + "player.PlayerSetSpawnEvent") ? out(new com.destroystokyo.paper.event.player.PlayerSetSpawnEvent(api, com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.Cause.valueOf(why), at, forced, !forced, null)) : null;
             }
@@ -464,12 +450,6 @@ final class More {
             case "creative_slot": {
                 // (Thrown out of the window is a slot below none.)
                 int slot = n(w[1]);
-                if (wants(P + "PlayerItemHeldEvent")) out(new org.bukkit.event.player.PlayerItemHeldEvent(api, api.getInventory().getHeldItemSlot(), slot));
-                if (wants(P + "PlayerSwapHandItemsEvent")) out(new org.bukkit.event.player.PlayerSwapHandItemsEvent(api, api.getInventory().getItemInMainHand(), api.getInventory().getItemInOffHand()));
-                if (wants(P + "PlayerDropItemEvent") && slot < 0) {
-                    Location at = api.getLocation();
-                    if (ghost(who.world(), "-1", "item", new String[] {"" + at.getX(), "" + at.getY(), "" + at.getZ()}, 0, item(w[2])) instanceof org.bukkit.entity.Item dropped) out(new org.bukkit.event.player.PlayerDropItemEvent(api, dropped));
-                }
                 if (wants(X + "player.PlayerInventorySlotChangeEvent")) out(new io.papermc.paper.event.player.PlayerInventorySlotChangeEvent(api, slot, item(w[2]), item(w[2])));
                 org.bukkit.inventory.InventoryView view = api.getOpenInventory();
                 return view == null ? null : out(new org.bukkit.event.inventory.InventoryCreativeEvent(view, slot < 0 ? org.bukkit.event.inventory.InventoryType.SlotType.OUTSIDE : slot >= 36 && slot < 45 ? org.bukkit.event.inventory.InventoryType.SlotType.QUICKBAR : slot >= 5 && slot < 9 ? org.bukkit.event.inventory.InventoryType.SlotType.ARMOR : org.bukkit.event.inventory.InventoryType.SlotType.CONTAINER, slot < 0 ? -999 : slot, item(w[2])));
@@ -495,16 +475,10 @@ final class More {
                 var event = new io.papermc.paper.event.player.PlayerShieldDisableEvent(api, null, n(w[1]));
                 return out(event) != null ? "no" : event.getCooldown() == n(w[1]) ? null : "=" + event.getCooldown();
             }
-            case "open_sign": {
-                Block at = block(who.world(), w, 1);
-                org.bukkit.block.sign.Side side = w[4].equals("true") ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK;
-                if (wants(B + "SignChangeEvent")) out(new org.bukkit.event.block.SignChangeEvent(at, api, new String[] {"", "", "", ""}, side));
-                return at.getState() instanceof org.bukkit.block.Sign sign ? out(new io.papermc.paper.event.player.PlayerOpenSignEvent(api, sign, side, io.papermc.paper.event.player.PlayerOpenSignEvent.Cause.INTERACT)) : null;
-            }
+            case "open_sign": return block(who.world(), w, 1).getState() instanceof org.bukkit.block.Sign sign ? out(new io.papermc.paper.event.player.PlayerOpenSignEvent(api, sign, w[4].equals("true") ? org.bukkit.block.sign.Side.FRONT : org.bukkit.block.sign.Side.BACK, io.papermc.paper.event.player.PlayerOpenSignEvent.Cause.INTERACT)) : null;
             case "egg_land": {
                 int chicks = n(w[5]);
                 if (!(ghost(who.world(), w[1], "egg", w, 2) instanceof org.bukkit.entity.Egg egg)) return null;
-                if (wants(N + "ProjectileHitEvent")) out(new org.bukkit.event.entity.ProjectileHitEvent(egg, null, null, null));
                 boolean hatch = chicks > 0;
                 byte count = (byte) Math.max(1, chicks);
                 org.bukkit.entity.EntityType kind = org.bukkit.entity.EntityType.CHICKEN;
@@ -523,7 +497,6 @@ final class More {
             case "block_experience": {
                 Block at = block(who.world(), w, 1);
                 int exp = n(w[4]);
-                if (wants(B + "BlockBreakEvent") && out(new org.bukkit.event.block.BlockBreakEvent(at, api)) != null) return "no";
                 var event = new org.bukkit.event.block.BlockExpEvent(at, exp);
                 out(event);
                 if (wants(X + "block.BlockBreakBlockEvent")) {
@@ -564,7 +537,6 @@ final class More {
                 if (wants(D + "player.PlayerReadyArrowEvent") && out(new com.destroystokyo.paper.event.player.PlayerReadyArrowEvent(api, item(w[2]), new ItemStack(org.bukkit.Material.ARROW))) != null) return "no";
                 Location at = api.getEyeLocation();
                 Entity arrow = ghost(who.world(), "-1", "arrow", new String[] {"" + at.getX(), "" + at.getY(), "" + at.getZ()}, 0);
-                if (wants(N + "ProjectileLaunchEvent") && arrow instanceof org.bukkit.entity.Projectile shot && out(new org.bukkit.event.entity.ProjectileLaunchEvent(shot)) != null) return "no";
                 return out(new org.bukkit.event.entity.EntityShootBowEvent(api, item(w[2]), new ItemStack(org.bukkit.Material.ARROW), arrow, EquipmentSlot.HAND, (float) d(w[1]), true));
             }
             case "client_settings": {
@@ -635,7 +607,6 @@ final class More {
             case "entity_teleport": {
                 Location from = new Location(it.getWorld(), d(w[1]), d(w[2]), d(w[3]));
                 Location to = new Location(it.getWorld(), d(w[4]), d(w[5]), d(w[6]));
-                if (wants(P + "PlayerMoveEvent") && it instanceof Player who && out(new org.bukkit.event.player.PlayerMoveEvent(who, from, to)) != null) return "no";
                 if (from.getBlock().getState() instanceof org.bukkit.block.EndGateway) {
                     if (it instanceof Player who && wants(D + "player.PlayerTeleportEndGatewayEvent") && out(new com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent(who, from, to, null)) != null) return "no";
                     if (wants(D + "entity.EntityTeleportEndGatewayEvent") && out(new com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent(it, from, to, null)) != null) return "no";
@@ -732,9 +703,7 @@ final class More {
             }
             case "frost_walk": {
                 Block at = block(in, w, 2);
-                var state = TitanBlock.placed(in, at.getX(), at.getY(), at.getZ(), w[5]).getState();
-                if (wants(B + "BlockSpreadEvent")) out(new org.bukkit.event.block.BlockSpreadEvent(at, at, state));
-                return Being.of(w[1]) instanceof Entity it ? out(new org.bukkit.event.block.EntityBlockFormEvent(it, at, state)) : null;
+                return Being.of(w[1]) instanceof Entity it ? out(new org.bukkit.event.block.EntityBlockFormEvent(it, at, TitanBlock.placed(in, at.getX(), at.getY(), at.getZ(), w[5]).getState())) : null;
             }
             case "potion_splash": {
                 Map<LivingEntity, Double> hit = new HashMap<>();
@@ -755,7 +724,6 @@ final class More {
                 String to = w[4].startsWith("minecraft:") ? w[4] : "minecraft:" + w[4];
                 Block at = block(in, w, 1);
                 var placed = TitanBlock.placed(in, n(w[1]), n(w[2]), n(w[3]), to);
-                if (wants(B + "BlockFromToEvent")) out(new org.bukkit.event.block.BlockFromToEvent(at, BlockFace.DOWN));
                 if (wants(B + "FluidLevelChangeEvent") && out(new org.bukkit.event.block.FluidLevelChangeEvent(at, placed.getBlockData())) != null) return "no";
                 return out(new org.bukkit.event.block.CauldronLevelChangeEvent(at, who == null ? null : who.api, org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason.valueOf(w[5].toUpperCase(java.util.Locale.ROOT)), placed.getState()));
             }
@@ -797,9 +765,6 @@ final class More {
             case "lightning": return ghost(in, "-1", "lightning_bolt", w, 1) instanceof org.bukkit.entity.LightningStrike bolt ? out(new org.bukkit.event.weather.LightningStrikeEvent(in.api, bolt, org.bukkit.event.weather.LightningStrikeEvent.Cause.UNKNOWN)) : null;
             case "block_change": {
                 Block at = block(in, w, 1);
-                if (wants(B + "BlockBurnEvent")) out(new org.bukkit.event.block.BlockBurnEvent(at));
-                if (wants(B + "BlockFadeEvent")) out(new org.bukkit.event.block.BlockFadeEvent(at, TitanBlock.placed(in, at.getX(), at.getY(), at.getZ(), w[5].startsWith("minecraft:") ? w[5] : "minecraft:" + w[5]).getState()));
-                if (wants(B + "LeavesDecayEvent")) out(new org.bukkit.event.block.LeavesDecayEvent(at));
                 if (wants(B + "BlockRedstoneEvent") && power(w[4]) != power(w[5])) out(new org.bukkit.event.block.BlockRedstoneEvent(at, power(w[4]), power(w[5])));
                 if (wants(B + "BlockPhysicsEvent")) out(new BlockPhysicsEvent(at, new TitanBlockData(w[5].startsWith("minecraft:") ? w[5] : "minecraft:" + w[5]).api));
                 return null;
@@ -843,19 +808,8 @@ final class More {
                 return out(new org.bukkit.event.inventory.InventoryMoveItemEvent(from.getInventory(), item(w[7]), to.getInventory(), true));
             }
             case "sponge": return out(new org.bukkit.event.block.SpongeAbsorbEvent(block(in, w, 1), new ArrayList<>()));
-            case "tree_grow": {
-                Block at = block(in, w, 1);
-                if (wants(B + "BlockGrowEvent")) out(new org.bukkit.event.block.BlockGrowEvent(at, at.getState()));
-                return out(new org.bukkit.event.world.StructureGrowEvent(at.getLocation(), org.bukkit.TreeType.TREE, false, null, new ArrayList<>()));
-            }
+            case "tree_grow": return out(new org.bukkit.event.world.StructureGrowEvent(block(in, w, 1).getLocation(), org.bukkit.TreeType.TREE, false, null, new ArrayList<>()));
             case "portal_create": return out(new org.bukkit.event.world.PortalCreateEvent(new ArrayList<>(List.of(block(in, w, 1).getState())), in.api, null, org.bukkit.event.world.PortalCreateEvent.CreateReason.FIRE));
-            case "raid": {
-                org.bukkit.World world = in.api;
-                org.bukkit.Raid raid = Stub.of(org.bukkit.Raid.class, new Object());
-                if (wants(R + "RaidFinishEvent")) out(new org.bukkit.event.raid.RaidFinishEvent(raid, world, new ArrayList<>()));
-                if (wants(R + "RaidTriggerEvent")) for (TitanPlayer one : Host.players.values()) if (one.world() == in && out(new org.bukkit.event.raid.RaidTriggerEvent(raid, world, one.api)) != null) break;
-                return null;
-            }
             default: return null;
         }
     }

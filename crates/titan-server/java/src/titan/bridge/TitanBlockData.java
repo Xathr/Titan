@@ -108,17 +108,6 @@ public final class TitanBlockData implements Stub.Any {
             public boolean overlaps(org.bukkit.util.BoundingBox other) { return boxes.stream().anyMatch(b -> b.overlaps(other)); }
         };
     }
-    public org.bukkit.SoundGroup getSoundGroup() { return Stub.of(org.bukkit.SoundGroup.class, this); }
-    public int getLightEmission() { return 0; }
-    public boolean requiresCorrectToolForDrops() { return false; }
-    public boolean isPreferredTool(org.bukkit.inventory.ItemStack tool) { return false; }
-    public org.bukkit.block.PistonMoveReaction getPistonMoveReaction() { return org.bukkit.block.PistonMoveReaction.MOVE; }
-    public boolean isSupported(org.bukkit.block.Block at) { return true; }
-    public boolean isSupported(org.bukkit.Location at) { return true; }
-    public boolean isFaceSturdy(BlockFace face, org.bukkit.block.BlockSupport support) { return getMaterial().isSolid(); }
-    public org.bukkit.Color getMapColor() { return org.bukkit.Color.WHITE; }
-    public float getDestroySpeed(org.bukkit.inventory.ItemStack tool, boolean considerEnchanted) { return 1.0f; }
-    public boolean isRandomlyTicked() { return false; }
 
     private static final List<BlockFace> ROUND = List.of(BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST);
     private static BlockFace turned(BlockFace face, int quarters) { int at = ROUND.indexOf(face); return at < 0 ? face : ROUND.get((at + quarters) & 3); }

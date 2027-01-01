@@ -619,6 +619,9 @@ mod tests {
         let stand = shared.props.summon(&shared, crate::props::Kind::Stand, (3.5, -60.0, 3.5), &crate::nbt::Tag::Compound(Vec::new()));
         let ctx = Context { players: &shared.players, name: "Amy", world: &shared.world, position: (3.5, -60.0, 3.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
         let line = crate::commands::run("damage @e[type=armor_stand] 6", &ctx);
+        assert!(line[0].contains("invulnerable"), "{line:?}");
+        assert!(shared.props.seen_one(stand).is_some());
+        let line = crate::commands::run("damage @e[type=armor_stand] 1 minecraft:arrow", &ctx);
         assert!(line[0].starts_with("Applied"), "{line:?}");
         assert!(shared.props.seen_one(stand).is_none());
     }
